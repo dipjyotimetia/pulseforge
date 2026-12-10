@@ -44,7 +44,7 @@ Licensed under the [Apache License, Version 2.0](LICENSE).
 
 ## Milestone status
 
-**M0 is frozen** (2026-12-10). Plan, Adapter, and Evidence contracts are at **v0.1** (`contracts/VERSION` = 0.1.0). See [docs/M0_EXIT.md](docs/M0_EXIT.md) for the exit checklist. The standalone engine implements [SPEC-08](docs/specs/SPEC-08.md)–[SPEC-16](docs/specs/SPEC-16.md). Milestone 2 adds the gRPC unary adapter, correlation engine, Kafka sidecar, adapter SDK, and OpenTelemetry export ([SPEC-17](docs/specs/SPEC-17.md)–[SPEC-21](docs/specs/SPEC-21.md)). SPEC-17–SPEC-34 stay stubs until their milestone is detailed.
+**M0 is frozen** (2026-12-10). Plan, Adapter, and Evidence contracts are at **v0.1** (`contracts/VERSION` = 0.1.0). See [docs/M0_EXIT.md](docs/M0_EXIT.md) for the exit checklist. The standalone engine implements [SPEC-08](docs/specs/SPEC-08.md)–[SPEC-16](docs/specs/SPEC-16.md). Milestone 2 adds the gRPC unary adapter, correlation engine, Kafka sidecar, adapter SDK, and OpenTelemetry export ([SPEC-17](docs/specs/SPEC-17.md)–[SPEC-21](docs/specs/SPEC-21.md)). Milestones 3–6 ([SPEC-22](docs/specs/SPEC-22.md)–[SPEC-34](docs/specs/SPEC-34.md)) add the worker run manager, leases, provisioning, history, capacity search, plan builder, driver mode, importers, and the MCP server.
 
 The M1 engine lives in `compiler/`, `engine/`, `adapters/http/`, and `cmd/pulseforge/`. It targets the current Go release (1.27) and current module versions of CEL, gRPC, and protobuf.
 
