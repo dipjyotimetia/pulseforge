@@ -16,6 +16,11 @@ type builder struct {
 	emitted     []emitted
 	names       map[string]int
 	ranges      []scenRange
+	// curScenario is the name of the scenario whose steps are being emitted.
+	curScenario string
+	// stepByName maps a (scenario, step) name pair to its emitted index, so
+	// metrics can be bound to the step they measure.
+	stepByName map[[2]string]int
 	cardinality uint32
 }
 
@@ -265,6 +270,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 			}
 			seen[name] = true
 		}
+		b.curScenario = name
 		b.buildScenario(item, i, field)
 	}
 }
@@ -430,6 +436,10 @@ func (b *builder) addStep(st *planv0.Step, n *yNode, field, name string) int {
 			b.diagf(n, "PF009", field+".name", "duplicate step name %q", name)
 		} else {
 			b.names[name] = len(b.emitted)
+			if b.stepByName == nil {
+				b.stepByName = map[[2]string]int{}
+			}
+			b.stepByName[[2]string{b.curScenario, name}] = len(b.emitted)
 		}
 	}
 	b.emitted = append(b.emitted, e)
@@ -1084,6 +1094,15 @@ func (b *builder) buildMetrics(doc *yNode) {
 			continue
 		}
 		b.plan.Metrics = append(b.plan.Metrics, m)
+		// Bind the metric to the step it names. Step.metric_id is 1-based so
+		// that 0 keeps meaning "no metric". The first metric naming a step
+		// wins; the runtime records into every metric with the same
+		// scenario and step.
+		if idx, ok := b.stepByName[[2]string{m.Scenario, m.Step}]; ok && idx < len(b.emitted) {
+			if st := b.emitted[idx].step; st != nil && st.MetricId == 0 {
+				st.MetricId = uint32(len(b.plan.Metrics))
+			}
+		}
 	}
 }
 

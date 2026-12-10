@@ -266,11 +266,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		engine = correlator.New()
 	}
 
-	keys := metricKeys(cfg.Plan)
+	keys := newMetricRouter(cfg.Plan)
 	var (
 		mu      sync.Mutex
 		traces  []interp.StepTrace
-		lag     []int64
 		failed  atomic.Uint64
 		started atomic.Uint64
 		doneN   atomic.Uint64
@@ -339,20 +338,19 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 							continue
 						}
 						lat := op.Completed - op.Intended
-						for _, key := range keys {
+						for _, key := range keys.forOp(op.MetricID) {
 							rec.Add(key, 1)
 							rec.Observe(key, lat)
 							pipe.RecordLatency(sctx, key, lat)
 						}
-						if op.Dispatched > 0 {
+						// Scheduler lag belongs to the op the scheduler
+						// dispatched, not to later steps of the journey.
+						if op.FirstOfJourney && op.Dispatched > 0 {
 							delta := op.Dispatched - op.Intended
 							if delta < 0 {
 								delta = 0
 							}
 							rec.NoteLag(delta)
-							mu.Lock()
-							lag = append(lag, delta)
-							mu.Unlock()
 						}
 					}
 					if cfg.Debug && len(res.Trace) > 0 {
@@ -374,10 +372,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			case <-stopStatus:
 				return
 			case <-t.C:
-				mu.Lock()
-				lagCopy := append([]int64(nil), lag...)
-				mu.Unlock()
-				writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), lagCopy)
+				writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
 			}
 		}
 	}()
@@ -406,9 +401,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			missN.Add(1)
 			rec.NoteMiss("cancelled")
 		default:
+			// The executor queue is full: the arrival is dropped. A drop is
+			// a missed arrival for the open-loop gate; "dropped" keeps the
+			// breakdown.
 			d.Done()
 			rec.Add("scheduled", 1)
 			rec.Add("dropped", 1)
+			rec.Add("missed", 1)
+			missN.Add(1)
 			rec.NoteMiss("queue_full")
 		}
 	})
@@ -439,19 +439,20 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		default:
 			rec.Add("scheduled", 1)
 			rec.Add("dropped", 1)
+			rec.Add("missed", 1)
+			missN.Add(1)
 			rec.NoteMiss(string(m.Cause))
 		}
 	}
 	rec.SampleCPU()
 	mu.Lock()
-	lagCopy := append([]int64(nil), lag...)
 	traceCopy := append([]interp.StepTrace(nil), traces...)
 	mu.Unlock()
 	pipe.RecordCounters(ctx, rec.Counters())
 	for series, hist := range rec.Histograms() {
 		pipe.RecordLatency(ctx, series, histogramP99(hist))
 	}
-	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), lagCopy)
+	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
 	if err != nil && started.Load() == 0 && !aborted.Load() {
 		return Summary{ExitCode: 3}, err
 	}
@@ -579,11 +580,13 @@ func appendAllow(path, host string) error {
 	return err
 }
 
-func writeStatus(w io.Writer, started, done, failed uint64, misses int, lag []int64) {
+// schedulerLagSeries is the recorder's scheduler-lag histogram.
+const schedulerLagSeries = "scheduler_lag_nano"
+
+func writeStatus(w io.Writer, started, done, failed uint64, misses int, p99 int64) {
 	if w == nil {
 		return
 	}
-	p99 := scheduler.P99(lag)
 	fmt.Fprintf(w, "arrivals %d completed %d failed %d missed %d p99_sched_lag_ns %d\n",
 		started, done, failed, misses, p99)
 }
@@ -608,15 +611,59 @@ func rowSlots(set *data.Set) []string {
 	return out
 }
 
-func metricKeys(plan *planv0.Plan) []string {
-	var keys []string
-	for _, m := range plan.GetMetrics() {
+// metricRouter maps an operation to the metric series it feeds.
+//
+// The compiler binds each metric to the step it names through the step's
+// 1-based metric_id. An op feeds every metric that names the same scenario
+// and step as its step's metric (one step can carry several measures).
+// Plans with metrics but no bound step (compiled before binding existed, or
+// built by hand) fall back to recording every op into every metric, which
+// is only correct for single-metric plans.
+type metricRouter struct {
+	all    []string
+	byStep map[uint32][]string
+	legacy bool
+}
+
+func newMetricRouter(plan *planv0.Plan) metricRouter {
+	r := metricRouter{byStep: map[uint32][]string{}}
+	metrics := plan.GetMetrics()
+	for _, m := range metrics {
 		if m == nil {
 			continue
 		}
-		keys = append(keys, m.GetScenario()+"."+m.GetStep()+"."+m.GetMeasure())
+		r.all = append(r.all, metricKey(m))
 	}
-	return keys
+	bound := false
+	for _, st := range plan.GetSteps() {
+		id := st.GetMetricId()
+		if id == 0 || int(id) > len(metrics) || metrics[id-1] == nil {
+			continue
+		}
+		bound = true
+		if _, done := r.byStep[id]; done {
+			continue
+		}
+		head := metrics[id-1]
+		for _, m := range metrics {
+			if m != nil && m.GetScenario() == head.GetScenario() && m.GetStep() == head.GetStep() {
+				r.byStep[id] = append(r.byStep[id], metricKey(m))
+			}
+		}
+	}
+	r.legacy = !bound && len(r.all) > 0
+	return r
+}
+
+func (r metricRouter) forOp(metricID uint32) []string {
+	if r.legacy {
+		return r.all
+	}
+	return r.byStep[metricID]
+}
+
+func metricKey(m *planv0.MetricDef) string {
+	return m.GetScenario() + "." + m.GetStep() + "." + m.GetMeasure()
 }
 
 func allowSet(plan *planv0.Plan, extra []string) map[string]struct{} {

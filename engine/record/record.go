@@ -131,6 +131,18 @@ func (r *Recorder) Snapshot(startUnix, endUnix int64) *evidencev0.IntervalSnapsh
 	}
 }
 
+// Percentile returns the value at percentile p (0-100) of a run-total
+// series, or 0 when the series is empty. It does not copy the histogram.
+func (r *Recorder) Percentile(series string, p float64) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h := r.histograms[series]
+	if h == nil || h.TotalCount() == 0 {
+		return 0
+	}
+	return h.ValueAtPercentile(p)
+}
+
 // Counters returns a copy of the run-total counters.
 func (r *Recorder) Counters() map[string]uint64 {
 	r.mu.Lock()

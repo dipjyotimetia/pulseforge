@@ -331,6 +331,16 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 	if step.TimeoutNano > 0 && s.clock != nil {
 		deadline = s.clock.Mono() + step.TimeoutNano
 	}
+	// The first op of a journey is due at the scheduler's intended arrival.
+	// Later ops are due when the journey reaches them: the steps run one
+	// after another, so there is no coordinated omission inside a journey,
+	// and measuring them from the arrival would fold every earlier step's
+	// time into each later step's latency.
+	opIntended := s.intended
+	if s.opsStarted && s.clock != nil {
+		opIntended = s.clock.Mono()
+	}
+	s.opsStarted = true
 	s.opID++
 	req := port.ExecuteRequest{
 		SessionKey:   s.sessionKey,
@@ -340,7 +350,7 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		DeadlineMono: deadline,
 		Captures:     s.captureRules(step.CaptureIds),
 		Clock:        s.clock,
-		IntendedMono: s.intended,
+		IntendedMono: opIntended,
 	}
 	var (
 		out *adapterv0.Outcome
@@ -382,11 +392,13 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 	}
 	s.outcome = out
 	s.samples = append(s.samples, OpSample{
-		Intended:   s.intended,
-		Dispatched: out.DispatchedMonoNano,
-		FirstByte:  out.FirstByteMonoNano,
-		Completed:  out.CompletedMonoNano,
-		OK:         out.Status == adapterv0.Status_OK,
+		Intended:       opIntended,
+		FirstOfJourney: s.firstSample(),
+		Dispatched:     out.DispatchedMonoNano,
+		FirstByte:      out.FirstByteMonoNano,
+		Completed:      out.CompletedMonoNano,
+		OK:             out.Status == adapterv0.Status_OK,
+		MetricID:       step.MetricId,
 	})
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
@@ -436,6 +448,12 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.arrival = s.arrival
 	child.limit = s.limit
 	child.debug = s.debug
+	// A branch's ops are due when the fork starts them.
+	if s.clock != nil {
+		child.intended = s.clock.Mono()
+	}
+	child.opsStarted = true
+	child.forked = true
 	child.ensureCapture(child.limit)
 	frame := &forkFrame{
 		sess:   child,
@@ -499,8 +517,12 @@ func (s *Session) waitForks() (aborted bool, failed bool, class uint32, saved ui
 				class = f.class
 			}
 		}
-		if f.sess != nil && s.pool != nil {
-			s.pool.Put(f.sess)
+		if f.sess != nil {
+			// Keep the branch's measurements before its session is recycled.
+			s.samples = append(s.samples, f.sess.samples...)
+			if s.pool != nil {
+				s.pool.Put(f.sess)
+			}
 			f.sess = nil
 		}
 	}
@@ -509,6 +531,20 @@ func (s *Session) waitForks() (aborted bool, failed bool, class uint32, saved ui
 	}
 	s.forks = s.forks[:0]
 	return aborted, failed, class, saved, err
+}
+
+// firstSample reports whether the op being recorded is the one the scheduler
+// dispatched: the first op of a journey that is not a forked branch.
+func (s *Session) firstSample() bool {
+	if s.forked {
+		return false
+	}
+	for i := range s.samples {
+		if s.samples[i].FirstOfJourney {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Session) pushTrace(pc uint32, step *planv0.Step) {

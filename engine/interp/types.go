@@ -29,13 +29,22 @@ type StepTrace struct {
 }
 
 // OpSample is one adapter operation's monotonic bracket.
-// Headline latency is Completed - Intended. Scheduler lag is Dispatched - Intended.
+// Headline latency is Completed - Intended. For the first op of a journey,
+// Intended is the scheduler's intended arrival; for later ops and forked
+// branches it is when the journey reached the op. Scheduler lag is
+// Dispatched - Intended of the FirstOfJourney op only.
 type OpSample struct {
 	Intended   int64
 	Dispatched int64
 	FirstByte  int64
 	Completed  int64
 	OK         bool
+	// FirstOfJourney marks the op the scheduler dispatched: the first op of a
+	// journey, outside any fork. Only its Dispatched-Intended is scheduler lag.
+	FirstOfJourney bool
+	// MetricID is the step's Plan metric_id: a 1-based index into
+	// Plan.metrics, or 0 when the step feeds no metric.
+	MetricID uint32
 }
 
 // Result is the outcome of Execute. Trace and Slots are nil unless debug
