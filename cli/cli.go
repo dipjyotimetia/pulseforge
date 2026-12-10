@@ -211,13 +211,15 @@ func newRun(debug bool) *cobra.Command {
 		short = "Run one session and print source locations"
 	}
 	var (
-		outDir   string
-		allows   []string
-		maxN     uint64
-		lab      bool
-		high     bool
-		gates    []string
-		htmlPath string
+		outDir    string
+		allows    []string
+		maxN      uint64
+		lab       bool
+		high      bool
+		gates     []string
+		htmlPath  string
+		otelEP    string
+		otelInsec bool
 	)
 	cmd := &cobra.Command{
 		Use:   use,
@@ -248,6 +250,8 @@ func newRun(debug bool) *cobra.Command {
 				AllowHighLoad: high,
 				Gates:         parsed,
 				Status:        cmd.ErrOrStderr(),
+				OTELEndpoint:  otelEP,
+				OTELInsecure:  otelInsec,
 			})
 			if err != nil {
 				code := summary.ExitCode
@@ -284,6 +288,8 @@ func newRun(debug bool) *cobra.Command {
 	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow more than 10000 arrivals")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "validity gate signal=lte:1")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report")
+	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
+	cmd.Flags().BoolVar(&otelInsec, "otel-insecure", false, "send OTLP without TLS")
 	return cmd
 }
 

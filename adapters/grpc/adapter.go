@@ -1,0 +1,547 @@
+package grpcadapter
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/port"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
+)
+
+const (
+	contractVersion = "0.1.0"
+	payloadSchema   = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"message_b64":{"type":"string"},"body":{"type":"string"},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target","method"]}`
+)
+
+// monoOrigin anchors outcome timestamps to a monotonic clock.
+var monoOrigin = time.Now()
+
+func mono() int64 {
+	d := time.Since(monoOrigin)
+	if d < 0 {
+		return 0
+	}
+	return d.Nanoseconds()
+}
+
+// Adapter is an in-process gRPC unary client.
+type Adapter struct {
+	mu       sync.Mutex
+	sessions map[string]struct{}
+	conns    map[string]*pooledConn
+	pol      policy
+	shut     bool
+}
+
+type policy struct {
+	allow map[string]struct{}
+	lab   bool
+	tls   bool
+}
+
+type pooledConn struct {
+	conn *grpc.ClientConn
+	mu   sync.Mutex
+	upAt time.Time
+}
+
+type requestPayload struct {
+	Target     string            `json:"target"`
+	Method     string            `json:"method"`
+	MessageB64 string            `json:"message_b64"`
+	Body       string            `json:"body"`
+	Metadata   map[string]string `json:"metadata"`
+	TLS        *bool             `json:"tls"`
+	Authority  string            `json:"authority"`
+}
+
+type captured struct {
+	GRPCCode   string `json:"grpc_code"`
+	Body       string `json:"body"`
+	MessageB64 string `json:"message_b64"`
+}
+
+// rawCodec sends and receives raw protobuf bytes while advertising the proto
+// content subtype. It is not registered globally.
+type rawCodec struct{}
+
+func (rawCodec) Name() string { return "proto" }
+
+func (rawCodec) Marshal(v any) ([]byte, error) {
+	switch m := v.(type) {
+	case *[]byte:
+		if m == nil {
+			return nil, nil
+		}
+		return append([]byte(nil), (*m)...), nil
+	case []byte:
+		return append([]byte(nil), m...), nil
+	default:
+		return nil, errors.New("grpcadapter: codec expects *[]byte")
+	}
+}
+
+func (rawCodec) Unmarshal(data []byte, v any) error {
+	dst, ok := v.(*[]byte)
+	if !ok || dst == nil {
+		return errors.New("grpcadapter: codec expects *[]byte")
+	}
+	if data == nil {
+		*dst = nil
+		return nil
+	}
+	*dst = append([]byte(nil), data...)
+	return nil
+}
+
+type connStats struct{ c *pooledConn }
+
+func (s connStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+	return ctx
+}
+
+func (s connStats) HandleRPC(context.Context, stats.RPCStats) {}
+
+func (s connStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
+	return ctx
+}
+
+func (s connStats) HandleConn(_ context.Context, st stats.ConnStats) {
+	if _, ok := st.(*stats.ConnBegin); ok {
+		s.c.mu.Lock()
+		if s.c.upAt.IsZero() {
+			s.c.upAt = time.Now()
+		}
+		s.c.mu.Unlock()
+	}
+}
+
+// New returns a gRPC unary adapter. Prepare may run before Execute.
+func New() *Adapter {
+	return &Adapter{
+		sessions: map[string]struct{}{},
+		conns:    map[string]*pooledConn{},
+		pol:      policy{allow: map[string]struct{}{}},
+	}
+}
+
+// Descriptor publishes the unary Call kind and payload schema.
+func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
+	return &adapterv0.AdapterDescriptor{
+		Name:            "grpc",
+		ContractVersion: contractVersion,
+		SessionModel:    "session",
+		Kinds: []*adapterv0.OperationKind{{
+			Name:             "unary",
+			InteractionShape: "Call",
+			JsonSchema:       payloadSchema,
+		}},
+	}
+}
+
+// Prepare applies the host allowlist, lab mode, and the default TLS flag.
+// secrets are accepted for the adapter contract and are not stored or logged.
+func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) error {
+	_ = secrets
+	if config == nil {
+		config = map[string]string{}
+	}
+	allow := map[string]struct{}{}
+	for _, part := range strings.Split(config["allow_hosts"], ",") {
+		host := normAllow(part)
+		if host != "" {
+			allow[host] = struct{}{}
+		}
+	}
+	a.mu.Lock()
+	a.pol = policy{
+		allow: allow,
+		lab:   flagTrue(config["lab"]),
+		tls:   flagTrue(config["tls"]),
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+// OpenSession records a session key. Opening the same key again is a no-op.
+func (a *Adapter) OpenSession(_ context.Context, key string, _ map[string]string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessions == nil {
+		a.sessions = map[string]struct{}{}
+	}
+	a.sessions[key] = struct{}{}
+	return nil
+}
+
+// CloseSession drops a session key. An unknown key is not an error.
+func (a *Adapter) CloseSession(_ context.Context, key string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.sessions, key)
+	return nil
+}
+
+// Execute performs one unary RPC.
+func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.Operation) (*adapterv0.Outcome, error) {
+	_ = sessionKey
+	if op == nil {
+		op = &adapterv0.Operation{}
+	}
+	dispatched := mono()
+	if op.GetKind() != "unary" {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "unknown kind "+op.GetKind(), 0, 0), nil
+	}
+	var payload requestPayload
+	if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "invalid payload", 0, 0), nil
+	}
+	payload.Target = strings.TrimSpace(payload.Target)
+	payload.Method = strings.TrimSpace(payload.Method)
+	if payload.Target == "" || payload.Method == "" {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "target and method are required", 0, 0), nil
+	}
+	host, err := hostOf(payload.Target)
+	if err != nil {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "invalid target", 0, 0), nil
+	}
+	pol := a.policy()
+	if err := pol.vet(host); err != nil {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
+	}
+	raw, err := encodeRequest(payload)
+	if err != nil {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
+	}
+
+	useTLS := pol.tls
+	if payload.TLS != nil {
+		useTLS = *payload.TLS
+	}
+	mode := "plain"
+	if useTLS {
+		mode = "tls"
+	}
+	pc, err := a.connFor(payload.Target, mode, strings.TrimSpace(payload.Authority), useTLS)
+	if err != nil {
+		return failOutcome(ctx, op, dispatched, err, nil, 0, 0), nil
+	}
+
+	md := metadata.New(payload.Metadata)
+	if tc := op.GetTraceContext(); tc != nil {
+		if tp := tc["traceparent"]; tp != "" {
+			md.Set("traceparent", tp)
+		}
+	}
+	callCtx := metadata.NewOutgoingContext(ctx, md)
+
+	state := pc.conn.GetState()
+	pc.mu.Lock()
+	wasUp := state == connectivity.Ready && !pc.upAt.IsZero()
+	pc.mu.Unlock()
+
+	var resp []byte
+	start := time.Now()
+	invokeErr := pc.conn.Invoke(callCtx, payload.Method, &raw, &resp, grpc.ForceCodec(rawCodec{}))
+	ttfb := time.Since(start).Nanoseconds()
+	var connectNS int64
+	if !wasUp {
+		pc.mu.Lock()
+		up := pc.upAt
+		pc.mu.Unlock()
+		if up.After(start) {
+			connectNS = up.Sub(start).Nanoseconds()
+		}
+	}
+	return failOutcome(ctx, op, dispatched, invokeErr, &resp, connectNS, ttfb), nil
+}
+
+// Shutdown closes pooled connections. A second call is a no-op.
+func (a *Adapter) Shutdown(context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.shut {
+		return nil
+	}
+	a.shut = true
+	for _, pc := range a.conns {
+		if pc != nil && pc.conn != nil {
+			_ = pc.conn.Close()
+		}
+	}
+	a.conns = map[string]*pooledConn{}
+	return nil
+}
+
+func (a *Adapter) policy() policy {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pol
+}
+
+func (a *Adapter) connFor(target, mode, authority string, useTLS bool) (*pooledConn, error) {
+	key := target + "|" + mode
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.shut {
+		return nil, errors.New("adapter shut down")
+	}
+	if a.conns == nil {
+		a.conns = map[string]*pooledConn{}
+	}
+	if pc, ok := a.conns[key]; ok {
+		return pc, nil
+	}
+	var creds credentials.TransportCredentials
+	if useTLS {
+		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	} else {
+		creds = insecure.NewCredentials()
+	}
+	pc := &pooledConn{}
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithStatsHandler(connStats{c: pc}),
+	}
+	if authority != "" {
+		opts = append(opts, grpc.WithAuthority(authority))
+	}
+	gc, err := grpc.NewClient(target, opts...)
+	if err != nil {
+		return nil, err
+	}
+	pc.conn = gc
+	a.conns[key] = pc
+	return pc, nil
+}
+
+func (p policy) allows(host string) bool {
+	_, ok := p.allow[host]
+	return ok
+}
+
+func (p policy) vet(host string) error {
+	ip := net.ParseIP(host)
+	if ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip != nil && (ip.IsLinkLocalUnicast() || isMetadata(ip)) {
+		if p.lab && p.allows(host) {
+			return nil
+		}
+		return errors.New("link-local address blocked")
+	}
+	if !p.allows(host) {
+		return errors.New("host not allowlisted")
+	}
+	return nil
+}
+
+func isMetadata(ip net.IP) bool {
+	return ip.Equal(net.ParseIP("169.254.169.254"))
+}
+
+func flagTrue(v string) bool {
+	return strings.EqualFold(strings.TrimSpace(v), "true")
+}
+
+func normAllow(part string) string {
+	part = strings.TrimSpace(part)
+	if part == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(part); err == nil {
+		part = host
+	}
+	return canonicalHost(part)
+}
+
+func hostOf(target string) (string, error) {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return "", err
+	}
+	host = canonicalHost(host)
+	if host == "" {
+		return "", errors.New("invalid target")
+	}
+	return host, nil
+}
+
+func canonicalHost(host string) string {
+	host = strings.TrimSpace(host)
+	host = strings.Trim(host, "[]")
+	host = strings.TrimSuffix(host, ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return strings.ToLower(host)
+}
+
+func encodeRequest(p requestPayload) ([]byte, error) {
+	if p.MessageB64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(p.MessageB64)
+		if err != nil {
+			return nil, errors.New("invalid message_b64")
+		}
+		return raw, nil
+	}
+	out := protowire.AppendTag(nil, 1, protowire.BytesType)
+	out = protowire.AppendBytes(out, []byte(p.Body))
+	return out, nil
+}
+
+func field1String(b []byte) string {
+	s, ok := field1(b)
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+func field1(b []byte) (string, bool) {
+	rest := b
+	for len(rest) > 0 {
+		num, typ, n := protowire.ConsumeTag(rest)
+		if n < 0 {
+			return "", false
+		}
+		rest = rest[n:]
+		if typ == protowire.BytesType {
+			v, m := protowire.ConsumeBytes(rest)
+			if m < 0 {
+				return "", false
+			}
+			if num == 1 {
+				return string(v), true
+			}
+			rest = rest[m:]
+			continue
+		}
+		m := protowire.ConsumeFieldValue(num, typ, rest)
+		if m < 0 {
+			return "", false
+		}
+		rest = rest[m:]
+	}
+	return "", false
+}
+
+func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error, resp *[]byte, connectNS, ttfbNS int64) *adapterv0.Outcome {
+	st, code, class, msg := classify(ctx, err)
+	var cap []byte
+	if resp != nil || err == nil || st != adapterv0.Status_REJECTED {
+		var raw []byte
+		if resp != nil {
+			raw = *resp
+		}
+		cap = capture(code, raw)
+	}
+	return finish(op, dispatched, st, code, cap, class, msg, connectNS, ttfbNS)
+}
+
+func classify(ctx context.Context, err error) (adapterv0.Status, codes.Code, string, string) {
+	if err == nil {
+		return adapterv0.Status_OK, codes.OK, "", ""
+	}
+	st, ok := status.FromError(err)
+	code := codes.Unknown
+	msg := err.Error()
+	if ok {
+		code = st.Code()
+		if st.Message() != "" {
+			msg = st.Message()
+		}
+	}
+	switch code {
+	case codes.DeadlineExceeded:
+		return adapterv0.Status_TIMEOUT, code, "timeout", msg
+	case codes.Canceled:
+		return adapterv0.Status_CANCELLED, code, "cancelled", msg
+	case codes.Unavailable:
+		return adapterv0.Status_ADAPTER_FAULT, code, "adapter_fault", msg
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return adapterv0.Status_TIMEOUT, codes.DeadlineExceeded, "timeout", msg
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return adapterv0.Status_CANCELLED, codes.Canceled, "cancelled", msg
+	}
+	if code == codes.OK {
+		code = codes.Unknown
+	}
+	return adapterv0.Status_ERROR, code, "error", msg
+}
+
+func capture(code codes.Code, raw []byte) []byte {
+	body := ""
+	if len(raw) > 0 {
+		body = field1String(raw)
+	}
+	blob, err := json.Marshal(captured{
+		GRPCCode:   code.String(),
+		Body:       body,
+		MessageB64: base64.StdEncoding.EncodeToString(raw),
+	})
+	if err != nil {
+		return []byte(`{"grpc_code":"","body":"","message_b64":""}`)
+	}
+	return blob
+}
+
+func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, code codes.Code, cap []byte, class, msg string, connectNS, ttfbNS int64) *adapterv0.Outcome {
+	if connectNS < 0 {
+		connectNS = 0
+	}
+	if ttfbNS < 0 {
+		ttfbNS = 0
+	}
+	first := mono()
+	if first < dispatched {
+		first = dispatched
+	}
+	completed := mono()
+	if completed < first {
+		completed = first
+	}
+	if st == adapterv0.Status_OK {
+		class = ""
+		msg = ""
+	}
+	return &adapterv0.Outcome{
+		OpId:               op.GetOpId(),
+		Status:             st,
+		NativeCode:         int32(code),
+		CapturesJson:       cap,
+		DispatchedMonoNano: dispatched,
+		FirstByteMonoNano:  first,
+		CompletedMonoNano:  completed,
+		PhasesNano: map[string]int64{
+			"connect": connectNS,
+			"ttfb":    ttfbNS,
+		},
+		ErrorClass:   class,
+		ErrorMessage: msg,
+	}
+}
+
+var _ port.Builtin = (*Adapter)(nil)
