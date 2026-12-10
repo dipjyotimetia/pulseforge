@@ -166,7 +166,7 @@ func TestBrowse(t *testing.T) {
 	if bytes.Contains(raw, []byte("API_TOKEN")) || bytes.Contains(raw, []byte("secret://")) {
 		t.Fatalf("secret leaked into plan: %s", raw)
 	}
-	wantDS := []planv0.DataSource{
+	wantDS := []*planv0.DataSource{
 		{Location: "data/users.csv", Format: "csv", SelectionMode: "sequential", PartitionRule: "shard"},
 		{Location: "setup:echo setup", Format: "hook", SelectionMode: "setup"},
 		{Location: "teardown:echo teardown", Format: "hook", SelectionMode: "teardown"},
@@ -174,12 +174,12 @@ func TestBrowse(t *testing.T) {
 		{Location: "example.test", Format: "allow"},
 	}
 	if len(p1.DataSources) != len(wantDS) {
-		t.Fatalf("data sources %+v", p1.DataSources)
+		t.Fatalf("data sources %d", len(p1.DataSources))
 	}
 	for i, want := range wantDS {
 		got := p1.DataSources[i]
-		if got.Location != want.Location || got.Format != want.Format || got.SelectionMode != want.SelectionMode || got.PartitionRule != want.PartitionRule {
-			t.Fatalf("data source %d got %+v want %+v", i, got, want)
+		if got.GetLocation() != want.GetLocation() || got.GetFormat() != want.GetFormat() || got.GetSelectionMode() != want.GetSelectionMode() || got.GetPartitionRule() != want.GetPartitionRule() {
+			t.Fatalf("data source %d got %s/%s want %s/%s", i, got.GetLocation(), got.GetFormat(), want.GetLocation(), want.GetFormat())
 		}
 	}
 

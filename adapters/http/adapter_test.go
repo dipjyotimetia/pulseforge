@@ -265,6 +265,33 @@ func TestGeneratorFaultClass(t *testing.T) {
 	}
 }
 
+func TestRawURLPayload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-PulseForge-Synthetic") != "1" {
+			t.Errorf("synthetic header = %q", r.Header.Get("X-PulseForge-Synthetic"))
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(srv.Close)
+	a := New()
+	if err := a.Prepare(context.Background(), nil, map[string]string{"allow_hosts": "127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := a.Execute(context.Background(), "s", &adapterv0.Operation{
+		OpId: 1, Kind: "get", Payload: []byte(srv.URL + "/raw"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.GetStatus() != adapterv0.Status_OK {
+		t.Fatalf("status %s %s", out.GetStatus(), out.GetErrorMessage())
+	}
+	body := decode(t, out)
+	if body.Body != "ok" {
+		t.Fatalf("body %q", body.Body)
+	}
+}
+
 func TestShutdownClosesIdle(t *testing.T) {
 	a := New()
 	if err := a.Prepare(context.Background(), nil, map[string]string{"allow_hosts": "127.0.0.1"}); err != nil {

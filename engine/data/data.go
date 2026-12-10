@@ -53,6 +53,11 @@ func Load(plan *planv0.Plan, baseDir string, shardID, shardCount uint32, seed ui
 		if ds == nil {
 			return nil, fmt.Errorf("data: nil source %d", i)
 		}
+		switch strings.TrimSpace(ds.GetFormat()) {
+		case "hook", "allow":
+			// Compiler metadata stored beside tables. Not a row source.
+			continue
+		}
 		src, err := newSource(ds, baseDir, shardID, shardCount, seed, i)
 		if err != nil {
 			return nil, err

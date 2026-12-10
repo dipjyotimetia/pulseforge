@@ -208,7 +208,12 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	var payload requestPayload
 	if len(op.GetPayload()) > 0 {
 		if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
-			return a.finish(ctx, op, nil, &policyError{msg: "invalid payload"}, nil, dispatched, nil), nil
+			raw := strings.TrimSpace(string(op.GetPayload()))
+			if strings.Contains(raw, "://") {
+				payload.URL = raw
+			} else {
+				return a.finish(ctx, op, nil, &policyError{msg: "invalid payload"}, nil, dispatched, nil), nil
+			}
 		}
 	}
 	method, err := methodFor(op.GetKind(), payload.Method)
@@ -430,7 +435,16 @@ func (a *Adapter) jar(key string) http.CookieJar {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.sessions[key]
+	j := a.sessions[key]
+	if j != nil {
+		return j
+	}
+	j, err := cookiejar.New(nil)
+	if err != nil {
+		return nil
+	}
+	a.sessions[key] = j
+	return j
 }
 
 func (a *Adapter) policy() policy {

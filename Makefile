@@ -26,6 +26,9 @@ lint:
 refserver:
 	go build -o bin/refserver ./refserver
 
+pulseforge:
+	go build -o bin/pulseforge ./cmd/pulseforge
+
 gate:
 	chmod +x prototypes/gate/run_gate.sh
 	go run ./prototypes/gate/cmd/gate -smoke

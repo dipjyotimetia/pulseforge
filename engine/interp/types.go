@@ -55,6 +55,9 @@ type Request struct {
 	Debug        bool
 	CaptureLimit int
 	Pool         *Pool
+	// InitialSlots are copied into the session registers after checkout.
+	// A nil slice leaves every register empty.
+	InitialSlots []string
 }
 
 // Correlator pairs AWAIT_REG keys with later payloads.

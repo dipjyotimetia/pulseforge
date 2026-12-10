@@ -83,6 +83,12 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	s.debug = req.Debug
 	s.limit = limit
 	s.ensureCapture(limit)
+	for i, v := range req.InitialSlots {
+		if i >= len(s.slots) {
+			break
+		}
+		s.slots[i] = v
+	}
 }
 
 func (s *Session) dispatch(pc uint32) (Result, error) {
