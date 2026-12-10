@@ -85,6 +85,10 @@ message StartScenario {
   // keeps hard_end_unix_nano as a digest-stable duration when it is below
   // the Unix-nano floor.
   int64 hard_end_unix_nano = 3;
+  // Per-scenario arrival budget for the whole fleet. The operator set it on
+  // the controller, so it lifts the worker's local safety cap. Zero keeps
+  // the worker's default cap.
+  uint64 max_arrivals = 4;
 }
 
 message PauseScenario {

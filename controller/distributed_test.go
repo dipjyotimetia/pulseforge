@@ -336,3 +336,11 @@ func zipWithHistogram(t *testing.T, series string, h *hdr.Histogram) []byte {
 	}
 	return buf.Bytes()
 }
+
+func TestStartFrameCarriesArrivalBudget(t *testing.T) {
+	m := New(Options{MaxArrivals: 50_000})
+	f := startFrame(0, time.Unix(100, 0), time.Minute, m.budget)
+	if got := f.GetScenarioCommand().GetStart().GetMaxArrivals(); got != 50_000 {
+		t.Fatalf("max arrivals %d", got)
+	}
+}

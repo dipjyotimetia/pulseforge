@@ -108,7 +108,7 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// otherwise wait forever for a StartScenario that was only queued to
 		// workers known at Start time. A paused run pauses it straight away.
 		select {
-		case w.inbox <- startFrame(w.scenario, m.startAt, m.hardEnd):
+		case w.inbox <- startFrame(w.scenario, m.startAt, m.hardEnd, m.budget):
 		default:
 		}
 		if m.phase == PhasePaused {

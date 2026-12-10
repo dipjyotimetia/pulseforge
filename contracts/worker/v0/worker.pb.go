@@ -731,8 +731,12 @@ type StartScenario struct {
 	// keeps hard_end_unix_nano as a digest-stable duration when it is below
 	// the Unix-nano floor.
 	HardEndUnixNano int64 `protobuf:"varint,3,opt,name=hard_end_unix_nano,json=hardEndUnixNano,proto3" json:"hard_end_unix_nano,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Per-scenario arrival budget for the whole fleet. The operator set it on
+	// the controller, so it lifts the worker's local safety cap. Zero keeps
+	// the worker's default cap.
+	MaxArrivals   uint64 `protobuf:"varint,4,opt,name=max_arrivals,json=maxArrivals,proto3" json:"max_arrivals,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StartScenario) Reset() {
@@ -782,6 +786,13 @@ func (x *StartScenario) GetScheduledStartUnixNano() int64 {
 func (x *StartScenario) GetHardEndUnixNano() int64 {
 	if x != nil {
 		return x.HardEndUnixNano
+	}
+	return 0
+}
+
+func (x *StartScenario) GetMaxArrivals() uint64 {
+	if x != nil {
+		return x.MaxArrivals
 	}
 	return 0
 }
@@ -1370,11 +1381,12 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x05pause\x18\x02 \x01(\v2#.pulseforge.worker.v0.PauseScenarioH\x00R\x05pause\x12>\n" +
 	"\x06resume\x18\x03 \x01(\v2$.pulseforge.worker.v0.ResumeScenarioH\x00R\x06resume\x12;\n" +
 	"\x05abort\x18\x04 \x01(\v2#.pulseforge.worker.v0.AbortScenarioH\x00R\x05abortB\t\n" +
-	"\acommand\"\x9e\x01\n" +
+	"\acommand\"\xc1\x01\n" +
 	"\rStartScenario\x12%\n" +
 	"\x0escenario_index\x18\x01 \x01(\rR\rscenarioIndex\x129\n" +
 	"\x19scheduled_start_unix_nano\x18\x02 \x01(\x03R\x16scheduledStartUnixNano\x12+\n" +
-	"\x12hard_end_unix_nano\x18\x03 \x01(\x03R\x0fhardEndUnixNano\"'\n" +
+	"\x12hard_end_unix_nano\x18\x03 \x01(\x03R\x0fhardEndUnixNano\x12!\n" +
+	"\fmax_arrivals\x18\x04 \x01(\x04R\vmaxArrivals\"'\n" +
 	"\rPauseScenario\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x10\n" +
 	"\x0eResumeScenario\"'\n" +

@@ -42,14 +42,21 @@ import (
 const (
 	defaultHardEnd     = 30 * time.Second
 	defaultMaxArrivals = 10_000
-	safetyCap          = 10_000
 )
+
+// SafetyCap is the arrival count above which a run needs an explicit
+// high-load opt-in.
+const SafetyCap = safetyCap
+
+const safetyCap = 10_000
 
 // Config is one standalone run.
 type Config struct {
-	Plan        *planv0.Plan
-	AllowHosts  []string
-	Lab         bool
+	Plan       *planv0.Plan
+	AllowHosts []string
+	Lab        bool
+	// Executors is how many journeys may run at once. Non-positive sizes the
+	// pool from the active scenarios' in-flight ceilings (see DefaultExecutors).
 	Executors   int
 	MaxArrivals uint64
 	HardEnd     time.Duration
@@ -98,7 +105,9 @@ type Summary struct {
 	Dispatched uint64
 	Misses     int
 	Failed     uint64
-	Trace      []interp.StepTrace
+	// Interrupted counts journeys the hard end cut off.
+	Interrupted uint64
+	Trace       []interp.StepTrace
 }
 
 // Execute runs the plan to a hard end and writes an evidence bundle.
@@ -110,7 +119,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		ctx = context.Background()
 	}
 	if cfg.Executors <= 0 {
-		cfg.Executors = 1
+		cfg.Executors = DefaultExecutors(cfg.Plan, cfg.Scenarios)
 	}
 	if cfg.RunID == "" {
 		cfg.RunID = fmt.Sprintf("run-%d", time.Now().UnixNano())
@@ -268,12 +277,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 
 	keys := newMetricRouter(cfg.Plan)
 	var (
-		mu      sync.Mutex
-		traces  []interp.StepTrace
-		failed  atomic.Uint64
-		started atomic.Uint64
-		doneN   atomic.Uint64
-		missN   atomic.Uint64
+		mu     sync.Mutex
+		traces []interp.StepTrace
+		failed atomic.Uint64
+		// interruptedN counts journeys the hard end cut off.
+		interruptedN atomic.Uint64
+		started      atomic.Uint64
+		doneN        atomic.Uint64
+		missN        atomic.Uint64
 	)
 	var aborted atomic.Bool
 
@@ -281,10 +292,11 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if queueCap <= 0 {
 		queueCap = 64
 	}
-	jobs := make([]chan scheduler.Dispatch, cfg.Executors)
-	for i := range jobs {
-		jobs[i] = make(chan scheduler.Dispatch, queueCap)
-	}
+	// One shared queue feeds every executor, so a slow journey never strands
+	// arrivals behind it while other executors sit idle. The scheduler still
+	// bounds admission per lane (QueueCap) and per scenario (in-flight
+	// ceiling), so the queue never holds more than Executors*QueueCap.
+	jobs := make(chan scheduler.Dispatch, cfg.Executors*queueCap)
 	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
 	start := clock.Mono()
 
@@ -325,16 +337,27 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 							ok = false
 						}
 					}
-					if ok {
+					// A journey cut off by the hard end (or a cancelled run)
+					// is interrupted, not failed: the target did nothing
+					// wrong. Its unfinished ops carry no latency.
+					interrupted := !ok && ctx.Err() != nil
+					switch {
+					case ok:
 						doneN.Add(1)
 						rec.Add("ops.completed", 1)
 						rec.Add("completed", 1)
-					} else {
+					case interrupted:
+						interruptedN.Add(1)
+						rec.Add("interrupted", 1)
+					default:
 						failed.Add(1)
 						rec.Add("ops.errors", 1)
 					}
 					for _, op := range res.Ops {
 						if op.Intended <= 0 || op.Completed < op.Intended {
+							continue
+						}
+						if interrupted && !op.OK {
 							continue
 						}
 						lat := op.Completed - op.Intended
@@ -360,7 +383,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 					}
 				}()
 			}
-		}(jobs[i])
+		}(jobs)
 	}
 
 	stopStatus := make(chan struct{})
@@ -389,9 +412,8 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		OnlyScenarios: cfg.Scenarios,
 		Paused:        cfg.Pause,
 	}, clock, func(d scheduler.Dispatch) {
-		ch := jobs[d.Executor]
 		select {
-		case ch <- d:
+		case jobs <- d:
 			rec.Add("scheduled", 1)
 			rec.Add("dispatched", 1)
 		case <-ctx.Done():
@@ -417,9 +439,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		cancel()
 		err = nil
 	}
-	for _, ch := range jobs {
-		close(ch)
-	}
+	close(jobs)
 	wg.Wait()
 	close(stopStatus)
 
@@ -483,9 +503,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 
 	journeys := &evidencev0.JourneyOutcomes{
-		JourneysStarted:   started.Load(),
-		JourneysCompleted: doneN.Load(),
-		JourneysFailed:    failed.Load(),
+		JourneysStarted:     started.Load(),
+		JourneysCompleted:   doneN.Load(),
+		JourneysFailed:      failed.Load(),
+		JourneysInterrupted: interruptedN.Load(),
 	}
 	if werr := bundle.Write(cfg.OutDir, bundle.Files{
 		RunID:         cfg.RunID,
@@ -507,14 +528,52 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, werr
 	}
 	return Summary{
-		ExitCode:   report.ExitCode,
-		Report:     report,
-		BundleDir:  cfg.OutDir,
-		Dispatched: started.Load(),
-		Misses:     len(misses),
-		Failed:     failed.Load(),
-		Trace:      traceCopy,
+		ExitCode:    report.ExitCode,
+		Report:      report,
+		BundleDir:   cfg.OutDir,
+		Dispatched:  started.Load(),
+		Misses:      len(misses),
+		Failed:      failed.Load(),
+		Interrupted: interruptedN.Load(),
+		Trace:       traceCopy,
 	}, nil
+}
+
+// Executor pool bounds for DefaultExecutors.
+const (
+	// unboundedScenarioExecutors sizes a scenario that sets no in-flight
+	// ceiling.
+	unboundedScenarioExecutors = 256
+	maxDefaultExecutors        = 4096
+)
+
+// DefaultExecutors sizes the executor pool so every active scenario can
+// reach its in-flight ceiling: the sum of the ceilings, with 256 for a
+// scenario that sets none, capped at 4096. Only listed scenarios count when
+// only is non-empty.
+func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
+	want := make(map[uint32]bool, len(only))
+	for _, s := range only {
+		want[s] = true
+	}
+	n := 0
+	for i, sc := range plan.GetScenarios() {
+		if sc == nil || (len(want) > 0 && !want[uint32(i)]) {
+			continue
+		}
+		c := int(sc.GetInFlightCeiling())
+		if c <= 0 {
+			c = unboundedScenarioExecutors
+		}
+		n += c
+		if n >= maxDefaultExecutors {
+			return maxDefaultExecutors
+		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 func sessionSlots(plan *planv0.Plan) int {

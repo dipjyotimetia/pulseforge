@@ -38,6 +38,9 @@ message JourneyOutcomes {
   uint64 journeys_failed = 3;
   uint64 journeys_aborted = 4;
   map<string, uint64> failure_class_counts = 5;
+  // Journeys still running when the hard end (or a cancel) cut them off.
+  // They are neither completed nor failed.
+  uint64 journeys_interrupted = 6;
 }
 
 message ValidityRecord {

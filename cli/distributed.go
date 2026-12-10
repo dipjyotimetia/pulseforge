@@ -13,6 +13,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/compiler"
 	"github.com/dipjyotimetia/pulseforge/controller"
 	"github.com/dipjyotimetia/pulseforge/engine/correlator"
+	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/history"
 	"github.com/dipjyotimetia/pulseforge/importer"
 	"github.com/dipjyotimetia/pulseforge/mcp"
@@ -34,7 +35,8 @@ func resolveSecret(flag string) string {
 func newController() *cobra.Command {
 	var listen, secret, evidenceDir string
 	var workers, maxWorkers int
-	var maxVU uint64
+	var maxVU, maxArrivals uint64
+	var allowHigh bool
 	var maxDur, registerTimeout, finishGrace time.Duration
 	var auto bool
 	cmd := &cobra.Command{
@@ -59,6 +61,9 @@ finished partially and judged invalid.`,
 			if auto && workers < 1 {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --auto needs --workers of at least 1")}
 			}
+			if maxArrivals > run.SafetyCap && !allowHigh {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)}
+			}
 			plan, diags, err := compiler.Compile(args, compiler.Options{})
 			for _, d := range diags {
 				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
@@ -74,6 +79,7 @@ finished partially and judged invalid.`,
 				Dir:             evidenceDir,
 				Secret:          secret,
 				ExpectedWorkers: workers,
+				MaxArrivals:     maxArrivals,
 				Limits: controller.Limits{
 					MaxWorkers:      maxWorkers,
 					MaxVirtualUsers: maxVU,
@@ -135,6 +141,8 @@ finished partially and judged invalid.`,
 	cmd.Flags().IntVar(&maxWorkers, "max-workers", 0, "cap on active workers (0 is unset)")
 	cmd.Flags().Uint64Var(&maxVU, "max-vu", 0, "cap on summed in-flight ceilings")
 	cmd.Flags().DurationVar(&maxDur, "max-duration", 0, "cap on hard-end duration")
+	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "per-scenario arrival budget for the whole fleet (0 keeps the workers' 10000 default)")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 10000")
 	cmd.Flags().BoolVar(&auto, "auto", false, "run the lifecycle unattended and exit with the verdict code")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for every worker slot to register")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads")

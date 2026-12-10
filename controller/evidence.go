@@ -225,6 +225,7 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 			journeys.JourneysStarted += j.GetJourneysStarted()
 			journeys.JourneysCompleted += j.GetJourneysCompleted()
 			journeys.JourneysFailed += j.GetJourneysFailed()
+			journeys.JourneysInterrupted += j.GetJourneysInterrupted()
 		}
 		for _, sig := range b.failedValidity {
 			workerFailed[sig]++
@@ -284,13 +285,14 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 		return err
 	}
 	raw, err = json.MarshalIndent(map[string]any{
-		"workers":            ids,
-		"slots":              len(m.slots),
-		"missing_slots":      missing,
-		"failovers":          m.failovers,
-		"journeys_started":   journeys.GetJourneysStarted(),
-		"journeys_completed": journeys.GetJourneysCompleted(),
-		"journeys_failed":    journeys.GetJourneysFailed(),
+		"workers":              ids,
+		"slots":                len(m.slots),
+		"missing_slots":        missing,
+		"failovers":            m.failovers,
+		"journeys_started":     journeys.GetJourneysStarted(),
+		"journeys_completed":   journeys.GetJourneysCompleted(),
+		"journeys_failed":      journeys.GetJourneysFailed(),
+		"journeys_interrupted": journeys.GetJourneysInterrupted(),
 	}, "", "  ")
 	if err != nil {
 		return err

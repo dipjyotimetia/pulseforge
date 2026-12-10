@@ -220,6 +220,7 @@ func newRun(debug bool) *cobra.Command {
 		outDir    string
 		allows    []string
 		maxN      uint64
+		executors int
 		lab       bool
 		high      bool
 		gates     []string
@@ -262,6 +263,7 @@ func newRun(debug bool) *cobra.Command {
 				AllowHosts:    append(fileAllows, allows...),
 				Lab:           lab,
 				MaxArrivals:   maxN,
+				Executors:     executors,
 				OutDir:        outDir,
 				BaseDir:       base,
 				Debug:         debug,
@@ -304,6 +306,7 @@ func newRun(debug bool) *cobra.Command {
 	cmd.Flags().StringVar(&outDir, "out", "evidence", "evidence directory")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
 	cmd.Flags().Uint64Var(&maxN, "max-arrivals", 0, "cap arrivals (0 uses the default cap)")
+	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow more than 10000 arrivals")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "validity gate signal=lte:1")
