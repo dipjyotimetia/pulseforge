@@ -8,6 +8,7 @@
 .vscode/
 *.pb.go
 !**/gen/**/*.pb.go
+!contracts/**/*.pb.go
 /prototypes/go/target/
 /prototypes/rust/target/
 /prototypes/bin/

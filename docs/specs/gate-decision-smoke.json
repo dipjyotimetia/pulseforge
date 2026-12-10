@@ -1,0 +1,48 @@
+{
+  "engine_language": "go",
+  "confidence": "provisional_smoke_ci_vm",
+  "host_class": "cloud_ci_vm linux amd64 cores=4 (SPEC-07 formal: 2x 8-vCPU dedicated, pinned)",
+  "rust_wins_count": 1,
+  "criteria": [
+    {
+      "name": "sustainable_ops_per_core",
+      "rust_wins": false,
+      "go_value": 1249.457544403976,
+      "rust_value": 1249.8974440899551,
+      "threshold": "rust \u003e= 1.25 * go"
+    },
+    {
+      "name": "scheduler_lag_p999_at_80pct_load",
+      "rust_wins": true,
+      "go_value": 1237759,
+      "rust_value": 268415,
+      "threshold": "rust \u003c= 0.5 * go"
+    },
+    {
+      "name": "memory_rss_high_inflight_proxy",
+      "rust_wins": false,
+      "go_value": 13402112,
+      "rust_value": 4509696,
+      "threshold": "inconclusive on smoke (inflight \u003c 10k; not 100k sessions)"
+    }
+  ],
+  "sidecar": {
+    "go_p50_added_ns": -30208,
+    "go_p99_added_ns": -52480,
+    "rust_p50_added_ns": -2096,
+    "rust_p99_added_ns": 19008,
+    "note": "smoke comparison at 1k ops/s; formal gate uses 1k/10k/50k on dedicated 8-vCPU hosts"
+  },
+  "summary": {
+    "cpu_cores": 4,
+    "go_peak_achieved_rate": 4997.830177615904,
+    "lag_compare_rate": 4000,
+    "rates_ops": [
+      1000,
+      5000
+    ],
+    "runs_per_point": 3,
+    "rust_peak_achieved_rate": 4999.5897763598205
+  },
+  "generated_at": "2026-12-10T08:53:40Z"
+}

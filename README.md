@@ -42,9 +42,13 @@ See [docs/architecture.md](docs/architecture.md) for components, state machines,
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
+## Milestone status
+
+**M0 is frozen** (2026-12-10). Plan, Adapter, and Evidence contracts are at **v0.1** (`contracts/VERSION` = 0.1.0). See [docs/M0_EXIT.md](docs/M0_EXIT.md) for the exit checklist and M1 critical path. Normative M1 specs are [SPEC-08](docs/specs/SPEC-08.md)–[SPEC-16](docs/specs/SPEC-16.md).
+
 ## Engine implementation language
 
-The **scheduler/interpreter** implementation language is intentionally **undecided until [SPEC-07](docs/specs/SPEC-07.md)** completes the Go-vs-Rust gate ([ADR-018](docs/adr/ADR-018.md)). Until then, contracts (protobuf), documentation, and conformance fixtures are language-neutral. Controller, CLI, and provisioner may remain Go regardless of the engine choice.
+The hot-path **scheduler and interpreter** implement in **Go** per [SPEC-07](docs/specs/SPEC-07.md) and [ADR-018](docs/adr/ADR-018.md) (**Accepted, provisional** on the smoke gate matrix). Controller, CLI, and provisioner remain Go. Rust prototypes stay for optional dedicated-host re-gate.
 
 ## Safety defaults
 
