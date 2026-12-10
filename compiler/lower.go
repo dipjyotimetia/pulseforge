@@ -9,18 +9,18 @@ import (
 )
 
 type builder struct {
-	plan        *planv0.Plan
-	env         *pfcel.Env
-	diags       []Diagnostic
-	rootFile    string
-	emitted     []emitted
-	names       map[string]int
-	ranges      []scenRange
+	plan     *planv0.Plan
+	env      *pfcel.Env
+	diags    []Diagnostic
+	rootFile string
+	emitted  []emitted
+	names    map[string]int
+	ranges   []scenRange
 	// curScenario is the name of the scenario whose steps are being emitted.
 	curScenario string
 	// stepByName maps a (scenario, step) name pair to its emitted index, so
 	// metrics can be bound to the step they measure.
-	stepByName map[[2]string]int
+	stepByName  map[[2]string]int
 	cardinality uint32
 }
 
