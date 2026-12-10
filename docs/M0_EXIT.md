@@ -54,3 +54,7 @@ SPEC-09 (interpreter)┘                                      │
                                                               ▼
                                     SPEC-14 ∥ SPEC-15 ∥ SPEC-16 (verdicts / data / CLI)
 ```
+
+## Later slice
+
+SPEC-22, SPEC-23, and SPEC-25 were still stubs when the first distributed slice landed. That slice follows `contracts/worker/v0/worker.proto` and ADR-017: a controller, fenced leases, `cmd/pulseforge-worker`, and a Kubernetes manifest provisioner. It does not implement the M2 correlator, gRPC or Kafka adapters, or SPEC-26 authorization.

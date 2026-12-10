@@ -35,6 +35,16 @@ type Report struct {
 	ObjectiveFail bool
 }
 
+// DefaultGates are the TIMING.md starting limits. Rates are fractions of scheduled.
+func DefaultGates() map[string]Gate {
+	return map[string]Gate{
+		"missed_arrival_rate":                {Comparison: "lte", Limit: 0.001},
+		"p99_scheduler_lag":                  {Comparison: "lte", Limit: 2_000_000},
+		"in_flight_ceiling_hit":              {Comparison: "lte", Limit: 0},
+		"adapter_backpressure_time_fraction": {Comparison: "lte", Limit: 0.01},
+	}
+}
+
 // Evaluate judges validity gates first, then objective thresholds.
 // A failed validity gate forces exit code 2 even when an objective also fails.
 // An unknown objective statistic forces exit code 3 when validity passed.
@@ -49,7 +59,7 @@ func Evaluate(in Input) Report {
 	invalid := false
 	for _, sig := range signals {
 		g := in.Gates[sig]
-		observed := float64(in.Counters[sig])
+		observed := gateObserved(sig, in)
 		cmp := normalizeComparison(g.Comparison)
 		passed := compare(cmp, observed, g.Limit)
 		if !passed {
@@ -144,6 +154,34 @@ func Evaluate(in Input) Report {
 		ExitCode:      exit,
 		Invalid:       invalid,
 		ObjectiveFail: objectiveFail,
+	}
+}
+
+func gateObserved(sig string, in Input) float64 {
+	switch sig {
+	case "missed_arrival_rate":
+		sched := in.Counters["scheduled"]
+		if sched == 0 {
+			return 0
+		}
+		return float64(in.Counters["missed"]) / float64(sched)
+	case "p99_scheduler_lag":
+		var h *hdr.Histogram
+		if in.Histograms != nil {
+			h = in.Histograms["scheduler_lag_nano"]
+		}
+		return float64(iev.Percentile(h, 99))
+	case "adapter_backpressure_time_fraction":
+		sched := in.Counters["scheduled"]
+		if sched == 0 {
+			return 0
+		}
+		if v, ok := in.Counters["adapter_backpressure_time_fraction"]; ok {
+			return float64(v) / float64(sched)
+		}
+		return float64(in.Counters["credit_starvation"]) / float64(sched)
+	default:
+		return float64(in.Counters[sig])
 	}
 }
 

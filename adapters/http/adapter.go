@@ -45,6 +45,26 @@ type Adapter struct {
 
 	dnsMu sync.Mutex
 	dns   map[string]dnsEntry
+
+	clock port.Clock
+}
+
+// SetClock selects the monotonic clock used for phase timestamps.
+// A nil clock keeps wall-clock nanoseconds.
+func (a *Adapter) SetClock(c port.Clock) {
+	a.mu.Lock()
+	a.clock = c
+	a.mu.Unlock()
+}
+
+func (a *Adapter) now() int64 {
+	a.mu.Lock()
+	c := a.clock
+	a.mu.Unlock()
+	if c != nil {
+		return c.Mono()
+	}
+	return time.Now().UnixNano()
 }
 
 type dnsEntry struct {
@@ -201,7 +221,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
-	dispatched := time.Now().UnixNano()
+	dispatched := a.now()
 	if err := ctx.Err(); err != nil {
 		return a.finish(ctx, op, nil, err, nil, dispatched, nil), nil
 	}
@@ -255,7 +275,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		req.Header.Set("Idempotency-Key", pol.idempotency)
 	}
 
-	pt := &phaseTrace{}
+	pt := &phaseTrace{now: a.now}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), pt.trace()))
 
 	if err := a.authorize(req.Context(), req.URL); err != nil {
@@ -277,7 +297,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	defer resp.Body.Close()
 
 	buf, tooBig, rerr := readLimited(resp.Body, pol.maxBody)
-	done := time.Now().UnixNano()
+	done := a.now()
 	phases := pt.phases(done)
 	capBody := capture(resp, buf)
 	if rerr != nil {
@@ -330,7 +350,7 @@ func (a *Adapter) readFile(ctx context.Context, op *adapterv0.Operation, u *url.
 	}
 	defer f.Close()
 	buf, tooBig, rerr := readLimited(f, pol.maxBody)
-	done := time.Now().UnixNano()
+	done := a.now()
 	body, _ := json.Marshal(captured{Status: 200, Headers: map[string]string{}, Body: string(buf)})
 	if rerr != nil {
 		return a.finish(ctx, op, nil, rerr, nil, dispatched, body)
@@ -359,7 +379,7 @@ func (a *Adapter) readFile(ctx context.Context, op *adapterv0.Operation, u *url.
 }
 
 func (a *Adapter) finish(ctx context.Context, op *adapterv0.Operation, _ *http.Response, err error, pt *phaseTrace, dispatched int64, captures []byte) *adapterv0.Outcome {
-	done := time.Now().UnixNano()
+	done := a.now()
 	out := &adapterv0.Outcome{
 		OpId:               op.GetOpId(),
 		DispatchedMonoNano: dispatched,

@@ -28,6 +28,16 @@ type StepTrace struct {
 	Detail string
 }
 
+// OpSample is one adapter operation's monotonic bracket.
+// Headline latency is Completed - Intended. Scheduler lag is Dispatched - Intended.
+type OpSample struct {
+	Intended   int64
+	Dispatched int64
+	FirstByte  int64
+	Completed  int64
+	OK         bool
+}
+
 // Result is the outcome of Execute. Trace and Slots are nil unless debug
 // was requested; Slots is a copy of the session registers.
 type Result struct {
@@ -36,6 +46,7 @@ type Result struct {
 	Steps        int
 	Trace        []StepTrace
 	Slots        []string
+	Ops          []OpSample
 }
 
 // Request is one session invocation. Nil Clock uses the process monotonic
@@ -58,6 +69,8 @@ type Request struct {
 	// InitialSlots are copied into the session registers after checkout.
 	// A nil slice leaves every register empty.
 	InitialSlots []string
+	// IntendedMono is the scheduler arrival time passed through to each op.
+	IntendedMono int64
 }
 
 // Correlator pairs AWAIT_REG keys with later payloads.

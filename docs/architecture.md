@@ -169,19 +169,24 @@ Describe → Validate(plan fragment) → Prepare(run config)
 Directory archived as `*.tar.zst` ([ADR-013](adr/ADR-013.md)):
 
 ```
-manifest.json          # file paths + SHA-256 hashes
-plan.pb                # exact plan bytes executed
-run.json               # config, allowlist, timing window, git/version info
-counters/*.json        # named counters
-histograms/*.hdr       # HDR V2 bytes ([ADR-012](adr/ADR-012.md))
-intervals/*.json       # time-bounded slices
-journeys/*.jsonl       # per-journey traces (redacted)
-validity.json          # verdict + reasons vs TIMING.md limits
-objectives.json        # threshold verdicts vs Plan thresholds
-adapter_stats/*.json   # per-adapter health during run
+manifest.json            # file paths + SHA-256 hashes
+plan.pb                  # exact plan bytes executed
+counters.pb              # named counters
+histograms/<series>.pb   # HDR V2 bytes inside evidence.v0.Histogram ([ADR-012](adr/ADR-012.md))
+intervals/<n>.pb         # time-bounded counter snapshots
+journeys.pb              # journey outcome totals
+validity.json            # verdict + reasons vs TIMING.md limits
+objectives.json          # threshold verdicts vs Plan thresholds
+environment.json         # runtime notes, including partial distributed merges
+shards.json              # shard assignment
+adapters.json            # adapters used
+samples.jsonl            # optional sample lines
+ambiguous.jsonl          # optional ambiguous correlations
 ```
 
-Validator recomputes manifest digests and both verdict objects; tampering fails closed.
+A compiled plan stores `hardEnd` as a digest-stable duration in `Header.hard_end_unix_nano` when the value is below the Unix-nano floor. The controller computes one absolute wall deadline at run open and sends it on `StartScenario.hard_end_unix_nano`, so every worker shares the same barrier without changing the plan digest.
+
+Validator recomputes manifest digests and both verdict objects. Rate and scheduler-lag gates are recomputed from `scheduled`, `missed`, and the `scheduler_lag_nano` histogram. Tampering fails closed.
 
 ## Run state machine (controller)
 
@@ -226,7 +231,7 @@ Pending ──grant──▶ Active ──renew──▶ Active
                 Released          Expired
 ```
 
-Controller reassigns shards when leases expire; partial evidence merges by manifest rules ([SPEC-23](specs/SPEC-23.md)).
+`controller/` grants one shard per active lease, renews it on heartbeat, and reassigns the shard when the lease expires. A later upload carrying the old fencing token is rejected. `cmd/pulseforge-worker` executes the assigned shard. `provisioner/` renders a controller Deployment and an indexed worker Job, and can start that same pair as local processes. Each worker keeps an in-process correlator; cross-worker correlation is not part of this slice. SPEC-23's merge rules are still a stub, so partial uploads are summed and marked `partial` in `environment.json`.
 
 ## Repository layout
 
