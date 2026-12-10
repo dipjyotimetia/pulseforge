@@ -82,6 +82,13 @@ func newRoot() *cobra.Command {
 		newReport(),
 		newCompare(),
 		newAdapters(),
+		newController(),
+		newWorker(),
+		newCorrelator(),
+		newProvision(),
+		newHistory(),
+		newImport(),
+		newMCP(),
 	)
 	return root
 }

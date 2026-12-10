@@ -1,0 +1,299 @@
+package controller
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+// Compile-time check that UnimplementedWorkerControlServer is embedded by value.
+var _ workerv0.WorkerControlServer = (*Manager)(nil)
+
+// Serve registers WorkerControl on lis and blocks until the server stops.
+func (m *Manager) Serve(lis net.Listener) error {
+	s := grpc.NewServer()
+	workerv0.RegisterWorkerControlServer(s, m)
+	m.mu.Lock()
+	m.grpcSrv = s
+	m.mu.Unlock()
+	return s.Serve(lis)
+}
+
+// Stop unblocks Serve.
+func (m *Manager) Stop() {
+	m.mu.Lock()
+	s := m.grpcSrv
+	m.mu.Unlock()
+	if s != nil {
+		s.Stop()
+	}
+}
+
+// Register checks the worker token, plan digest, and worker limit, then grants a lease.
+func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
+	id, err := m.authorizeCtx(ctx, ActionRegister)
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "missing request")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.digest) == 0 || m.runID == "" {
+		return nil, status.Error(codes.FailedPrecondition, "run is not open")
+	}
+	if req.GetRunId() != m.runID {
+		return nil, status.Error(codes.FailedPrecondition, "unknown run")
+	}
+	if !bytes.Equal(req.GetPlanContentDigest(), m.digest) {
+		return nil, status.Error(codes.FailedPrecondition, "plan digest mismatch")
+	}
+	workerID := req.GetWorkerInstanceId()
+	if workerID == "" {
+		workerID = id.Subject
+	}
+	if workerID == "" {
+		workerID = "worker"
+	}
+	now := time.Now()
+	if err := CheckLimits(m.limits, m.activeCountLocked(now, workerID), 0, 0); err != nil {
+		return nil, status.Error(codes.ResourceExhausted, "max workers exceeded")
+	}
+	w := m.workers[workerID]
+	if w == nil {
+		w = &workerState{id: workerID, inbox: make(chan *workerv0.SessionFrame, inboxDepth)}
+		m.workers[workerID] = w
+	}
+	if !w.bound {
+		w.scenario, w.shard, w.count = m.assignLocked()
+		w.bound = true
+	}
+	w.subject = id.Subject
+	if id.Subject != "" {
+		m.bySubject[id.Subject] = workerID
+	}
+	token, exp := m.grantLocked(m.runID, workerID, w.scenario, w.shard, w.count, m.leaseTTL, now)
+	w.token = token
+	w.expiry = exp
+	return &workerv0.RegisterResponse{
+		WorkerId:            workerID,
+		FencingToken:        token,
+		LeaseExpiryUnixNano: exp.UnixNano(),
+		Binding: &workerv0.RunBinding{
+			RunId:                 m.runID,
+			PlanContentDigest:     append([]byte(nil), m.digest...),
+			ScenarioIndex:         w.scenario,
+			HeartbeatIntervalNano: int64(m.hbEvery),
+		},
+	}, nil
+}
+
+// Session answers heartbeats and forwards queued scenario commands.
+// The worker is the metadata worker-id, or the token subject when that matches
+// a registered worker. The proto session frame has no worker id.
+func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
+	ctx := stream.Context()
+	id, err := m.authorizeCtx(ctx, ActionHeartbeat)
+	if err != nil {
+		return err
+	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	m.mu.Lock()
+	w := m.lookupWorkerLocked(id, md)
+	if w == nil {
+		m.mu.Unlock()
+		return status.Error(codes.FailedPrecondition, "unknown worker")
+	}
+	inbox := w.inbox
+	workerID := w.id
+	token := w.token
+	m.mu.Unlock()
+
+	hbCh := make(chan *workerv0.WorkerHeartbeat, 8)
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			frame, err := stream.Recv()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			hb := frame.GetHeartbeat()
+			if hb == nil {
+				continue
+			}
+			select {
+			case hbCh <- hb:
+			default:
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return status.FromContextError(ctx.Err()).Err()
+		case err := <-errCh:
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		case hb := <-hbCh:
+			exp, _ := m.Renew(workerID, token, time.Now())
+			if err := stream.Send(ackFrame(hb.GetMonoNano(), exp.UnixNano())); err != nil {
+				return err
+			}
+		case frame := <-inbox:
+			if frame == nil {
+				continue
+			}
+			if err := stream.Send(frame); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// UploadEvidence writes an active worker's bundle bytes and returns their SHA-256.
+// Expired, released, and unknown workers are rejected without writing.
+func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
+	if _, err := m.authorizeCtx(ctx, ActionUpload); err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return rejected("missing request")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runID != "" && req.GetRunId() != "" && req.GetRunId() != m.runID {
+		return rejected("unknown run")
+	}
+	if reason := m.leaseRejection(req.GetWorkerId(), req.GetRunId(), time.Now()); reason != "" {
+		return rejected(reason)
+	}
+	switch req.GetPayload().(type) {
+	case *workerv0.UploadEvidenceRequest_BundleUri:
+		return rejected("uri payload rejected")
+	case *workerv0.UploadEvidenceRequest_BundleBytes:
+	default:
+		return rejected("missing bundle bytes")
+	}
+	body := append([]byte(nil), req.GetBundleBytes()...)
+	path := m.bundlePath(req.GetRunId(), req.GetWorkerId())
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	sum := sha256.Sum256(body)
+	digest := append([]byte(nil), sum[:]...)
+	return &workerv0.UploadEvidenceResponse{
+		Accepted:             true,
+		StoredManifestDigest: digest,
+	}, nil
+}
+
+func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, error) {
+	tok, err := bearerToken(ctx)
+	if err != nil {
+		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+	}
+	id, err := ParseToken(m.secret, tok)
+	if err != nil {
+		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+	}
+	if err := Authorize(id, action); err != nil {
+		return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+	}
+	return id, nil
+}
+
+func bearerToken(ctx context.Context) (string, error) {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return "", errBadToken
+	}
+	vals := md.Get("authorization")
+	if len(vals) == 0 {
+		return "", errBadToken
+	}
+	const prefix = "Bearer "
+	v := strings.TrimSpace(vals[0])
+	if !strings.HasPrefix(v, prefix) {
+		return "", errBadToken
+	}
+	tok := strings.TrimSpace(v[len(prefix):])
+	if tok == "" {
+		return "", errBadToken
+	}
+	return tok, nil
+}
+
+func (m *Manager) lookupWorkerLocked(id Identity, md metadata.MD) *workerState {
+	if md != nil {
+		vals := md.Get("worker-id")
+		if len(vals) > 0 && vals[0] != "" {
+			return m.workers[vals[0]]
+		}
+	}
+	if id.Subject == "" {
+		return nil
+	}
+	if wid := m.bySubject[id.Subject]; wid != "" {
+		return m.workers[wid]
+	}
+	return m.workers[id.Subject]
+}
+
+func (m *Manager) assignLocked() (scenario, shard, count uint32) {
+	if m.expected > 1 && len(m.assignments) > 0 {
+		a := m.assignments[m.nextSlot%len(m.assignments)]
+		m.nextSlot++
+		return a.ScenarioIndex, a.ShardID, a.ShardCount
+	}
+	return 0, 0, 1
+}
+
+// activeCountLocked is the number of active workers after admitting workerID.
+func (m *Manager) activeCountLocked(now time.Time, workerID string) int {
+	n := 0
+	already := false
+	for id, l := range m.leases {
+		if l.state == leaseActive && now.Before(l.expiry) {
+			n++
+			if id == workerID {
+				already = true
+			}
+		}
+	}
+	if !already {
+		n++
+	}
+	return n
+}
+
+func (m *Manager) bundlePath(runID, workerID string) string {
+	return filepath.Join(m.dir, runID, "workers", workerID, "bundle.bin")
+}
+
+func rejected(reason string) (*workerv0.UploadEvidenceResponse, error) {
+	return &workerv0.UploadEvidenceResponse{
+		Accepted:        false,
+		RejectionReason: reason,
+	}, nil
+}
