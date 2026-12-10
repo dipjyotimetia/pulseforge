@@ -69,4 +69,4 @@ make conformance  # contract conformance suites
 make lint         # go vet ./...
 ```
 
-Milestone 0 ([SPEC-01](docs/specs/SPEC-01.md)–[SPEC-07](docs/specs/SPEC-07.md)) delivers contracts, reference server, accuracy harness, and the language gate before engine feature work in M1.
+Milestone 0 ([SPEC-01](docs/specs/SPEC-01.md)–[SPEC-07](docs/specs/SPEC-07.md)) delivered contracts, reference server, accuracy harness, and the language gate. Milestone 1 engine work follows [SPEC-08](docs/specs/SPEC-08.md)–[SPEC-16](docs/specs/SPEC-16.md).
