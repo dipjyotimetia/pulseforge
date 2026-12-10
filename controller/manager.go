@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"sync"
 	"time"
 
@@ -216,6 +217,10 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	}
 	var vu uint64
 	for _, sc := range plan.GetScenarios() {
+		if v, ok, _ := scheduler.ParseVUs(sc.GetWorkloadModel()); ok {
+			vu += uint64(v.Users)
+			continue
+		}
 		vu += uint64(sc.GetInFlightCeiling())
 	}
 	hard := hardEndDuration(plan)

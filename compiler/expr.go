@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"math"
 	"regexp"
 	"strconv"
@@ -17,7 +18,17 @@ import (
 // with an optional ,weight=N suffix. The whole token is preserved on the plan.
 var workloadRe = regexp.MustCompile(`^(constant:\d+/s|poisson:\d+/s|ramp:\d+-\d+/s|closed:\d+)(,weight=\d+)?$`)
 
-func validWorkload(s string) bool { return workloadRe.MatchString(s) }
+// validWorkload also accepts the staged ("stages:...") and closed-loop
+// ("vus:N[,think=DUR]") forms, which the scheduler parses.
+func validWorkload(s string) bool {
+	if workloadRe.MatchString(s) {
+		return true
+	}
+	if strings.HasPrefix(s, "stages:") || strings.HasPrefix(s, "vus:") {
+		return scheduler.ValidateWorkload(s) == nil
+	}
+	return false
+}
 
 func validOverload(s string) bool {
 	switch s {

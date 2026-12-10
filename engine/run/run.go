@@ -105,6 +105,8 @@ type Summary struct {
 	Dispatched uint64
 	Misses     int
 	Failed     uint64
+	// Completed counts journeys that finished with every op OK.
+	Completed uint64
 	// Interrupted counts journeys the hard end cut off.
 	Interrupted uint64
 	Trace       []interp.StepTrace
@@ -300,6 +302,85 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
 	start := clock.Mono()
 
+	// runJourney runs one session of scenario. openLoop journeys come from
+	// the arrival scheduler and feed the scheduler-lag series; closed-loop
+	// (vus) iterations start when the user is ready, so they have no lag.
+	runJourney := func(scenario uint32, index uint64, intended int64, openLoop bool) {
+		if cfg.Hold != nil {
+			cfg.Hold(ctx)
+		}
+		_ = hooks.SessionAll(ctx)
+		slots := rowSlots(tables)
+		sctx, endSpan := pipe.StartSession(ctx, "session")
+		defer endSpan()
+		res, err := interp.Execute(sctx, interp.Request{
+			Plan:         cfg.Plan,
+			Scenario:     scenario,
+			Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
+			Shard:        int64(cfg.ShardID),
+			ArrivalIndex: int64(index),
+			SessionKey:   fmt.Sprintf("%s-%d-%d", cfg.RunID, scenario, index),
+			Clock:        clock,
+			Adapter:      wrapped,
+			Correlator:   engine,
+			Debug:        cfg.Debug,
+			InitialSlots: slots,
+			IntendedMono: intended,
+			Pool:         pool,
+		})
+		started.Add(1)
+		ok := err == nil && res.Status == interp.StatusCompleted
+		for _, op := range res.Ops {
+			if !op.OK {
+				ok = false
+			}
+		}
+		// A journey cut off by the hard end (or a cancelled run)
+		// is interrupted, not failed: the target did nothing
+		// wrong. Its unfinished ops carry no latency.
+		interrupted := !ok && ctx.Err() != nil
+		switch {
+		case ok:
+			doneN.Add(1)
+			rec.Add("ops.completed", 1)
+			rec.Add("completed", 1)
+		case interrupted:
+			interruptedN.Add(1)
+			rec.Add("interrupted", 1)
+		default:
+			failed.Add(1)
+			rec.Add("ops.errors", 1)
+		}
+		for _, op := range res.Ops {
+			if op.Intended <= 0 || op.Completed < op.Intended {
+				continue
+			}
+			if interrupted && !op.OK {
+				continue
+			}
+			lat := op.Completed - op.Intended
+			for _, key := range keys.forOp(op.MetricID) {
+				rec.Add(key, 1)
+				rec.Observe(key, lat)
+				pipe.RecordLatency(sctx, key, lat)
+			}
+			// Scheduler lag belongs to the op the scheduler
+			// dispatched, not to later steps of the journey.
+			if openLoop && op.FirstOfJourney && op.Dispatched > 0 {
+				delta := op.Dispatched - op.Intended
+				if delta < 0 {
+					delta = 0
+				}
+				rec.NoteLag(delta)
+			}
+		}
+		if cfg.Debug && len(res.Trace) > 0 {
+			mu.Lock()
+			traces = append(traces, res.Trace...)
+			mu.Unlock()
+		}
+	}
+
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.Executors; i++ {
 		wg.Add(1)
@@ -308,82 +389,53 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			for d := range ch {
 				func() {
 					defer d.Done()
-					if cfg.Hold != nil {
-						cfg.Hold(ctx)
-					}
-					_ = hooks.SessionAll(ctx)
-					slots := rowSlots(tables)
-					sctx, endSpan := pipe.StartSession(ctx, "session")
-					defer endSpan()
-					res, err := interp.Execute(sctx, interp.Request{
-						Plan:         cfg.Plan,
-						Scenario:     d.Arrival.Scenario,
-						Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
-						Shard:        int64(cfg.ShardID),
-						ArrivalIndex: int64(d.Arrival.Index),
-						SessionKey:   fmt.Sprintf("%s-%d-%d", cfg.RunID, d.Arrival.Scenario, d.Arrival.Index),
-						Clock:        clock,
-						Adapter:      wrapped,
-						Correlator:   engine,
-						Debug:        cfg.Debug,
-						InitialSlots: slots,
-						IntendedMono: d.Arrival.IntendedMono,
-						Pool:         pool,
-					})
-					started.Add(1)
-					ok := err == nil && res.Status == interp.StatusCompleted
-					for _, op := range res.Ops {
-						if !op.OK {
-							ok = false
-						}
-					}
-					// A journey cut off by the hard end (or a cancelled run)
-					// is interrupted, not failed: the target did nothing
-					// wrong. Its unfinished ops carry no latency.
-					interrupted := !ok && ctx.Err() != nil
-					switch {
-					case ok:
-						doneN.Add(1)
-						rec.Add("ops.completed", 1)
-						rec.Add("completed", 1)
-					case interrupted:
-						interruptedN.Add(1)
-						rec.Add("interrupted", 1)
-					default:
-						failed.Add(1)
-						rec.Add("ops.errors", 1)
-					}
-					for _, op := range res.Ops {
-						if op.Intended <= 0 || op.Completed < op.Intended {
-							continue
-						}
-						if interrupted && !op.OK {
-							continue
-						}
-						lat := op.Completed - op.Intended
-						for _, key := range keys.forOp(op.MetricID) {
-							rec.Add(key, 1)
-							rec.Observe(key, lat)
-							pipe.RecordLatency(sctx, key, lat)
-						}
-						// Scheduler lag belongs to the op the scheduler
-						// dispatched, not to later steps of the journey.
-						if op.FirstOfJourney && op.Dispatched > 0 {
-							delta := op.Dispatched - op.Intended
-							if delta < 0 {
-								delta = 0
-							}
-							rec.NoteLag(delta)
-						}
-					}
-					if cfg.Debug && len(res.Trace) > 0 {
-						mu.Lock()
-						traces = append(traces, res.Trace...)
-						mu.Unlock()
-					}
+					runJourney(d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono, true)
 				}()
 			}
 		}(jobs)
+	}
+
+	// Closed-loop scenarios: each virtual user runs the journey back to back
+	// (with its think time between iterations) until the hard end.
+	var vuWG sync.WaitGroup
+	shards := uint64(cfg.ShardCount)
+	if shards == 0 {
+		shards = 1
+	}
+	for si, sc := range cfg.Plan.GetScenarios() {
+		if !scenarioActive(cfg.Scenarios, uint32(si)) {
+			continue
+		}
+		vus, ok, verr := scheduler.ParseVUs(sc.GetWorkloadModel())
+		if !ok || verr != nil {
+			continue
+		}
+		users := scheduler.ShardUsers(vus.Users, cfg.ShardID, cfg.ShardCount)
+		if users == 0 {
+			continue
+		}
+		stride := uint64(users)
+		for u := 0; u < users; u++ {
+			vuWG.Add(1)
+			go func(scenario uint32, user uint64, think time.Duration) {
+				defer vuWG.Done()
+				for iter := uint64(0); ctx.Err() == nil; iter++ {
+					if cfg.Pause != nil && cfg.Pause() {
+						if clock.Sleep(ctx, 10*time.Millisecond) != nil {
+							return
+						}
+						continue
+					}
+					// Unique per scenario across users and shards.
+					index := (iter*stride+user)*shards + uint64(cfg.ShardID)
+					rec.Add("vu_iterations", 1)
+					runJourney(scenario, index, clock.Mono(), false)
+					if think > 0 && clock.Sleep(ctx, think) != nil {
+						return
+					}
+				}
+			}(uint32(si), uint64(u), vus.Think)
+		}
 	}
 
 	stopStatus := make(chan struct{})
@@ -441,6 +493,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 	close(jobs)
 	wg.Wait()
+	vuWG.Wait()
 	close(stopStatus)
 
 	for _, m := range misses {
@@ -535,6 +588,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		Misses:      len(misses),
 		Failed:      failed.Load(),
 		Interrupted: interruptedN.Load(),
+		Completed:   doneN.Load(),
 		Trace:       traceCopy,
 	}, nil
 }
@@ -550,7 +604,7 @@ const (
 // DefaultExecutors sizes the executor pool so every active scenario can
 // reach its in-flight ceiling: the sum of the ceilings, with 256 for a
 // scenario that sets none, capped at 4096. Only listed scenarios count when
-// only is non-empty.
+// only is non-empty. Closed-loop (vus) scenarios do not use the pool.
 func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
 	want := make(map[uint32]bool, len(only))
 	for _, s := range only {
@@ -559,6 +613,10 @@ func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
 	n := 0
 	for i, sc := range plan.GetScenarios() {
 		if sc == nil || (len(want) > 0 && !want[uint32(i)]) {
+			continue
+		}
+		// Closed-loop users run on their own goroutines.
+		if _, vu, _ := scheduler.ParseVUs(sc.GetWorkloadModel()); vu {
 			continue
 		}
 		c := int(sc.GetInFlightCeiling())
@@ -574,6 +632,18 @@ func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
 		n = 1
 	}
 	return n
+}
+
+func scenarioActive(only []uint32, index uint32) bool {
+	if len(only) == 0 {
+		return true
+	}
+	for _, s := range only {
+		if s == index {
+			return true
+		}
+	}
+	return false
 }
 
 func sessionSlots(plan *planv0.Plan) int {

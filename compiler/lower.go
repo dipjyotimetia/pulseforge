@@ -2,7 +2,9 @@ package compiler
 
 import (
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"strconv"
+	"strings"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
@@ -243,6 +245,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 	allowed := map[string]bool{
 		"name": true, "workload": true, "overload": true, "slots": true,
 		"inFlight": true, "phases": true, "entry": true, "steps": true,
+		"stages": true, "startRate": true,
 	}
 	seen := map[string]bool{}
 	for i, item := range n.items {
@@ -277,6 +280,16 @@ func (b *builder) buildScenarios(doc *yNode) {
 
 func (b *builder) buildScenario(item *yNode, index int, field string) {
 	scen := &planv0.Scenario{}
+	if n := item.get("stages"); n != nil {
+		if item.get("workload") != nil {
+			b.diagf(n, "PF016", field+".stages", "set either workload or stages, not both")
+		}
+		if s, ok := b.stagesWorkload(item, n, field); ok {
+			scen.WorkloadModel = s
+		}
+	} else if n := item.get("startRate"); n != nil {
+		b.diagf(n, "PF016", field+".startRate", "startRate needs stages")
+	}
 	if n := item.get("workload"); n != nil {
 		s, ok := n.str()
 		if !ok || !validWorkload(s) {
@@ -300,6 +313,11 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 		} else {
 			scen.OverloadPolicy = s
 		}
+	} else {
+		// Without a policy the scheduler would refuse the plan at run
+		// time. Drop is the open-loop default: an arrival that cannot be
+		// admitted is counted as missed, never queued behind the target.
+		scen.OverloadPolicy = "Drop"
 	}
 	var slots uint32
 	if n := item.get("slots"); n != nil {
@@ -1291,4 +1309,54 @@ func (b *builder) buildAllowHosts(doc *yNode) {
 			Format:   "allow",
 		})
 	}
+}
+
+// stagesWorkload lowers a stages list into the scheduler's
+// "stages:<start>/s,<dur>:<target>/s,..." workload token.
+//
+//	startRate: 0/s        # optional
+//	stages:
+//	  - duration: 30s
+//	    target: 100/s
+func (b *builder) stagesWorkload(item, n *yNode, field string) (string, bool) {
+	if n.kind != ySeq || len(n.items) == 0 {
+		b.diagf(n, "PF009", field+".stages", "stages must be a non-empty sequence")
+		return "", false
+	}
+	start := "0/s"
+	if sr := item.get("startRate"); sr != nil {
+		s, ok := sr.str()
+		if !ok {
+			b.diagf(sr, "PF009", field+".startRate", "startRate must be a rate like 10/s")
+			return "", false
+		}
+		start = s
+	}
+	parts := []string{"stages:" + start}
+	for j, st := range n.items {
+		at := fmt.Sprintf("%s.stages[%d]", field, j)
+		if st == nil || st.kind != yMap {
+			b.diagf(st, "PF009", at, "stage must be a mapping with duration and target")
+			return "", false
+		}
+		b.unknownKeys(st, at, map[string]bool{"duration": true, "target": true})
+		dn, tn := st.get("duration"), st.get("target")
+		if dn == nil || tn == nil {
+			b.diagf(st, "PF009", at, "stage needs duration and target")
+			return "", false
+		}
+		d, ok1 := dn.str()
+		t, ok2 := tn.str()
+		if !ok1 || !ok2 {
+			b.diagf(st, "PF009", at, "stage duration and target must be strings like 30s and 100/s")
+			return "", false
+		}
+		parts = append(parts, d+":"+t)
+	}
+	s := strings.Join(parts, ",")
+	if err := scheduler.ValidateWorkload(s); err != nil {
+		b.diagf(n, "PF016", field+".stages", "%v", err)
+		return "", false
+	}
+	return s, true
 }

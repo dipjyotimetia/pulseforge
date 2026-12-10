@@ -24,6 +24,8 @@ const (
 	modelPoisson
 	modelRamp
 	modelClosed
+	modelStages
+	modelVUs
 )
 
 // model is a parsed workload. Rates already include the weight suffix.
@@ -33,6 +35,7 @@ type model struct {
 	a, b   float64 // ramp endpoints, per second
 	closed uint64
 	gap    int64 // constant inter-arrival, nanoseconds
+	prof   profile
 }
 
 // generator is one scenario cursor. next walks arrival indexes in order and
@@ -61,6 +64,7 @@ type generator struct {
 	denom   float64
 	think   int64
 	ceiling uint32
+	prof    profile
 }
 
 func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
@@ -87,6 +91,13 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 		if m.kind == modelClosed && m.closed < limit {
 			limit = m.closed
 		}
+		if m.kind == modelStages && m.prof.count() < limit {
+			limit = m.prof.count()
+		}
+		// Closed-loop users are driven by the runner, not by arrivals.
+		if m.kind == modelVUs {
+			limit = 0
+		}
 		if scenarioExcluded(cfg, uint32(i)) {
 			limit = 0
 		}
@@ -112,6 +123,7 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 			denom:      float64(denom),
 			think:      int64(cfg.Think),
 			ceiling:    sc.GetInFlightCeiling(),
+			prof:       m.prof,
 		})
 	}
 	return gens, nil
@@ -143,6 +155,12 @@ func parsePolicy(s string) (policy, error) {
 }
 
 func parseWorkload(raw string) (model, error) {
+	if _, ok, err := ParseVUs(raw); ok {
+		if err != nil {
+			return model{}, err
+		}
+		return model{kind: modelVUs}, nil
+	}
 	body, weight, err := splitWeight(raw)
 	if err != nil {
 		return model{}, err
@@ -183,6 +201,12 @@ func parseWorkload(raw string) (model, error) {
 			return model{}, err
 		}
 		return model{kind: modelRamp, a: a, b: b}, nil
+	case strings.HasPrefix(body, "stages:"):
+		p, err := parseStages(body)
+		if err != nil {
+			return model{}, err
+		}
+		return model{kind: modelStages, prof: p.scaled(weight)}, nil
 	case strings.HasPrefix(body, "closed:"):
 		n, err := strconv.ParseUint(strings.TrimPrefix(body, "closed:"), 10, 64)
 		if err != nil {
@@ -319,6 +343,8 @@ func (g *generator) intend(idx uint64) int64 {
 		}
 		g.prev += gap
 		return g.prev
+	case modelStages:
+		return g.start + g.prof.offset(idx)
 	case modelRamp:
 		if idx == 0 {
 			g.prev = g.start

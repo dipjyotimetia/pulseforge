@@ -1,0 +1,58 @@
+package run
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+)
+
+func TestStagesProfileRuns(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: stages\nseed: 1\nhardEnd: 3s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    startRate: 0/s\n    stages:\n"+
+		"      - duration: 500ms\n        target: 100/s\n"+
+		"      - duration: 500ms\n        target: 100/s\n"+
+		"    slots: 1\n    inFlight: 32\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n        timeout: 2s\n"+
+		"      - end: true\n")
+	if got := plan.GetScenarios()[0].GetWorkloadModel(); got != "stages:0/s,500ms:100/s,500ms:100/s" {
+		t.Fatalf("workload %q", got)
+	}
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 25 arrivals on the ramp plus 50 on the hold. The run ends when the
+	// profile is spent, before the hard end.
+	if sum.Dispatched != 75 {
+		t.Fatalf("dispatched %d, want 75", sum.Dispatched)
+	}
+	if sum.Failed != 0 || sum.Misses != 0 {
+		t.Fatalf("failed %d missed %d", sum.Failed, sum.Misses)
+	}
+}
+
+func TestVirtualUsersLoopUntilHardEnd(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    workload: vus:4,think=20ms\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/slow\n        timeout: 2s\n"+
+		"      - end: true\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each user does one 60ms request plus 20ms think per iteration, so 4
+	// users manage about 50 iterations in 1s. Closed-loop users never miss.
+	if sum.Failed != 0 || sum.ExitCode != 0 {
+		t.Fatalf("exit %d failed %d", sum.ExitCode, sum.Failed)
+	}
+	if sum.Misses != 0 {
+		t.Fatalf("missed %d", sum.Misses)
+	}
+	if sum.Completed < 30 || sum.Completed > 60 {
+		t.Fatalf("completed %d iterations, want about 50", sum.Completed)
+	}
+}
