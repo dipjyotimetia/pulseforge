@@ -20,18 +20,44 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// secretEnv names the environment variable that may carry the auth secret, so
+// it need not appear in process arguments or pod specs.
+const secretEnv = "PULSEFORGE_SECRET"
+
+func resolveSecret(flag string) string {
+	if flag != "" {
+		return flag
+	}
+	return os.Getenv(secretEnv)
+}
+
 func newController() *cobra.Command {
-	var listen, secret string
+	var listen, secret, evidenceDir string
 	var workers, maxWorkers int
 	var maxVU uint64
-	var maxDur time.Duration
+	var maxDur, registerTimeout, finishGrace time.Duration
+	var auto bool
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
-		Args:  cobra.MinimumNArgs(1),
+		Long: `Serve the worker control API for one run.
+
+Interactive mode reads commands from stdin: start, pause, resume, abort,
+finish, finish partial, phase.
+
+--auto runs the lifecycle unattended (for CI and Kubernetes): wait for every
+worker slot to register, start, wait for the hard end and all uploads, finish,
+and exit with the fleet verdict code (0 pass, 1 objective fail, 2 invalid,
+3 tool error). If uploads are still missing after --finish-grace, the run is
+finished partially and judged invalid.`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			secret = resolveSecret(secret)
 			if secret == "" {
-				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --secret is required")}
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --secret or %s is required", secretEnv)}
+			}
+			if auto && workers < 1 {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --auto needs --workers of at least 1")}
 			}
 			plan, diags, err := compiler.Compile(args, compiler.Options{})
 			for _, d := range diags {
@@ -45,7 +71,7 @@ func newController() *cobra.Command {
 				return err
 			}
 			mgr := controller.New(controller.Options{
-				Dir:             "evidence",
+				Dir:             evidenceDir,
 				Secret:          secret,
 				ExpectedWorkers: workers,
 				Limits: controller.Limits{
@@ -79,54 +105,158 @@ func newController() *cobra.Command {
 					}
 				}
 			}()
-			sc := bufio.NewScanner(os.Stdin)
-			for sc.Scan() {
-				fields := strings.Fields(sc.Text())
-				if len(fields) == 0 {
-					continue
-				}
-				var call error
-				switch fields[0] {
-				case "start":
-					call = mgr.Start(op, runID)
-				case "pause":
-					call = mgr.Pause(op, runID)
-				case "resume":
-					call = mgr.Resume(op, runID)
-				case "abort":
-					call = mgr.Abort(op, runID)
-				case "finish":
-					call = mgr.Finish(op, runID)
-				case "phase":
-					ph, err := mgr.Phase(runID, op)
-					if err != nil {
-						call = err
-						break
-					}
-					fmt.Fprintln(cmd.OutOrStdout(), ph)
-				default:
-					fmt.Fprintf(cmd.ErrOrStderr(), "unknown command %s\n", fields[0])
-				}
-				if call != nil {
-					fmt.Fprintln(cmd.ErrOrStderr(), call.Error())
-				}
+			var runErr error
+			if auto {
+				runErr = runAuto(cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace)
+			} else {
+				runInteractive(cmd, mgr, op, runID)
 			}
+			// Give workers a moment to read StopWorker before the server goes away.
+			time.Sleep(200 * time.Millisecond)
 			mgr.Stop()
 			_ = lis.Close()
 			err = <-errCh
 			if err != nil && !strings.Contains(err.Error(), "closed") && !strings.Contains(err.Error(), "stopped") {
 				return err
 			}
+			if runErr != nil {
+				return runErr
+			}
+			if rep, ok := mgr.Report(); ok && rep.ExitCode != 0 {
+				return &ExitError{Code: rep.ExitCode}
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:9090", "worker gRPC listen address")
-	cmd.Flags().StringVar(&secret, "secret", "", "auth secret used to check bearer tokens")
+	cmd.Flags().StringVar(&secret, "secret", "", "auth secret used to check bearer tokens (or set "+secretEnv+")")
+	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and merged evidence")
 	cmd.Flags().IntVar(&workers, "workers", 1, "expected worker count for shard assignment")
 	cmd.Flags().IntVar(&maxWorkers, "max-workers", 0, "cap on active workers (0 is unset)")
 	cmd.Flags().Uint64Var(&maxVU, "max-vu", 0, "cap on summed in-flight ceilings")
 	cmd.Flags().DurationVar(&maxDur, "max-duration", 0, "cap on hard-end duration")
+	cmd.Flags().BoolVar(&auto, "auto", false, "run the lifecycle unattended and exit with the verdict code")
+	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for every worker slot to register")
+	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads")
 	return cmd
+}
+
+func runInteractive(cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string) {
+	sc := bufio.NewScanner(cmd.InOrStdin())
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) == 0 {
+			continue
+		}
+		var call error
+		switch fields[0] {
+		case "start":
+			call = mgr.Start(op, runID)
+		case "pause":
+			call = mgr.Pause(op, runID)
+		case "resume":
+			call = mgr.Resume(op, runID)
+		case "abort":
+			call = mgr.Abort(op, runID)
+		case "finish":
+			if len(fields) > 1 && fields[1] == "partial" {
+				call = mgr.FinishPartial(op, runID)
+			} else {
+				call = mgr.Finish(op, runID)
+			}
+			if call == nil {
+				printVerdict(cmd, mgr)
+			}
+		case "phase":
+			ph, err := mgr.Phase(runID, op)
+			if err != nil {
+				call = err
+				break
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), ph)
+		default:
+			fmt.Fprintf(cmd.ErrOrStderr(), "unknown command %s\n", fields[0])
+		}
+		if call != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), call.Error())
+		}
+	}
+}
+
+// runAuto drives one run to completion without an operator.
+func runAuto(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration) error {
+	out := cmd.OutOrStdout()
+	poll := func(until time.Time, done func(controller.Progress) bool) (controller.Progress, bool, error) {
+		t := time.NewTicker(200 * time.Millisecond)
+		defer t.Stop()
+		for {
+			p := mgr.Progress(time.Now())
+			if done(p) {
+				return p, true, nil
+			}
+			if !until.IsZero() && time.Now().After(until) {
+				return p, false, nil
+			}
+			select {
+			case <-ctx.Done():
+				return p, false, ctx.Err()
+			case <-t.C:
+			}
+		}
+	}
+	abort := func(err error) error {
+		_ = mgr.Abort(op, runID)
+		return &ExitError{Code: 3, Err: err}
+	}
+
+	p, ok, err := poll(time.Now().Add(registerTimeout), func(p controller.Progress) bool { return p.Registered >= p.Slots })
+	if err != nil {
+		return abort(err)
+	}
+	if !ok {
+		return abort(fmt.Errorf("controller: %d of %d workers registered within %s", p.Registered, p.Slots, registerTimeout))
+	}
+	if err := mgr.Start(op, runID); err != nil {
+		return abort(err)
+	}
+	p = mgr.Progress(time.Now())
+	fmt.Fprintf(out, "started %d workers; hard end %s\n", p.Slots, p.Deadline.Format(time.RFC3339))
+	p, ok, err = poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded >= p.Slots })
+	if err != nil {
+		return abort(err)
+	}
+	if ok {
+		err = mgr.Finish(op, runID)
+	} else {
+		fmt.Fprintf(cmd.ErrOrStderr(), "controller: %d of %d uploads after the grace period; finishing partially\n", p.Uploaded, p.Slots)
+		err = mgr.FinishPartial(op, runID)
+	}
+	if err != nil {
+		return &ExitError{Code: 3, Err: err}
+	}
+	printVerdict(cmd, mgr)
+	return nil
+}
+
+func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
+	rep, ok := mgr.Report()
+	if !ok {
+		return
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "verdict exit=%d invalid=%t objective_fail=%t\n", rep.ExitCode, rep.Invalid, rep.ObjectiveFail)
+	for i := range rep.Validity {
+		v := &rep.Validity[i]
+		if !v.Passed {
+			fmt.Fprintf(out, "  invalid: %s observed=%g limit=%g\n", v.Signal, v.Observed, v.Limit)
+		}
+	}
+	for i := range rep.Objectives {
+		o := &rep.Objectives[i]
+		if !o.Passed {
+			fmt.Fprintf(out, "  objective failed: %s %s observed=%g limit=%g\n", o.MetricKey, o.Statistic, o.Observed, o.Limit)
+		}
+	}
 }
 
 func newWorker() *cobra.Command {
@@ -137,8 +267,12 @@ func newWorker() *cobra.Command {
 		Short: "Register with a controller and execute the assigned shard",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			secret = resolveSecret(secret)
+			if subject == "" {
+				subject = os.Getenv("PULSEFORGE_SUBJECT")
+			}
 			if secret == "" || subject == "" {
-				return &ExitError{Code: 3, Err: fmt.Errorf("worker: --secret and --subject are required")}
+				return &ExitError{Code: 3, Err: fmt.Errorf("worker: --secret (or %s) and --subject (or PULSEFORGE_SUBJECT) are required", secretEnv)}
 			}
 			plan, diags, err := compiler.Compile(args, compiler.Options{})
 			for _, d := range diags {
@@ -159,8 +293,8 @@ func newWorker() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller gRPC address")
-	cmd.Flags().StringVar(&secret, "secret", "", "auth secret")
-	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject")
+	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+")")
+	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set PULSEFORGE_SUBJECT)")
 	cmd.Flags().Uint32Var(&shard, "shard", 0, "ignored; the controller binding sets the shard id")
 	cmd.Flags().Uint32Var(&count, "shard-count", 1, "ignored; the controller binding sets the shard count")
 	return cmd
@@ -201,12 +335,22 @@ func newCorrelator() *cobra.Command {
 }
 
 func newProvision() *cobra.Command {
-	var image, namespace, out string
+	var image, namespace, out, secretName, evidenceClaim string
 	var workers int
+	var correlatorOn bool
 	cmd := &cobra.Command{
 		Use:   "provision <scenario...>",
 		Short: "Render Kubernetes manifests for a distributed run",
-		Args:  cobra.MinimumNArgs(1),
+		Long: `Render Kubernetes manifests for a distributed run: a ConfigMap with the
+scenario files, a controller Service and Job (pulseforge controller --auto),
+and a worker Job. Create the auth Secret first, for example:
+
+  kubectl create secret generic pulseforge-auth --from-literal=secret=$(openssl rand -hex 32)
+
+The controller Job exits with the fleet verdict code. Only the files named on
+the command line are shipped: files pulled in by includes or data sources
+must be built into the image or mounted separately.`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			plan, diags, err := compiler.Compile(args, compiler.Options{})
 			for _, d := range diags {
@@ -215,12 +359,24 @@ func newProvision() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
+			files := make([]provisioner.ScenarioFile, 0, len(args))
+			for _, path := range args {
+				body, err := os.ReadFile(path)
+				if err != nil {
+					return &ExitError{Code: 3, Err: err}
+				}
+				files = append(files, provisioner.ScenarioFile{Name: path, Content: body})
+			}
 			raw, err := provisioner.Render(provisioner.RenderInput{
-				Image:     image,
-				Namespace: namespace,
-				RunID:     plan.GetHeader().GetName(),
-				Workers:   workers,
-				Plan:      plan,
+				Image:         image,
+				Namespace:     namespace,
+				RunID:         plan.GetHeader().GetName(),
+				Workers:       workers,
+				Plan:          plan,
+				Scenarios:     files,
+				SecretName:    secretName,
+				EvidenceClaim: evidenceClaim,
+				Correlator:    correlatorOn,
 			})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -236,6 +392,9 @@ func newProvision() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Kubernetes namespace")
 	cmd.Flags().StringVar(&out, "out", "-", "manifest path or - for stdout")
 	cmd.Flags().IntVar(&workers, "workers", 1, "worker replicas")
+	cmd.Flags().StringVar(&secretName, "secret-name", "pulseforge-auth", "existing Secret whose key \"secret\" holds the auth secret")
+	cmd.Flags().StringVar(&evidenceClaim, "evidence-claim", "", "PersistentVolumeClaim for controller evidence (default emptyDir)")
+	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Deployment")
 	return cmd
 }
 

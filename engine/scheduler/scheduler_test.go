@@ -728,3 +728,55 @@ func TestRunCancelled(t *testing.T) {
 		t.Fatalf("misses %d", len(misses))
 	}
 }
+
+// Arrivals intended while paused are skipped with CausePaused, not fired late
+// in a burst after resume, and the rest keep their intended times.
+func TestRunPausedSkipsWindow(t *testing.T) {
+	p := planWith("constant:1000/s", "Drop")
+	const origin = 1_000_000
+	clock := port.NewVirtual(origin)
+	from, to := int64(origin+10_000_000), int64(origin+30_000_000)
+	cfg := Config{
+		Seed:          3,
+		QueueCap:      8,
+		StartMono:     origin,
+		ExecutorCount: 1,
+		MaxArrivals:   100,
+		Paused: func() bool {
+			m := clock.Mono()
+			return m >= from && m < to
+		},
+	}
+	var got []Dispatch
+	misses, err := Run(context.Background(), p, cfg, clock, func(d Dispatch) {
+		d.Done()
+		if lag := clock.Mono() - d.Arrival.IntendedMono; lag > int64(time.Millisecond) {
+			t.Errorf("arrival %d fired %dns late", d.Arrival.Index, lag)
+		}
+		got = append(got, d)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused := 0
+	for _, m := range misses {
+		if m.Cause != CausePaused {
+			t.Fatalf("unexpected miss %+v", m)
+		}
+		if m.Arrival.IntendedMono < from || m.Arrival.IntendedMono >= to {
+			t.Fatalf("skipped arrival outside the pause: %+v", m.Arrival)
+		}
+		paused++
+	}
+	if paused < 15 || paused > 22 {
+		t.Fatalf("paused %d, want about 20", paused)
+	}
+	if len(got)+paused != 100 {
+		t.Fatalf("dispatched %d + paused %d != 100", len(got), paused)
+	}
+	for _, d := range got {
+		if d.Arrival.IntendedMono > from && d.Arrival.IntendedMono < to {
+			t.Fatalf("dispatched inside the pause: %+v", d.Arrival)
+		}
+	}
+}

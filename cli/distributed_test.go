@@ -2,10 +2,16 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dipjyotimetia/pulseforge/cli"
 )
@@ -94,5 +100,85 @@ func TestControllerPhase(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "validated") {
 		t.Fatalf("stdout:\n%s", buf.String())
+	}
+}
+
+// TestAutoDistributedRun drives a real two-worker run end to end: the
+// controller in --auto mode waits for both workers, starts them, merges their
+// evidence, and exits with the fleet verdict.
+func TestAutoDistributedRun(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	scenario := filepath.Join(dir, "fleet.yaml")
+	src := "name: fleet\nseed: 1\nhardEnd: 3s\nallowHosts: [127.0.0.1]\nscenarios:\n" +
+		"  - name: ping\n    workload: constant:20/s\n    overload: Drop\n    slots: 1\n    inFlight: 4\n    steps:\n" +
+		"      - name: get\n        op: http\n        kind: get\n        url: " + srv.URL + "/\n        timeout: 2s\n      - end: true\n" +
+		"metrics:\n  - {scenario: ping, step: get, measure: latency_nano}\n" +
+		"thresholds:\n  - {metric: 0, statistic: p99, comparison: lte, limit: 2000000000, window: steady}\n"
+	if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := lis.Addr().String()
+	_ = lis.Close()
+	evidence := filepath.Join(dir, "evidence")
+
+	t.Setenv("PULSEFORGE_SECRET", "fleet-secret")
+	ctrl := make(chan int, 1)
+	go func() {
+		ctrl <- cli.Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "2",
+			"--evidence-dir", evidence, "--register-timeout", "30s", "--finish-grace", "30s", scenario})
+	}()
+	workers := make(chan int, 2)
+	for _, sub := range []string{"w1", "w2"} {
+		go func(sub string) {
+			workers <- cli.Execute([]string{"worker", "--controller", addr, "--subject", sub, scenario})
+		}(sub)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case code := <-workers:
+			if code != 0 {
+				t.Fatalf("worker exit %d", code)
+			}
+		case <-time.After(60 * time.Second):
+			t.Fatal("worker timed out")
+		}
+	}
+	select {
+	case code := <-ctrl:
+		if code != 0 {
+			raw, _ := os.ReadFile(filepath.Join(evidence, "fleet", "merged", "summary.json"))
+			t.Fatalf("controller exit %d\n%s", code, raw)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("controller timed out")
+	}
+	raw, err := os.ReadFile(filepath.Join(evidence, "fleet", "merged", "latency.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lat map[string]struct {
+		Count uint64 `json:"count"`
+	}
+	if err := json.Unmarshal(raw, &lat); err != nil {
+		t.Fatal(err)
+	}
+	got := lat["ping.get.latency_nano"].Count
+	if got == 0 || int64(got) > hits.Load() {
+		t.Fatalf("merged latency count %d, server hits %d\n%s", got, hits.Load(), raw)
+	}
+	// Two shards of 20/s over 3s split one arrival stream: about 60 in total.
+	if got < 40 || got > 70 {
+		t.Fatalf("merged count %d, want about 60", got)
 	}
 }

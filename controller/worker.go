@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -17,8 +18,10 @@ import (
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type dialCtxKey struct{}
@@ -72,7 +75,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	callCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
 	client := workerv0.NewWorkerControlClient(conn)
-	reg, err := client.Register(callCtx, &workerv0.RegisterRequest{
+	reg, err := registerWithRetry(callCtx, client, &workerv0.RegisterRequest{
 		RunId:             planRunID(plan),
 		WorkerInstanceId:  subject,
 		PlanContentDigest: append([]byte(nil), sum[:]...),
@@ -153,11 +156,20 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	execCtx, execCancel := context.WithCancel(ctx)
 	defer execCancel()
 	stopped := make(chan struct{})
+	var paused atomic.Bool
 	go func() {
 		for {
 			frame, rerr := stream.Recv()
 			if rerr != nil {
 				return
+			}
+			if cmd := frame.GetScenarioCommand(); cmd != nil {
+				switch {
+				case cmd.GetPause() != nil:
+					paused.Store(true)
+				case cmd.GetResume() != nil:
+					paused.Store(false)
+				}
 			}
 			if frame.GetStop() != nil {
 				close(stopped)
@@ -193,6 +205,8 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		OutDir:        outDir,
 		AllowHighLoad: false,
 		HardEnd:       hard,
+		HardEndUnix:   start.GetHardEndUnixNano(),
+		Pause:         paused.Load,
 		RunID:         planRunID(plan),
 	})
 	if err != nil {
@@ -225,6 +239,40 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		return fmt.Errorf("controller: evidence rejected: %s", reason)
 	}
 	return nil
+}
+
+// registerRetryFor bounds how long a worker keeps retrying Register while the
+// controller is not up yet (Unavailable) or every slot is held by a live
+// worker (ResourceExhausted). A replacement worker waits here until the dead
+// holder's lease lapses and its slot frees up.
+var registerRetryFor = 2 * time.Minute
+
+func registerWithRetry(ctx context.Context, client workerv0.WorkerControlClient, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
+	deadline := time.Now().Add(registerRetryFor)
+	backoff := 250 * time.Millisecond
+	for {
+		reg, err := client.Register(ctx, req)
+		if err == nil {
+			return reg, nil
+		}
+		code := status.Code(err)
+		if code != codes.Unavailable && code != codes.ResourceExhausted {
+			return nil, err
+		}
+		if time.Now().Add(backoff).After(deadline) {
+			return nil, err
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		if backoff < 5*time.Second {
+			backoff *= 2
+		}
+	}
 }
 
 // startDelay is how long to wait for a scheduled start, capped at maxStartWait.

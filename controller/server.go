@@ -80,14 +80,16 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	}
 	w := m.workers[workerID]
 	if w == nil {
-		w = &workerState{id: workerID, inbox: make(chan *workerv0.SessionFrame, inboxDepth)}
+		w = &workerState{id: workerID, slot: -1, inbox: make(chan *workerv0.SessionFrame, inboxDepth)}
 		m.workers[workerID] = w
 	}
 	if !w.bound {
-		shards, aerr := m.assignLocked()
+		slot, shards, aerr := m.assignLocked(workerID, now)
 		if aerr != nil {
 			return nil, status.Error(codes.ResourceExhausted, "expected workers already registered")
 		}
+		w.evicted = false
+		w.slot = slot
 		w.shards = shards
 		w.scenario = shards[0].scenario
 		w.shard = shards[0].shard
@@ -101,12 +103,19 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	token, exp := m.grantLocked(m.runID, workerID, w.scenario, w.shard, w.count, m.leaseTTL, now)
 	w.token = token
 	w.expiry = exp
-	if m.phase == PhaseRunning && !m.startAt.IsZero() {
-		// A worker that joins after Start would otherwise wait forever for a
-		// StartScenario that was only queued to workers known at Start time.
+	if (m.phase == PhaseRunning || m.phase == PhasePaused) && !m.startAt.IsZero() {
+		// A worker that joins after Start (late, or as a replacement) would
+		// otherwise wait forever for a StartScenario that was only queued to
+		// workers known at Start time. A paused run pauses it straight away.
 		select {
-		case w.inbox <- startFrame(w.scenario, m.startAt):
+		case w.inbox <- startFrame(w.scenario, m.startAt, m.hardEnd):
 		default:
+		}
+		if m.phase == PhasePaused {
+			select {
+			case w.inbox <- pauseFrame():
+			default:
+			}
 		}
 	}
 	var indices []uint32
@@ -250,6 +259,9 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		m.bundles = make(map[string]storedEvidence)
 	}
 	m.bundles[req.GetWorkerId()] = ev
+	if w := m.workers[req.GetWorkerId()]; w != nil && w.slot >= 0 && w.slot < len(m.slots) && m.slots[w.slot].holder == w.id {
+		m.slots[w.slot].uploaded = true
+	}
 	sum := sha256.Sum256(body)
 	digest := append([]byte(nil), sum[:]...)
 	return &workerv0.UploadEvidenceResponse{
@@ -310,31 +322,64 @@ func (m *Manager) lookupWorkerLocked(id Identity, md metadata.MD) *workerState {
 	return m.workers[id.Subject]
 }
 
-func (m *Manager) assignLocked() ([]boundShard, error) {
-	if m.expected > 1 {
-		if len(m.assignments) == 0 || m.nextSlot >= m.expected {
-			return nil, errExpectedFull
+// assignLocked picks a slot for workerID. A never-filled slot comes first.
+// Otherwise, while the run can still use load, a slot whose holder's lease
+// has lapsed before it uploaded is taken over: the old holder is evicted, and
+// its late upload fails the lease check because the fencing token moved on.
+func (m *Manager) assignLocked(workerID string, now time.Time) (int, []boundShard, error) {
+	if len(m.slots) == 0 {
+		return -1, []boundShard{{scenario: 0, shard: 0, count: 1}}, nil
+	}
+	pick := -1
+	for i, sl := range m.slots {
+		if sl.holder == "" {
+			pick = i
+			break
 		}
-		slot := uint32(m.nextSlot)
-		m.nextSlot++
-		var out []boundShard
-		for _, a := range m.assignments {
-			if a.WorkerSlot == slot {
-				out = append(out, boundShard{scenario: a.ScenarioIndex, shard: a.ShardID, count: a.ShardCount})
+	}
+	if pick < 0 && m.phase != PhaseFinalizing && m.phase != PhaseCompleted {
+		for i, sl := range m.slots {
+			if sl.uploaded || sl.holder == workerID || !m.leaseDeadLocked(sl.holder, now) {
+				continue
 			}
+			if old := m.workers[sl.holder]; old != nil {
+				old.evicted = true
+				old.bound = false
+				old.slot = -1
+			}
+			m.failovers++
+			pick = i
+			break
 		}
-		if len(out) == 0 {
-			return nil, errExpectedFull
-		}
-		return out, nil
 	}
-	if m.expected == 1 {
-		if m.nextSlot >= 1 {
-			return nil, errExpectedFull
-		}
-		m.nextSlot++
+	if pick < 0 {
+		return -1, nil, errExpectedFull
 	}
-	return []boundShard{{scenario: 0, shard: 0, count: 1}}, nil
+	shards := m.slotShardsLocked(pick)
+	if len(shards) == 0 {
+		return -1, nil, errExpectedFull
+	}
+	m.slots[pick].holder = workerID
+	return pick, shards, nil
+}
+
+func (m *Manager) slotShardsLocked(slot int) []boundShard {
+	if m.expected <= 1 {
+		return []boundShard{{scenario: 0, shard: 0, count: 1}}
+	}
+	var out []boundShard
+	for _, a := range m.assignments {
+		if a.WorkerSlot == uint32(slot) {
+			out = append(out, boundShard{scenario: a.ScenarioIndex, shard: a.ShardID, count: a.ShardCount})
+		}
+	}
+	return out
+}
+
+// leaseDeadLocked reports whether workerID holds no live lease at now.
+func (m *Manager) leaseDeadLocked(workerID string, now time.Time) bool {
+	l := m.leases[workerID]
+	return l == nil || l.state != leaseActive || !now.Before(l.expiry)
 }
 
 // activeCountLocked is the number of active workers after admitting workerID.
