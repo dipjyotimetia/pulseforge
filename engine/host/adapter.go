@@ -42,17 +42,37 @@ type adapter struct {
 	sendCh       chan *adapterv0.ExecuteFrame
 	pending      map[uint64]chan *adapterv0.Outcome
 
-	sem chan struct{}
+	sem      chan struct{}
+	onStarve func()
 }
 
 func newAdapter(name string, opt Options) *adapter {
 	return &adapter{
-		name:    name,
-		window:  opt.CreditWindow,
-		grace:   opt.Grace,
-		clock:   opt.Clock,
-		sem:     make(chan struct{}, opt.CreditWindow),
-		pending: make(map[uint64]chan *adapterv0.Outcome),
+		name:     name,
+		window:   opt.CreditWindow,
+		grace:    opt.Grace,
+		clock:    opt.Clock,
+		sem:      make(chan struct{}, opt.CreditWindow),
+		pending:  make(map[uint64]chan *adapterv0.Outcome),
+		onStarve: opt.OnCreditStarve,
+	}
+}
+
+// acquire takes one credit. A full window reports starvation, then waits.
+func (a *adapter) acquire(ctx context.Context) error {
+	select {
+	case a.sem <- struct{}{}:
+		return nil
+	default:
+	}
+	if a.onStarve != nil {
+		a.onStarve()
+	}
+	select {
+	case a.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -180,9 +200,7 @@ func (a *adapter) executeBuiltin(ctx context.Context, req port.ExecuteRequest) (
 	if err := ctx.Err(); err != nil {
 		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
-	select {
-	case a.sem <- struct{}{}:
-	case <-ctx.Done():
+	if err := a.acquire(ctx); err != nil {
 		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
 
@@ -241,9 +259,7 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 	if !a.isHealthy() {
 		return faultOutcome(req, "adapter unhealthy", a.clock), nil
 	}
-	select {
-	case a.sem <- struct{}{}:
-	case <-ctx.Done():
+	if err := a.acquire(ctx); err != nil {
 		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
 	defer a.release()

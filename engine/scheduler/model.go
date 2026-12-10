@@ -87,6 +87,9 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 		if m.kind == modelClosed && m.closed < limit {
 			limit = m.closed
 		}
+		if scenarioExcluded(cfg, uint32(i)) {
+			limit = 0
+		}
 		denom := uint64(1)
 		if cfg.MaxArrivals > 1 {
 			denom = cfg.MaxArrivals - 1
@@ -112,6 +115,18 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 		})
 	}
 	return gens, nil
+}
+
+func scenarioExcluded(cfg Config, index uint32) bool {
+	if len(cfg.OnlyScenarios) == 0 {
+		return false
+	}
+	for _, id := range cfg.OnlyScenarios {
+		if id == index {
+			return false
+		}
+	}
+	return true
 }
 
 func parsePolicy(s string) (policy, error) {

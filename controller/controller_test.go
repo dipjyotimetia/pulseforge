@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
@@ -21,6 +24,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 )
 
 const testSecret = "pulseforge-test-secret"
@@ -351,7 +355,8 @@ func TestLeases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := m.Grant("r", "b", 1, 0, 1, time.Minute, wall); err != nil {
+	tokB, _, err := m.Grant("r", "b", 1, 0, 1, time.Minute, wall)
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctxA := incomingAuth(IssueToken(testSecret, RoleWorker, "a"))
@@ -364,7 +369,7 @@ func TestLeases(t *testing.T) {
 	}
 	ctxB := incomingAuth(IssueToken(testSecret, RoleWorker, "b"))
 	fresh, err := m.UploadEvidence(ctxB, &workerv0.UploadEvidenceRequest{
-		RunId: "r", WorkerId: "b",
+		RunId: "r", WorkerId: "b", FencingToken: tokB,
 		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: []byte("new")},
 	})
 	if err != nil || !fresh.GetAccepted() {
@@ -590,13 +595,14 @@ func TestUploadAndRevoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
-	if _, err := client.Register(auth, &workerv0.RegisterRequest{
+	reg, err := client.Register(auth, &workerv0.RegisterRequest{
 		RunId: "demo", WorkerInstanceId: "w1", PlanContentDigest: sum[:],
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	uri, err := client.UploadEvidence(auth, &workerv0.UploadEvidenceRequest{
-		RunId: "demo", WorkerId: "w1",
+		RunId: "demo", WorkerId: "w1", FencingToken: reg.GetFencingToken(),
 		Payload: &workerv0.UploadEvidenceRequest_BundleUri{BundleUri: "file:///tmp/nope"},
 	})
 	if err != nil || uri.GetAccepted() {
@@ -604,7 +610,7 @@ func TestUploadAndRevoke(t *testing.T) {
 	}
 	payload := []byte("bundle-bytes")
 	up, err := client.UploadEvidence(auth, &workerv0.UploadEvidenceRequest{
-		RunId: "demo", WorkerId: "w1",
+		RunId: "demo", WorkerId: "w1", FencingToken: reg.GetFencingToken(),
 		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: payload},
 	})
 	if err != nil || !up.GetAccepted() {
@@ -720,10 +726,10 @@ func TestRunWorkerBufconn(t *testing.T) {
 	default:
 		t.Fatal("start was not observed")
 	}
-	if saw.ShardID != 3 || saw.ShardCount != 5 || !saw.AllowHighLoad || saw.Plan == nil {
+	if saw.ShardID != 0 || saw.ShardCount != 1 || len(saw.Scenarios) != 0 || !saw.AllowHighLoad || saw.Plan == nil {
 		t.Fatalf("exec config %+v", saw)
 	}
-	if saw.HardEnd > time.Second {
+	if saw.HardEnd != time.Hour {
 		t.Fatalf("hard end %s", saw.HardEnd)
 	}
 	path := filepath.Join(dir, "demo", "workers", subject, "bundle.bin")
@@ -800,4 +806,276 @@ func bufClient(t *testing.T, m *Manager) workerv0.WorkerControlClient {
 
 func incomingAuth(token string) context.Context {
 	return metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+token))
+}
+
+func TestFewerWorkersCoverEveryScenario(t *testing.T) {
+	m := New(Options{Secret: testSecret, Dir: t.TempDir(), ExpectedWorkers: 2})
+	op := operator()
+	plan := testPlan("demo", int64(time.Second), 1, 1, 1, 1)
+	if err := m.Open(op, plan); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := canonical.Digest(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[uint32]int{}
+	for _, sub := range []string{"a", "b"} {
+		tok := IssueToken(testSecret, RoleWorker, sub)
+		resp, err := m.Register(incomingAuth(tok), &workerv0.RegisterRequest{
+			RunId: "demo", WorkerInstanceId: sub, PlanContentDigest: sum[:],
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.GetBinding().GetShardCount() != 1 {
+			t.Fatalf("shard count %d", resp.GetBinding().GetShardCount())
+		}
+		idxs := resp.GetBinding().GetScenarioIndices()
+		if len(idxs) != 2 {
+			t.Fatalf("%s scenarios %v", sub, idxs)
+		}
+		for _, sc := range idxs {
+			seen[sc]++
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("coverage %v", seen)
+	}
+	for sc, n := range seen {
+		if n != 1 || sc > 3 {
+			t.Fatalf("scenario %d count %d", sc, n)
+		}
+	}
+	tok := IssueToken(testSecret, RoleWorker, "c")
+	_, err = m.Register(incomingAuth(tok), &workerv0.RegisterRequest{
+		RunId: "demo", WorkerInstanceId: "c", PlanContentDigest: sum[:],
+	})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("third worker: %v", err)
+	}
+}
+
+func TestRunWorkerUsesBinding(t *testing.T) {
+	op := operator()
+	dir := t.TempDir()
+	m := New(Options{Secret: testSecret, Dir: dir, ExpectedWorkers: 2})
+	plan := testPlan("demo", int64(time.Minute), 1, 1)
+	if err := m.Open(op, plan); err != nil {
+		t.Fatal(err)
+	}
+	lis := bufconn.Listen(1 << 20)
+	go func() { _ = m.Serve(lis) }()
+	t.Cleanup(func() {
+		m.Stop()
+		_ = lis.Close()
+	})
+	token := IssueToken(testSecret, RoleWorker, "worker-a")
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, _, _, ok := m.WorkerAssignment("worker-a"); ok {
+				_ = m.Start(op, "demo")
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	var saw run.Config
+	exec := func(ctx context.Context, cfg run.Config) (run.Summary, error) {
+		saw = cfg
+		return run.Summary{BundleDir: t.TempDir()}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) {
+		return lis.DialContext(ctx)
+	})
+	if err := RunWorker(ctx, "passthrough:///bufnet", plan, token, nil, 9, 9, exec); err != nil {
+		t.Fatal(err)
+	}
+	if saw.ShardID != 0 || saw.ShardCount != 1 || len(saw.Scenarios) != 1 || saw.Scenarios[0] != 0 {
+		t.Fatalf("binding not applied: %+v", saw)
+	}
+	if saw.HardEnd != time.Minute {
+		t.Fatalf("hard end %s", saw.HardEnd)
+	}
+}
+
+func TestStaleFencingTokenRejected(t *testing.T) {
+	m := New(Options{Secret: testSecret, Dir: t.TempDir()})
+	now := time.Now()
+	tok, _, err := m.Grant("r", "w", 0, 0, 1, time.Minute, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := incomingAuth(IssueToken(testSecret, RoleWorker, "w"))
+	stale, err := m.UploadEvidence(ctx, &workerv0.UploadEvidenceRequest{
+		RunId: "r", WorkerId: "w", FencingToken: tok - 1,
+		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: []byte("no")},
+	})
+	if err != nil || stale.GetAccepted() || stale.GetRejectionReason() != "stale fencing token" {
+		t.Fatalf("stale %+v %v", stale, err)
+	}
+	if _, err := os.Stat(m.bundlePath("r", "w")); !os.IsNotExist(err) {
+		t.Fatalf("stale upload wrote a file: %v", err)
+	}
+	ok, err := m.UploadEvidence(ctx, &workerv0.UploadEvidenceRequest{
+		RunId: "r", WorkerId: "w", FencingToken: tok,
+		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: []byte("yes")},
+	})
+	if err != nil || !ok.GetAccepted() {
+		t.Fatalf("current token %+v %v", ok, err)
+	}
+}
+
+func TestFinishMergesCounters(t *testing.T) {
+	dir := t.TempDir()
+	m := New(Options{Secret: testSecret, Dir: dir, ExpectedWorkers: 2})
+	op := operator()
+	plan := testPlan("demo", int64(time.Minute), 1, 1)
+	if err := m.Open(op, plan); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := canonical.Digest(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(op, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	planBytes := []byte("same-plan")
+	for i, sub := range []string{"a", "b"} {
+		tok := IssueToken(testSecret, RoleWorker, sub)
+		resp, err := m.Register(incomingAuth(tok), &workerv0.RegisterRequest{
+			RunId: "demo", WorkerInstanceId: sub, PlanContentDigest: sum[:],
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := zipBundle(t, map[string]uint64{"ops.completed": uint64(i + 1)}, planBytes)
+		up, err := m.UploadEvidence(incomingAuth(tok), &workerv0.UploadEvidenceRequest{
+			RunId: "demo", WorkerId: sub, FencingToken: resp.GetFencingToken(),
+			Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: body},
+		})
+		if err != nil || !up.GetAccepted() {
+			t.Fatalf("upload %s %+v %v", sub, up, err)
+		}
+	}
+	if err := m.Finish(op, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	got := m.MergedCounters()
+	if got["ops.completed"] != 3 {
+		t.Fatalf("merged %v", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "demo", "merged", "counters.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk map[string]uint64
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatal(err)
+	}
+	if disk["ops.completed"] != 3 {
+		t.Fatalf("disk %v", disk)
+	}
+}
+
+func TestFinishRejectsPlanConflict(t *testing.T) {
+	m := New(Options{Secret: testSecret, Dir: t.TempDir(), ExpectedWorkers: 2})
+	op := operator()
+	plan := testPlan("demo", int64(time.Minute), 1, 1)
+	if err := m.Open(op, plan); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := canonical.Digest(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(op, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	for i, sub := range []string{"a", "b"} {
+		tok := IssueToken(testSecret, RoleWorker, sub)
+		resp, err := m.Register(incomingAuth(tok), &workerv0.RegisterRequest{
+			RunId: "demo", WorkerInstanceId: sub, PlanContentDigest: sum[:],
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := zipBundle(t, map[string]uint64{"ops.completed": 1}, []byte{byte(i)})
+		up, err := m.UploadEvidence(incomingAuth(tok), &workerv0.UploadEvidenceRequest{
+			RunId: "demo", WorkerId: sub, FencingToken: resp.GetFencingToken(),
+			Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: body},
+		})
+		if err != nil || !up.GetAccepted() {
+			t.Fatalf("upload %s %+v %v", sub, up, err)
+		}
+	}
+	err = m.Finish(op, "demo")
+	if err == nil || !strings.Contains(err.Error(), "plan.pb") {
+		t.Fatalf("conflict: %v", err)
+	}
+	if got := phaseOf(t, m, "demo"); got != PhaseRunning {
+		t.Fatalf("phase %s", got)
+	}
+}
+
+func TestStartFailsWhenInboxFull(t *testing.T) {
+	m := New(Options{Secret: testSecret, Dir: t.TempDir()})
+	op := operator()
+	plan := testPlan("demo", int64(time.Minute), 1)
+	if err := m.Open(op, plan); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := canonical.Digest(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := IssueToken(testSecret, RoleWorker, "a")
+	if _, err := m.Register(incomingAuth(tok), &workerv0.RegisterRequest{
+		RunId: "demo", WorkerInstanceId: "a", PlanContentDigest: sum[:],
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := m.workers["a"]
+	for i := 0; i < inboxDepth; i++ {
+		w.inbox <- stopFrame("pad")
+	}
+	err = m.Start(op, "demo")
+	if err == nil || !strings.Contains(err.Error(), "inbox full") {
+		t.Fatalf("start: %v", err)
+	}
+	if got := phaseOf(t, m, "demo"); got != PhaseValidated {
+		t.Fatalf("phase %s", got)
+	}
+}
+
+func zipBundle(t *testing.T, counters map[string]uint64, plan []byte) []byte {
+	t.Helper()
+	raw, err := proto.Marshal(&evidencev0.Counters{Values: counters})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("counters.pb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	w, err = zw.Create("plan.pb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

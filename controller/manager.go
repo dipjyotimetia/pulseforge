@@ -18,6 +18,7 @@ const (
 	defaultHardEnd   = 30 * time.Second
 	minHardEndNanos  = int64(time.Second)
 	inboxDepth       = 32
+	pushWait         = 500 * time.Millisecond
 )
 
 // Phase is the run lifecycle state.
@@ -70,11 +71,21 @@ type Manager struct {
 	fence       map[shardKey]uint64
 	assignments []Assignment
 	nextSlot    int
+	bundles     map[string]storedEvidence
+	merged      map[string]uint64
+}
+
+// boundShard is one scenario partition owned by a worker.
+type boundShard struct {
+	scenario uint32
+	shard    uint32
+	count    uint32
 }
 
 type workerState struct {
 	id       string
 	subject  string
+	shards   []boundShard
 	scenario uint32
 	shard    uint32
 	count    uint32
@@ -82,6 +93,12 @@ type workerState struct {
 	token    uint64
 	expiry   time.Time
 	inbox    chan *workerv0.SessionFrame
+}
+
+type delivery struct {
+	inbox chan *workerv0.SessionFrame
+	id    string
+	frame *workerv0.SessionFrame
 }
 
 type stopServer interface {
@@ -106,6 +123,7 @@ func New(opts Options) *Manager {
 		bySubject: make(map[string]string),
 		leases:    make(map[string]*lease),
 		fence:     make(map[shardKey]uint64),
+		bundles:   make(map[string]storedEvidence),
 	}
 }
 
@@ -173,9 +191,11 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 }
 
 // Start moves a validated run to running and queues StartScenario.
+// The command is delivered before the phase changes. A full inbox returns an error
+// and leaves the phase validated.
 func (m *Manager) Start(id Identity, runID string) error {
-	return m.drive(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() {
-		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
+	return m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
+		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return startFrame(w.scenario, time.Now())
 		})
 	})
@@ -183,8 +203,8 @@ func (m *Manager) Start(id Identity, runID string) error {
 
 // Pause moves running to paused and queues PauseScenario.
 func (m *Manager) Pause(id Identity, runID string) error {
-	return m.drive(id, ActionPause, runID, PhaseRunning, PhasePaused, func() {
-		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
+	return m.mutate(id, ActionPause, runID, PhaseRunning, PhasePaused, func() []delivery {
+		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return scenarioFrame(&workerv0.ScenarioCommand{
 				Command: &workerv0.ScenarioCommand_Pause{
 					Pause: &workerv0.PauseScenario{Reason: "pause"},
@@ -196,8 +216,8 @@ func (m *Manager) Pause(id Identity, runID string) error {
 
 // Resume moves paused to running and queues ResumeScenario.
 func (m *Manager) Resume(id Identity, runID string) error {
-	return m.drive(id, ActionResume, runID, PhasePaused, PhaseRunning, func() {
-		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
+	return m.mutate(id, ActionResume, runID, PhasePaused, PhaseRunning, func() []delivery {
+		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return scenarioFrame(&workerv0.ScenarioCommand{
 				Command: &workerv0.ScenarioCommand_Resume{
 					Resume: &workerv0.ResumeScenario{},
@@ -209,48 +229,77 @@ func (m *Manager) Resume(id Identity, runID string) error {
 
 // Abort moves the run to aborted and queues AbortScenario plus StopWorker.
 func (m *Manager) Abort(id Identity, runID string) error {
-	return m.drive(id, ActionAbort, runID, "", PhaseAborted, func() {
-		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
-			return scenarioFrame(&workerv0.ScenarioCommand{
+	return m.mutate(id, ActionAbort, runID, "", PhaseAborted, func() []delivery {
+		var out []delivery
+		for _, w := range m.workers {
+			out = append(out, delivery{inbox: w.inbox, id: w.id, frame: scenarioFrame(&workerv0.ScenarioCommand{
 				Command: &workerv0.ScenarioCommand_Abort{
 					Abort: &workerv0.AbortScenario{Reason: "abort"},
 				},
-			})
-		})
-		m.broadcastStopLocked("abort")
+			})})
+			out = append(out, delivery{inbox: w.inbox, id: w.id, frame: stopFrame("abort")})
+		}
+		return out
 	})
 }
 
-// Finish moves running or paused through finalizing to completed and sends StopWorker.
-// Evidence already stored on disk is left in place.
+// Finish merges uploaded worker evidence, moves running or paused through
+// finalizing to completed, and sends StopWorker. Missing uploads or conflicting
+// plan bytes leave the phase unchanged.
 func (m *Manager) Finish(id Identity, runID string) error {
 	if err := Authorize(id, ActionFinish); err != nil {
 		return err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err := m.gateLocked(runID); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	if m.phase != PhaseRunning && m.phase != PhasePaused {
-		return transitionError(m.phase, PhaseFinalizing)
-	}
-	if err := m.transitionLocked(PhaseFinalizing); err != nil {
+		err := transitionError(m.phase, PhaseFinalizing)
+		m.mu.Unlock()
 		return err
 	}
-	m.broadcastStopLocked("finish")
-	return m.transitionLocked(PhaseCompleted)
+	if err := m.mergeAndWriteLocked(); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	frames := m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
+		return stopFrame("finish")
+	})
+	if err := m.transitionLocked(PhaseFinalizing); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := m.transitionLocked(PhaseCompleted); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	return pushAll(frames)
 }
 
 // Fail moves the run to failed when that transition is legal.
 func (m *Manager) Fail(id Identity, runID string) error {
-	return m.drive(id, ActionFail, runID, "", PhaseFailed, nil)
+	return m.mutate(id, ActionFail, runID, "", PhaseFailed, nil)
 }
 
-// Tick moves running or paused to finalizing once now is past the hard end.
+// MergedCounters is the counter map written by the last successful Finish.
+func (m *Manager) MergedCounters() map[string]uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]uint64, len(m.merged))
+	for k, v := range m.merged {
+		out[k] = v
+	}
+	return out
+}
+
+// Tick expires due leases, then moves running or paused to finalizing once now is past the hard end.
 func (m *Manager) Tick(now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.expireDueLocked(now)
 	if m.phase != PhaseRunning && m.phase != PhasePaused {
 		return nil
 	}
@@ -288,23 +337,61 @@ func (m *Manager) WorkerAssignment(workerID string) (scenario, shard, count uint
 	return w.scenario, w.shard, w.count, true
 }
 
-func (m *Manager) drive(id Identity, action, runID string, from, to Phase, after func()) error {
+func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, collect func() []delivery) error {
 	if err := Authorize(id, action); err != nil {
 		return err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err := m.gateLocked(runID); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	if from != "" && m.phase != from {
-		return transitionError(m.phase, to)
-	}
-	if err := m.transitionLocked(to); err != nil {
+		err := transitionError(m.phase, to)
+		m.mu.Unlock()
 		return err
 	}
-	if after != nil {
-		after()
+	if !canTransition(m.phase, to) {
+		err := transitionError(m.phase, to)
+		m.mu.Unlock()
+		return err
+	}
+	var frames []delivery
+	if collect != nil {
+		frames = collect()
+	}
+	m.mu.Unlock()
+	if err := pushAll(frames); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if from != "" && m.phase != from {
+		return transitionError(m.phase, to)
+	}
+	return m.transitionLocked(to)
+}
+
+func (m *Manager) collectLocked(build func(*workerState) *workerv0.SessionFrame) []delivery {
+	out := make([]delivery, 0, len(m.workers))
+	for _, w := range m.workers {
+		out = append(out, delivery{inbox: w.inbox, id: w.id, frame: build(w)})
+	}
+	return out
+}
+
+func pushAll(frames []delivery) error {
+	for _, d := range frames {
+		if d.inbox == nil || d.frame == nil {
+			return fmt.Errorf("controller: worker %s has no inbox", d.id)
+		}
+		timer := time.NewTimer(pushWait)
+		select {
+		case d.inbox <- d.frame:
+			timer.Stop()
+		case <-timer.C:
+			return fmt.Errorf("controller: worker %s inbox full", d.id)
+		}
 	}
 	return nil
 }
@@ -325,28 +412,6 @@ func (m *Manager) transitionLocked(to Phase) error {
 	}
 	m.phase = to
 	return nil
-}
-
-func (m *Manager) broadcastLocked(build func(*workerState) *workerv0.SessionFrame) {
-	for _, w := range m.workers {
-		w.push(build(w))
-	}
-}
-
-func (m *Manager) broadcastStopLocked(reason string) {
-	for _, w := range m.workers {
-		w.push(stopFrame(reason))
-	}
-}
-
-func (w *workerState) push(frame *workerv0.SessionFrame) {
-	if w == nil || w.inbox == nil || frame == nil {
-		return
-	}
-	select {
-	case w.inbox <- frame:
-	default:
-	}
 }
 
 func canTransition(from, to Phase) bool {

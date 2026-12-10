@@ -72,6 +72,10 @@ type Config struct {
 	ExecutorCount int
 	MaxArrivals   uint64
 	Think         time.Duration
+	// OnlyScenarios, when non-empty, generates arrivals only for those
+	// scenario indexes. Other scenarios stay in the generator table with a
+	// zero limit so scenario indexes still address gens[i].
+	OnlyScenarios []uint32
 	// BeforeWait runs before the timing thread sleeps for the next arrival.
 	BeforeWait func(ctx context.Context) error
 }
@@ -140,8 +144,14 @@ func run(ctx context.Context, plan *planv0.Plan, cfg Config, stall func(executor
 	if err := d.loop(ctx, clock); err != nil {
 		return d.misses, err
 	}
+	if d.abort {
+		return d.misses, ErrAborted
+	}
 	return d.misses, nil
 }
+
+// ErrAborted is returned by Run when an overload policy stops the run.
+var ErrAborted = fmt.Errorf("scheduler: overload abort")
 
 // P99 is the nearest-rank 99th percentile: the value at ceil(0.99*n)-1
 // after sorting a copy. An empty sample is 0.

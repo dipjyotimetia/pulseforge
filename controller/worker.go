@@ -39,12 +39,10 @@ type ExecFunc func(context.Context, run.Config) (run.Summary, error)
 
 // RunWorker dials addr, registers, heartbeats until StartScenario, runs exec,
 // and uploads a zip of the evidence directory.
-// ShardID and ShardCount are taken from the arguments. RunBinding in the
-// current proto has a scenario index but no shard fields.
-// exec nil selects run.Execute. A hard end longer than one second is capped
-// at one second so a worker does not inherit a huge plan deadline. The plan
-// value itself is passed through unchanged.
-func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, shardID, shardCount uint32, exec ExecFunc) error {
+// Shard id, shard count, and the scenario filter come from the register binding.
+// The shardID and shardCount arguments are ignored.
+// exec nil selects run.Execute. HardEnd is the plan deadline with no extra cap.
+func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, _, _ uint32, exec ExecFunc) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -142,14 +140,19 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		return fmt.Errorf("controller: temp dir: %w", err)
 	}
 	defer os.RemoveAll(outDir)
-	hard := hardEndDuration(plan)
-	if hard > time.Second {
-		hard = time.Second
+	binding := reg.GetBinding()
+	shardID := binding.GetShardId()
+	shardCount := binding.GetShardCount()
+	if shardCount == 0 {
+		shardCount = 1
 	}
+	scenarios := append([]uint32(nil), binding.GetScenarioIndices()...)
+	hard := hardEndDuration(plan)
 	summary, err := exec(ctx, run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
+		Scenarios:     scenarios,
 		OutDir:        outDir,
 		AllowHighLoad: true,
 		HardEnd:       hard,
@@ -167,8 +170,9 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		return fmt.Errorf("controller: zip bundle: %w", err)
 	}
 	up, err := client.UploadEvidence(sessCtx, &workerv0.UploadEvidenceRequest{
-		RunId:    reg.GetBinding().GetRunId(),
-		WorkerId: reg.GetWorkerId(),
+		RunId:        reg.GetBinding().GetRunId(),
+		WorkerId:     reg.GetWorkerId(),
+		FencingToken: reg.GetFencingToken(),
 		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{
 			BundleBytes: zipped,
 		},
