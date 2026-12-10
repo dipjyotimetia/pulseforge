@@ -39,12 +39,10 @@ type ExecFunc func(context.Context, run.Config) (run.Summary, error)
 
 // RunWorker dials addr, registers, heartbeats until StartScenario, runs exec,
 // and uploads a zip of the evidence directory.
-// ShardID and ShardCount are taken from the arguments. RunBinding in the
-// current proto has a scenario index but no shard fields.
-// exec nil selects run.Execute. A hard end longer than one second is capped
-// at one second so a worker does not inherit a huge plan deadline. The plan
-// value itself is passed through unchanged.
-func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, shardID, shardCount uint32, exec ExecFunc) error {
+// The controller binding chooses the scenario allowlist and shard. shardID and
+// shardCount are ignored.
+// exec nil selects run.Execute. The plan hard end is the run deadline.
+func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, _, _ uint32, exec ExecFunc) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -137,19 +135,41 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		}
 	}
 
+	bindings := reg.GetBindings()
+	if len(bindings) == 0 && reg.GetBinding() != nil {
+		bindings = []*workerv0.RunBinding{reg.GetBinding()}
+	}
+	if len(bindings) == 0 {
+		return fmt.Errorf("controller: register returned no bindings")
+	}
+	shardID := bindings[0].GetShardId()
+	shardCount := bindings[0].GetShardCount()
+	if shardCount == 0 {
+		shardCount = 1
+	}
+	scenarios := make([]uint32, 0, len(bindings))
+	for _, b := range bindings {
+		count := b.GetShardCount()
+		if count == 0 {
+			count = 1
+		}
+		if b.GetShardId() != shardID || count != shardCount {
+			return fmt.Errorf("controller: worker bindings disagree on shard geometry")
+		}
+		scenarios = append(scenarios, b.GetScenarioIndex())
+	}
+
 	outDir, err := os.MkdirTemp("", "pulseforge-worker-*")
 	if err != nil {
 		return fmt.Errorf("controller: temp dir: %w", err)
 	}
 	defer os.RemoveAll(outDir)
 	hard := hardEndDuration(plan)
-	if hard > time.Second {
-		hard = time.Second
-	}
 	summary, err := exec(ctx, run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
+		Scenarios:     scenarios,
 		OutDir:        outDir,
 		AllowHighLoad: true,
 		HardEnd:       hard,

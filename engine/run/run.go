@@ -39,18 +39,22 @@ const (
 
 // Config is one standalone run.
 type Config struct {
-	Plan          *planv0.Plan
-	AllowHosts    []string
-	Lab           bool
-	Executors     int
-	MaxArrivals   uint64
-	HardEnd       time.Duration
-	OutDir        string
-	RunID         string
-	BaseDir       string
-	Debug         bool
-	ShardID       uint32
-	ShardCount    uint32
+	Plan        *planv0.Plan
+	AllowHosts  []string
+	Lab         bool
+	Executors   int
+	MaxArrivals uint64
+	HardEnd     time.Duration
+	OutDir      string
+	RunID       string
+	BaseDir     string
+	Debug       bool
+	ShardID     uint32
+	ShardCount  uint32
+	// Scenarios limits the run to these scenario indexes. Nil runs every scenario.
+	Scenarios []uint32
+	// QueueCap is the per-executor in-flight bound. Zero uses 1024.
+	QueueCap      int
 	AllowHighLoad bool
 	Gates         map[string]verdict.Gate
 	Status        io.Writer
@@ -183,14 +187,18 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		lag     []int64
 	)
 
-	jobs := make(chan scheduler.Dispatch, 64)
+	qcap := cfg.QueueCap
+	if qcap <= 0 {
+		qcap = 1024
+	}
+	jobs := make(chan scheduler.Dispatch, cfg.Executors*qcap)
+	clock := port.NewSystem()
 	var wg sync.WaitGroup
 	worker := func() {
 		defer wg.Done()
 		for d := range jobs {
 			_ = hooks.SessionAll(ctx)
 			slots := rowSlots(tables)
-			startedAt := time.Now()
 			sctx, endSpan := pipe.StartSession(ctx, "session")
 			res, err := interp.Execute(sctx, interp.Request{
 				Plan:         cfg.Plan,
@@ -199,16 +207,19 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 				Shard:        int64(cfg.ShardID),
 				ArrivalIndex: int64(d.Arrival.Index),
 				SessionKey:   fmt.Sprintf("%s-%d", cfg.RunID, d.Arrival.Index),
-				Clock:        port.NewSystem(),
+				Clock:        clock,
 				Adapter:      wrapped,
 				Correlator:   engine,
 				Debug:        cfg.Debug,
 				InitialSlots: slots,
 			})
 			endSpan()
-			latency := time.Since(startedAt).Nanoseconds()
-			if latency < 1000 {
-				latency = 1000
+			latency := clock.Mono() - d.Arrival.IntendedMono
+			if latency < 0 {
+				latency = 0
+			}
+			if d.Release != nil {
+				d.Release()
 			}
 			mu.Lock()
 			started++
@@ -234,13 +245,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		go worker()
 	}
 
-	clock := port.NewSystem()
 	start := clock.Mono()
 	misses, err := scheduler.Run(ctx, cfg.Plan, scheduler.Config{
 		Seed:          cfg.Plan.GetHeader().GetSeed(),
 		ShardID:       cfg.ShardID,
 		ShardCount:    cfg.ShardCount,
+		Scenarios:     cfg.Scenarios,
 		ExecutorCount: cfg.Executors,
+		QueueCap:      qcap,
 		MaxArrivals:   maxArrivals,
 		StartMono:     start,
 		EndMono:       start + int64(hard),
@@ -251,12 +263,17 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			delta = 0
 		}
 		rec.NoteLag(delta)
+		rec.Add("ops.scheduled", 1)
 		mu.Lock()
 		lag = append(lag, delta)
 		mu.Unlock()
 		select {
 		case jobs <- d:
-		case <-ctx.Done():
+		default:
+			if d.Release != nil {
+				d.Release()
+			}
+			rec.NoteMiss("queue_full")
 		}
 	})
 	close(jobs)
@@ -264,6 +281,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 
 	for _, m := range misses {
 		rec.NoteMiss(string(m.Cause))
+		rec.Add("ops.scheduled", 1)
 	}
 	rec.SampleCPU()
 	pipe.RecordCounters(ctx, rec.Counters())

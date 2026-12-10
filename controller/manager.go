@@ -70,11 +70,14 @@ type Manager struct {
 	fence       map[shardKey]uint64
 	assignments []Assignment
 	nextSlot    int
+	uploaded    map[string]struct{}
+	mergeMu     sync.Mutex
 }
 
 type workerState struct {
 	id       string
 	subject  string
+	bindings []Assignment
 	scenario uint32
 	shard    uint32
 	count    uint32
@@ -106,6 +109,7 @@ func New(opts Options) *Manager {
 		bySubject: make(map[string]string),
 		leases:    make(map[string]*lease),
 		fence:     make(map[shardKey]uint64),
+		uploaded:  make(map[string]struct{}),
 	}
 }
 
@@ -222,24 +226,31 @@ func (m *Manager) Abort(id Identity, runID string) error {
 }
 
 // Finish moves running or paused through finalizing to completed and sends StopWorker.
-// Evidence already stored on disk is left in place.
+// Per-worker bundles stay on disk. A merged bundle is written from whatever has been uploaded.
 func (m *Manager) Finish(id Identity, runID string) error {
 	if err := Authorize(id, ActionFinish); err != nil {
 		return err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err := m.gateLocked(runID); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	if m.phase != PhaseRunning && m.phase != PhasePaused {
+		m.mu.Unlock()
 		return transitionError(m.phase, PhaseFinalizing)
 	}
 	if err := m.transitionLocked(PhaseFinalizing); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	m.broadcastStopLocked("finish")
-	return m.transitionLocked(PhaseCompleted)
+	if err := m.transitionLocked(PhaseCompleted); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	return m.mergeEvidence()
 }
 
 // Fail moves the run to failed when that transition is legal.

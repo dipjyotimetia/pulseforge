@@ -31,6 +31,8 @@ message RegisterResponse {
   uint64 fencing_token = 2;
   int64 lease_expiry_unix_nano = 3;
   RunBinding binding = 4;
+  // Every assignment for this worker. binding is the first entry.
+  repeated RunBinding bindings = 5;
 }
 
 message RunBinding {
@@ -38,6 +40,8 @@ message RunBinding {
   bytes plan_content_digest = 2;
   uint32 scenario_index = 3;
   int64 heartbeat_interval_nano = 4;
+  uint32 shard_id = 5;
+  uint32 shard_count = 6;
 }
 
 message SessionFrame {

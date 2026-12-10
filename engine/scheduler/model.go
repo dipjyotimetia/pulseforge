@@ -62,25 +62,34 @@ type generator struct {
 	think int64
 }
 
-func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
+func compile(plan *planv0.Plan, cfg Config) ([]*generator, []policy, error) {
 	if plan == nil {
-		return nil, fmt.Errorf("scheduler: nil plan")
+		return nil, nil, fmt.Errorf("scheduler: nil plan")
 	}
 	if cfg.Think < 0 {
-		return nil, fmt.Errorf("scheduler: negative think")
+		return nil, nil, fmt.Errorf("scheduler: negative think")
+	}
+	allow, err := scenarioAllow(cfg.Scenarios, len(plan.Scenarios))
+	if err != nil {
+		return nil, nil, err
 	}
 	gens := make([]*generator, 0, len(plan.Scenarios))
+	pols := make([]policy, len(plan.Scenarios))
 	for i, sc := range plan.Scenarios {
 		if sc == nil {
-			return nil, fmt.Errorf("scheduler: nil scenario %d", i)
+			return nil, nil, fmt.Errorf("scheduler: nil scenario %d", i)
 		}
 		m, err := parseWorkload(sc.GetWorkloadModel())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		pol, err := parsePolicy(sc.GetOverloadPolicy())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		pols[i] = pol
+		if allow != nil && !allow[uint32(i)] {
+			continue
 		}
 		limit := cfg.MaxArrivals
 		if m.kind == modelClosed && m.closed < limit {
@@ -109,7 +118,25 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 			think:      int64(cfg.Think),
 		})
 	}
-	return gens, nil
+	if len(gens) == 0 {
+		return nil, nil, fmt.Errorf("scheduler: no scenarios")
+	}
+	return gens, pols, nil
+}
+
+// scenarioAllow returns nil when every scenario is included.
+func scenarioAllow(ids []uint32, n int) (map[uint32]bool, error) {
+	if ids == nil {
+		return nil, nil
+	}
+	allow := make(map[uint32]bool, len(ids))
+	for _, id := range ids {
+		if int(id) >= n {
+			return nil, fmt.Errorf("scheduler: scenario %d out of range", id)
+		}
+		allow[id] = true
+	}
+	return allow, nil
 }
 
 func parsePolicy(s string) (policy, error) {

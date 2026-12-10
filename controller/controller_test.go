@@ -720,10 +720,13 @@ func TestRunWorkerBufconn(t *testing.T) {
 	default:
 		t.Fatal("start was not observed")
 	}
-	if saw.ShardID != 3 || saw.ShardCount != 5 || !saw.AllowHighLoad || saw.Plan == nil {
+	if saw.ShardID != 0 || saw.ShardCount != 1 || !saw.AllowHighLoad || saw.Plan == nil {
 		t.Fatalf("exec config %+v", saw)
 	}
-	if saw.HardEnd > time.Second {
+	if len(saw.Scenarios) != 1 || saw.Scenarios[0] != 0 {
+		t.Fatalf("scenarios %+v", saw.Scenarios)
+	}
+	if saw.HardEnd != time.Hour {
 		t.Fatalf("hard end %s", saw.HardEnd)
 	}
 	path := filepath.Join(dir, "demo", "workers", subject, "bundle.bin")

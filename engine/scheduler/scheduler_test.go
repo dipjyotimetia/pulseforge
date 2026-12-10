@@ -149,8 +149,8 @@ func TestSimulateDeterministic(t *testing.T) {
 		t.Fatalf("len dispatch %d/%d miss %d/%d", len(aD), len(bD), len(aM), len(bM))
 	}
 	for i := range aD {
-		if aD[i] != bD[i] {
-			t.Fatalf("dispatch %d %+v vs %+v", i, aD[i], bD[i])
+		if aD[i].Arrival != bD[i].Arrival || aD[i].Executor != bD[i].Executor {
+			t.Fatalf("dispatch %d %+v vs %+v", i, aD[i].Arrival, bD[i].Arrival)
 		}
 	}
 	for i := range aM {
@@ -273,7 +273,7 @@ func TestPoissonGaps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(again) != len(ds) || again[len(again)-1] != ds[len(ds)-1] {
+			if len(again) != len(ds) || again[len(again)-1].Arrival != ds[len(ds)-1].Arrival || again[len(again)-1].Executor != ds[len(ds)-1].Executor {
 				t.Fatal("poisson sequence changed across calls")
 			}
 		})
@@ -557,6 +557,9 @@ func TestRunVirtual(t *testing.T) {
 	}
 	var got []Dispatch
 	misses, err := Run(context.Background(), p, cfg, clock, func(d Dispatch) {
+		if d.Release != nil {
+			d.Release()
+		}
 		got = append(got, d)
 	})
 	if err != nil {
@@ -573,8 +576,8 @@ func TestRunVirtual(t *testing.T) {
 		t.Fatalf("misses run %d simulate %d", len(misses), len(wantM))
 	}
 	for i := range got {
-		if got[i] != wantD[i] {
-			t.Fatalf("dispatch %d run %+v simulate %+v", i, got[i], wantD[i])
+		if got[i].Arrival != wantD[i].Arrival || got[i].Executor != wantD[i].Executor {
+			t.Fatalf("dispatch %d run %+v simulate %+v", i, got[i].Arrival, wantD[i].Arrival)
 		}
 	}
 }
@@ -648,6 +651,9 @@ func measureSystemLag() (int64, error) {
 	samples := make([]int64, 0, 4096)
 	wall := time.Now()
 	misses, err := Run(context.Background(), p, cfg, clock, func(d Dispatch) {
+		if d.Release != nil {
+			d.Release()
+		}
 		samples = append(samples, clock.Mono()-d.Arrival.IntendedMono)
 	})
 	if err != nil {
@@ -663,6 +669,28 @@ func measureSystemLag() (int64, error) {
 		return 0, fmt.Errorf("misses %+v", misses)
 	}
 	return P99(samples), nil
+}
+
+func TestScenarioAllowlist(t *testing.T) {
+	plan := planMany([2]string{"constant:1000/s", "Drop"}, [2]string{"constant:1000/s", "Drop"})
+	got, _, err := Simulate(plan, Config{MaxArrivals: 4, Scenarios: []uint32{1}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("dispatched %d", len(got))
+	}
+	for _, d := range got {
+		if d.Arrival.Scenario != 1 {
+			t.Fatalf("scenario %d", d.Arrival.Scenario)
+		}
+	}
+	if _, err := Account(plan, Config{MaxArrivals: 1, Scenarios: []uint32{9}}, nil); err == nil {
+		t.Fatal("out of range scenario accepted")
+	}
+	if _, err := Account(plan, Config{MaxArrivals: 1, Scenarios: []uint32{}}, nil); err == nil {
+		t.Fatal("empty allowlist accepted")
+	}
 }
 
 func TestRunCancelled(t *testing.T) {

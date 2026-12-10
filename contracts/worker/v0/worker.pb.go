@@ -171,8 +171,10 @@ type RegisterResponse struct {
 	FencingToken        uint64                 `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
 	LeaseExpiryUnixNano int64                  `protobuf:"varint,3,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
 	Binding             *RunBinding            `protobuf:"bytes,4,opt,name=binding,proto3" json:"binding,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Every assignment for this worker. binding is the first entry.
+	Bindings      []*RunBinding `protobuf:"bytes,5,rep,name=bindings,proto3" json:"bindings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RegisterResponse) Reset() {
@@ -233,12 +235,21 @@ func (x *RegisterResponse) GetBinding() *RunBinding {
 	return nil
 }
 
+func (x *RegisterResponse) GetBindings() []*RunBinding {
+	if x != nil {
+		return x.Bindings
+	}
+	return nil
+}
+
 type RunBinding struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	RunId                 string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	PlanContentDigest     []byte                 `protobuf:"bytes,2,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
 	ScenarioIndex         uint32                 `protobuf:"varint,3,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
 	HeartbeatIntervalNano int64                  `protobuf:"varint,4,opt,name=heartbeat_interval_nano,json=heartbeatIntervalNano,proto3" json:"heartbeat_interval_nano,omitempty"`
+	ShardId               uint32                 `protobuf:"varint,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	ShardCount            uint32                 `protobuf:"varint,6,opt,name=shard_count,json=shardCount,proto3" json:"shard_count,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -297,6 +308,20 @@ func (x *RunBinding) GetScenarioIndex() uint32 {
 func (x *RunBinding) GetHeartbeatIntervalNano() int64 {
 	if x != nil {
 		return x.HeartbeatIntervalNano
+	}
+	return 0
+}
+
+func (x *RunBinding) GetShardId() uint32 {
+	if x != nil {
+		return x.ShardId
+	}
+	return 0
+}
+
+func (x *RunBinding) GetShardCount() uint32 {
+	if x != nil {
+		return x.ShardCount
 	}
 	return 0
 }
@@ -1286,18 +1311,22 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0fWorkerResources\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12*\n" +
-	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\xc5\x01\n" +
+	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\x83\x02\n" +
 	"\x10RegisterResponse\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x12:\n" +
-	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\"\xb2\x01\n" +
+	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\x12<\n" +
+	"\bbindings\x18\x05 \x03(\v2 .pulseforge.worker.v0.RunBindingR\bbindings\"\xee\x01\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
 	"\x13plan_content_digest\x18\x02 \x01(\fR\x11planContentDigest\x12%\n" +
 	"\x0escenario_index\x18\x03 \x01(\rR\rscenarioIndex\x126\n" +
-	"\x17heartbeat_interval_nano\x18\x04 \x01(\x03R\x15heartbeatIntervalNano\"\x8b\x04\n" +
+	"\x17heartbeat_interval_nano\x18\x04 \x01(\x03R\x15heartbeatIntervalNano\x12\x19\n" +
+	"\bshard_id\x18\x05 \x01(\rR\ashardId\x12\x1f\n" +
+	"\vshard_count\x18\x06 \x01(\rR\n" +
+	"shardCount\"\x8b\x04\n" +
 	"\fSessionFrame\x12E\n" +
 	"\theartbeat\x18\x01 \x01(\v2%.pulseforge.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12I\n" +
 	"\rheartbeat_ack\x18\x02 \x01(\v2\".pulseforge.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12R\n" +
@@ -1399,28 +1428,29 @@ var file_contracts_worker_v0_worker_proto_goTypes = []any{
 var file_contracts_worker_v0_worker_proto_depIdxs = []int32{
 	1,  // 0: pulseforge.worker.v0.RegisterRequest.resources:type_name -> pulseforge.worker.v0.WorkerResources
 	3,  // 1: pulseforge.worker.v0.RegisterResponse.binding:type_name -> pulseforge.worker.v0.RunBinding
-	5,  // 2: pulseforge.worker.v0.SessionFrame.heartbeat:type_name -> pulseforge.worker.v0.WorkerHeartbeat
-	6,  // 3: pulseforge.worker.v0.SessionFrame.heartbeat_ack:type_name -> pulseforge.worker.v0.HeartbeatAck
-	7,  // 4: pulseforge.worker.v0.SessionFrame.scenario_command:type_name -> pulseforge.worker.v0.ScenarioCommand
-	12, // 5: pulseforge.worker.v0.SessionFrame.scenario_status:type_name -> pulseforge.worker.v0.ScenarioStatus
-	13, // 6: pulseforge.worker.v0.SessionFrame.stop:type_name -> pulseforge.worker.v0.StopWorker
-	14, // 7: pulseforge.worker.v0.SessionFrame.stopped:type_name -> pulseforge.worker.v0.WorkerStopped
-	15, // 8: pulseforge.worker.v0.SessionFrame.progress:type_name -> pulseforge.worker.v0.ProgressUpdate
-	8,  // 9: pulseforge.worker.v0.ScenarioCommand.start:type_name -> pulseforge.worker.v0.StartScenario
-	9,  // 10: pulseforge.worker.v0.ScenarioCommand.pause:type_name -> pulseforge.worker.v0.PauseScenario
-	10, // 11: pulseforge.worker.v0.ScenarioCommand.resume:type_name -> pulseforge.worker.v0.ResumeScenario
-	11, // 12: pulseforge.worker.v0.ScenarioCommand.abort:type_name -> pulseforge.worker.v0.AbortScenario
-	0,  // 13: pulseforge.worker.v0.WorkerControl.Register:input_type -> pulseforge.worker.v0.RegisterRequest
-	4,  // 14: pulseforge.worker.v0.WorkerControl.Session:input_type -> pulseforge.worker.v0.SessionFrame
-	16, // 15: pulseforge.worker.v0.WorkerControl.UploadEvidence:input_type -> pulseforge.worker.v0.UploadEvidenceRequest
-	2,  // 16: pulseforge.worker.v0.WorkerControl.Register:output_type -> pulseforge.worker.v0.RegisterResponse
-	4,  // 17: pulseforge.worker.v0.WorkerControl.Session:output_type -> pulseforge.worker.v0.SessionFrame
-	17, // 18: pulseforge.worker.v0.WorkerControl.UploadEvidence:output_type -> pulseforge.worker.v0.UploadEvidenceResponse
-	16, // [16:19] is the sub-list for method output_type
-	13, // [13:16] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	3,  // 2: pulseforge.worker.v0.RegisterResponse.bindings:type_name -> pulseforge.worker.v0.RunBinding
+	5,  // 3: pulseforge.worker.v0.SessionFrame.heartbeat:type_name -> pulseforge.worker.v0.WorkerHeartbeat
+	6,  // 4: pulseforge.worker.v0.SessionFrame.heartbeat_ack:type_name -> pulseforge.worker.v0.HeartbeatAck
+	7,  // 5: pulseforge.worker.v0.SessionFrame.scenario_command:type_name -> pulseforge.worker.v0.ScenarioCommand
+	12, // 6: pulseforge.worker.v0.SessionFrame.scenario_status:type_name -> pulseforge.worker.v0.ScenarioStatus
+	13, // 7: pulseforge.worker.v0.SessionFrame.stop:type_name -> pulseforge.worker.v0.StopWorker
+	14, // 8: pulseforge.worker.v0.SessionFrame.stopped:type_name -> pulseforge.worker.v0.WorkerStopped
+	15, // 9: pulseforge.worker.v0.SessionFrame.progress:type_name -> pulseforge.worker.v0.ProgressUpdate
+	8,  // 10: pulseforge.worker.v0.ScenarioCommand.start:type_name -> pulseforge.worker.v0.StartScenario
+	9,  // 11: pulseforge.worker.v0.ScenarioCommand.pause:type_name -> pulseforge.worker.v0.PauseScenario
+	10, // 12: pulseforge.worker.v0.ScenarioCommand.resume:type_name -> pulseforge.worker.v0.ResumeScenario
+	11, // 13: pulseforge.worker.v0.ScenarioCommand.abort:type_name -> pulseforge.worker.v0.AbortScenario
+	0,  // 14: pulseforge.worker.v0.WorkerControl.Register:input_type -> pulseforge.worker.v0.RegisterRequest
+	4,  // 15: pulseforge.worker.v0.WorkerControl.Session:input_type -> pulseforge.worker.v0.SessionFrame
+	16, // 16: pulseforge.worker.v0.WorkerControl.UploadEvidence:input_type -> pulseforge.worker.v0.UploadEvidenceRequest
+	2,  // 17: pulseforge.worker.v0.WorkerControl.Register:output_type -> pulseforge.worker.v0.RegisterResponse
+	4,  // 18: pulseforge.worker.v0.WorkerControl.Session:output_type -> pulseforge.worker.v0.SessionFrame
+	17, // 19: pulseforge.worker.v0.WorkerControl.UploadEvidence:output_type -> pulseforge.worker.v0.UploadEvidenceResponse
+	17, // [17:20] is the sub-list for method output_type
+	14, // [14:17] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_contracts_worker_v0_worker_proto_init() }

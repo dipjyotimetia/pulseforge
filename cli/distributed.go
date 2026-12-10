@@ -116,7 +116,6 @@ func newController() *cobra.Command {
 
 func newWorker() *cobra.Command {
 	var addr, secret, subject string
-	var shard, count uint32
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
 		Short: "Register with a controller and execute the assigned shard",
@@ -133,10 +132,7 @@ func newWorker() *cobra.Command {
 				return &ExitError{Code: 3, Err: err}
 			}
 			token := controller.IssueToken(secret, controller.RoleWorker, subject)
-			if count == 0 {
-				count = 1
-			}
-			err = controller.RunWorker(cmd.Context(), addr, plan, token, nil, shard, count, nil)
+			err = controller.RunWorker(cmd.Context(), addr, plan, token, nil, 0, 0, nil)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -146,8 +142,6 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller gRPC address")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret")
 	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject")
-	cmd.Flags().Uint32Var(&shard, "shard", 0, "shard id")
-	cmd.Flags().Uint32Var(&count, "shard-count", 1, "shard count")
 	return cmd
 }
 

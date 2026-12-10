@@ -221,7 +221,8 @@ func (b *builder) compileExpr(src string, slots uint32, n *yNode, field string) 
 	if ast != nil && ast.OutputType() != nil {
 		rt = ast.OutputType().String()
 	}
-	id := uint32(len(b.plan.Expressions))
+	// Ids are 1-based. Zero is unset so a SET can use a template instead of an expression.
+	id := uint32(len(b.plan.Expressions)) + 1
 	b.plan.Expressions = append(b.plan.Expressions, &planv0.Expression{Cel: rewritten, ResultType: rt})
 	return id, true
 }

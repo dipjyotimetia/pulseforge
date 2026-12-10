@@ -1,11 +1,11 @@
 // Package scheduler generates intended arrivals for one shard and admits
 // them to per-executor queues under Drop, Queue, and Abort.
 //
-// Account and Simulate are discrete-event: nothing waits on a clock.
-// Run is the timing thread. It sleeps until each arrival is due, then
-// applies the same admission rules. A non-stall dispatch has zero service
-// time and does not occupy a queue slot. A stall wedges a slot until the
-// run ends.
+// Account and Simulate are discrete-event: nothing waits on a clock, and a
+// non-stall dispatch has zero service time. Run is the timing thread. It
+// sleeps until each arrival is due, then applies the same admission rules.
+// A live dispatch occupies one queue slot until Dispatch.Release is drained
+// on the timing thread. A stall wedges a slot until the run ends.
 package scheduler
 
 import (
@@ -42,9 +42,12 @@ type Miss struct {
 }
 
 // Dispatch is an arrival handed to an executor.
+// Release returns the executor slot. It is set only by Run, is safe to call
+// once from any goroutine, and does not block. Account and Simulate leave it nil.
 type Dispatch struct {
 	Arrival  Arrival
 	Executor int
+	Release  func()
 }
 
 // Config bounds one shard of a run. ShardCount of 0 or 1 disables
@@ -60,6 +63,8 @@ type Config struct {
 	ExecutorCount int
 	MaxArrivals   uint64
 	Think         time.Duration
+	// Scenarios limits generation to these indexes. Nil runs every scenario.
+	Scenarios []uint32
 }
 
 // Accounting is the admission tally. Missed counts causes that occurred.
@@ -102,7 +107,8 @@ func Simulate(plan *planv0.Plan, cfg Config, stall func(executor int, index uint
 // Run drives a clock. Queue policy sleeps 1ms at a time until the executor
 // queue has room, the context is done, or monotonic time reaches EndMono,
 // instead of recording CauseQueueFull. onDispatch runs on the timing thread
-// before Run continues. Stall is not part of this entry point.
+// before Run continues. The callback must call Release when that arrival
+// finishes so the queue slot can be reused. Stall is not part of this entry point.
 func Run(ctx context.Context, plan *planv0.Plan, cfg Config, clock port.Clock, onDispatch func(Dispatch)) ([]Miss, error) {
 	return run(ctx, plan, cfg, nil, clock, onDispatch)
 }
@@ -122,6 +128,11 @@ func run(ctx context.Context, plan *planv0.Plan, cfg Config, stall func(executor
 	d.live = true
 	d.clock = clock
 	d.on = onDispatch
+	buf := d.cfg.ExecutorCount * d.cfg.QueueCap
+	if buf < 1 {
+		buf = 1
+	}
+	d.releases = make(chan int, buf)
 	if err := d.loop(ctx, clock); err != nil {
 		return d.misses, err
 	}
@@ -154,6 +165,8 @@ type driver struct {
 	merge        *merger
 	stall        func(executor int, index uint64) bool
 	queued       []int
+	pol          []policy
+	releases     chan int
 	seq          *seqTracker
 	dispatched   uint64
 	missN        [4]uint64
@@ -169,17 +182,18 @@ type driver struct {
 
 func newDriver(plan *planv0.Plan, cfg Config, stall func(executor int, index uint64) bool, keepMiss, keepDispatch bool) (*driver, error) {
 	cfg = normalize(cfg)
-	gens, err := compile(plan, cfg)
+	gens, pols, err := compile(plan, cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &driver{
 		cfg:          cfg,
 		gens:         gens,
+		pol:          pols,
 		merge:        newMerger(gens),
 		stall:        stall,
 		queued:       make([]int, cfg.ExecutorCount),
-		seq:          newSeqTracker(len(gens), cfg),
+		seq:          newSeqTracker(len(plan.GetScenarios()), cfg),
 		keepMiss:     keepMiss,
 		keepDispatch: keepDispatch,
 	}, nil
@@ -207,7 +221,7 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 			return nil
 		}
 		if d.live {
-			if err := waitUntil(ctx, clock, arr.IntendedMono); err != nil {
+			if err := waitUntil(ctx, clock, arr.IntendedMono, d.drainReleases); err != nil {
 				return err
 			}
 		}
@@ -223,9 +237,12 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 // clock, because a timer that wakes late would spend the 2 ms scheduler-lag
 // budget on the arrival itself. A virtual clock does not move while this
 // function reads it, so the whole remainder is applied with Sleep.
-func waitUntil(ctx context.Context, clock port.Clock, target int64) error {
+func waitUntil(ctx context.Context, clock port.Clock, target int64, drain func()) error {
 	_, virtual := clock.(*port.Virtual)
 	for {
+		if drain != nil {
+			drain()
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -245,12 +262,31 @@ func waitUntil(ctx context.Context, clock port.Clock, target int64) error {
 			continue
 		}
 		for {
+			if drain != nil {
+				drain()
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if clock.Mono() >= target {
 				return nil
 			}
+		}
+	}
+}
+
+func (d *driver) drainReleases() {
+	if d.releases == nil {
+		return
+	}
+	for {
+		select {
+		case ex := <-d.releases:
+			if ex >= 0 && ex < len(d.queued) && d.queued[ex] > 0 {
+				d.queued[ex]--
+			}
+		default:
+			return
 		}
 	}
 }
@@ -271,8 +307,16 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 		return false, nil
 	}
 	ex := int(arr.Index % uint64(d.cfg.ExecutorCount))
-	for d.queued[ex] >= d.cfg.QueueCap {
-		switch d.gens[arr.Scenario].pol {
+	pol := polDrop
+	if int(arr.Scenario) < len(d.pol) {
+		pol = d.pol[arr.Scenario]
+	}
+	for {
+		d.drainReleases()
+		if d.queued[ex] < d.cfg.QueueCap {
+			break
+		}
+		switch pol {
 		case polDrop:
 			d.seq.observe(arr.Scenario, arr.Index)
 			d.miss(arr, CauseDropPolicy)
@@ -307,6 +351,16 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 	}
 	d.dispatched++
 	dsp := Dispatch{Arrival: arr, Executor: ex}
+	if d.releases != nil {
+		d.queued[ex]++
+		slot := ex
+		dsp.Release = func() {
+			select {
+			case d.releases <- slot:
+			default:
+			}
+		}
+	}
 	if d.on != nil {
 		d.on(dsp)
 	}
