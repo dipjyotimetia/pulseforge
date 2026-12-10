@@ -1,0 +1,525 @@
+// Package cli is the standalone pulseforge command set.
+package cli
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/dipjyotimetia/pulseforge/compiler"
+	"github.com/dipjyotimetia/pulseforge/engine/run"
+	"github.com/dipjyotimetia/pulseforge/engine/verdict"
+	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/proto"
+)
+
+// ExitError carries a process status for run and report.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("exit %d", e.Code)
+}
+
+func (e *ExitError) Unwrap() error { return e.Err }
+
+func (e *ExitError) ExitCode() int {
+	if e.Code == 0 {
+		return 1
+	}
+	return e.Code
+}
+
+// Execute runs the CLI with args (not including argv0) and returns the status code.
+func Execute(args []string) int {
+	root := newRoot()
+	root.SetArgs(args)
+	root.SetOut(os.Stdout)
+	root.SetErr(os.Stderr)
+	err := root.Execute()
+	if err == nil {
+		return 0
+	}
+	var exit *ExitError
+	if errors.As(err, &exit) {
+		if exit.Err != nil {
+			fmt.Fprintln(os.Stderr, exit.Err.Error())
+		}
+		return exit.ExitCode()
+	}
+	fmt.Fprintln(os.Stderr, err.Error())
+	return 3
+}
+
+func newRoot() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "pulseforge",
+		Short:         "Plan-driven load and journey engine",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.AddCommand(
+		newInit(),
+		newValidate(),
+		newCompile(),
+		newPlan(),
+		newRun(false),
+		newRun(true),
+		newReport(),
+		newCompare(),
+		newAdapters(),
+	)
+	return root
+}
+
+func newInit() *cobra.Command {
+	return &cobra.Command{
+		Use:   "init [dir]",
+		Short: "Write a starter scenario, allowlist, and gitignore",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir := "."
+			if len(args) == 1 {
+				dir = args[0]
+			}
+			if err := os.MkdirAll(filepath.Join(dir, ".pulseforge"), 0o755); err != nil {
+				return err
+			}
+			scenario := filepath.Join(dir, "scenario.yaml")
+			if _, err := os.Stat(scenario); err != nil {
+				if err := os.WriteFile(scenario, []byte(starterScenario), 0o644); err != nil {
+					return err
+				}
+			}
+			allow := filepath.Join(dir, ".pulseforge", "allow")
+			if _, err := os.Stat(allow); err != nil {
+				if err := os.WriteFile(allow, []byte("example.test\n127.0.0.1\n"), 0o644); err != nil {
+					return err
+				}
+			}
+			gi := filepath.Join(dir, ".gitignore")
+			if err := os.WriteFile(gi, []byte("evidence/\n*.pb\n"), 0o644); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "wrote %s\n", scenario)
+			return nil
+		},
+	}
+}
+
+func newValidate() *cobra.Command {
+	return &cobra.Command{
+		Use:   "validate <path...>",
+		Short: "Parse and statically check scenarios",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			diags, err := compiler.Validate(args, compiler.Options{})
+			for _, d := range diags {
+				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
+			}
+			if err != nil {
+				return err
+			}
+			if len(diags) > 0 {
+				return &ExitError{Code: 3, Err: errors.New("validation failed")}
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "valid")
+			return nil
+		},
+	}
+}
+
+func newCompile() *cobra.Command {
+	var out string
+	cmd := &cobra.Command{
+		Use:   "compile <path...>",
+		Short: "Compile scenarios to a plan protobuf",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			plan, diags, err := compiler.Compile(args, compiler.Options{})
+			for _, d := range diags {
+				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
+			}
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			raw, err := proto.Marshal(plan)
+			if err != nil {
+				return err
+			}
+			if out == "" {
+				out = "plan.pb"
+			}
+			if err := os.WriteFile(out, raw, 0o644); err != nil {
+				return err
+			}
+			sum, err := canonical.DigestHex(plan)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", sum)
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&out, "out", "o", "plan.pb", "plan protobuf path")
+	return cmd
+}
+
+func newPlan() *cobra.Command {
+	return &cobra.Command{
+		Use:   "plan <path...>",
+		Short: "Show the plan digest and table sizes",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			plan, diags, err := compiler.Compile(args, compiler.Options{})
+			for _, d := range diags {
+				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
+			}
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			sum, err := canonical.DigestHex(plan)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "digest %s\nscenarios %d\nsteps %d\nmetrics %d\n",
+				sum, len(plan.GetScenarios()), len(plan.GetSteps()), len(plan.GetMetrics()))
+			return nil
+		},
+	}
+}
+
+func newRun(debug bool) *cobra.Command {
+	use := "run <path...>"
+	short := "Execute a scenario and write an evidence bundle"
+	if debug {
+		use = "debug <path...>"
+		short = "Run one session and print source locations"
+	}
+	var (
+		outDir   string
+		allows   []string
+		maxN     uint64
+		lab      bool
+		high     bool
+		gates    []string
+		htmlPath string
+	)
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			plan, diags, err := compiler.Compile(args, compiler.Options{})
+			for _, d := range diags {
+				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
+			}
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			base := filepath.Dir(args[0])
+			fileAllows := readAllowFile(filepath.Join(base, ".pulseforge", "allow"))
+			parsed, err := parseGates(gates)
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			summary, err := run.Execute(cmd.Context(), run.Config{
+				Plan:          plan,
+				AllowHosts:    append(fileAllows, allows...),
+				Lab:           lab,
+				MaxArrivals:   maxN,
+				OutDir:        outDir,
+				BaseDir:       base,
+				Debug:         debug,
+				AllowHighLoad: high,
+				Gates:         parsed,
+				Status:        cmd.ErrOrStderr(),
+			})
+			if err != nil {
+				code := summary.ExitCode
+				if code == 0 {
+					code = 3
+				}
+				return &ExitError{Code: code, Err: err}
+			}
+			if debug {
+				for _, step := range summary.Trace {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s:%d:%d: %s\n", step.File, step.Line, step.Column, step.Detail)
+				}
+			}
+			raw, err := summary.Report.SummaryJSON()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
+			if htmlPath != "" {
+				if err := os.WriteFile(htmlPath, verdict.HTML(summary.Report), 0o644); err != nil {
+					return err
+				}
+			}
+			if summary.ExitCode != 0 {
+				return &ExitError{Code: summary.ExitCode}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&outDir, "out", "evidence", "evidence directory")
+	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
+	cmd.Flags().Uint64Var(&maxN, "max-arrivals", 0, "cap arrivals (0 uses the default cap)")
+	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
+	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow more than 10000 arrivals")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "validity gate signal=lte:1")
+	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report")
+	return cmd
+}
+
+func newReport() *cobra.Command {
+	var htmlPath string
+	cmd := &cobra.Command{
+		Use:   "report <bundle>",
+		Short: "Regenerate the JSON summary from an evidence bundle",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rep, err := run.LoadSummary(args[0])
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			raw, err := rep.SummaryJSON()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
+			if htmlPath != "" {
+				if err := os.WriteFile(htmlPath, verdict.HTML(rep), 0o644); err != nil {
+					return err
+				}
+			}
+			if rep.ExitCode != 0 {
+				return &ExitError{Code: rep.ExitCode}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report")
+	return cmd
+}
+
+func newCompare() *cobra.Command {
+	return &cobra.Command{
+		Use:   "compare <bundle> <bundle>",
+		Short: "Diff validity and objective verdicts",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := run.LoadSummary(args[0])
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			b, err := run.LoadSummary(args[1])
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			aj, _ := a.SummaryJSON()
+			bj, _ := b.SummaryJSON()
+			if bytes.Equal(aj, bj) {
+				fmt.Fprintln(cmd.OutOrStdout(), "match")
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "a exit %d\n%s\nb exit %d\n%s\n", a.ExitCode, aj, b.ExitCode, bj)
+			return &ExitError{Code: 1}
+		},
+	}
+}
+
+func newAdapters() *cobra.Command {
+	parent := &cobra.Command{Use: "adapters", Short: "Manage adapters.lock"}
+	var lockPath string
+	parent.PersistentFlags().StringVar(&lockPath, "lock", "adapters.lock", "lockfile path")
+
+	parent.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List pinned adapters",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			lock, err := readLock(lockPath)
+			if err != nil {
+				if os.IsNotExist(err) {
+					fmt.Fprintln(cmd.OutOrStdout(), "no adapters")
+					return nil
+				}
+				return err
+			}
+			for _, a := range lock.Adapters {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", a.Name, a.Digest)
+			}
+			return nil
+		},
+	})
+	parent.AddCommand(&cobra.Command{
+		Use:   "add <name> <file>",
+		Short: "Pin a file digest",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			sum, err := fileSHA(args[1])
+			if err != nil {
+				return err
+			}
+			lock, err := readLock(lockPath)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			replaced := false
+			for i := range lock.Adapters {
+				if lock.Adapters[i].Name == args[0] {
+					lock.Adapters[i].Digest = sum
+					replaced = true
+				}
+			}
+			if !replaced {
+				lock.Adapters = append(lock.Adapters, lockEntry{Name: args[0], Digest: sum})
+			}
+			return writeLock(lockPath, lock)
+		},
+	})
+	parent.AddCommand(&cobra.Command{
+		Use:   "verify <name> <file>",
+		Short: "Check a file against the lock digest",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			lock, err := readLock(lockPath)
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			sum, err := fileSHA(args[1])
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			for _, a := range lock.Adapters {
+				if a.Name == args[0] {
+					if a.Digest != sum {
+						return &ExitError{Code: 3, Err: fmt.Errorf("digest mismatch for %s", args[0])}
+					}
+					fmt.Fprintln(cmd.OutOrStdout(), "ok")
+					return nil
+				}
+			}
+			return &ExitError{Code: 3, Err: fmt.Errorf("adapter %s is not locked", args[0])}
+		},
+	})
+	return parent
+}
+
+func parseGates(raw []string) (map[string]verdict.Gate, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]verdict.Gate, len(raw))
+	for _, item := range raw {
+		name, rest, ok := strings.Cut(item, "=")
+		cmp, lim, ok2 := strings.Cut(rest, ":")
+		if !ok || !ok2 || name == "" || cmp == "" {
+			return nil, fmt.Errorf("gate %q must look like signal=lte:1", item)
+		}
+		n, err := strconv.ParseFloat(lim, 64)
+		if err != nil {
+			return nil, fmt.Errorf("gate %q: %w", item, err)
+		}
+		out[name] = verdict.Gate{Comparison: cmp, Limit: n}
+	}
+	return out, nil
+}
+
+func readAllowFile(path string) []string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var hosts []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		hosts = append(hosts, line)
+	}
+	return hosts
+}
+
+type lockFile struct {
+	Adapters []lockEntry `json:"adapters"`
+}
+
+type lockEntry struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
+}
+
+func readLock(path string) (lockFile, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return lockFile{}, err
+	}
+	var lock lockFile
+	if err := json.Unmarshal(raw, &lock); err != nil {
+		return lockFile{}, err
+	}
+	return lock, nil
+}
+
+func writeLock(path string, lock lockFile) error {
+	raw, err := json.MarshalIndent(lock, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return os.WriteFile(path, raw, 0o644)
+}
+
+func fileSHA(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+const starterScenario = `name: starter
+seed: 1
+hardEnd: 30s
+allowHosts: [example.test, 127.0.0.1]
+scenarios:
+  - name: ping
+    workload: constant:1/s
+    overload: Drop
+    slots: 1
+    inFlight: 4
+    steps:
+      # Point this at refserver (-http 127.0.0.1:8088) before raising the rate.
+      - name: get
+        op: http
+        kind: get
+        url: http://127.0.0.1:8088/control/health
+        timeout: 2s
+      - end: true
+metrics:
+  - {scenario: ping, step: get, measure: latency_nano}
+thresholds:
+  - {metric: 0, statistic: p99, comparison: lte, limit: 5000000000, window: steady}
+`

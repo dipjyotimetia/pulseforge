@@ -1,0 +1,4 @@
+name: over
+hooks:
+  teardown: ["echo b"]
+allowHosts: [b.test]

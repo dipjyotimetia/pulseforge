@@ -1,0 +1,4 @@
+includes:
+  - part.yaml
+name: main
+seed: 7

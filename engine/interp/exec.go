@@ -1,0 +1,553 @@
+package interp
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/port"
+)
+
+var (
+	defaultClock   port.Clock       = port.NewSystem()
+	defaultAdapter port.AdapterPort = nopAdapter{}
+	okOutcome                       = &adapterv0.Outcome{Status: adapterv0.Status_OK}
+)
+
+type nopAdapter struct{}
+
+func (nopAdapter) Prepare(context.Context, map[string]string, map[string]string) error { return nil }
+func (nopAdapter) OpenSession(context.Context, string, map[string]string) error        { return nil }
+func (nopAdapter) CloseSession(context.Context, string) error                          { return nil }
+func (nopAdapter) Execute(_ context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
+	return &adapterv0.Outcome{Status: adapterv0.Status_OK, OpId: req.OpID}, nil
+}
+func (nopAdapter) Stream(_ context.Context, _ planv0.Opcode, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
+	return &adapterv0.Outcome{Status: adapterv0.Status_OK, OpId: req.OpID}, nil
+}
+func (nopAdapter) Teardown(context.Context) error { return nil }
+func (nopAdapter) Credits() int                   { return 1 }
+
+// Execute runs req.Plan's scenario from its entry step until END, failure,
+// abort, or the dispatch ceiling.
+func Execute(ctx context.Context, req Request) (Result, error) {
+	if req.Plan == nil {
+		return Result{}, errNilPlan
+	}
+	if int(req.Scenario) >= len(req.Plan.Scenarios) || req.Plan.Scenarios[req.Scenario] == nil {
+		return Result{}, errBadScenario
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	clock := req.Clock
+	if clock == nil {
+		clock = defaultClock
+	}
+	adapter := req.Adapter
+	if adapter == nil {
+		adapter = defaultAdapter
+	}
+	limit := req.CaptureLimit
+	if limit <= 0 {
+		limit = defaultCaptureLimit
+	}
+	pool := req.Pool
+	if pool == nil {
+		slots := int(req.Plan.Scenarios[req.Scenario].VariableSlotCount)
+		if slots < 8 {
+			slots = 8
+		}
+		pool = NewPool(1, slots, limit)
+	}
+	sess := pool.Get()
+	sess.bind(ctx, req, clock, adapter, pool, limit)
+	res, err := sess.dispatch(req.Plan.Scenarios[req.Scenario].EntryStep)
+	pool.Put(sess)
+	return res, err
+}
+
+func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapter port.AdapterPort, pool *Pool, limit int) {
+	s.ctx = ctx
+	s.plan = req.Plan
+	s.clock = clock
+	s.adapter = adapter
+	s.corr = req.Correlator
+	s.pool = pool
+	s.sessionKey = req.SessionKey
+	s.seed = req.Seed
+	s.shard = req.Shard
+	s.arrival = req.ArrivalIndex
+	s.debug = req.Debug
+	s.limit = limit
+	s.ensureCapture(limit)
+	for i, v := range req.InitialSlots {
+		if i >= len(s.slots) {
+			break
+		}
+		s.slots[i] = v
+	}
+}
+
+func (s *Session) dispatch(pc uint32) (Result, error) {
+	if s.plan != nil {
+		s.ensureLoop(len(s.plan.Steps))
+	}
+	for {
+		if s.ctx == nil || s.ctx.Err() != nil {
+			return s.abort()
+		}
+		if s.steps >= maxDispatches {
+			return s.fail(0, detailStepLimit)
+		}
+		if s.plan == nil || int(pc) >= len(s.plan.Steps) {
+			return s.fail(0, detailRange)
+		}
+		step := s.plan.Steps[pc]
+		if step == nil {
+			return s.fail(0, detailRange)
+		}
+		s.steps++
+		if s.debug {
+			s.pushTrace(pc, step)
+		}
+		switch step.Opcode {
+		case planv0.Opcode_END:
+			return s.finish(StatusCompleted, 0)
+		case planv0.Opcode_OP:
+			res, err, stop := s.invoke(step, false)
+			if stop {
+				return res, err
+			}
+			pc++
+		case planv0.Opcode_STREAM_OPEN, planv0.Opcode_STREAM_SEND, planv0.Opcode_STREAM_RECV, planv0.Opcode_STREAM_CLOSE:
+			res, err, stop := s.invoke(step, true)
+			if stop {
+				return res, err
+			}
+			pc++
+		case planv0.Opcode_SET:
+			if int(step.HandleSlot) >= len(s.slots) {
+				return s.fail(0, detailRange)
+			}
+			if idx, ok := exprIndex(step.ExprId, s.plan); ok {
+				val, budget, err := s.eval(idx)
+				if err != nil {
+					if budget {
+						return s.fail(0, detailBudget)
+					}
+					return s.fail(0, detailCEL)
+				}
+				str, ok := formatCEL(val)
+				if !ok {
+					return s.fail(0, detailCEL)
+				}
+				s.slots[step.HandleSlot] = str
+			} else {
+				if !s.render(step.TemplateId) {
+					return s.fail(0, detailCapture)
+				}
+				s.slots[step.HandleSlot] = string(s.capture)
+			}
+			pc++
+		case planv0.Opcode_ASSERT:
+			class := step.FailureClass
+			if class == 0 {
+				class = 1
+			}
+			idx, ok := exprIndex(step.ExprId, s.plan)
+			if !ok {
+				return s.fail(class, detailAssert)
+			}
+			val, budget, err := s.eval(idx)
+			if err != nil {
+				if budget {
+					return s.fail(0, detailBudget)
+				}
+				return s.fail(0, detailCEL)
+			}
+			if !truthy(val) {
+				return s.fail(class, detailAssert)
+			}
+			pc++
+		case planv0.Opcode_JUMP:
+			pc = step.TargetStep
+		case planv0.Opcode_JUMP_IF:
+			idx, ok := exprIndex(step.ExprId, s.plan)
+			cond := false
+			if ok {
+				val, budget, err := s.eval(idx)
+				if err != nil {
+					if budget {
+						return s.fail(0, detailBudget)
+					}
+					return s.fail(0, detailCEL)
+				}
+				cond = truthy(val)
+			}
+			if cond {
+				pc = step.TargetStep
+			} else {
+				pc++
+			}
+		case planv0.Opcode_LOOP:
+			pc = s.loopAt(pc, step)
+		case planv0.Opcode_FORK:
+			if !s.spawn(step) {
+				return s.fail(0, detailFork)
+			}
+			pc++
+		case planv0.Opcode_JOIN:
+			status, class, err, stop := s.join(step.JoinPolicy)
+			if err != nil {
+				s.noteDetail(detailFork)
+				return s.finish(StatusFailed, class)
+			}
+			if stop {
+				if status == StatusAborted {
+					return s.abort()
+				}
+				return s.fail(class, detailFork)
+			}
+			pc++
+		case planv0.Opcode_PAUSE:
+			d := time.Duration(0)
+			if step.TimeoutNano > 0 {
+				d = time.Duration(step.TimeoutNano)
+			}
+			if s.clock == nil {
+				return s.fail(0, detailRange)
+			}
+			if err := s.clock.Sleep(s.ctx, d); err != nil {
+				return s.abort()
+			}
+			pc++
+		case planv0.Opcode_AWAIT_REG:
+			key, budget, ok := s.correlationKey(step)
+			if !ok {
+				if budget {
+					return s.fail(0, detailBudget)
+				}
+				return s.fail(0, detailCEL)
+			}
+			if int(step.HandleSlot) >= len(s.slots) {
+				return s.fail(0, detailRange)
+			}
+			s.slots[step.HandleSlot] = key
+			if s.corr != nil {
+				s.corr.Register(key)
+			}
+			pc++
+		case planv0.Opcode_AWAIT:
+			key, budget, ok := s.correlationKey(step)
+			if !ok {
+				if budget {
+					return s.fail(0, detailBudget)
+				}
+				return s.fail(0, detailAwait)
+			}
+			if s.corr == nil {
+				return s.fail(0, detailAwait)
+			}
+			timeout := time.Duration(0)
+			if step.TimeoutNano > 0 {
+				timeout = time.Duration(step.TimeoutNano)
+			}
+			payload, err := s.corr.Await(s.ctx, key, timeout)
+			if err != nil {
+				if s.ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return s.abort()
+				}
+				return s.fail(0, detailAwait)
+			}
+			s.outcome = &adapterv0.Outcome{Status: adapterv0.Status_OK, CapturesJson: payload}
+			pc++
+		case planv0.Opcode_BIND:
+			if s.outcome == nil || len(step.CaptureIds) == 0 || s.plan == nil {
+				return s.fail(0, detailBind)
+			}
+			raw := s.outcome.CapturesJson
+			for _, id := range step.CaptureIds {
+				if int(id) >= len(s.plan.Captures) || s.plan.Captures[id] == nil {
+					return s.fail(0, detailBind)
+				}
+				c := s.plan.Captures[id]
+				val, ok := applyCapture(c, raw)
+				if !ok {
+					return s.fail(0, detailBind)
+				}
+				if len(val) > s.limit {
+					return s.fail(0, detailCapture)
+				}
+				if int(c.TargetSlot) >= len(s.slots) {
+					return s.fail(0, detailRange)
+				}
+				s.slots[c.TargetSlot] = val
+			}
+			pc++
+		case planv0.Opcode_TXN_BEGIN:
+			s.txn++
+			pc++
+		case planv0.Opcode_TXN_END:
+			if s.txn == 0 {
+				return s.fail(0, detailTxn)
+			}
+			s.txn--
+			pc++
+		default:
+			return s.fail(0, detailRange)
+		}
+	}
+}
+
+// loopAt applies the LOOP header. The body does not implicit-jump; a JUMP
+// at BodyEnd is what returns here. When the remaining count is already 0,
+// the counter is cleared and pc moves to the instruction after BodyEnd,
+// which is the instruction after that back-edge.
+func (s *Session) loopAt(pc uint32, step *planv0.Step) uint32 {
+	idx := int(pc)
+	if idx >= len(s.loopRem) {
+		s.ensureLoop(idx + 1)
+	}
+	if s.loopRem[idx] < 0 {
+		s.loopRem[idx] = int64(step.LoopBound)
+	}
+	if s.loopRem[idx] == 0 {
+		s.loopRem[idx] = -1
+		return step.BodyEnd + 1
+	}
+	s.loopRem[idx]--
+	return step.BodyStart
+}
+
+func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
+	if !s.render(step.TemplateId) {
+		res, err := s.fail(0, detailCapture)
+		return res, err, true
+	}
+	var deadline int64
+	if step.TimeoutNano > 0 && s.clock != nil {
+		deadline = s.clock.Mono() + step.TimeoutNano
+	}
+	s.opID++
+	req := port.ExecuteRequest{
+		SessionKey:   s.sessionKey,
+		OpID:         s.opID,
+		Kind:         step.Kind,
+		Payload:      s.capture,
+		DeadlineMono: deadline,
+		Captures:     s.captureRules(step.CaptureIds),
+	}
+	var (
+		out *adapterv0.Outcome
+		err error
+	)
+	if s.adapter == nil {
+		res, err := s.fail(0, detailAdapter)
+		return res, err, true
+	}
+	if stream {
+		out, err = s.adapter.Stream(s.ctx, step.Opcode, req)
+	} else {
+		out, err = s.adapter.Execute(s.ctx, req)
+	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		res, aerr := s.abort()
+		return res, aerr, true
+	}
+	if err != nil {
+		class := uint32(0)
+		if step.FailureClass != 0 {
+			class = step.FailureClass
+		}
+		res, ferr := s.fail(class, detailAdapter)
+		return res, ferr, true
+	}
+	if out == nil {
+		out = okOutcome
+	}
+	s.outcome = out
+	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
+		res, ferr := s.fail(step.FailureClass, detailAdapter)
+		return res, ferr, true
+	}
+	return Result{}, nil, false
+}
+
+func (s *Session) correlationKey(step *planv0.Step) (string, bool, bool) {
+	if step.Kind != "" {
+		return step.Kind, false, true
+	}
+	if idx, ok := exprIndex(step.KeyExprId, s.plan); ok {
+		str, budget, ok := s.evalString(idx)
+		return str, budget, ok
+	}
+	if idx, ok := exprIndex(step.ExprId, s.plan); ok {
+		str, budget, ok := s.evalString(idx)
+		return str, budget, ok
+	}
+	if int(step.HandleSlot) < len(s.slots) {
+		return s.slots[step.HandleSlot], false, true
+	}
+	return "", false, false
+}
+
+// spawn starts a child at TargetStep. JoinPolicy is saved on the frame.
+// Slots are copied once. The child borrows a pooled session.
+//
+//go:noinline
+func (s *Session) spawn(step *planv0.Step) bool {
+	pool := s.pool
+	if pool == nil {
+		return false
+	}
+	child := pool.Get()
+	copy(child.slots, s.slots)
+	child.plan = s.plan
+	child.clock = s.clock
+	child.adapter = s.adapter
+	child.corr = s.corr
+	child.ctx = s.ctx
+	child.pool = pool
+	child.sessionKey = s.sessionKey
+	child.seed = s.seed
+	child.shard = s.shard
+	child.arrival = s.arrival
+	child.limit = s.limit
+	child.debug = s.debug
+	child.ensureCapture(child.limit)
+	frame := &forkFrame{
+		sess:   child,
+		done:   make(chan struct{}),
+		policy: step.JoinPolicy,
+	}
+	s.forks = append(s.forks, frame)
+	go child.runChild(frame, step.TargetStep)
+	return true
+}
+
+//go:noinline
+func (s *Session) runChild(frame *forkFrame, pc uint32) {
+	res, err := s.dispatch(pc)
+	frame.status = res.Status
+	frame.class = res.FailureClass
+	frame.err = err
+	close(frame.done)
+}
+
+func (s *Session) join(joinPolicy uint32) (Status, uint32, error, bool) {
+	aborted, failed, class, saved, err := s.waitForks()
+	// JOIN's own policy wins when it is non-zero. A zero join policy falls
+	// back to the policy saved on FORK so either instruction can carry it.
+	policy := joinPolicy
+	if policy == 0 {
+		policy = saved
+	}
+	if err != nil {
+		return StatusFailed, class, err, true
+	}
+	if aborted || (s.ctx != nil && s.ctx.Err() != nil) {
+		return StatusAborted, 0, nil, true
+	}
+	if policy == 1 && failed {
+		return StatusFailed, class, nil, true
+	}
+	return "", 0, nil, false
+}
+
+func (s *Session) waitForks() (aborted bool, failed bool, class uint32, saved uint32, err error) {
+	for _, f := range s.forks {
+		if f == nil {
+			continue
+		}
+		if saved == 0 {
+			saved = f.policy
+		}
+		if f.done != nil {
+			<-f.done
+		}
+		if f.err != nil && err == nil {
+			err = f.err
+		}
+		switch f.status {
+		case StatusAborted:
+			aborted = true
+		case StatusFailed:
+			failed = true
+			if class == 0 {
+				class = f.class
+			}
+		}
+		if f.sess != nil && s.pool != nil {
+			s.pool.Put(f.sess)
+			f.sess = nil
+		}
+	}
+	for i := range s.forks {
+		s.forks[i] = nil
+	}
+	s.forks = s.forks[:0]
+	return aborted, failed, class, saved, err
+}
+
+func (s *Session) pushTrace(pc uint32, step *planv0.Step) {
+	var file string
+	var line, col uint32
+	if s.plan != nil {
+		for _, e := range s.plan.SourceMap {
+			if e != nil && e.StepId == pc {
+				file = e.File
+				line = e.Line
+				col = e.Column
+				break
+			}
+		}
+	}
+	s.trace = append(s.trace, StepTrace{
+		PC:     pc,
+		Opcode: step.Opcode,
+		File:   file,
+		Line:   line,
+		Column: col,
+	})
+}
+
+func (s *Session) noteDetail(detail string) {
+	s.detail = detail
+	if s.debug && len(s.trace) > 0 {
+		s.trace[len(s.trace)-1].Detail = detail
+	}
+}
+
+func (s *Session) fail(class uint32, detail string) (Result, error) {
+	s.noteDetail(detail)
+	return s.finish(StatusFailed, class)
+}
+
+func (s *Session) abort() (Result, error) {
+	s.noteDetail("aborted")
+	return s.finish(StatusAborted, 0)
+}
+
+func (s *Session) finish(status Status, class uint32) (Result, error) {
+	if len(s.forks) > 0 {
+		s.waitForks()
+	}
+	return s.build(status, class), nil
+}
+
+func (s *Session) build(status Status, class uint32) Result {
+	res := Result{Status: status, FailureClass: class, Steps: s.steps}
+	if !s.debug {
+		return res
+	}
+	if len(s.trace) > 0 {
+		res.Trace = append([]StepTrace(nil), s.trace...)
+	}
+	if len(s.slots) > 0 {
+		res.Slots = append([]string(nil), s.slots...)
+	}
+	return res
+}

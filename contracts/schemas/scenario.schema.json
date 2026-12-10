@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pulseforge.dev/schemas/scenario-v0.1.json",
+  "title": "PulseForge scenario document",
+  "description": "Authoring YAML for a PulseForge plan, contract 0.1.0. Includes are expanded and overlays merged before this schema applies.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": { "type": "string" },
+    "seed": { "type": "integer", "minimum": 0 },
+    "hardEnd": { "type": ["string", "integer"], "description": "Go duration (30s, 10ms) or integer nanoseconds." },
+    "includes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "allowHosts": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "labelCardinality": { "type": "integer", "minimum": 0, "description": "Metric budget. Omitted or 0 means 32." },
+    "capabilities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/capability" }
+    },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/scenario" }
+    },
+    "metrics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/metric" }
+    },
+    "thresholds": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/threshold" }
+    },
+    "dataSources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dataSource" }
+    },
+    "secrets": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^secret://" }
+    },
+    "hooks": { "$ref": "#/$defs/hooks" }
+  },
+  "required": ["scenarios"],
+  "$defs": {
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter"],
+      "properties": {
+        "adapter": { "type": "string" },
+        "minContractVersion": { "type": "string" },
+        "operationKinds": { "type": "array", "items": { "type": "string" } },
+        "imageDigest": { "type": "string" }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "steps"],
+      "properties": {
+        "name": { "type": "string" },
+        "workload": {
+          "type": "string",
+          "pattern": "^(constant:[0-9]+/s|poisson:[0-9]+/s|ramp:[0-9]+-[0-9]+/s|closed:[0-9]+)(,weight=[0-9]+)?$"
+        },
+        "overload": { "enum": ["Drop", "Queue", "Abort"] },
+        "slots": { "type": "integer", "minimum": 0 },
+        "inFlight": { "type": "integer", "minimum": 0 },
+        "phases": { "type": "array", "items": { "type": "string" } },
+        "entry": { "type": "string" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/step" }
+        }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scenario": { "type": "string" },
+        "step": { "type": "string" },
+        "measure": { "type": "string" }
+      }
+    },
+    "threshold": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric"],
+      "properties": {
+        "metric": { "type": "integer", "minimum": 0 },
+        "statistic": { "type": "string" },
+        "comparison": { "type": "string" },
+        "limit": { "type": "number" },
+        "window": { "type": "string" }
+      }
+    },
+    "dataSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "location": { "type": "string" },
+        "format": { "type": "string" },
+        "selection": { "type": "string" },
+        "partition": { "type": "string" }
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "setup": { "type": "array", "items": { "type": "string" } },
+        "teardown": { "type": "array", "items": { "type": "string" } },
+        "sessionInit": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "capture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "rule", "slot"],
+      "properties": {
+        "type": { "type": "string" },
+        "rule": { "type": "string" },
+        "slot": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" }
+      },
+      "unevaluatedProperties": false,
+      "oneOf": [
+        {
+          "required": ["op"],
+          "properties": {
+            "op": { "type": "string" },
+            "kind": { "type": "string" },
+            "url": { "type": "string" },
+            "timeout": { "type": ["string", "integer"] },
+            "captures": { "type": "array", "items": { "$ref": "#/$defs/capture" } }
+          }
+        },
+        {
+          "required": ["set"],
+          "properties": {
+            "set": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["slot"],
+              "properties": {
+                "slot": { "type": "integer", "minimum": 0 },
+                "value": {},
+                "expr": { "type": "string" }
+              }
+            }
+          }
+        },
+        {
+          "required": ["assert"],
+          "properties": { "assert": { "type": "string" } }
+        },
+        {
+          "required": ["pause"],
+          "properties": { "pause": { "type": ["string", "integer"] } }
+        },
+        {
+          "required": ["jump"],
+          "properties": { "jump": { "type": "string" } }
+        },
+        {
+          "required": ["jumpIf"],
+          "properties": {
+            "jumpIf": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["expr", "target"],
+              "properties": {
+                "expr": { "type": "string" },
+                "target": { "type": "string" }
+              }
+            }
+          }
+        },
+        {
+          "required": ["loop"],
+          "properties": {
+            "loop": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["count", "steps"],
+              "properties": {
+                "count": { "type": "integer", "minimum": 1 },
+                "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } }
+              }
+            }
+          }
+        },
+        {
+          "required": ["awaitReg"],
+          "properties": {
+            "awaitReg": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["slot"],
+              "properties": {
+                "key": { "type": "string" },
+                "expr": { "type": "string" },
+                "slot": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        },
+        {
+          "required": ["await"],
+          "properties": {
+            "await": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["slot", "timeout"],
+              "properties": {
+                "slot": { "type": "integer", "minimum": 0 },
+                "timeout": { "type": ["string", "integer"] }
+              }
+            }
+          }
+        },
+        {
+          "required": ["bind"],
+          "properties": {
+            "bind": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["slot", "type", "rule"],
+              "properties": {
+                "slot": { "type": "integer", "minimum": 0 },
+                "type": { "type": "string" },
+                "rule": { "type": "string" }
+              }
+            }
+          }
+        },
+        {
+          "required": ["fork"],
+          "properties": {
+            "fork": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["entry"],
+              "properties": {
+                "entry": { "type": "string" },
+                "policy": { "enum": ["wait", "abort"] }
+              }
+            }
+          }
+        },
+        { "required": ["join"], "properties": { "join": { "const": true } } },
+        { "required": ["txnBegin"], "properties": { "txnBegin": { "const": true } } },
+        { "required": ["txnEnd"], "properties": { "txnEnd": { "const": true } } },
+        {
+          "required": ["streamOpen"],
+          "properties": {
+            "streamOpen": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "kind": { "type": "string" } }
+            }
+          }
+        },
+        {
+          "required": ["streamSend"],
+          "properties": {
+            "streamSend": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "kind": { "type": "string" } }
+            }
+          }
+        },
+        {
+          "required": ["streamRecv"],
+          "properties": {
+            "streamRecv": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["timeout"],
+              "properties": {
+                "kind": { "type": "string" },
+                "timeout": { "type": ["string", "integer"] }
+              }
+            }
+          }
+        },
+        {
+          "required": ["streamClose"],
+          "properties": {
+            "streamClose": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "kind": { "type": "string" } }
+            }
+          }
+        },
+        { "required": ["end"], "properties": { "end": { "const": true } } }
+      ]
+    }
+  }
+}

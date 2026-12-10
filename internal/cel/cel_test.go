@@ -40,6 +40,25 @@ func TestSeededRandomStable(t *testing.T) {
 	}
 }
 
+func TestSlotIndex(t *testing.T) {
+	env, err := pfcel.NewEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pfcel.Eval(env, `slots[0] + "-" + string(arrival_index)`, map[string]any{
+		"slots":         []string{"abc"},
+		"arrival_index": int64(7),
+		"seed":          int64(1),
+		"shard":         int64(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "abc-7" {
+		t.Fatalf("got %#v", got)
+	}
+}
+
 func TestCompileRejectsBadTypes(t *testing.T) {
 	env, err := pfcel.NewEnv()
 	if err != nil {

@@ -1,0 +1,10 @@
+# expect: PF018
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    slots: 1
+    steps:
+            - set: {slot: 4, value: x}
+            - end: true

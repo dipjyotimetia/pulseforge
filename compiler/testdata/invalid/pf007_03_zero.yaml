@@ -1,0 +1,43 @@
+# expect: PF007
+labelCardinality: 0
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - end: true
+metrics:
+  - {scenario: browse, step: s0, measure: latency_nano}
+  - {scenario: browse, step: s1, measure: latency_nano}
+  - {scenario: browse, step: s2, measure: latency_nano}
+  - {scenario: browse, step: s3, measure: latency_nano}
+  - {scenario: browse, step: s4, measure: latency_nano}
+  - {scenario: browse, step: s5, measure: latency_nano}
+  - {scenario: browse, step: s6, measure: latency_nano}
+  - {scenario: browse, step: s7, measure: latency_nano}
+  - {scenario: browse, step: s8, measure: latency_nano}
+  - {scenario: browse, step: s9, measure: latency_nano}
+  - {scenario: browse, step: s10, measure: latency_nano}
+  - {scenario: browse, step: s11, measure: latency_nano}
+  - {scenario: browse, step: s12, measure: latency_nano}
+  - {scenario: browse, step: s13, measure: latency_nano}
+  - {scenario: browse, step: s14, measure: latency_nano}
+  - {scenario: browse, step: s15, measure: latency_nano}
+  - {scenario: browse, step: s16, measure: latency_nano}
+  - {scenario: browse, step: s17, measure: latency_nano}
+  - {scenario: browse, step: s18, measure: latency_nano}
+  - {scenario: browse, step: s19, measure: latency_nano}
+  - {scenario: browse, step: s20, measure: latency_nano}
+  - {scenario: browse, step: s21, measure: latency_nano}
+  - {scenario: browse, step: s22, measure: latency_nano}
+  - {scenario: browse, step: s23, measure: latency_nano}
+  - {scenario: browse, step: s24, measure: latency_nano}
+  - {scenario: browse, step: s25, measure: latency_nano}
+  - {scenario: browse, step: s26, measure: latency_nano}
+  - {scenario: browse, step: s27, measure: latency_nano}
+  - {scenario: browse, step: s28, measure: latency_nano}
+  - {scenario: browse, step: s29, measure: latency_nano}
+  - {scenario: browse, step: s30, measure: latency_nano}
+  - {scenario: browse, step: s31, measure: latency_nano}
+  - {scenario: browse, step: s32, measure: latency_nano}

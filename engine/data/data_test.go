@@ -1,0 +1,332 @@
+package data
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+)
+
+func TestUniqueEightShards(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("id,name\n")
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(&b, "user-%02d,row\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "users.csv"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{{
+		Location:      "users.csv",
+		Format:        "csv",
+		SelectionMode: "unique",
+		PartitionRule: "shard",
+	}}}
+	seen := map[string]int{}
+	for shard := uint32(0); shard < 8; shard++ {
+		s, err := Load(plan, dir, shard, 8, 99)
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := map[string]struct{}{}
+		for {
+			row, err := s.Next(0)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := row["id"]
+			if _, ok := local[id]; ok {
+				t.Fatalf("shard %d repeated %s", shard, id)
+			}
+			local[id] = struct{}{}
+			seen[id]++
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 80 {
+		t.Fatalf("union %d, want 80", len(seen))
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Fatalf("%s on %d shards", id, n)
+		}
+	}
+}
+
+func TestReloadAppend(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rows.csv")
+	if err := os.WriteFile(path, []byte("id\n1\n2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{{
+		Location:      "rows.csv",
+		Format:        "csv",
+		SelectionMode: "sequential",
+		PartitionRule: "shard",
+	}}}
+	s, err := Load(plan, dir, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := mustRow(t, s, "id"); got != "1" {
+		t.Fatalf("first %s", got)
+	}
+	if got := mustRow(t, s, "id"); got != "2" {
+		t.Fatalf("second %s", got)
+	}
+	if _, err := s.Next(0); !errors.Is(err, io.EOF) {
+		t.Fatalf("eof: %v", err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("3\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRow(t, s, "id"); got != "3" {
+		t.Fatalf("appended row %s", got)
+	}
+}
+
+func TestShardPartitionAndGenerator(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ids.csv"), []byte("id\na\nb\nc\nd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{
+		{Location: "ids.csv", Format: "csv", SelectionMode: "sequential", PartitionRule: "shard"},
+		{Location: "range:1-100", Format: "generator", SelectionMode: "sequential"},
+	}}
+	s0, err := Load(plan, dir, 0, 2, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s0.Close()
+	var even []string
+	for {
+		row, err := s0.Next(0)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		even = append(even, row["id"])
+	}
+	if strings.Join(even, ",") != "a,c" {
+		t.Fatalf("shard 0: %v", even)
+	}
+	s1, err := Load(plan, dir, 1, 2, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+	var odd []string
+	for {
+		row, err := s1.Next(0)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		odd = append(odd, row["id"])
+	}
+	if strings.Join(odd, ",") != "b,d" {
+		t.Fatalf("shard 1: %v", odd)
+	}
+
+	genPlan := &planv0.Plan{DataSources: []*planv0.DataSource{{
+		Location: "range:1-100", Format: "generator", SelectionMode: "sequential",
+	}}}
+	gen, err := Load(genPlan, dir, 0, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gen.Close()
+	first, err := gen.Next(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first["n"] != "1" {
+		t.Fatalf("generator first %#v", first)
+	}
+	var count = 1
+	var last string
+	for {
+		row, err := gen.Next(0)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		count++
+		last = row["n"]
+	}
+	if count != 100 || last != "100" {
+		t.Fatalf("generator count %d last %s", count, last)
+	}
+}
+
+func TestJSONLAndRandom(t *testing.T) {
+	dir := t.TempDir()
+	body := "{\"id\":1,\"name\":\"a\"}\n{\"id\":\"2\",\"name\":\"b\"}\n"
+	if err := os.WriteFile(filepath.Join(dir, "rows.jsonl"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{{
+		Location: "rows.jsonl", Format: "jsonl", SelectionMode: "random",
+	}}}
+	a, err := Load(plan, dir, 0, 1, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Load(plan, dir, 0, 1, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	defer b.Close()
+	for i := 0; i < 5; i++ {
+		ra, err := a.Next(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rb, err := b.Next(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ra["id"] != rb["id"] || (ra["id"] != "1" && ra["id"] != "2") {
+			t.Fatalf("random %v vs %v", ra, rb)
+		}
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	p, n, err := ParseSecretURI("secret://env/API_TOKEN")
+	if err != nil || p != "env" || n != "API_TOKEN" {
+		t.Fatalf("env uri %s %s %v", p, n, err)
+	}
+	p, n, err = ParseSecretURI("secret://file/tokens/db")
+	if err != nil || p != "file" || n != "tokens/db" {
+		t.Fatalf("file uri %s %s %v", p, n, err)
+	}
+	for _, bad := range []string{
+		"", "API_TOKEN", "env:API_TOKEN", "http://env/API_TOKEN",
+		"secret://", "secret://env", "secret:///name", "not-a-secret",
+		"secret://file/../db",
+	} {
+		if _, _, err := ParseSecretURI(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+
+	t.Setenv("PF_TEST_SECRET", "abc")
+	got, err := EnvResolver{}.Resolve(context.Background(), "secret://env/PF_TEST_SECRET")
+	if err != nil || got != "abc" {
+		t.Fatalf("env resolve %q %v", got, err)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "db"), []byte("s3cret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = (FileResolver{Dir: dir}).Resolve(context.Background(), "secret://file/db")
+	if err != nil || got != "s3cret" {
+		t.Fatalf("file resolve %q %v", got, err)
+	}
+	if _, err := (FileResolver{Dir: dir}).Resolve(context.Background(), "secret://file/../db"); err == nil {
+		t.Fatal("file resolver accepted ..")
+	}
+	if _, err := (FileResolver{Dir: dir}).Resolve(context.Background(), "secret://file/../../etc/passwd"); err == nil {
+		t.Fatal("file resolver accepted nested ..")
+	}
+
+	var buf bytes.Buffer
+	w := ScrubWriter(&buf, []string{"super-secret"})
+	if _, err := io.WriteString(w, "prefix super-"); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(buf.Bytes(), []byte("super-secret")) {
+		t.Fatalf("leaked early: %q", buf.Bytes())
+	}
+	if _, err := io.WriteString(w, "secret suffix"); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(buf.Bytes(), []byte("super-secret")) {
+		t.Fatalf("leaked: %q", buf.Bytes())
+	}
+	if !bytes.Contains(buf.Bytes(), []byte("prefix ")) || !bytes.Contains(buf.Bytes(), []byte(" suffix")) {
+		t.Fatalf("scrubbed too much: %q", buf.Bytes())
+	}
+}
+
+func TestTeardownAll(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var ran []string
+	l := Lifecycle{
+		Setup: []Hook{
+			{Name: "setup-a", Fn: func(ctx context.Context) error { return errors.New("nope") }},
+			{Name: "setup-b", Fn: func(ctx context.Context) error {
+				t.Fatal("setup continued after error")
+				return nil
+			}},
+		},
+		Teardown: []Hook{
+			{Name: "first", Fn: func(ctx context.Context) error {
+				ran = append(ran, "first")
+				if ctx.Err() != nil {
+					t.Fatal("teardown received a cancelled context")
+				}
+				return errors.New("boom")
+			}},
+			{Name: "second", Fn: func(ctx context.Context) error {
+				ran = append(ran, "second")
+				if ctx.Err() != nil {
+					t.Fatal("teardown received a cancelled context")
+				}
+				return nil
+			}},
+		},
+	}
+	if err := l.SetupAll(context.Background()); err == nil {
+		t.Fatal("setup should fail")
+	}
+	if err := l.TeardownAll(ctx); err == nil {
+		t.Fatal("expected teardown error")
+	}
+	if strings.Join(ran, ",") != "first,second" {
+		t.Fatalf("ran %v", ran)
+	}
+}
+
+func mustRow(t *testing.T, s *Set, col string) string {
+	t.Helper()
+	row, err := s.Next(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row[col]
+}

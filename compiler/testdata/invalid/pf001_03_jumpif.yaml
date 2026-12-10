@@ -1,0 +1,12 @@
+# expect: PF001
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - jumpIf:
+                expr: nope
+                target: done
+            - name: done
+              end: true

@@ -44,7 +44,9 @@ Licensed under the [Apache License, Version 2.0](LICENSE).
 
 ## Milestone status
 
-**M0 is frozen** (2026-12-10). Plan, Adapter, and Evidence contracts are at **v0.1** (`contracts/VERSION` = 0.1.0). See [docs/M0_EXIT.md](docs/M0_EXIT.md) for the exit checklist and M1 critical path. Normative M1 specs are [SPEC-08](docs/specs/SPEC-08.md)–[SPEC-16](docs/specs/SPEC-16.md).
+**M0 is frozen** (2026-12-10). Plan, Adapter, and Evidence contracts are at **v0.1** (`contracts/VERSION` = 0.1.0). See [docs/M0_EXIT.md](docs/M0_EXIT.md) for the exit checklist and M1 critical path. Normative M1 specs are [SPEC-08](docs/specs/SPEC-08.md)–[SPEC-16](docs/specs/SPEC-16.md). SPEC-17–SPEC-34 stay stubs until their milestone is detailed.
+
+The M1 engine lives in `compiler/`, `engine/`, `adapters/http/`, and `cmd/pulseforge/`. It targets the current Go release (1.27) and current module versions of CEL, gRPC, and protobuf.
 
 ## Engine implementation language
 

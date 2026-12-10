@@ -1,0 +1,383 @@
+// Package data loads sharded CSV, JSONL, and generator tables, resolves
+// secret:// URIs, and runs lifecycle hooks outside the executor hot path.
+package data
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+)
+
+// Set is the shard-local view of a plan's data sources.
+type Set struct {
+	shardID    uint32
+	shardCount uint32
+	sources    []source
+	closed     bool
+}
+
+type source struct {
+	format    string
+	mode      string
+	partition string
+	location  string
+	path      string
+	rows      []map[string]string
+	cursor    int
+	rng       *rand.Rand
+}
+
+// Load reads every data source and keeps the rows that belong to this shard.
+// shardCount 0 is treated as 1. seed makes random selection deterministic.
+func Load(plan *planv0.Plan, baseDir string, shardID, shardCount uint32, seed uint64) (*Set, error) {
+	if plan == nil {
+		return nil, fmt.Errorf("data: nil plan")
+	}
+	if shardCount == 0 {
+		shardCount = 1
+	}
+	s := &Set{shardID: shardID, shardCount: shardCount}
+	for i, ds := range plan.GetDataSources() {
+		if ds == nil {
+			return nil, fmt.Errorf("data: nil source %d", i)
+		}
+		switch strings.TrimSpace(ds.GetFormat()) {
+		case "hook", "allow":
+			// Compiler metadata stored beside tables. Not a row source.
+			continue
+		}
+		src, err := newSource(ds, baseDir, shardID, shardCount, seed, i)
+		if err != nil {
+			return nil, err
+		}
+		s.sources = append(s.sources, src)
+	}
+	return s, nil
+}
+
+func newSource(ds *planv0.DataSource, baseDir string, shardID, shardCount uint32, seed uint64, index int) (source, error) {
+	mode := strings.TrimSpace(ds.GetSelectionMode())
+	switch mode {
+	case "", "sequential":
+		mode = "sequential"
+	case "random", "unique":
+	default:
+		return source{}, fmt.Errorf("data: unknown selection mode %q", mode)
+	}
+	format := strings.TrimSpace(ds.GetFormat())
+	switch format {
+	case "csv", "jsonl", "generator":
+	default:
+		return source{}, fmt.Errorf("data: unknown format %q", format)
+	}
+	src := source{
+		format:    format,
+		mode:      mode,
+		partition: strings.TrimSpace(ds.GetPartitionRule()),
+		location:  ds.GetLocation(),
+		rng:       rand.New(rand.NewPCG(seed, uint64(index)+1)),
+	}
+	if format != "generator" {
+		if filepath.IsAbs(ds.GetLocation()) {
+			src.path = ds.GetLocation()
+		} else {
+			src.path = filepath.Join(baseDir, ds.GetLocation())
+		}
+	}
+	rows, err := src.read(shardID, shardCount)
+	if err != nil {
+		return source{}, err
+	}
+	src.rows = rows
+	return src, nil
+}
+
+// Next returns the next row for sourceIndex. Sequential and unique selections
+// stop with io.EOF. Random selection is deterministic for the Load seed.
+func (s *Set) Next(sourceIndex int) (map[string]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("data: nil set")
+	}
+	if s.closed {
+		return nil, fmt.Errorf("data: closed")
+	}
+	if sourceIndex < 0 || sourceIndex >= len(s.sources) {
+		return nil, fmt.Errorf("data: source index %d out of range", sourceIndex)
+	}
+	src := &s.sources[sourceIndex]
+	if len(src.rows) == 0 || (src.mode != "random" && src.cursor >= len(src.rows)) {
+		return nil, io.EOF
+	}
+	var row map[string]string
+	if src.mode == "random" {
+		row = src.rows[src.rng.IntN(len(src.rows))]
+	} else {
+		row = src.rows[src.cursor]
+		src.cursor++
+	}
+	return cloneMap(row), nil
+}
+
+// Reload re-reads every source. The sequential cursor is kept, so an appended
+// row is returned by the next Next call once earlier rows have been consumed.
+func (s *Set) Reload() error {
+	if s == nil {
+		return fmt.Errorf("data: nil set")
+	}
+	if s.closed {
+		return fmt.Errorf("data: closed")
+	}
+	next := make([][]map[string]string, len(s.sources))
+	for i := range s.sources {
+		rows, err := s.sources[i].read(s.shardID, s.shardCount)
+		if err != nil {
+			return err
+		}
+		next[i] = rows
+	}
+	for i := range s.sources {
+		s.sources[i].rows = next[i]
+	}
+	return nil
+}
+
+// Close releases the set. Further Next and Reload calls fail.
+func (s *Set) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.closed = true
+	return nil
+}
+
+func (src source) read(shardID, shardCount uint32) ([]map[string]string, error) {
+	rows, firsts, err := src.parseAll()
+	if err != nil {
+		return nil, err
+	}
+	return filterRows(rows, firsts, src.mode, src.partition, shardID, shardCount), nil
+}
+
+func (src source) parseAll() ([]map[string]string, []string, error) {
+	switch src.format {
+	case "csv":
+		b, err := os.ReadFile(src.path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("data: %w", err)
+		}
+		return parseCSV(b)
+	case "jsonl":
+		b, err := os.ReadFile(src.path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("data: %w", err)
+		}
+		return parseJSONL(b)
+	case "generator":
+		return parseRange(src.location)
+	default:
+		return nil, nil, fmt.Errorf("data: unknown format %q", src.format)
+	}
+}
+
+func filterRows(rows []map[string]string, firsts []string, mode, partition string, shardID, shardCount uint32) []map[string]string {
+	seen := map[string]struct{}{}
+	out := make([]map[string]string, 0, len(rows))
+	unique := mode == "unique" || partition == "unique"
+	for i := range rows {
+		first := ""
+		if i < len(firsts) {
+			first = firsts[i]
+		}
+		if unique {
+			if _, ok := seen[first]; ok {
+				continue
+			}
+			seen[first] = struct{}{}
+		}
+		if !onShard(unique, shardID, shardCount, i, first) {
+			continue
+		}
+		out = append(out, rows[i])
+	}
+	return out
+}
+
+func onShard(unique bool, shardID, shardCount uint32, index int, first string) bool {
+	if shardCount <= 1 {
+		return shardID == 0
+	}
+	if unique {
+		return hashShard(first, shardCount) == shardID
+	}
+	return uint32(index)%shardCount == shardID
+}
+
+func hashShard(val string, n uint32) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(val))
+	return h.Sum32() % n
+}
+
+func cloneMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func parseCSV(data []byte) ([]map[string]string, []string, error) {
+	r := csv.NewReader(bytes.NewReader(data))
+	recs, err := r.ReadAll()
+	if err != nil {
+		return nil, nil, fmt.Errorf("data: csv: %w", err)
+	}
+	if len(recs) == 0 {
+		return nil, nil, fmt.Errorf("data: csv: missing header")
+	}
+	header := recs[0]
+	rows := make([]map[string]string, 0, len(recs)-1)
+	firsts := make([]string, 0, len(recs)-1)
+	for _, rec := range recs[1:] {
+		m := make(map[string]string, len(header))
+		for i, col := range header {
+			if i < len(rec) {
+				m[col] = rec[i]
+			} else {
+				m[col] = ""
+			}
+		}
+		first := ""
+		if len(rec) > 0 {
+			first = rec[0]
+		}
+		rows = append(rows, m)
+		firsts = append(firsts, first)
+	}
+	return rows, firsts, nil
+}
+
+func parseJSONL(data []byte) ([]map[string]string, []string, error) {
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var rows []map[string]string
+	var firsts []string
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		m, first, err := parseJSONObject(line)
+		if err != nil {
+			return nil, nil, fmt.Errorf("data: jsonl line %d: %w", lineNo, err)
+		}
+		rows = append(rows, m)
+		firsts = append(firsts, first)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, nil, fmt.Errorf("data: jsonl: %w", err)
+	}
+	return rows, firsts, nil
+}
+
+func parseJSONObject(line string) (map[string]string, string, error) {
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, "", err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok || d != '{' {
+		return nil, "", fmt.Errorf("expected object")
+	}
+	out := map[string]string{}
+	var first string
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, "", err
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return nil, "", fmt.Errorf("bad key")
+		}
+		var raw any
+		if err := dec.Decode(&raw); err != nil {
+			return nil, "", err
+		}
+		if first == "" {
+			first = key
+		}
+		out[key] = scalarString(raw)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, "", err
+	}
+	return out, first, nil
+}
+
+func scalarString(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return t
+	case json.Number:
+		return t.String()
+	case bool:
+		return strconv.FormatBool(t)
+	default:
+		b, err := json.Marshal(t)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+}
+
+var rangePattern = regexp.MustCompile(`^range:(-?\d+)-(-?\d+)$`)
+
+func parseRange(location string) ([]map[string]string, []string, error) {
+	m := rangePattern.FindStringSubmatch(strings.TrimSpace(location))
+	if m == nil {
+		return nil, nil, fmt.Errorf("data: generator location %q", location)
+	}
+	start, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return nil, nil, fmt.Errorf("data: generator: %w", err)
+	}
+	end, err := strconv.ParseInt(m[2], 10, 64)
+	if err != nil {
+		return nil, nil, fmt.Errorf("data: generator: %w", err)
+	}
+	if end < start {
+		return nil, nil, fmt.Errorf("data: generator: empty range %d-%d", start, end)
+	}
+	if end-start > 10_000_000 {
+		return nil, nil, fmt.Errorf("data: generator: range too large")
+	}
+	n := int(end-start) + 1
+	rows := make([]map[string]string, 0, n)
+	firsts := make([]string, 0, n)
+	for v := start; v <= end; v++ {
+		s := strconv.FormatInt(v, 10)
+		rows = append(rows, map[string]string{"n": s})
+		firsts = append(firsts, s)
+	}
+	return rows, firsts, nil
+}

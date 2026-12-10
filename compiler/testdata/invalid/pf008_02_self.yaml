@@ -1,0 +1,9 @@
+# expect: PF008
+includes:
+  - pf008_02_self.yaml
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+      - end: true

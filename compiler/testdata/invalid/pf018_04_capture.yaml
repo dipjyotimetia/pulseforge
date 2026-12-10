@@ -1,0 +1,14 @@
+# expect: PF018
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    slots: 1
+    steps:
+            - op: http
+              kind: get
+              url: https://example.test/
+              captures:
+                - {type: regex, rule: "(.*)", slot: 9}
+            - end: true

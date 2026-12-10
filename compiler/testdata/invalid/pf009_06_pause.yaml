@@ -1,0 +1,9 @@
+# expect: PF009
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - pause: yesterday
+            - end: true
