@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/adapters/echo/go/echo"
@@ -81,8 +82,8 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient) error {
 	deadline := echo.MonoNano() + int64(30*time.Second)
 	var mu sync.Mutex
 	outcomes := make(map[uint64]*adapterv0.Outcome)
-	statsSeen := 0
-	creditAck := false
+	var statsSeen atomic.Int32
+	var creditAck atomic.Bool
 
 	recvDone := make(chan error, 1)
 	go func() {
@@ -102,9 +103,9 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient) error {
 					return
 				}
 			case *adapterv0.OutcomeFrame_Stats:
-				statsSeen++
+				statsSeen.Add(1)
 			case *adapterv0.OutcomeFrame_Credit:
-				creditAck = true
+				creditAck.Store(true)
 			}
 		}
 	}()
@@ -175,7 +176,7 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient) error {
 	}
 
 	deadlineStats := time.After(2 * time.Second)
-	for statsSeen == 0 {
+	for statsSeen.Load() == 0 {
 		select {
 		case err := <-recvDone:
 			if err != nil {
@@ -186,7 +187,7 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if !creditAck {
+	if !creditAck.Load() {
 		return errors.New("expected credit ack")
 	}
 
