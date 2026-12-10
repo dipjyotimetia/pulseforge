@@ -54,3 +54,7 @@ SPEC-09 (interpreter)┘                                      │
                                                               ▼
                                     SPEC-14 ∥ SPEC-15 ∥ SPEC-16 (verdicts / data / CLI)
 ```
+
+## Later milestones
+
+M2 through M6 landed on `main` after this exit note. The run manager, leases, provisioner, correlator, and adapters live in `controller/`, `provisioner/`, `engine/correlator/`, and `adapters/`.

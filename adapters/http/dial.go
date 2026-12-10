@@ -113,12 +113,20 @@ func ipNetwork(network string, ip net.IP) (string, bool) {
 
 type phaseTrace struct {
 	mu                  sync.Mutex
+	now                 func() int64
 	dnsStart, dnsDone   int64
 	connStart, connDone int64
 	tlsStart, tlsDone   int64
 	getConn, gotConn    int64
 	reused              bool
 	wrote, first        int64
+}
+
+func (p *phaseTrace) stamp() int64 {
+	if p != nil && p.now != nil {
+		return p.now()
+	}
+	return time.Now().UnixNano()
 }
 
 func (p *phaseTrace) trace() *httptrace.ClientTrace {
@@ -133,7 +141,7 @@ func (p *phaseTrace) trace() *httptrace.ClientTrace {
 		GotConn: func(info httptrace.GotConnInfo) {
 			p.mu.Lock()
 			if p.gotConn == 0 {
-				p.gotConn = time.Now().UnixNano()
+				p.gotConn = p.stamp()
 			}
 			p.reused = info.Reused
 			p.mu.Unlock()
@@ -146,7 +154,7 @@ func (p *phaseTrace) trace() *httptrace.ClientTrace {
 func (p *phaseTrace) mark(slot *int64) {
 	p.mu.Lock()
 	if *slot == 0 {
-		*slot = time.Now().UnixNano()
+		*slot = p.stamp()
 	}
 	p.mu.Unlock()
 }

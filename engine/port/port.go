@@ -16,6 +16,10 @@ type ExecuteRequest struct {
 	DeadlineMono int64
 	Captures     []*adapterv0.CaptureRule
 	Trace        map[string]string
+	// Clock is the host monotonic clock. Adapters use it for phase stamps.
+	Clock Clock
+	// IntendedMono is the scheduler's intended arrival, on Clock.
+	IntendedMono int64
 }
 
 // AdapterPort is the only gateway from the interpreter to adapters.

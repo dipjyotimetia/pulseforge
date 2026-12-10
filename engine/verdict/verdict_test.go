@@ -10,6 +10,28 @@ import (
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 )
 
+func TestDefaultGatesUseScheduledDenominator(t *testing.T) {
+	h := iev.NewLatencyHistogram()
+	if err := h.RecordValue(1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	pass := Evaluate(Input{
+		Counters:   map[string]uint64{"scheduled": 1000, "missed": 1, "in_flight_ceiling_hit": 0},
+		Histograms: map[string]*hdr.Histogram{"scheduler_lag_nano": h},
+		Gates:      DefaultGates(),
+	})
+	if pass.ExitCode != 0 {
+		t.Fatalf("exit %d %+v", pass.ExitCode, pass.Validity)
+	}
+	fail := Evaluate(Input{
+		Counters: map[string]uint64{"scheduled": 1000, "missed": 2, "in_flight_ceiling_hit": 1},
+		Gates:    DefaultGates(),
+	})
+	if fail.ExitCode != 2 || !fail.Invalid {
+		t.Fatalf("exit %d", fail.ExitCode)
+	}
+}
+
 func TestExitCodesAndReports(t *testing.T) {
 	const key = "browse.fetch.latency_nano"
 	h := iev.NewLatencyHistogram()

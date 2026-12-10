@@ -25,16 +25,27 @@ func operationFrom(req port.ExecuteRequest) *adapterv0.Operation {
 	}
 }
 
-// applyDeadline extends a Unix-nano operation deadline by the configured grace.
-// Explicit cancellation of ctx is unchanged.
-func applyDeadline(ctx context.Context, deadlineMono int64, grace time.Duration) (context.Context, context.CancelFunc) {
-	if deadlineMono < unixDeadlineFloor {
+// applyDeadline cancels ctx when deadlineMono passes on clock, then adds grace.
+// A nil clock keeps the historical Unix-nano behavior for deadlines at or
+// above unixDeadlineFloor and ignores smaller monotonic offsets.
+func applyDeadline(ctx context.Context, deadlineMono int64, grace time.Duration, clock port.Clock) (context.Context, context.CancelFunc) {
+	if deadlineMono <= 0 {
 		return ctx, func() {}
 	}
-	return context.WithDeadline(ctx, time.Unix(0, deadlineMono).Add(grace))
+	if clock == nil {
+		if deadlineMono < unixDeadlineFloor {
+			return ctx, func() {}
+		}
+		return context.WithDeadline(ctx, time.Unix(0, deadlineMono).Add(grace))
+	}
+	remain := time.Duration(deadlineMono-clock.Mono()) + grace
+	if remain < 0 {
+		remain = 0
+	}
+	return context.WithTimeout(ctx, remain)
 }
 
-func outcomeFromCtx(ctx context.Context, req port.ExecuteRequest) *adapterv0.Outcome {
+func outcomeFromCtx(ctx context.Context, req port.ExecuteRequest, clock port.Clock) *adapterv0.Outcome {
 	st := adapterv0.Status_CANCELLED
 	class := "cancelled"
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -45,7 +56,7 @@ func outcomeFromCtx(ctx context.Context, req port.ExecuteRequest) *adapterv0.Out
 	if err := ctx.Err(); err != nil {
 		msg = err.Error()
 	}
-	now := time.Now().UnixNano()
+	now := monoNow(clock)
 	return &adapterv0.Outcome{
 		OpId:               req.OpID,
 		Status:             st,
@@ -56,8 +67,8 @@ func outcomeFromCtx(ctx context.Context, req port.ExecuteRequest) *adapterv0.Out
 	}
 }
 
-func faultOutcome(req port.ExecuteRequest, msg string) *adapterv0.Outcome {
-	now := time.Now().UnixNano()
+func faultOutcome(req port.ExecuteRequest, msg string, clock port.Clock) *adapterv0.Outcome {
+	now := monoNow(clock)
 	return &adapterv0.Outcome{
 		OpId:               req.OpID,
 		Status:             adapterv0.Status_ADAPTER_FAULT,
@@ -71,19 +82,26 @@ func faultOutcome(req port.ExecuteRequest, msg string) *adapterv0.Outcome {
 // stamp fills a missing dispatch/complete bracket with wall-clock nanos and
 // keeps completed >= dispatched. Adapters that already set the fields are
 // left alone aside from that ordering clamp.
-func stamp(out *adapterv0.Outcome, opID uint64) *adapterv0.Outcome {
+func monoNow(clock port.Clock) int64 {
+	if clock != nil {
+		return clock.Mono()
+	}
+	return time.Now().UnixNano()
+}
+
+func stamp(out *adapterv0.Outcome, opID uint64, clock port.Clock) *adapterv0.Outcome {
 	if out == nil {
 		out = &adapterv0.Outcome{OpId: opID, Status: adapterv0.Status_OK}
 	}
 	if out.OpId == 0 {
 		out.OpId = opID
 	}
-	now := time.Now().UnixNano()
+	now := monoNow(clock)
 	if out.DispatchedMonoNano == 0 {
 		out.DispatchedMonoNano = now
 	}
 	if out.CompletedMonoNano == 0 {
-		out.CompletedMonoNano = time.Now().UnixNano()
+		out.CompletedMonoNano = monoNow(clock)
 	}
 	if out.CompletedMonoNano < out.DispatchedMonoNano {
 		out.CompletedMonoNano = out.DispatchedMonoNano

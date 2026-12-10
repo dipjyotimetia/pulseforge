@@ -31,8 +31,6 @@ message RegisterResponse {
   uint64 fencing_token = 2;
   int64 lease_expiry_unix_nano = 3;
   RunBinding binding = 4;
-  // Every assignment for this worker. binding is the first entry.
-  repeated RunBinding bindings = 5;
 }
 
 message RunBinding {
@@ -42,6 +40,9 @@ message RunBinding {
   int64 heartbeat_interval_nano = 4;
   uint32 shard_id = 5;
   uint32 shard_count = 6;
+  // scenario_indices lists every scenario this worker must run.
+  // Empty means the whole plan (a single unpartitioned worker).
+  repeated uint32 scenario_indices = 7;
 }
 
 message SessionFrame {
@@ -80,6 +81,10 @@ message ScenarioCommand {
 message StartScenario {
   uint32 scenario_index = 1;
   int64 scheduled_start_unix_nano = 2;
+  // Absolute wall-clock barrier shared by every worker. The compiled plan
+  // keeps hard_end_unix_nano as a digest-stable duration when it is below
+  // the Unix-nano floor.
+  int64 hard_end_unix_nano = 3;
 }
 
 message PauseScenario {
@@ -123,6 +128,8 @@ message UploadEvidenceRequest {
     bytes bundle_bytes = 4;
     string bundle_uri = 5;
   }
+  // fencing_token must match the worker's active lease. A stale token is rejected.
+  uint64 fencing_token = 6;
 }
 
 message UploadEvidenceResponse {

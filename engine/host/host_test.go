@@ -471,6 +471,47 @@ func livePIDs(socketPath string) []int {
 	return pids
 }
 
+func TestCreditStarvationNotified(t *testing.T) {
+	var starved atomic.Int32
+	h := host.New(host.Options{CreditWindow: 1, OnCreditStarve: func() { starved.Add(1) }})
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	h.Register("gate", &gateBuiltin{release: release, started: started})
+	p, err := h.Port("gate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := p.Execute(ctx, port.ExecuteRequest{OpID: 1})
+		errCh <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("first execute did not start")
+	}
+	go func() {
+		_, err := p.Execute(ctx, port.ExecuteRequest{OpID: 2})
+		errCh <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for starved.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
+	if starved.Load() == 0 {
+		t.Fatal("credit starvation was not reported")
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func isZombie(pid int) bool {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {

@@ -358,3 +358,86 @@ func TestMissingFile(t *testing.T) {
 		t.Fatal("expected I/O error")
 	}
 }
+
+func TestUnknownAdapterRejected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scenario.yaml")
+	body := []byte("name: t\nseed: 1\ncapabilities:\n  - adapter: http\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - op: kafka\n        kind: produce\n        url: https://example.test/\n      - end: true\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, diags, err := Compile([]string{path}, Options{})
+	if err == nil && len(diags) == 0 {
+		t.Fatal("expected unknown adapter diagnostic")
+	}
+	found := false
+	for _, d := range diags {
+		if strings.Contains(d.Error(), "unknown adapter") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("diags %v err %v", diags, err)
+	}
+}
+
+func TestIncludeCannotEscapeRoot(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside.yaml")
+	if err := os.WriteFile(outside, []byte("name: leaked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "scenario")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "scenario.yaml")
+	body := []byte("name: t\nincludes: [\"../outside.yaml\"]\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - end: true\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, diags, err := Compile([]string{path}, Options{})
+	if err == nil && len(diags) == 0 {
+		t.Fatal("expected include escape diagnostic")
+	}
+	found := false
+	for _, d := range diags {
+		if strings.Contains(d.Error(), "escapes") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("diags %v err %v", diags, err)
+	}
+}
+
+func TestHardEndDurationKeepsDigestStable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scenario.yaml")
+	body := []byte("name: t\nseed: 1\nhardEnd: 30s\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - end: true\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, _, err := Compile([]string{path}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := Compile([]string{path}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.GetHeader().GetHardEndUnixNano() != int64(30*1e9) {
+		t.Fatalf("hard end %d", a.GetHeader().GetHardEndUnixNano())
+	}
+	da, err := canonical.DigestHex(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := canonical.DigestHex(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if da != db {
+		t.Fatalf("digest changed %s %s", da, db)
+	}
+}

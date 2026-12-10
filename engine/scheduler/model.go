@@ -52,48 +52,43 @@ type generator struct {
 	limit   uint64
 	stopped bool
 
-	kind  modelKind
-	gap   int64
-	rate  float64
-	state uint64
-	prev  int64
-	a, b  float64
-	denom float64
-	think int64
+	kind    modelKind
+	gap     int64
+	rate    float64
+	state   uint64
+	prev    int64
+	a, b    float64
+	denom   float64
+	think   int64
+	ceiling uint32
 }
 
-func compile(plan *planv0.Plan, cfg Config) ([]*generator, []policy, error) {
+func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 	if plan == nil {
-		return nil, nil, fmt.Errorf("scheduler: nil plan")
+		return nil, fmt.Errorf("scheduler: nil plan")
 	}
 	if cfg.Think < 0 {
-		return nil, nil, fmt.Errorf("scheduler: negative think")
-	}
-	allow, err := scenarioAllow(cfg.Scenarios, len(plan.Scenarios))
-	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("scheduler: negative think")
 	}
 	gens := make([]*generator, 0, len(plan.Scenarios))
-	pols := make([]policy, len(plan.Scenarios))
 	for i, sc := range plan.Scenarios {
 		if sc == nil {
-			return nil, nil, fmt.Errorf("scheduler: nil scenario %d", i)
+			return nil, fmt.Errorf("scheduler: nil scenario %d", i)
 		}
 		m, err := parseWorkload(sc.GetWorkloadModel())
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		pol, err := parsePolicy(sc.GetOverloadPolicy())
 		if err != nil {
-			return nil, nil, err
-		}
-		pols[i] = pol
-		if allow != nil && !allow[uint32(i)] {
-			continue
+			return nil, err
 		}
 		limit := cfg.MaxArrivals
 		if m.kind == modelClosed && m.closed < limit {
 			limit = m.closed
+		}
+		if scenarioExcluded(cfg, uint32(i)) {
+			limit = 0
 		}
 		denom := uint64(1)
 		if cfg.MaxArrivals > 1 {
@@ -116,27 +111,22 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, []policy, error) {
 			b:          m.b,
 			denom:      float64(denom),
 			think:      int64(cfg.Think),
+			ceiling:    sc.GetInFlightCeiling(),
 		})
 	}
-	if len(gens) == 0 {
-		return nil, nil, fmt.Errorf("scheduler: no scenarios")
-	}
-	return gens, pols, nil
+	return gens, nil
 }
 
-// scenarioAllow returns nil when every scenario is included.
-func scenarioAllow(ids []uint32, n int) (map[uint32]bool, error) {
-	if ids == nil {
-		return nil, nil
+func scenarioExcluded(cfg Config, index uint32) bool {
+	if len(cfg.OnlyScenarios) == 0 {
+		return false
 	}
-	allow := make(map[uint32]bool, len(ids))
-	for _, id := range ids {
-		if int(id) >= n {
-			return nil, fmt.Errorf("scheduler: scenario %d out of range", id)
+	for _, id := range cfg.OnlyScenarios {
+		if id == index {
+			return false
 		}
-		allow[id] = true
 	}
-	return allow, nil
+	return true
 }
 
 func parsePolicy(s string) (policy, error) {

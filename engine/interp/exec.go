@@ -81,6 +81,7 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	s.shard = req.Shard
 	s.arrival = req.ArrivalIndex
 	s.debug = req.Debug
+	s.intended = req.IntendedMono
 	s.limit = limit
 	s.ensureCapture(limit)
 	for i, v := range req.InitialSlots {
@@ -338,6 +339,8 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		Payload:      s.capture,
 		DeadlineMono: deadline,
 		Captures:     s.captureRules(step.CaptureIds),
+		Clock:        s.clock,
+		IntendedMono: s.intended,
 	}
 	var (
 		out *adapterv0.Outcome
@@ -378,6 +381,13 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		out = okOutcome
 	}
 	s.outcome = out
+	s.samples = append(s.samples, OpSample{
+		Intended:   s.intended,
+		Dispatched: out.DispatchedMonoNano,
+		FirstByte:  out.FirstByteMonoNano,
+		Completed:  out.CompletedMonoNano,
+		OK:         out.Status == adapterv0.Status_OK,
+	})
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
 		return res, ferr, true
@@ -549,6 +559,9 @@ func (s *Session) finish(status Status, class uint32) (Result, error) {
 
 func (s *Session) build(status Status, class uint32) Result {
 	res := Result{Status: status, FailureClass: class, Steps: s.steps}
+	if len(s.samples) > 0 {
+		res.Ops = append([]OpSample(nil), s.samples...)
+	}
 	if !s.debug {
 		return res
 	}

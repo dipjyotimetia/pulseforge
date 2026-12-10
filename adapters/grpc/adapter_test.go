@@ -319,6 +319,21 @@ func startEcho(t *testing.T) (string, *echoServer) {
 	return lis.Addr().String(), impl
 }
 
+func TestFinishFirstByteUsesTTFB(t *testing.T) {
+	dispatched := mono()
+	const ttfb = int64(5 * time.Millisecond)
+	out := finish(&adapterv0.Operation{}, dispatched, adapterv0.Status_OK, codes.OK, nil, "", "", 0, ttfb)
+	if out.GetFirstByteMonoNano() != dispatched+ttfb {
+		t.Fatalf("first byte %d want %d", out.GetFirstByteMonoNano(), dispatched+ttfb)
+	}
+	if out.GetCompletedMonoNano() < out.GetFirstByteMonoNano() {
+		t.Fatalf("completed %d before first byte %d", out.GetCompletedMonoNano(), out.GetFirstByteMonoNano())
+	}
+	if out.GetPhasesNano()["ttfb"] != ttfb {
+		t.Fatalf("ttfb phase %d", out.GetPhasesNano()["ttfb"])
+	}
+}
+
 func opTo(target, method string) *adapterv0.Operation {
 	payload, _ := json.Marshal(map[string]string{"target": target, "method": method})
 	return &adapterv0.Operation{Kind: "unary", Payload: payload}

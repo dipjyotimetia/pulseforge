@@ -1,17 +1,18 @@
 // Package scheduler generates intended arrivals for one shard and admits
 // them to per-executor queues under Drop, Queue, and Abort.
 //
-// Account and Simulate are discrete-event: nothing waits on a clock, and a
-// non-stall dispatch has zero service time. Run is the timing thread. It
-// sleeps until each arrival is due, then applies the same admission rules.
-// A live dispatch occupies one queue slot until Dispatch.Release is drained
-// on the timing thread. A stall wedges a slot until the run ends.
+// Account and Simulate are discrete-event: nothing waits on a clock.
+// Run is the timing thread. It sleeps until each arrival is due, then
+// applies the same admission rules. A non-stall dispatch has zero service
+// time and does not occupy a queue slot. A stall wedges a slot until the
+// run ends.
 package scheduler
 
 import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -26,6 +27,7 @@ const (
 	CauseDropPolicy      Cause = "drop_policy"
 	CausePastEnd         Cause = "past_end"
 	CauseExecutorStalled Cause = "executor_stalled"
+	CauseInFlightCeiling Cause = "in_flight_ceiling"
 )
 
 // Arrival is one generated visit, addressed by its original index.
@@ -42,12 +44,19 @@ type Miss struct {
 }
 
 // Dispatch is an arrival handed to an executor.
-// Release returns the executor slot. It is set only by Run, is safe to call
-// once from any goroutine, and does not block. Account and Simulate leave it nil.
+// Done releases the queue slot and in-flight count taken for a live dispatch.
+// Account and Simulate dispatches do not hold a slot.
 type Dispatch struct {
 	Arrival  Arrival
 	Executor int
-	Release  func()
+	done     func()
+}
+
+// Done releases the executor slot. It is safe to call more than once.
+func (d Dispatch) Done() {
+	if d.done != nil {
+		d.done()
+	}
 }
 
 // Config bounds one shard of a run. ShardCount of 0 or 1 disables
@@ -63,8 +72,12 @@ type Config struct {
 	ExecutorCount int
 	MaxArrivals   uint64
 	Think         time.Duration
-	// Scenarios limits generation to these indexes. Nil runs every scenario.
-	Scenarios []uint32
+	// OnlyScenarios, when non-empty, generates arrivals only for those
+	// scenario indexes. Other scenarios stay in the generator table with a
+	// zero limit so scenario indexes still address gens[i].
+	OnlyScenarios []uint32
+	// BeforeWait runs before the timing thread sleeps for the next arrival.
+	BeforeWait func(ctx context.Context) error
 }
 
 // Accounting is the admission tally. Missed counts causes that occurred.
@@ -107,8 +120,8 @@ func Simulate(plan *planv0.Plan, cfg Config, stall func(executor int, index uint
 // Run drives a clock. Queue policy sleeps 1ms at a time until the executor
 // queue has room, the context is done, or monotonic time reaches EndMono,
 // instead of recording CauseQueueFull. onDispatch runs on the timing thread
-// before Run continues. The callback must call Release when that arrival
-// finishes so the queue slot can be reused. Stall is not part of this entry point.
+// before Run continues. A live dispatch holds a queue slot until Done.
+// Stall is not part of this entry point.
 func Run(ctx context.Context, plan *planv0.Plan, cfg Config, clock port.Clock, onDispatch func(Dispatch)) ([]Miss, error) {
 	return run(ctx, plan, cfg, nil, clock, onDispatch)
 }
@@ -128,16 +141,17 @@ func run(ctx context.Context, plan *planv0.Plan, cfg Config, stall func(executor
 	d.live = true
 	d.clock = clock
 	d.on = onDispatch
-	buf := d.cfg.ExecutorCount * d.cfg.QueueCap
-	if buf < 1 {
-		buf = 1
-	}
-	d.releases = make(chan int, buf)
 	if err := d.loop(ctx, clock); err != nil {
 		return d.misses, err
 	}
+	if d.abort {
+		return d.misses, ErrAborted
+	}
 	return d.misses, nil
 }
+
+// ErrAborted is returned by Run when an overload policy stops the run.
+var ErrAborted = fmt.Errorf("scheduler: overload abort")
 
 // P99 is the nearest-rank 99th percentile: the value at ceil(0.99*n)-1
 // after sorting a copy. An empty sample is 0.
@@ -165,12 +179,14 @@ type driver struct {
 	merge        *merger
 	stall        func(executor int, index uint64) bool
 	queued       []int
-	pol          []policy
-	releases     chan int
+	inflight     []int
+	ceilings     []uint32
+	mu           sync.Mutex
 	seq          *seqTracker
 	dispatched   uint64
-	missN        [4]uint64
+	missN        [5]uint64
 	abort        bool
+	ceilingHit   bool
 	keepMiss     bool
 	keepDispatch bool
 	dispatches   []Dispatch
@@ -182,18 +198,23 @@ type driver struct {
 
 func newDriver(plan *planv0.Plan, cfg Config, stall func(executor int, index uint64) bool, keepMiss, keepDispatch bool) (*driver, error) {
 	cfg = normalize(cfg)
-	gens, pols, err := compile(plan, cfg)
+	gens, err := compile(plan, cfg)
 	if err != nil {
 		return nil, err
+	}
+	ceilings := make([]uint32, len(gens))
+	for i, g := range gens {
+		ceilings[i] = g.ceiling
 	}
 	return &driver{
 		cfg:          cfg,
 		gens:         gens,
-		pol:          pols,
 		merge:        newMerger(gens),
 		stall:        stall,
 		queued:       make([]int, cfg.ExecutorCount),
-		seq:          newSeqTracker(len(plan.GetScenarios()), cfg),
+		inflight:     make([]int, len(gens)),
+		ceilings:     ceilings,
+		seq:          newSeqTracker(len(gens), cfg),
 		keepMiss:     keepMiss,
 		keepDispatch: keepDispatch,
 	}, nil
@@ -221,7 +242,12 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 			return nil
 		}
 		if d.live {
-			if err := waitUntil(ctx, clock, arr.IntendedMono, d.drainReleases); err != nil {
+			if d.cfg.BeforeWait != nil {
+				if err := d.cfg.BeforeWait(ctx); err != nil {
+					return err
+				}
+			}
+			if err := waitUntil(ctx, clock, arr.IntendedMono); err != nil {
 				return err
 			}
 		}
@@ -237,12 +263,9 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 // clock, because a timer that wakes late would spend the 2 ms scheduler-lag
 // budget on the arrival itself. A virtual clock does not move while this
 // function reads it, so the whole remainder is applied with Sleep.
-func waitUntil(ctx context.Context, clock port.Clock, target int64, drain func()) error {
+func waitUntil(ctx context.Context, clock port.Clock, target int64) error {
 	_, virtual := clock.(*port.Virtual)
 	for {
-		if drain != nil {
-			drain()
-		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -262,9 +285,6 @@ func waitUntil(ctx context.Context, clock port.Clock, target int64, drain func()
 			continue
 		}
 		for {
-			if drain != nil {
-				drain()
-			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -275,31 +295,15 @@ func waitUntil(ctx context.Context, clock port.Clock, target int64, drain func()
 	}
 }
 
-func (d *driver) drainReleases() {
-	if d.releases == nil {
-		return
-	}
-	for {
-		select {
-		case ex := <-d.releases:
-			if ex >= 0 && ex < len(d.queued) && d.queued[ex] > 0 {
-				d.queued[ex]--
-			}
-		default:
-			return
-		}
-	}
-}
-
 // accept applies the queue model:
 //
 //	if intended >= EndMono && EndMono > StartMono: CausePastEnd
-//	if queued[executor] >= cap:
-//	    Drop  -> CauseDropPolicy
+//	if queued[executor] >= cap, or in-flight has reached the scenario ceiling:
+//	    Drop  -> CauseDropPolicy or CauseInFlightCeiling
 //	    Queue -> CauseQueueFull, or Sleep(1ms) when live
 //	    Abort -> Abort, and this arrival is not counted
 //	if stall: CauseExecutorStalled and the slot stays taken
-//	else dispatch (service time 0, slot unchanged)
+//	else dispatch. A live dispatch holds the slot until Done.
 func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 	if d.cfg.EndMono > d.cfg.StartMono && arr.IntendedMono >= d.cfg.EndMono {
 		d.seq.observe(arr.Scenario, arr.Index)
@@ -307,27 +311,37 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 		return false, nil
 	}
 	ex := int(arr.Index % uint64(d.cfg.ExecutorCount))
-	pol := polDrop
-	if int(arr.Scenario) < len(d.pol) {
-		pol = d.pol[arr.Scenario]
-	}
 	for {
-		d.drainReleases()
-		if d.queued[ex] < d.cfg.QueueCap {
+		queueFull, ceiling := d.blocked(ex, arr.Scenario)
+		if !queueFull && !ceiling {
 			break
 		}
-		switch pol {
+		if ceiling {
+			d.ceilingHit = true
+		}
+		switch d.gens[arr.Scenario].pol {
 		case polDrop:
 			d.seq.observe(arr.Scenario, arr.Index)
-			d.miss(arr, CauseDropPolicy)
+			if ceiling && !queueFull {
+				d.miss(arr, CauseInFlightCeiling)
+			} else {
+				d.miss(arr, CauseDropPolicy)
+			}
 			return false, nil
 		case polAbort:
 			d.abort = true
+			if ceiling {
+				d.miss(arr, CauseInFlightCeiling)
+			}
 			return true, nil
 		default:
 			if !d.live {
 				d.seq.observe(arr.Scenario, arr.Index)
-				d.miss(arr, CauseQueueFull)
+				if ceiling && !queueFull {
+					d.miss(arr, CauseInFlightCeiling)
+				} else {
+					d.miss(arr, CauseQueueFull)
+				}
 				return false, nil
 			}
 			if err := ctx.Err(); err != nil {
@@ -345,21 +359,17 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 	}
 	if d.stall != nil && d.stall(ex, arr.Index) {
 		d.seq.observe(arr.Scenario, arr.Index)
-		d.queued[ex]++
+		d.occupy(ex, arr.Scenario)
 		d.miss(arr, CauseExecutorStalled)
 		return false, nil
 	}
 	d.dispatched++
 	dsp := Dispatch{Arrival: arr, Executor: ex}
-	if d.releases != nil {
-		d.queued[ex]++
-		slot := ex
-		dsp.Release = func() {
-			select {
-			case d.releases <- slot:
-			default:
-			}
-		}
+	if d.live {
+		d.occupy(ex, arr.Scenario)
+		ex, sc := ex, arr.Scenario
+		var once sync.Once
+		dsp.done = func() { once.Do(func() { d.release(ex, sc) }) }
 	}
 	if d.on != nil {
 		d.on(dsp)
@@ -369,6 +379,41 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 	}
 	d.seq.observe(arr.Scenario, arr.Index)
 	return false, nil
+}
+
+func (d *driver) blocked(ex int, scenario uint32) (queueFull, ceiling bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ex >= 0 && ex < len(d.queued) {
+		queueFull = d.queued[ex] >= d.cfg.QueueCap
+	}
+	if int(scenario) < len(d.inflight) && int(scenario) < len(d.ceilings) {
+		ceil := d.ceilings[scenario]
+		ceiling = ceil > 0 && d.inflight[scenario] >= int(ceil)
+	}
+	return queueFull, ceiling
+}
+
+func (d *driver) occupy(ex int, scenario uint32) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ex >= 0 && ex < len(d.queued) {
+		d.queued[ex]++
+	}
+	if int(scenario) < len(d.inflight) {
+		d.inflight[scenario]++
+	}
+}
+
+func (d *driver) release(ex int, scenario uint32) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ex >= 0 && ex < len(d.queued) && d.queued[ex] > 0 {
+		d.queued[ex]--
+	}
+	if int(scenario) < len(d.inflight) && d.inflight[scenario] > 0 {
+		d.inflight[scenario]--
+	}
 }
 
 func (d *driver) miss(arr Arrival, cause Cause) {
@@ -386,6 +431,8 @@ func causeIndex(c Cause) int {
 		return 1
 	case CausePastEnd:
 		return 2
+	case CauseInFlightCeiling:
+		return 4
 	default:
 		return 3
 	}
@@ -404,6 +451,9 @@ func (d *driver) accounting() Accounting {
 	}
 	if d.missN[3] > 0 {
 		missed[CauseExecutorStalled] = d.missN[3]
+	}
+	if d.missN[4] > 0 {
+		missed[CauseInFlightCeiling] = d.missN[4]
 	}
 	return Accounting{
 		Dispatched:   d.dispatched,

@@ -26,6 +26,9 @@ const (
 type Options struct {
 	CreditWindow int
 	Grace        time.Duration
+	// OnCreditStarve is called when an execute must wait for a credit.
+	OnCreditStarve func()
+	Clock          port.Clock
 }
 
 // Host registers built-in adapters and supervises sidecar processes.

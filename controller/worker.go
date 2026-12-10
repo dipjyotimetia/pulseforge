@@ -39,9 +39,9 @@ type ExecFunc func(context.Context, run.Config) (run.Summary, error)
 
 // RunWorker dials addr, registers, heartbeats until StartScenario, runs exec,
 // and uploads a zip of the evidence directory.
-// The controller binding chooses the scenario allowlist and shard. shardID and
-// shardCount are ignored.
-// exec nil selects run.Execute. The plan hard end is the run deadline.
+// Shard id, shard count, and the scenario filter come from the register binding.
+// The shardID and shardCount arguments are ignored.
+// exec nil selects run.Execute. HardEnd is the plan deadline with no extra cap.
 func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, _, _ uint32, exec ExecFunc) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -135,35 +135,18 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		}
 	}
 
-	bindings := reg.GetBindings()
-	if len(bindings) == 0 && reg.GetBinding() != nil {
-		bindings = []*workerv0.RunBinding{reg.GetBinding()}
-	}
-	if len(bindings) == 0 {
-		return fmt.Errorf("controller: register returned no bindings")
-	}
-	shardID := bindings[0].GetShardId()
-	shardCount := bindings[0].GetShardCount()
-	if shardCount == 0 {
-		shardCount = 1
-	}
-	scenarios := make([]uint32, 0, len(bindings))
-	for _, b := range bindings {
-		count := b.GetShardCount()
-		if count == 0 {
-			count = 1
-		}
-		if b.GetShardId() != shardID || count != shardCount {
-			return fmt.Errorf("controller: worker bindings disagree on shard geometry")
-		}
-		scenarios = append(scenarios, b.GetScenarioIndex())
-	}
-
 	outDir, err := os.MkdirTemp("", "pulseforge-worker-*")
 	if err != nil {
 		return fmt.Errorf("controller: temp dir: %w", err)
 	}
 	defer os.RemoveAll(outDir)
+	binding := reg.GetBinding()
+	shardID := binding.GetShardId()
+	shardCount := binding.GetShardCount()
+	if shardCount == 0 {
+		shardCount = 1
+	}
+	scenarios := append([]uint32(nil), binding.GetScenarioIndices()...)
 	hard := hardEndDuration(plan)
 	summary, err := exec(ctx, run.Config{
 		Plan:          plan,
@@ -187,8 +170,9 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		return fmt.Errorf("controller: zip bundle: %w", err)
 	}
 	up, err := client.UploadEvidence(sessCtx, &workerv0.UploadEvidenceRequest{
-		RunId:    reg.GetBinding().GetRunId(),
-		WorkerId: reg.GetWorkerId(),
+		RunId:        reg.GetBinding().GetRunId(),
+		WorkerId:     reg.GetWorkerId(),
+		FencingToken: reg.GetFencingToken(),
 		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{
 			BundleBytes: zipped,
 		},

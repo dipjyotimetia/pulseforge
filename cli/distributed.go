@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -64,6 +65,20 @@ func newController() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "listening %s run %s\n", lis.Addr(), runID)
 			errCh := make(chan error, 1)
 			go func() { errCh <- mgr.Serve(lis) }()
+			tickCtx, tickStop := context.WithCancel(cmd.Context())
+			defer tickStop()
+			go func() {
+				t := time.NewTicker(time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-tickCtx.Done():
+						return
+					case now := <-t.C:
+						_ = mgr.Tick(now)
+					}
+				}
+			}()
 			sc := bufio.NewScanner(os.Stdin)
 			for sc.Scan() {
 				fields := strings.Fields(sc.Text())
@@ -116,6 +131,7 @@ func newController() *cobra.Command {
 
 func newWorker() *cobra.Command {
 	var addr, secret, subject string
+	var shard, count uint32
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
 		Short: "Register with a controller and execute the assigned shard",
@@ -132,7 +148,10 @@ func newWorker() *cobra.Command {
 				return &ExitError{Code: 3, Err: err}
 			}
 			token := controller.IssueToken(secret, controller.RoleWorker, subject)
-			err = controller.RunWorker(cmd.Context(), addr, plan, token, nil, 0, 0, nil)
+			if count == 0 {
+				count = 1
+			}
+			err = controller.RunWorker(cmd.Context(), addr, plan, token, nil, shard, count, nil)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -142,6 +161,8 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller gRPC address")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret")
 	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject")
+	cmd.Flags().Uint32Var(&shard, "shard", 0, "ignored; the controller binding sets the shard id")
+	cmd.Flags().Uint32Var(&count, "shard-count", 1, "ignored; the controller binding sets the shard count")
 	return cmd
 }
 

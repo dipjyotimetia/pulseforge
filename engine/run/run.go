@@ -5,13 +5,16 @@ package run
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -51,13 +54,26 @@ type Config struct {
 	Debug       bool
 	ShardID     uint32
 	ShardCount  uint32
-	// Scenarios limits the run to these scenario indexes. Nil runs every scenario.
+	// Scenarios limits execution to these scenario indexes.
+	// Empty runs every scenario in the plan.
 	Scenarios []uint32
-	// QueueCap is the per-executor in-flight bound. Zero uses 1024.
-	QueueCap      int
+	// QueueCap is the per-executor admission queue. Non-positive selects 64.
+	QueueCap int
+	// Hold runs on the executor after lag is recorded and before the journey.
+	// Tests use it to keep the admission queue full.
+	Hold          func(context.Context)
 	AllowHighLoad bool
 	Gates         map[string]verdict.Gate
 	Status        io.Writer
+	// Prompt is asked once per statically known host that is not allowlisted.
+	// A nil Prompt fails closed. A true answer adds the host for this run.
+	Prompt func(host string) (bool, error)
+	// AllowFile receives hosts the prompt accepted, one per line.
+	AllowFile string
+	// Pause blocks the scheduler while it reports true.
+	Pause func() bool
+	// HardEndUnix is the absolute wall deadline. Zero derives it from HardEnd.
+	HardEndUnix int64
 	// OTELEndpoint is an OTLP HTTP host:port. Empty keeps metrics in-process.
 	OTELEndpoint string
 	OTELInsecure bool
@@ -114,10 +130,30 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if maxArrivals > safetyCap && !cfg.AllowHighLoad {
 		return Summary{ExitCode: 3}, fmt.Errorf("run: max arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, safetyCap)
 	}
+	if maxArrivals > safetyCap && cfg.AllowHighLoad && cfg.Status != nil {
+		fmt.Fprintf(cfg.Status, "warning: --allow-high-load is set; local safety cap of %d arrivals is bypassed\n", safetyCap)
+	}
 
 	allow := allowSet(cfg.Plan, cfg.AllowHosts)
-	if missing := unlisted(cfg.Plan, allow); len(missing) > 0 {
-		return Summary{ExitCode: 3}, fmt.Errorf("run: targets not allowlisted: %s", strings.Join(missing, ", "))
+	if err := resolveAllow(cfg, allow); err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+
+	wallStart := time.Now()
+	var hardEndUnix int64
+	if cfg.HardEndUnix > 0 {
+		hardEndUnix = cfg.HardEndUnix
+		if remain := time.Until(time.Unix(0, hardEndUnix)); remain < hard {
+			hard = remain
+		}
+	} else if raw := cfg.Plan.GetHeader().GetHardEndUnixNano(); raw >= unixDeadlineFloor {
+		hardEndUnix = raw
+		hard = time.Until(time.Unix(0, raw))
+	} else {
+		hardEndUnix = wallStart.Add(hard).UnixNano()
+	}
+	if hard <= 0 {
+		hard = time.Millisecond
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, hard)
@@ -135,8 +171,15 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 	defer tables.Close()
 
-	h := host.New(host.Options{})
-	h.Register("http", httpadapter.New())
+	rec := record.New()
+	clock := port.NewSystem()
+	h := host.New(host.Options{
+		Clock:          clock,
+		OnCreditStarve: func() { rec.NoteCreditStarvation() },
+	})
+	httpAd := httpadapter.New()
+	httpAd.SetClock(clock)
+	h.Register("http", httpAd)
 	h.Register("grpc", grpcadapter.New())
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
@@ -176,174 +219,321 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		engine = correlator.New()
 	}
 
-	rec := record.New()
 	keys := metricKeys(cfg.Plan)
 	var (
 		mu      sync.Mutex
-		failed  uint64
-		started uint64
-		done    uint64
 		traces  []interp.StepTrace
 		lag     []int64
+		failed  atomic.Uint64
+		started atomic.Uint64
+		doneN   atomic.Uint64
+		missN   atomic.Uint64
 	)
+	var aborted atomic.Bool
 
-	qcap := cfg.QueueCap
-	if qcap <= 0 {
-		qcap = 1024
+	queueCap := cfg.QueueCap
+	if queueCap <= 0 {
+		queueCap = 64
 	}
-	jobs := make(chan scheduler.Dispatch, cfg.Executors*qcap)
-	clock := port.NewSystem()
+	jobs := make([]chan scheduler.Dispatch, cfg.Executors)
+	for i := range jobs {
+		jobs[i] = make(chan scheduler.Dispatch, queueCap)
+	}
+	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
+	start := clock.Mono()
+
 	var wg sync.WaitGroup
-	worker := func() {
-		defer wg.Done()
-		for d := range jobs {
-			_ = hooks.SessionAll(ctx)
-			slots := rowSlots(tables)
-			sctx, endSpan := pipe.StartSession(ctx, "session")
-			res, err := interp.Execute(sctx, interp.Request{
-				Plan:         cfg.Plan,
-				Scenario:     d.Arrival.Scenario,
-				Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
-				Shard:        int64(cfg.ShardID),
-				ArrivalIndex: int64(d.Arrival.Index),
-				SessionKey:   fmt.Sprintf("%s-%d", cfg.RunID, d.Arrival.Index),
-				Clock:        clock,
-				Adapter:      wrapped,
-				Correlator:   engine,
-				Debug:        cfg.Debug,
-				InitialSlots: slots,
-			})
-			endSpan()
-			latency := clock.Mono() - d.Arrival.IntendedMono
-			if latency < 0 {
-				latency = 0
-			}
-			if d.Release != nil {
-				d.Release()
-			}
-			mu.Lock()
-			started++
-			if err != nil || res.Status != interp.StatusCompleted {
-				failed++
-				rec.Add("ops.errors", 1)
-			} else {
-				done++
-				rec.Add("ops.completed", 1)
-			}
-			for _, key := range keys {
-				rec.Add(key, 1)
-				rec.Observe(key, latency)
-			}
-			if cfg.Debug && len(res.Trace) > 0 {
-				traces = append(traces, res.Trace...)
-			}
-			mu.Unlock()
-		}
-	}
 	for i := 0; i < cfg.Executors; i++ {
 		wg.Add(1)
-		go worker()
+		go func(ch <-chan scheduler.Dispatch) {
+			defer wg.Done()
+			for d := range ch {
+				func() {
+					defer d.Done()
+					if cfg.Hold != nil {
+						cfg.Hold(ctx)
+					}
+					_ = hooks.SessionAll(ctx)
+					slots := rowSlots(tables)
+					sctx, endSpan := pipe.StartSession(ctx, "session")
+					defer endSpan()
+					res, err := interp.Execute(sctx, interp.Request{
+						Plan:         cfg.Plan,
+						Scenario:     d.Arrival.Scenario,
+						Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
+						Shard:        int64(cfg.ShardID),
+						ArrivalIndex: int64(d.Arrival.Index),
+						SessionKey:   fmt.Sprintf("%s-%d-%d", cfg.RunID, d.Arrival.Scenario, d.Arrival.Index),
+						Clock:        clock,
+						Adapter:      wrapped,
+						Correlator:   engine,
+						Debug:        cfg.Debug,
+						InitialSlots: slots,
+						IntendedMono: d.Arrival.IntendedMono,
+						Pool:         pool,
+					})
+					started.Add(1)
+					ok := err == nil && res.Status == interp.StatusCompleted
+					for _, op := range res.Ops {
+						if !op.OK {
+							ok = false
+						}
+					}
+					if ok {
+						doneN.Add(1)
+						rec.Add("ops.completed", 1)
+						rec.Add("completed", 1)
+					} else {
+						failed.Add(1)
+						rec.Add("ops.errors", 1)
+					}
+					for _, op := range res.Ops {
+						if op.Intended <= 0 || op.Completed < op.Intended {
+							continue
+						}
+						lat := op.Completed - op.Intended
+						for _, key := range keys {
+							rec.Add(key, 1)
+							rec.Observe(key, lat)
+						}
+						if op.Dispatched > 0 {
+							delta := op.Dispatched - op.Intended
+							if delta < 0 {
+								delta = 0
+							}
+							rec.NoteLag(delta)
+							mu.Lock()
+							lag = append(lag, delta)
+							mu.Unlock()
+						}
+					}
+					if cfg.Debug && len(res.Trace) > 0 {
+						mu.Lock()
+						traces = append(traces, res.Trace...)
+						mu.Unlock()
+					}
+				}()
+			}
+		}(jobs[i])
 	}
 
-	start := clock.Mono()
+	stopStatus := make(chan struct{})
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopStatus:
+				return
+			case <-t.C:
+				mu.Lock()
+				lagCopy := append([]int64(nil), lag...)
+				mu.Unlock()
+				writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), lagCopy)
+			}
+		}
+	}()
+
 	misses, err := scheduler.Run(ctx, cfg.Plan, scheduler.Config{
 		Seed:          cfg.Plan.GetHeader().GetSeed(),
 		ShardID:       cfg.ShardID,
 		ShardCount:    cfg.ShardCount,
-		Scenarios:     cfg.Scenarios,
 		ExecutorCount: cfg.Executors,
-		QueueCap:      qcap,
+		QueueCap:      queueCap,
 		MaxArrivals:   maxArrivals,
 		StartMono:     start,
 		EndMono:       start + int64(hard),
-	}, clock, func(d scheduler.Dispatch) {
-		now := clock.Mono()
-		delta := now - d.Arrival.IntendedMono
-		if delta < 0 {
-			delta = 0
-		}
-		rec.NoteLag(delta)
-		rec.Add("ops.scheduled", 1)
-		mu.Lock()
-		lag = append(lag, delta)
-		mu.Unlock()
-		select {
-		case jobs <- d:
-		default:
-			if d.Release != nil {
-				d.Release()
+		OnlyScenarios: cfg.Scenarios,
+		BeforeWait: func(waitCtx context.Context) error {
+			for cfg.Pause != nil && cfg.Pause() {
+				select {
+				case <-waitCtx.Done():
+					return waitCtx.Err()
+				case <-time.After(5 * time.Millisecond):
+				}
 			}
+			return nil
+		},
+	}, clock, func(d scheduler.Dispatch) {
+		ch := jobs[d.Executor]
+		select {
+		case ch <- d:
+			rec.Add("scheduled", 1)
+			rec.Add("dispatched", 1)
+		case <-ctx.Done():
+			d.Done()
+			rec.Add("scheduled", 1)
+			rec.Add("missed", 1)
+			missN.Add(1)
+			rec.NoteMiss("cancelled")
+		default:
+			d.Done()
+			rec.Add("scheduled", 1)
+			rec.Add("dropped", 1)
 			rec.NoteMiss("queue_full")
 		}
 	})
-	close(jobs)
+	if errors.Is(err, scheduler.ErrAborted) {
+		aborted.Store(true)
+		cancel()
+		err = nil
+	}
+	for _, ch := range jobs {
+		close(ch)
+	}
 	wg.Wait()
+	close(stopStatus)
 
 	for _, m := range misses {
-		rec.NoteMiss(string(m.Cause))
-		rec.Add("ops.scheduled", 1)
+		switch m.Cause {
+		case scheduler.CausePastEnd, scheduler.CauseInFlightCeiling:
+			if m.Cause == scheduler.CauseInFlightCeiling {
+				rec.Add("in_flight_ceiling_hit", 1)
+			}
+			rec.Add("missed", 1)
+			missN.Add(1)
+			rec.NoteMiss(string(m.Cause))
+		default:
+			rec.Add("scheduled", 1)
+			rec.Add("dropped", 1)
+			rec.NoteMiss(string(m.Cause))
+		}
 	}
 	rec.SampleCPU()
+	mu.Lock()
+	lagCopy := append([]int64(nil), lag...)
+	traceCopy := append([]interp.StepTrace(nil), traces...)
+	mu.Unlock()
 	pipe.RecordCounters(ctx, rec.Counters())
 	for series, hist := range rec.Histograms() {
 		pipe.RecordLatency(ctx, series, histogramP99(hist))
 	}
-	writeStatus(cfg.Status, started, done, failed, len(misses), lag)
-	if err != nil && started == 0 {
+	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), lagCopy)
+	if err != nil && started.Load() == 0 && !aborted.Load() {
 		return Summary{ExitCode: 3}, err
 	}
 
+	gates := cfg.Gates
+	if gates == nil {
+		gates = verdict.DefaultGates()
+	}
 	report := verdict.Evaluate(verdict.Input{
 		Plan:       cfg.Plan,
 		Counters:   rec.Counters(),
 		Histograms: rec.Histograms(),
-		Gates:      cfg.Gates,
+		Gates:      gates,
 	})
-	if report.ExitCode == 0 && failed > 0 {
+	if aborted.Load() {
+		report.Invalid = true
+		report.ExitCode = 2
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal:     "overload_abort",
+			Observed:   1,
+			Limit:      0,
+			Comparison: "eq",
+			Passed:     false,
+		})
+	} else if report.ExitCode == 0 && failed.Load() > 0 {
 		report.ExitCode = 1
 		report.ObjectiveFail = true
 	}
 
 	journeys := &evidencev0.JourneyOutcomes{
-		JourneysStarted:   started,
-		JourneysCompleted: done,
-		JourneysFailed:    failed,
+		JourneysStarted:   started.Load(),
+		JourneysCompleted: doneN.Load(),
+		JourneysFailed:    failed.Load(),
 	}
 	if werr := bundle.Write(cfg.OutDir, bundle.Files{
 		RunID:         cfg.RunID,
 		Plan:          cfg.Plan,
-		StartUnixNano: time.Now().Add(-hard).UnixNano(),
-		EndUnixNano:   time.Now().UnixNano(),
+		StartUnixNano: wallStart.UnixNano(),
+		EndUnixNano:   hardEndUnix,
 		WorkerIDs:     []string{"local"},
 		Counters:      rec.Counters(),
 		Histograms:    rec.Histograms(),
 		Journeys:      journeys,
 		Validity:      report.Validity,
 		Objectives:    report.Objectives,
-		Environment:   map[string]any{"go": "standalone"},
+		Environment:   map[string]any{"go": "standalone", "hard_end_unix_nano": hardEndUnix},
 		Shards:        map[string]any{"shard": cfg.ShardID, "count": cfg.ShardCount},
 		Adapters:      map[string]any{"http": "builtin", "grpc": "builtin"},
 		Samples:       []string{},
 		Ambiguous:     []string{},
 	}); werr != nil {
-		return Summary{ExitCode: 3, Report: report, Trace: traces}, werr
+		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, werr
 	}
 	return Summary{
 		ExitCode:   report.ExitCode,
 		Report:     report,
 		BundleDir:  cfg.OutDir,
-		Dispatched: started,
+		Dispatched: started.Load(),
 		Misses:     len(misses),
-		Failed:     failed,
-		Trace:      traces,
+		Failed:     failed.Load(),
+		Trace:      traceCopy,
 	}, nil
 }
+
+func sessionSlots(plan *planv0.Plan) int {
+	n := 8
+	for _, sc := range plan.GetScenarios() {
+		if sc != nil && int(sc.GetVariableSlotCount()) > n {
+			n = int(sc.GetVariableSlotCount())
+		}
+	}
+	return n
+}
+
+const unixDeadlineFloor int64 = 1_000_000_000_000_000_000
 
 func histogramP99(h *hdr.Histogram) int64 {
 	if h == nil || h.TotalCount() == 0 {
 		return 0
 	}
 	return h.ValueAtQuantile(99)
+}
+
+func resolveAllow(cfg Config, allow map[string]struct{}) error {
+	missing := unlisted(cfg.Plan, allow)
+	if len(missing) == 0 {
+		return nil
+	}
+	if cfg.Prompt == nil {
+		return fmt.Errorf("run: targets not allowlisted: %s", strings.Join(missing, ", "))
+	}
+	var still []string
+	for _, host := range missing {
+		ok, err := cfg.Prompt(host)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			still = append(still, host)
+			continue
+		}
+		allow[host] = struct{}{}
+		if cfg.AllowFile != "" {
+			if err := appendAllow(cfg.AllowFile, host); err != nil {
+				return err
+			}
+		}
+	}
+	if len(still) > 0 {
+		return fmt.Errorf("run: targets not allowlisted: %s", strings.Join(still, ", "))
+	}
+	return nil
+}
+
+func appendAllow(path, host string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "%s\n", host)
+	return err
 }
 
 func writeStatus(w io.Writer, started, done, failed uint64, misses int, lag []int64) {

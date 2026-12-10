@@ -515,7 +515,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, code
 	if ttfbNS < 0 {
 		ttfbNS = 0
 	}
-	first := mono()
+	first := dispatched + ttfbNS
 	if first < dispatched {
 		first = dispatched
 	}

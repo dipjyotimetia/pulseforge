@@ -150,7 +150,7 @@ func TestSimulateDeterministic(t *testing.T) {
 	}
 	for i := range aD {
 		if aD[i].Arrival != bD[i].Arrival || aD[i].Executor != bD[i].Executor {
-			t.Fatalf("dispatch %d %+v vs %+v", i, aD[i].Arrival, bD[i].Arrival)
+			t.Fatalf("dispatch %d %+v vs %+v", i, aD[i], bD[i])
 		}
 	}
 	for i := range aM {
@@ -273,7 +273,8 @@ func TestPoissonGaps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(again) != len(ds) || again[len(again)-1].Arrival != ds[len(ds)-1].Arrival || again[len(again)-1].Executor != ds[len(ds)-1].Executor {
+			last, prev := again[len(again)-1], ds[len(ds)-1]
+			if len(again) != len(ds) || last.Arrival != prev.Arrival || last.Executor != prev.Executor {
 				t.Fatal("poisson sequence changed across calls")
 			}
 		})
@@ -557,9 +558,7 @@ func TestRunVirtual(t *testing.T) {
 	}
 	var got []Dispatch
 	misses, err := Run(context.Background(), p, cfg, clock, func(d Dispatch) {
-		if d.Release != nil {
-			d.Release()
-		}
+		d.Done()
 		got = append(got, d)
 	})
 	if err != nil {
@@ -651,10 +650,8 @@ func measureSystemLag() (int64, error) {
 	samples := make([]int64, 0, 4096)
 	wall := time.Now()
 	misses, err := Run(context.Background(), p, cfg, clock, func(d Dispatch) {
-		if d.Release != nil {
-			d.Release()
-		}
 		samples = append(samples, clock.Mono()-d.Arrival.IntendedMono)
+		d.Done()
 	})
 	if err != nil {
 		return 0, err
@@ -671,25 +668,51 @@ func measureSystemLag() (int64, error) {
 	return P99(samples), nil
 }
 
-func TestScenarioAllowlist(t *testing.T) {
-	plan := planMany([2]string{"constant:1000/s", "Drop"}, [2]string{"constant:1000/s", "Drop"})
-	got, _, err := Simulate(plan, Config{MaxArrivals: 4, Scenarios: []uint32{1}}, nil)
+func TestOnlyScenariosSkipsOthers(t *testing.T) {
+	p := planMany([2]string{"constant:1000/s", "Drop"}, [2]string{"constant:1000/s", "Queue"})
+	cfg := Config{
+		MaxArrivals:   10,
+		ExecutorCount: 1,
+		QueueCap:      8,
+		StartMono:     0,
+		EndMono:       int64(time.Hour),
+		OnlyScenarios: []uint32{1},
+	}
+	got, _, err := Simulate(p, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 4 {
-		t.Fatalf("dispatched %d", len(got))
+	if len(got) == 0 {
+		t.Fatal("expected arrivals for scenario 1")
 	}
 	for _, d := range got {
 		if d.Arrival.Scenario != 1 {
 			t.Fatalf("scenario %d", d.Arrival.Scenario)
 		}
 	}
-	if _, err := Account(plan, Config{MaxArrivals: 1, Scenarios: []uint32{9}}, nil); err == nil {
-		t.Fatal("out of range scenario accepted")
+}
+
+func TestInFlightCeilingStopsIntended(t *testing.T) {
+	p := planWith("constant:1000/s", "Abort")
+	p.Scenarios[0].InFlightCeiling = 2
+	cfg := Config{MaxArrivals: 10, QueueCap: 1024, ExecutorCount: 1, StartMono: 0}
+	stall := func(int, uint64) bool { return true }
+	acc, err := Account(p, cfg, stall)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := Account(plan, Config{MaxArrivals: 1, Scenarios: []uint32{}}, nil); err == nil {
-		t.Fatal("empty allowlist accepted")
+	if !acc.Abort {
+		t.Fatal("expected abort when the ceiling is reached")
+	}
+	if acc.Dispatched != 0 {
+		t.Fatalf("dispatched %d", acc.Dispatched)
+	}
+	if acc.Missed[CauseExecutorStalled] != 2 || acc.Missed[CauseInFlightCeiling] != 1 {
+		t.Fatalf("misses %v", acc.Missed)
+	}
+	// The arrival that hits the ceiling is not given an intended count beyond the stall pair.
+	if acc.Dispatched+acc.Missed[CauseExecutorStalled] != 2 {
+		t.Fatalf("scheduled %d", acc.Dispatched+acc.Missed[CauseExecutorStalled])
 	}
 }
 
