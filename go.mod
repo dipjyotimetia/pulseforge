@@ -3,6 +3,7 @@ module github.com/dipjyotimetia/pulseforge
 go 1.23.0
 
 require (
+	github.com/HdrHistogram/hdrhistogram-go v1.4.0
 	github.com/google/cel-go v0.20.1
 	google.golang.org/grpc v1.69.2
 	google.golang.org/protobuf v1.36.1
@@ -10,9 +11,7 @@ require (
 
 require (
 	github.com/antlr4-go/antlr/v4 v4.13.0 // indirect
-	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/stoewer/go-strcase v1.2.0 // indirect
-	github.com/stretchr/testify v1.11.1 // indirect
 	golang.org/x/exp v0.0.0-20230515195305-f3d0a9c9a5cc // indirect
 	golang.org/x/net v0.30.0 // indirect
 	golang.org/x/sys v0.26.0 // indirect

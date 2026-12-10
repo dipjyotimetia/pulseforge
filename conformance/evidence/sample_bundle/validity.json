@@ -1,0 +1,16 @@
+[
+  {
+    "signal": "ops.completed",
+    "observed": 100,
+    "limit": 50,
+    "comparison": "gte",
+    "passed": true
+  },
+  {
+    "signal": "ops.errors",
+    "observed": 1,
+    "limit": 5,
+    "comparison": "lte",
+    "passed": true
+  }
+]

@@ -1,0 +1,20 @@
+[
+  {
+    "threshold_id": 1,
+    "metric_key": "ops.completed",
+    "statistic": "count",
+    "observed": 100,
+    "limit": 50,
+    "comparison": "gte",
+    "passed": true
+  },
+  {
+    "threshold_id": 2,
+    "metric_key": "op.latency_nano",
+    "statistic": "p99",
+    "observed": 250367,
+    "limit": 500000,
+    "comparison": "lte",
+    "passed": true
+  }
+]

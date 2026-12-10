@@ -1,0 +1,5 @@
+{
+  "contract_version": "0.1.0",
+  "go_version": "go1.23",
+  "hostname": "sample-worker"
+}

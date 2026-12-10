@@ -1,0 +1,137 @@
+syntax = "proto3";
+
+package pulseforge.plan.v0;
+
+option go_package = "github.com/dipjyotimetia/pulseforge/contracts/plan/v0;planv0";
+
+// Plan is the compiled, scheduler-ready workload description.
+message Plan {
+  Header header = 1;
+  repeated Capability capabilities = 2;
+  repeated Scenario scenarios = 3;
+  repeated Step steps = 4;
+  repeated Template templates = 5;
+  repeated Expression expressions = 6;
+  repeated Capture captures = 7;
+  repeated MetricDef metrics = 8;
+  repeated DataSource data_sources = 9;
+  repeated Threshold thresholds = 10;
+  repeated SourceMapEntry source_map = 11;
+}
+
+message Header {
+  string contract_version = 1;
+  string name = 2;
+  bytes content_digest = 3;
+  uint64 seed = 4;
+  int64 hard_end_unix_nano = 5;
+}
+
+message Capability {
+  string adapter = 1;
+  string min_contract_version = 2;
+  repeated string operation_kinds = 3;
+  string image_digest = 4;
+}
+
+message Scenario {
+  uint32 entry_step = 1;
+  string workload_model = 2;
+  string overload_policy = 3;
+  uint32 variable_slot_count = 4;
+  uint32 in_flight_ceiling = 5;
+  repeated string phases = 6;
+}
+
+message Step {
+  Opcode opcode = 1;
+  uint32 adapter_id = 2;
+  string kind = 3;
+  uint32 template_id = 4;
+  repeated uint32 capture_ids = 5;
+  int64 timeout_nano = 6;
+  uint32 metric_id = 7;
+  uint32 subscription_id = 8;
+  uint32 key_expr_id = 9;
+  uint32 handle_slot = 10;
+  uint32 expr_id = 11;
+  uint32 target_step = 12;
+  uint32 loop_bound = 13;
+  uint32 body_start = 14;
+  uint32 body_end = 15;
+  uint32 join_policy = 16;
+  uint32 failure_class = 17;
+  uint32 txn_metric_id = 18;
+}
+
+enum Opcode {
+  OP = 0;
+  AWAIT_REG = 1;
+  BIND = 2;
+  AWAIT = 3;
+  STREAM_OPEN = 4;
+  STREAM_SEND = 5;
+  STREAM_RECV = 6;
+  STREAM_CLOSE = 7;
+  SET = 8;
+  JUMP_IF = 9;
+  JUMP = 10;
+  LOOP = 11;
+  FORK = 12;
+  JOIN = 13;
+  PAUSE = 14;
+  ASSERT = 15;
+  TXN_BEGIN = 16;
+  TXN_END = 17;
+  END = 18;
+}
+
+message Template {
+  repeated TemplateSegment segments = 1;
+}
+
+message TemplateSegment {
+  oneof part {
+    bytes literal = 1;
+    uint32 slot = 2;
+  }
+}
+
+message Expression {
+  string cel = 1;
+  string result_type = 2;
+}
+
+message Capture {
+  string rule_type = 1;
+  string rule = 2;
+  uint32 target_slot = 3;
+}
+
+message MetricDef {
+  string scenario = 1;
+  string step = 2;
+  string measure = 3;
+}
+
+message DataSource {
+  string location = 1;
+  string format = 2;
+  string selection_mode = 3;
+  string partition_rule = 4;
+}
+
+message Threshold {
+  uint32 metric_id = 1;
+  string statistic = 2;
+  string comparison = 3;
+  double limit = 4;
+  string window = 5;
+}
+
+message SourceMapEntry {
+  uint32 step_id = 1;
+  string file = 2;
+  uint32 line = 3;
+  uint32 column = 4;
+}

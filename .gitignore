@@ -1,0 +1,15 @@
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+.DS_Store
+.idea/
+.vscode/
+*.pb.go
+!**/gen/**/*.pb.go
+/prototypes/go/target/
+/prototypes/rust/target/
+/bench/results/
+*.sqlite
+/evidence-out/

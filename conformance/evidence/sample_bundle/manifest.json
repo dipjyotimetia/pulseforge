@@ -1,0 +1,91 @@
+{
+  "bundle_digest": "65133a9dc06ff6a55e580aec532b8acbc4e573145552f43bf02b4eb2a9c47b75",
+  "collection_end_unix_nano": 1700000002000000000,
+  "collection_start_unix_nano": 1700000000000000000,
+  "contract_version": "0.1.0",
+  "files": [
+    {
+      "path": "plan.pb",
+      "media_type": "application/octet-stream",
+      "content_digest": "bf8bc6864cfb67f203a970188a337de1f3cb67aaa1ad5fd3efd83498e790ffc4",
+      "size_bytes": 25
+    },
+    {
+      "path": "environment.json",
+      "media_type": "application/octet-stream",
+      "content_digest": "705c4cdf3e08721e8f4327a3de6dd933329c05d9d16a0976142ccfef6e0ad4ee",
+      "size_bytes": 91
+    },
+    {
+      "path": "shards.json",
+      "media_type": "application/octet-stream",
+      "content_digest": "2c63050e5453b76b8f4bc5834d62d4354e2218d083ca2be5d9ccaad1c49e7382",
+      "size_bytes": 61
+    },
+    {
+      "path": "adapters.json",
+      "media_type": "application/octet-stream",
+      "content_digest": "86d3808a2c98c8618f5d2d597caadbd117ba1df8c372a3a0f3b6c5ebb59ceba7",
+      "size_bytes": 62
+    },
+    {
+      "path": "ambiguous.jsonl",
+      "media_type": "application/octet-stream",
+      "content_digest": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+      "size_bytes": 3
+    },
+    {
+      "path": "samples.jsonl",
+      "media_type": "application/octet-stream",
+      "content_digest": "8d4beba32739d4131141e64f53a92bc541be71ae985b436f6c71ca14a119f79a",
+      "size_bytes": 28
+    },
+    {
+      "path": "counters.pb",
+      "media_type": "application/octet-stream",
+      "content_digest": "158521d565baac8622d56762ee0ced23011cc860329c11446d7e39b4d252ffb4",
+      "size_bytes": 35
+    },
+    {
+      "path": "journeys.pb",
+      "media_type": "application/octet-stream",
+      "content_digest": "7c0b2d76d294de360f294ad466a8976b0bdd73f1e92762a21ac1c58abf52351e",
+      "size_bytes": 6
+    },
+    {
+      "path": "histograms/op.latency_nano.pb",
+      "media_type": "application/octet-stream",
+      "content_digest": "0a5b6e76933e346c41863e0ff712baefae1ab620663077f1894b29ac99b60b00",
+      "size_bytes": 109
+    },
+    {
+      "path": "intervals/000.pb",
+      "media_type": "application/octet-stream",
+      "content_digest": "76c82b312487eac09de104bb9204877e8c2770d4409f86441d97f0e9d4e42dda",
+      "size_bytes": 57
+    },
+    {
+      "path": "intervals/001.pb",
+      "media_type": "application/octet-stream",
+      "content_digest": "cdc549ca2c9f21324ed50aeb44475a03aa78670cb323bac0bb2a60ff72395b20",
+      "size_bytes": 41
+    },
+    {
+      "path": "validity.json",
+      "media_type": "application/octet-stream",
+      "content_digest": "f1371f8c38f98d279ec231f87890e121b556b688be608497d728b61f9b177f8f",
+      "size_bytes": 241
+    },
+    {
+      "path": "objectives.json",
+      "media_type": "application/octet-stream",
+      "content_digest": "ef36a0e4682adbd8b3ea7975f44f654c606f357ab0bcd228c2e3f4787994ecc1",
+      "size_bytes": 360
+    }
+  ],
+  "plan_content_digest": "bf8bc6864cfb67f203a970188a337de1f3cb67aaa1ad5fd3efd83498e790ffc4",
+  "run_id": "sample-run-0001",
+  "worker_ids": [
+    "worker-a"
+  ]
+}

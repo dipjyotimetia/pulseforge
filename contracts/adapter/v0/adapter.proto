@@ -1,0 +1,189 @@
+syntax = "proto3";
+
+package pulseforge.adapter.v0;
+
+option go_package = "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0;adapterv0";
+
+// Adapter is the host↔sidecar contract for protocol drivers.
+service Adapter {
+  rpc Describe(DescribeRequest) returns (AdapterDescriptor);
+  rpc Validate(ValidateRequest) returns (ValidateResponse);
+  rpc Prepare(PrepareRequest) returns (PrepareResponse);
+  rpc Sessions(stream SessionCommand) returns (stream SessionEvent);
+  rpc Execute(stream ExecuteFrame) returns (stream OutcomeFrame);
+  rpc Subscribe(SubscribeRequest) returns (stream EventFrame);
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+}
+
+message DescribeRequest {}
+
+message AdapterDescriptor {
+  string name = 1;
+  string contract_version = 2;
+  repeated OperationKind kinds = 3;
+  string session_model = 4;
+  map<string, string> limits = 5;
+}
+
+message OperationKind {
+  string name = 1;
+  // Interaction shape: Call | Send | Subscribe | Stream.
+  string interaction_shape = 2;
+  string json_schema = 3;
+}
+
+message ValidateRequest {
+  repeated OperationKind kinds = 1;
+  bytes sample_payload = 2;
+}
+
+message ValidateResponse {
+  bool ok = 1;
+  repeated string errors = 2;
+}
+
+message PrepareRequest {
+  map<string, string> secrets = 1;
+  map<string, string> config = 2;
+}
+
+message PrepareResponse {
+  bool ready = 1;
+  string error_message = 2;
+}
+
+message ShutdownRequest {
+  string reason = 1;
+  int64 grace_mono_nano = 2;
+}
+
+message ShutdownResponse {}
+
+message SessionCommand {
+  oneof command {
+    SessionOpen open = 1;
+    SessionClose close = 2;
+    SessionPing ping = 3;
+  }
+}
+
+message SessionOpen {
+  string session_key = 1;
+  map<string, string> attributes = 2;
+}
+
+message SessionClose {
+  string session_key = 1;
+}
+
+message SessionPing {
+  int64 mono_nano = 1;
+}
+
+message SessionEvent {
+  oneof event {
+    SessionReady ready = 1;
+    SessionFailed failed = 2;
+    SessionPong pong = 3;
+  }
+}
+
+message SessionReady {
+  string session_key = 1;
+}
+
+message SessionFailed {
+  string session_key = 1;
+  string error_class = 2;
+  string error_message = 3;
+}
+
+message SessionPong {
+  int64 mono_nano = 1;
+}
+
+message ExecuteFrame {
+  oneof frame {
+    Operation op = 1;
+    Cancel cancel = 2;
+    Credit credit = 3;
+  }
+}
+
+message Operation {
+  uint64 op_id = 1;
+  string kind = 2;
+  bytes payload = 3;
+  int64 deadline_mono_nano = 4;
+  repeated CaptureRule captures = 5;
+  map<string, string> trace_context = 6;
+}
+
+// Reserved operation kind name "step" is for engine-internal drivers (ADR-008);
+// adapters MUST NOT register a public kind named "step".
+
+message Cancel {
+  uint64 op_id = 1;
+  // cancel_bound limits cancellation to ops with op_id <= bound when non-zero.
+  uint64 cancel_bound = 2;
+}
+
+message Credit {
+  uint32 window_ops = 1;
+}
+
+message CaptureRule {
+  string rule_type = 1;
+  string rule = 2;
+  string json_pointer = 3;
+}
+
+message OutcomeFrame {
+  oneof frame {
+    Outcome outcome = 1;
+    Credit credit = 2;
+    AdapterStats stats = 3;
+  }
+}
+
+enum Status {
+  OK = 0;
+  ERROR = 1;
+  TIMEOUT = 2;
+  CANCELLED = 3;
+  REJECTED = 4;
+  GENERATOR_FAULT = 5;
+  ADAPTER_FAULT = 6;
+}
+
+message Outcome {
+  uint64 op_id = 1;
+  Status status = 2;
+  int32 native_code = 3;
+  bytes captures_json = 4;
+  int64 dispatched_mono_nano = 5;
+  int64 first_byte_mono_nano = 6;
+  int64 completed_mono_nano = 7;
+  map<string, int64> phases_nano = 8;
+  string error_class = 9;
+  string error_message = 10;
+}
+
+message AdapterStats {
+  uint32 queue_depth = 1;
+  uint32 in_flight = 2;
+  uint64 errors = 3;
+}
+
+message SubscribeRequest {
+  uint64 subscription_id = 1;
+  string channel = 2;
+  bytes filter_json = 3;
+  int64 deadline_mono_nano = 4;
+}
+
+message EventFrame {
+  uint64 subscription_id = 1;
+  bytes payload = 2;
+  int64 received_mono_nano = 3;
+}

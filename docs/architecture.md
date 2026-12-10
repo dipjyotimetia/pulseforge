@@ -1,0 +1,260 @@
+# PulseForge architecture
+
+Condensed architecture for the plan-driven load and journey engine. Normative detail lives in [specs](specs/INDEX.md), [ADRs](adr/), and contract protos.
+
+## System context
+
+```mermaid
+flowchart LR
+  YAML[YAML_or_SDK] --> Compiler
+  Compiler --> Plan[Plan_digest]
+  Plan --> Controller
+  Controller --> Workers
+  Workers --> Engine[Scheduler_Interpreter]
+  Engine --> AdapterHost
+  AdapterHost --> Builtins[HTTP_gRPC_builtin]
+  AdapterHost --> Sidecars[UDS_gRPC_sidecar]
+  Engine --> Correlator
+  Workers --> Evidence[Evidence_bundle]
+```
+
+**Standalone mode (M1):** one `pulseforge` binary embeds controller, worker, and correlator with strict import boundaries ([ADR-015](adr/ADR-015.md)).
+
+**Distributed mode (M3+):** controller schedules leased worker pods; correlator may run as a separate role ([ADR-017](adr/ADR-017.md)).
+
+## Components
+
+| Component | Package / path | Responsibility |
+| --- | --- | --- |
+| Compiler | `compiler/` | YAML/SDK → validated Plan protobuf + digest + source map |
+| Controller | `controller/` | Run lifecycle, policy, leases (M3), worker assignment |
+| Worker | `engine/` | Scheduler + interpreter + adapter host + local recorder |
+| Correlator | `engine/correlator` | Match async events to open `AWAIT` handles via capture keys |
+| Adapter host | `engine/adapterhost` | Sessions, credits, Execute/Subscribe framing |
+| Built-in adapters | `adapters/http`, `adapters/grpc` | In-process shim implementing Adapter contract |
+| Sidecar adapters | `adapters/kafka`, user binaries | Out-of-process gRPC over Unix socket ([ADR-003](adr/ADR-003.md)) |
+| Recorder | `engine/recorder` | Timestamps, HDR histograms, validity counters |
+| Verdict engine | `engine/verdicts` | Recompute objectives from evidence ([SPEC-14](specs/SPEC-14.md)) |
+| CLI | `cli/` | `pulseforge run`, plan validate, bundle inspect |
+| Provisioner | `provisioner/` | Kubernetes manifests/jobs for distributed runs (M3) |
+| refserver | `refserver/` | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)) |
+| Contracts | `contracts/` | Plan, Adapter, Evidence, Worker v0 protos + TIMING.md |
+| Conformance | `conformance/` | Cross-language contract tests |
+| SDK | `sdk/typescript/` | Plan authoring with digest parity (M6) |
+
+### Dependency rules (enforced in build)
+
+| Module | May import |
+| --- | --- |
+| Scheduler / interpreter / recorder | Plan types, timing helpers — **no** protocol clients |
+| Adapter host | Adapter contract, Plan operation descriptors |
+| Built-in / sidecar adapters | Adapter contract only |
+| Controller | Plan, Worker, Evidence APIs — not adapter internals |
+
+## Worker internals
+
+One worker process (or goroutine pool) per assigned scenario shard:
+
+```
+┌─────────────────────────────────────────────────────────┐
+│ Worker                                                   │
+│  ┌──────────────┐    ┌────────────────┐   ┌──────────┐ │
+│  │ Scheduler    │───▶│ Interpreter VM │──▶│ Adapter  │ │
+│  │ (open-loop)  │    │ (opcodes)      │   │ host     │ │
+│  └──────────────┘    └───────┬────────┘   └────┬─────┘ │
+│                              │                  │       │
+│                       ┌──────▼──────┐    ┌──────▼─────┐ │
+│                       │ Correlator  │    │ Built-in / │ │
+│                       │ (awaits)    │    │ sidecar    │ │
+│                       └─────────────┘    └────────────┘ │
+│  ┌──────────────┐                                       │
+│  │ Recorder     │◀── monotonic timestamps per op       │
+│  └──────────────┘                                       │
+└─────────────────────────────────────────────────────────┘
+```
+
+**Scheduler:** priority queue of intended arrival times; supports constant rate and Poisson processes; applies scenario `OverloadPolicy` when queue or in-flight limits hit ([ADR-011](adr/ADR-011.md)). Starting defaults: scheduler queue 1024 slots, global in-flight ceiling per scenario capabilities.
+
+**Interpreter:** deterministic opcode loop over `Steps` table; manipulates session registers, captures, and fork/join trees; evaluates CEL subset expressions between steps ([ADR-006](adr/ADR-006.md)).
+
+**Adapter host:** maintains adapter sessions; chunks work into `ExecuteFrame` messages with credit windows (default **256** credits); enforces deadlines and grace; surfaces backpressure to validity counters.
+
+**Correlator:** indexes `AWAIT_REG` / `AWAIT` handles by correlation keys produced in-plan ([ADR-016](adr/ADR-016.md)); resumes interpreter when matching adapter events arrive.
+
+## Plan model
+
+Authoring compiles to `contracts/plan/v0/plan.proto`. Logical tables:
+
+| Table | Purpose |
+| --- | --- |
+| `Header` | Format version, digest algorithm, metadata |
+| `Capabilities` | Max sessions, adapters allowed, capture limits |
+| `Scenarios` | Named scenario, arrival process, overload policy, thresholds |
+| `Steps` | Opcode stream per scenario |
+| `Templates` | Reusable step subsequences |
+| `Expressions` | CEL subset for guards and computed fields |
+| `Captures` | Extract fields from responses/events into registers |
+| `Metrics` | Histogram/counter definitions for evidence |
+| `DataSources` | External data feeds (CSV, generators) |
+| `Thresholds` | Objective definitions tied to TIMING.md denominators |
+| `SourceMap` | YAML ↔ plan offsets for diagnostics |
+
+### Opcodes (v0)
+
+| Opcode | Meaning |
+| --- | --- |
+| `OP` | Dispatch adapter operation (method + payload ref) |
+| `AWAIT_REG` | Register correlation key for subsequent await |
+| `BIND` | Bind capture/register from prior outcome |
+| `AWAIT` | Suspend until correlator delivers matching event |
+| Stream ops | `STREAM_OPEN`, `STREAM_SEND`, `STREAM_RECV`, `STREAM_CLOSE` |
+| `SET` | Write register / metric label |
+| Jumps | Conditional and unconditional PC updates |
+| `LOOP` | Bounded loop over step range |
+| `FORK` / `JOIN` | Parallel scenario branches with join semantics |
+| `PAUSE` | Scheduler idle window (think time) |
+| `ASSERT` | Fail scenario if expression false |
+| `TXN_BEGIN` / `TXN_END` | Group ops for atomic evidence counters |
+| `END` | Terminate scenario |
+
+**Digest:** canonical JSON → SHA-256 ([ADR-005](adr/ADR-005.md)).
+
+## Timing ([SPEC-02](specs/SPEC-02.md))
+
+Per operation on **host monotonic** clock ([ADR-007](adr/ADR-007.md)):
+
+| Timestamp | When recorded |
+| --- | --- |
+| `intended` | Scheduler commits arrival |
+| `dispatched` | Adapter host accepts work |
+| `first_byte` | First response/stream chunk |
+| `completed` | Outcome finalized |
+
+| Measure | Definition |
+| --- | --- |
+| Scheduler lag | `dispatched − intended` |
+| Operation latency (headline) | `completed − intended` ([ADR-009](adr/ADR-009.md)) |
+| Service / adapter latency | `completed − dispatched` (and first-byte variants) |
+| Arrival latency | Intended-to-intended spacing vs target process |
+
+**Overload policies:** `Drop`, `Queue` (bounded), `Abort`. Objective denominators use **scheduled** ops ([ADR-010](adr/ADR-010.md)).
+
+**Default validity limits (starting points):** missed-arrival 0.1%; p99 scheduler lag 2 ms; generator CPU 80%; adapter backpressure 1%; subscription lag 1 s; clock offset 5 ms between hosts.
+
+## Adapter lifecycle
+
+Sidecar and built-in adapters implement the same gRPC-shaped API ([ADR-014](adr/ADR-014.md)):
+
+```
+Describe → Validate(plan fragment) → Prepare(run config)
+    → Sessions(open) → Execute / Subscribe (stream) → Shutdown
+```
+
+| Phase | Notes |
+| --- | --- |
+| `Describe` | Kind, capabilities, config schema ([ADR-008](adr/ADR-008.md)) |
+| `Validate` | Reject plan operations this adapter cannot perform |
+| `Prepare` | Allocate clients, topic handles, connection pools |
+| `Sessions` | Session-scoped state (cookies, consumer group, stubs) |
+| `Execute` | Unary/stream frames: `ExecuteFrame` → `OutcomeFrame` |
+| `Subscribe` | Long-lived ingestion feeding correlator |
+| `Shutdown` | Release resources; must be idempotent |
+
+**Credits:** adapter returns outstanding credit count; host stops sending when window exhausted (default window 256). **Liveness:** if stats heartbeats miss three intervals, host cancels and records validity fault. **Capture limit:** 64 KiB per capture unless plan mandates redaction.
+
+**Transport:** Unix-domain gRPC by default ([ADR-003](adr/ADR-003.md)); optional shared-memory transport may be added without proto breakage if benchmarks require it.
+
+## Evidence bundle layout
+
+Directory archived as `*.tar.zst` ([ADR-013](adr/ADR-013.md)):
+
+```
+manifest.json          # file paths + SHA-256 hashes
+plan.pb                # exact plan bytes executed
+run.json               # config, allowlist, timing window, git/version info
+counters/*.json        # named counters
+histograms/*.hdr       # HDR V2 bytes ([ADR-012](adr/ADR-012.md))
+intervals/*.json       # time-bounded slices
+journeys/*.jsonl       # per-journey traces (redacted)
+validity.json          # verdict + reasons vs TIMING.md limits
+objectives.json        # threshold verdicts vs Plan thresholds
+adapter_stats/*.json   # per-adapter health during run
+```
+
+Validator recomputes manifest digests and both verdict objects; tampering fails closed.
+
+## Run state machine (controller)
+
+```
+                    ┌──────────┐
+                    │ Created  │
+                    └────┬─────┘
+                         │ validate plan + policy
+                         ▼
+                    ┌──────────┐
+               ┌───│ Validated│
+               │   └────┬─────┘
+               │        │ start
+               │        ▼
+               │   ┌──────────┐     pause    ┌────────┐
+               │   │ Running  │─────────────▶│ Paused │
+               │   └────┬─────┘◀─────────────│        │
+               │        │ resume             └────────┘
+               │        │
+               │        │ deadline / operator
+               │        ▼
+               │   ┌────────────┐
+               └──▶│ Finalizing │──┐
+                   └────────────┘  │
+                         │         │ fault
+         ┌───────────────┼─────────┴───────────────┐
+         ▼               ▼                         ▼
+   ┌──────────┐   ┌──────────┐              ┌──────────┐
+   │Completed │   │ Aborted  │              │ Failed   │
+   └──────────┘   └──────────┘              └──────────┘
+```
+
+**Hard end time** transitions Running → Finalizing regardless of scenario completion ([ADR-019](adr/ADR-019.md)). Evidence fragments flush during Finalizing.
+
+## Lease state machine (worker, M3)
+
+```
+Pending ──grant──▶ Active ──renew──▶ Active
+                    │                │
+                    │ expire/revoke  │
+                    ▼                ▼
+                Released          Expired
+```
+
+Controller reassigns shards when leases expire; partial evidence merges by manifest rules ([SPEC-23](specs/SPEC-23.md)).
+
+## Repository layout
+
+```text
+pulseforge/
+  contracts/{plan,adapter,worker,evidence}/v0/
+  contracts/schemas/
+  contracts/TIMING.md
+  engine/                 # language set by SPEC-07
+  compiler/ controller/ provisioner/ cli/
+  adapters/{echo,http,kafka,...}/
+  adapter-sdk/ sdk/typescript/
+  conformance/{plan,adapter,worker,evidence}/
+  refserver/ bench/ deploy/
+  prototypes/{go,rust}/   # throwaway SPEC-07
+  docs/{adr,specs}/ examples/
+```
+
+## Test layers
+
+| Layer | Path / command | Purpose |
+| --- | --- | --- |
+| Unit | `go test ./...` | Package-level logic |
+| Contract conformance | `make conformance` | Proto fixtures, digests, adapter echoes, evidence validator |
+| Accuracy | `bench/accuracy` vs `refserver` | Generator vs ground truth ([SPEC-06](specs/SPEC-06.md)) |
+| Competitor compare | `bench/compare` | Black-box CLIs, same scenarios |
+| Language gate | `make gate` | SPEC-07 prototypes |
+| Integration (M1+) | `examples/` + CLI | End-to-end scenarios |
+| Distributed (M3+) | `deploy/` + k8s | Leases, multi-worker |
+
+CI runs proto compile, unit, conformance, and lint on every PR ([SPEC-01](specs/SPEC-01.md)).

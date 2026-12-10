@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package pulseforge.evidence.v0;
+
+option go_package = "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0;evidencev0";
+
+// Evidence messages describe aggregated run output in a bundle.
+
+message Counters {
+  map<string, uint64> values = 1;
+}
+
+message HistogramConfig {
+  // Lowest trackable value in nanoseconds (ADR-012 default: 1000 = 1 µs).
+  int64 lowest_trackable_nano = 1;
+  // Highest trackable value in nanoseconds (default: 3_600_000_000_000 = 1 h).
+  int64 highest_trackable_nano = 2;
+  // Significant figures (default: 3).
+  int32 significant_figures = 3;
+}
+
+message Histogram {
+  HistogramConfig config = 1;
+  bytes hdr_compressed = 2;
+  string series_key = 3;
+}
+
+message IntervalSnapshot {
+  int64 start_unix_nano = 1;
+  int64 end_unix_nano = 2;
+  Counters counters = 3;
+  repeated Histogram histograms = 4;
+}
+
+message JourneyOutcomes {
+  uint64 journeys_started = 1;
+  uint64 journeys_completed = 2;
+  uint64 journeys_failed = 3;
+  uint64 journeys_aborted = 4;
+  map<string, uint64> failure_class_counts = 5;
+}
+
+message ValidityRecord {
+  string signal = 1;
+  double observed = 2;
+  double limit = 3;
+  string comparison = 4;
+  bool passed = 5;
+}
+
+message ObjectiveRecord {
+  uint32 threshold_id = 1;
+  string metric_key = 2;
+  string statistic = 3;
+  double observed = 4;
+  double limit = 5;
+  string comparison = 6;
+  bool passed = 7;
+}
+
+message Manifest {
+  string contract_version = 1;
+  string run_id = 2;
+  bytes plan_content_digest = 3;
+  int64 collection_start_unix_nano = 4;
+  int64 collection_end_unix_nano = 5;
+  repeated string worker_ids = 6;
+  repeated BundleFile files = 7;
+  bytes bundle_digest = 8;
+}
+
+message BundleFile {
+  string path = 1;
+  string media_type = 2;
+  bytes content_digest = 3;
+  int64 size_bytes = 4;
+}

@@ -17,7 +17,7 @@ const (
 // DefaultConfig returns the standard PulseForge histogram config proto.
 func DefaultConfig() *evidencev0.HistogramConfig {
 	return &evidencev0.HistogramConfig{
-		LowestTrackableNanno: LowestTrackableNano,
+		LowestTrackableNano:  LowestTrackableNano,
 		HighestTrackableNano: HighestTrackableNano,
 		SignificantFigures:   SignificantFigures,
 	}
