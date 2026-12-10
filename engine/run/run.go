@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -39,18 +40,26 @@ const (
 
 // Config is one standalone run.
 type Config struct {
-	Plan          *planv0.Plan
-	AllowHosts    []string
-	Lab           bool
-	Executors     int
-	MaxArrivals   uint64
-	HardEnd       time.Duration
-	OutDir        string
-	RunID         string
-	BaseDir       string
-	Debug         bool
-	ShardID       uint32
-	ShardCount    uint32
+	Plan        *planv0.Plan
+	AllowHosts  []string
+	Lab         bool
+	Executors   int
+	MaxArrivals uint64
+	HardEnd     time.Duration
+	OutDir      string
+	RunID       string
+	BaseDir     string
+	Debug       bool
+	ShardID     uint32
+	ShardCount  uint32
+	// Scenarios limits execution to these scenario indexes.
+	// Empty runs every scenario in the plan.
+	Scenarios []uint32
+	// QueueCap is the per-executor admission queue. Non-positive selects 64.
+	QueueCap int
+	// Hold runs on the executor after lag is recorded and before the journey.
+	// Tests use it to keep the admission queue full.
+	Hold          func(context.Context)
 	AllowHighLoad bool
 	Gates         map[string]verdict.Gate
 	Status        io.Writer
@@ -131,7 +140,8 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 	defer tables.Close()
 
-	h := host.New(host.Options{})
+	rec := record.New()
+	h := host.New(host.Options{OnCreditStarve: func() { rec.NoteCreditStarvation() }})
 	h.Register("http", httpadapter.New())
 	h.Register("grpc", grpcadapter.New())
 	defer func() { _ = h.Shutdown(context.Background()) }()
@@ -172,7 +182,6 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		engine = correlator.New()
 	}
 
-	rec := record.New()
 	keys := metricKeys(cfg.Plan)
 	var (
 		mu      sync.Mutex
@@ -182,28 +191,57 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		traces  []interp.StepTrace
 		lag     []int64
 	)
+	var admitMisses atomic.Int64
+	var aborted atomic.Bool
+	runCtx, abortRun := context.WithCancel(ctx)
+	defer abortRun()
 
-	jobs := make(chan scheduler.Dispatch, 64)
+	queueCap := cfg.QueueCap
+	if queueCap <= 0 {
+		queueCap = 64
+	}
+	queues := make([]chan scheduler.Dispatch, cfg.Executors)
+	for i := range queues {
+		queues[i] = make(chan scheduler.Dispatch, queueCap)
+	}
+	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
+	clock := port.NewSystem()
+	start := clock.Mono()
+	wallStart := time.Now()
+
 	var wg sync.WaitGroup
-	worker := func() {
+	worker := func(q <-chan scheduler.Dispatch) {
 		defer wg.Done()
-		for d := range jobs {
-			_ = hooks.SessionAll(ctx)
+		for d := range q {
+			now := clock.Mono()
+			delta := now - d.Arrival.IntendedMono
+			if delta < 0 {
+				delta = 0
+			}
+			rec.NoteLag(delta)
+			mu.Lock()
+			lag = append(lag, delta)
+			mu.Unlock()
+			if cfg.Hold != nil {
+				cfg.Hold(runCtx)
+			}
+			_ = hooks.SessionAll(runCtx)
 			slots := rowSlots(tables)
 			startedAt := time.Now()
-			sctx, endSpan := pipe.StartSession(ctx, "session")
+			sctx, endSpan := pipe.StartSession(runCtx, "session")
 			res, err := interp.Execute(sctx, interp.Request{
 				Plan:         cfg.Plan,
 				Scenario:     d.Arrival.Scenario,
 				Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
 				Shard:        int64(cfg.ShardID),
 				ArrivalIndex: int64(d.Arrival.Index),
-				SessionKey:   fmt.Sprintf("%s-%d", cfg.RunID, d.Arrival.Index),
+				SessionKey:   fmt.Sprintf("%s-%d-%d", cfg.RunID, d.Arrival.Scenario, d.Arrival.Index),
 				Clock:        port.NewSystem(),
 				Adapter:      wrapped,
 				Correlator:   engine,
 				Debug:        cfg.Debug,
 				InitialSlots: slots,
+				Pool:         pool,
 			})
 			endSpan()
 			latency := time.Since(startedAt).Nanoseconds()
@@ -231,12 +269,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 	for i := 0; i < cfg.Executors; i++ {
 		wg.Add(1)
-		go worker()
+		go worker(queues[i])
 	}
 
-	clock := port.NewSystem()
-	start := clock.Mono()
-	misses, err := scheduler.Run(ctx, cfg.Plan, scheduler.Config{
+	misses, err := scheduler.Run(runCtx, cfg.Plan, scheduler.Config{
 		Seed:          cfg.Plan.GetHeader().GetSeed(),
 		ShardID:       cfg.ShardID,
 		ShardCount:    cfg.ShardCount,
@@ -244,22 +280,31 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		MaxArrivals:   maxArrivals,
 		StartMono:     start,
 		EndMono:       start + int64(hard),
+		OnlyScenarios: cfg.Scenarios,
 	}, clock, func(d scheduler.Dispatch) {
-		now := clock.Mono()
-		delta := now - d.Arrival.IntendedMono
-		if delta < 0 {
-			delta = 0
+		ex := d.Executor
+		if ex < 0 || ex >= len(queues) {
+			ex = 0
 		}
-		rec.NoteLag(delta)
-		mu.Lock()
-		lag = append(lag, delta)
-		mu.Unlock()
 		select {
-		case jobs <- d:
-		case <-ctx.Done():
+		case queues[ex] <- d:
+		default:
+			admitMisses.Add(1)
+			switch scenarioPolicy(cfg.Plan, d.Arrival.Scenario) {
+			case "Drop":
+				rec.NoteMiss(string(scheduler.CauseDropPolicy))
+			case "Abort":
+				rec.NoteMiss("abort")
+				aborted.Store(true)
+				abortRun()
+			default:
+				rec.NoteMiss(string(scheduler.CauseQueueFull))
+			}
 		}
 	})
-	close(jobs)
+	for i := range queues {
+		close(queues[i])
+	}
 	wg.Wait()
 
 	for _, m := range misses {
@@ -270,8 +315,9 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	for series, hist := range rec.Histograms() {
 		pipe.RecordLatency(ctx, series, histogramP99(hist))
 	}
-	writeStatus(cfg.Status, started, done, failed, len(misses), lag)
-	if err != nil && started == 0 {
+	totalMisses := len(misses) + int(admitMisses.Load())
+	writeStatus(cfg.Status, started, done, failed, totalMisses, lag)
+	if err != nil && started == 0 && !aborted.Load() {
 		return Summary{ExitCode: 3}, err
 	}
 
@@ -281,7 +327,17 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		Histograms: rec.Histograms(),
 		Gates:      cfg.Gates,
 	})
-	if report.ExitCode == 0 && failed > 0 {
+	if aborted.Load() {
+		report.Invalid = true
+		report.ExitCode = 2
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal:     "overload_abort",
+			Observed:   1,
+			Limit:      0,
+			Comparison: "eq",
+			Passed:     false,
+		})
+	} else if report.ExitCode == 0 && failed > 0 {
 		report.ExitCode = 1
 		report.ObjectiveFail = true
 	}
@@ -294,7 +350,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if werr := bundle.Write(cfg.OutDir, bundle.Files{
 		RunID:         cfg.RunID,
 		Plan:          cfg.Plan,
-		StartUnixNano: time.Now().Add(-hard).UnixNano(),
+		StartUnixNano: wallStart.UnixNano(),
 		EndUnixNano:   time.Now().UnixNano(),
 		WorkerIDs:     []string{"local"},
 		Counters:      rec.Counters(),
@@ -315,10 +371,32 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		Report:     report,
 		BundleDir:  cfg.OutDir,
 		Dispatched: started,
-		Misses:     len(misses),
+		Misses:     totalMisses,
 		Failed:     failed,
 		Trace:      traces,
 	}, nil
+}
+
+func sessionSlots(plan *planv0.Plan) int {
+	n := 8
+	for _, sc := range plan.GetScenarios() {
+		if sc != nil && int(sc.GetVariableSlotCount()) > n {
+			n = int(sc.GetVariableSlotCount())
+		}
+	}
+	return n
+}
+
+func scenarioPolicy(plan *planv0.Plan, scenario uint32) string {
+	if plan == nil || int(scenario) >= len(plan.GetScenarios()) || plan.Scenarios[scenario] == nil {
+		return "Queue"
+	}
+	switch plan.Scenarios[scenario].GetOverloadPolicy() {
+	case "Drop", "Queue", "Abort":
+		return plan.Scenarios[scenario].GetOverloadPolicy()
+	default:
+		return "Queue"
+	}
 }
 
 func histogramP99(h *hdr.Histogram) int64 {

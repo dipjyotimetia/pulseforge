@@ -665,6 +665,30 @@ func measureSystemLag() (int64, error) {
 	return P99(samples), nil
 }
 
+func TestOnlyScenariosSkipsOthers(t *testing.T) {
+	p := planMany([2]string{"constant:1000/s", "Drop"}, [2]string{"constant:1000/s", "Queue"})
+	cfg := Config{
+		MaxArrivals:   10,
+		ExecutorCount: 1,
+		QueueCap:      8,
+		StartMono:     0,
+		EndMono:       int64(time.Hour),
+		OnlyScenarios: []uint32{1},
+	}
+	got, _, err := Simulate(p, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 {
+		t.Fatal("expected arrivals for scenario 1")
+	}
+	for _, d := range got {
+		if d.Arrival.Scenario != 1 {
+			t.Fatalf("scenario %d", d.Arrival.Scenario)
+		}
+	}
+}
+
 func TestRunCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

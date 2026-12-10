@@ -60,6 +60,10 @@ type Config struct {
 	ExecutorCount int
 	MaxArrivals   uint64
 	Think         time.Duration
+	// OnlyScenarios, when non-empty, generates arrivals only for those
+	// scenario indexes. Other scenarios stay in the generator table with a
+	// zero limit so scenario indexes still address gens[i].
+	OnlyScenarios []uint32
 }
 
 // Accounting is the admission tally. Missed counts causes that occurred.

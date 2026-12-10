@@ -239,8 +239,13 @@ type RunBinding struct {
 	PlanContentDigest     []byte                 `protobuf:"bytes,2,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
 	ScenarioIndex         uint32                 `protobuf:"varint,3,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
 	HeartbeatIntervalNano int64                  `protobuf:"varint,4,opt,name=heartbeat_interval_nano,json=heartbeatIntervalNano,proto3" json:"heartbeat_interval_nano,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	ShardId               uint32                 `protobuf:"varint,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	ShardCount            uint32                 `protobuf:"varint,6,opt,name=shard_count,json=shardCount,proto3" json:"shard_count,omitempty"`
+	// scenario_indices lists every scenario this worker must run.
+	// Empty means the whole plan (a single unpartitioned worker).
+	ScenarioIndices []uint32 `protobuf:"varint,7,rep,packed,name=scenario_indices,json=scenarioIndices,proto3" json:"scenario_indices,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *RunBinding) Reset() {
@@ -299,6 +304,27 @@ func (x *RunBinding) GetHeartbeatIntervalNano() int64 {
 		return x.HeartbeatIntervalNano
 	}
 	return 0
+}
+
+func (x *RunBinding) GetShardId() uint32 {
+	if x != nil {
+		return x.ShardId
+	}
+	return 0
+}
+
+func (x *RunBinding) GetShardCount() uint32 {
+	if x != nil {
+		return x.ShardCount
+	}
+	return 0
+}
+
+func (x *RunBinding) GetScenarioIndices() []uint32 {
+	if x != nil {
+		return x.ScenarioIndices
+	}
+	return nil
 }
 
 type SessionFrame struct {
@@ -1114,7 +1140,9 @@ type UploadEvidenceRequest struct {
 	//
 	//	*UploadEvidenceRequest_BundleBytes
 	//	*UploadEvidenceRequest_BundleUri
-	Payload       isUploadEvidenceRequest_Payload `protobuf_oneof:"payload"`
+	Payload isUploadEvidenceRequest_Payload `protobuf_oneof:"payload"`
+	// fencing_token must match the worker's active lease. A stale token is rejected.
+	FencingToken  uint64 `protobuf:"varint,6,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1193,6 +1221,13 @@ func (x *UploadEvidenceRequest) GetBundleUri() string {
 		}
 	}
 	return ""
+}
+
+func (x *UploadEvidenceRequest) GetFencingToken() uint64 {
+	if x != nil {
+		return x.FencingToken
+	}
+	return 0
 }
 
 type isUploadEvidenceRequest_Payload interface {
@@ -1291,13 +1326,17 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x12:\n" +
-	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\"\xb2\x01\n" +
+	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\"\x99\x02\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
 	"\x13plan_content_digest\x18\x02 \x01(\fR\x11planContentDigest\x12%\n" +
 	"\x0escenario_index\x18\x03 \x01(\rR\rscenarioIndex\x126\n" +
-	"\x17heartbeat_interval_nano\x18\x04 \x01(\x03R\x15heartbeatIntervalNano\"\x8b\x04\n" +
+	"\x17heartbeat_interval_nano\x18\x04 \x01(\x03R\x15heartbeatIntervalNano\x12\x19\n" +
+	"\bshard_id\x18\x05 \x01(\rR\ashardId\x12\x1f\n" +
+	"\vshard_count\x18\x06 \x01(\rR\n" +
+	"shardCount\x12)\n" +
+	"\x10scenario_indices\x18\a \x03(\rR\x0fscenarioIndices\"\x8b\x04\n" +
 	"\fSessionFrame\x12E\n" +
 	"\theartbeat\x18\x01 \x01(\v2%.pulseforge.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12I\n" +
 	"\rheartbeat_ack\x18\x02 \x01(\v2\".pulseforge.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12R\n" +
@@ -1345,14 +1384,15 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0eProgressUpdate\x12#\n" +
 	"\rscheduled_ops\x18\x01 \x01(\x04R\fscheduledOps\x12#\n" +
 	"\rcompleted_ops\x18\x02 \x01(\x04R\fcompletedOps\x12\x16\n" +
-	"\x06errors\x18\x03 \x01(\x04R\x06errors\"\xc5\x01\n" +
+	"\x06errors\x18\x03 \x01(\x04R\x06errors\"\xea\x01\n" +
 	"\x15UploadEvidenceRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12'\n" +
 	"\x0fmanifest_digest\x18\x03 \x01(\fR\x0emanifestDigest\x12#\n" +
 	"\fbundle_bytes\x18\x04 \x01(\fH\x00R\vbundleBytes\x12\x1f\n" +
 	"\n" +
-	"bundle_uri\x18\x05 \x01(\tH\x00R\tbundleUriB\t\n" +
+	"bundle_uri\x18\x05 \x01(\tH\x00R\tbundleUri\x12#\n" +
+	"\rfencing_token\x18\x06 \x01(\x04R\ffencingTokenB\t\n" +
 	"\apayload\"\x95\x01\n" +
 	"\x16UploadEvidenceResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x124\n" +

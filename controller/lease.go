@@ -54,6 +54,10 @@ func (m *Manager) Renew(workerID string, token uint64, now time.Time) (time.Time
 func (m *Manager) ExpireDue(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.expireDueLocked(now)
+}
+
+func (m *Manager) expireDueLocked(now time.Time) {
 	for _, l := range m.leases {
 		if l.state == leaseActive && !l.expiry.After(now) {
 			l.state = leaseExpired
@@ -123,8 +127,8 @@ func (m *Manager) renewLocked(workerID string, token uint64, now time.Time) (tim
 }
 
 // leaseRejection reports why workerID may not upload at now.
-// An empty string means the lease is active.
-func (m *Manager) leaseRejection(workerID, runID string, now time.Time) string {
+// An empty string means the lease is active and token matches.
+func (m *Manager) leaseRejection(workerID, runID string, token uint64, now time.Time) string {
 	l := m.leases[workerID]
 	if l == nil {
 		return "unknown worker"
@@ -143,6 +147,9 @@ func (m *Manager) leaseRejection(workerID, runID string, now time.Time) string {
 	}
 	if l.state != leaseActive {
 		return l.state
+	}
+	if l.token != token {
+		return "stale fencing token"
 	}
 	return ""
 }

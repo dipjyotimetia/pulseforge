@@ -22,6 +22,8 @@ import (
 // Compile-time check that UnimplementedWorkerControlServer is embedded by value.
 var _ workerv0.WorkerControlServer = (*Manager)(nil)
 
+var errExpectedFull = errors.New("controller: expected workers already registered")
+
 // Serve registers WorkerControl on lis and blocks until the server stops.
 func (m *Manager) Serve(lis net.Listener) error {
 	s := grpc.NewServer()
@@ -79,7 +81,14 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 		m.workers[workerID] = w
 	}
 	if !w.bound {
-		w.scenario, w.shard, w.count = m.assignLocked()
+		shards, aerr := m.assignLocked()
+		if aerr != nil {
+			return nil, status.Error(codes.ResourceExhausted, "expected workers already registered")
+		}
+		w.shards = shards
+		w.scenario = shards[0].scenario
+		w.shard = shards[0].shard
+		w.count = shards[0].count
 		w.bound = true
 	}
 	w.subject = id.Subject
@@ -89,6 +98,13 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	token, exp := m.grantLocked(m.runID, workerID, w.scenario, w.shard, w.count, m.leaseTTL, now)
 	w.token = token
 	w.expiry = exp
+	var indices []uint32
+	if m.expected > 1 {
+		indices = make([]uint32, len(w.shards))
+		for i, s := range w.shards {
+			indices[i] = s.scenario
+		}
+	}
 	return &workerv0.RegisterResponse{
 		WorkerId:            workerID,
 		FencingToken:        token,
@@ -97,6 +113,9 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 			RunId:                 m.runID,
 			PlanContentDigest:     append([]byte(nil), m.digest...),
 			ScenarioIndex:         w.scenario,
+			ShardId:               w.shard,
+			ShardCount:            w.count,
+			ScenarioIndices:       indices,
 			HeartbeatIntervalNano: int64(m.hbEvery),
 		},
 	}, nil
@@ -153,7 +172,10 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			}
 			return err
 		case hb := <-hbCh:
-			exp, _ := m.Renew(workerID, token, time.Now())
+			exp, rerr := m.Renew(workerID, token, time.Now())
+			if rerr != nil {
+				return status.Error(codes.Aborted, "lease rejected")
+			}
 			if err := stream.Send(ackFrame(hb.GetMonoNano(), exp.UnixNano())); err != nil {
 				return err
 			}
@@ -182,7 +204,7 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if m.runID != "" && req.GetRunId() != "" && req.GetRunId() != m.runID {
 		return rejected("unknown run")
 	}
-	if reason := m.leaseRejection(req.GetWorkerId(), req.GetRunId(), time.Now()); reason != "" {
+	if reason := m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), time.Now()); reason != "" {
 		return rejected(reason)
 	}
 	switch req.GetPayload().(type) {
@@ -200,6 +222,14 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
+	counters, files, ierr := inspectBundle(body)
+	if ierr != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
+	}
+	if m.bundles == nil {
+		m.bundles = make(map[string]storedEvidence)
+	}
+	m.bundles[req.GetWorkerId()] = storedEvidence{counters: counters, files: files}
 	sum := sha256.Sum256(body)
 	digest := append([]byte(nil), sum[:]...)
 	return &workerv0.UploadEvidenceResponse{
@@ -260,13 +290,31 @@ func (m *Manager) lookupWorkerLocked(id Identity, md metadata.MD) *workerState {
 	return m.workers[id.Subject]
 }
 
-func (m *Manager) assignLocked() (scenario, shard, count uint32) {
-	if m.expected > 1 && len(m.assignments) > 0 {
-		a := m.assignments[m.nextSlot%len(m.assignments)]
+func (m *Manager) assignLocked() ([]boundShard, error) {
+	if m.expected > 1 {
+		if len(m.assignments) == 0 || m.nextSlot >= m.expected {
+			return nil, errExpectedFull
+		}
+		slot := uint32(m.nextSlot)
 		m.nextSlot++
-		return a.ScenarioIndex, a.ShardID, a.ShardCount
+		var out []boundShard
+		for _, a := range m.assignments {
+			if a.WorkerSlot == slot {
+				out = append(out, boundShard{scenario: a.ScenarioIndex, shard: a.ShardID, count: a.ShardCount})
+			}
+		}
+		if len(out) == 0 {
+			return nil, errExpectedFull
+		}
+		return out, nil
 	}
-	return 0, 0, 1
+	if m.expected == 1 {
+		if m.nextSlot >= 1 {
+			return nil, errExpectedFull
+		}
+		m.nextSlot++
+	}
+	return []boundShard{{scenario: 0, shard: 0, count: 1}}, nil
 }
 
 // activeCountLocked is the number of active workers after admitting workerID.

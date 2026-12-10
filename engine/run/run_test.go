@@ -1,17 +1,21 @@
 package run_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dipjyotimetia/pulseforge/compiler"
 	ce "github.com/dipjyotimetia/pulseforge/conformance/evidence"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 )
@@ -153,6 +157,87 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestExecutorQueueDropRecordsMiss(t *testing.T) {
+	var once sync.Once
+	var status bytes.Buffer
+	sum, err := run.Execute(context.Background(), run.Config{
+		Plan:          endPlan("Drop"),
+		Executors:     1,
+		QueueCap:      1,
+		MaxArrivals:   80,
+		HardEnd:       time.Second,
+		OutDir:        filepath.Join(t.TempDir(), "evidence"),
+		AllowHighLoad: true,
+		Status:        &status,
+		Hold: func(ctx context.Context) {
+			once.Do(func() {
+				select {
+				case <-ctx.Done():
+				case <-time.After(150 * time.Millisecond):
+				}
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Misses == 0 {
+		t.Fatalf("expected admission misses, dispatched %d status %s", sum.Dispatched, status.String())
+	}
+	p99 := statusLag(t, status.String())
+	if p99 < int64(20*time.Millisecond) {
+		t.Fatalf("p99 lag %d does not include queue wait", p99)
+	}
+}
+
+func TestAbortInvalidatesRun(t *testing.T) {
+	sum, err := run.Execute(context.Background(), run.Config{
+		Plan:        endPlan("Abort"),
+		Executors:   1,
+		QueueCap:    1,
+		MaxArrivals: 40,
+		HardEnd:     2 * time.Second,
+		OutDir:      filepath.Join(t.TempDir(), "evidence"),
+		Hold: func(ctx context.Context) {
+			<-ctx.Done()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.ExitCode != 2 || !sum.Report.Invalid {
+		t.Fatalf("exit %d invalid %v", sum.ExitCode, sum.Report.Invalid)
+	}
+}
+
+func endPlan(policy string) *planv0.Plan {
+	return &planv0.Plan{
+		Header: &planv0.Header{Name: "q", Seed: 1},
+		Scenarios: []*planv0.Scenario{{
+			WorkloadModel:  "constant:5000/s",
+			OverloadPolicy: policy,
+			EntryStep:      0,
+		}},
+		Steps: []*planv0.Step{{Opcode: planv0.Opcode_END}},
+	}
+}
+
+func statusLag(t *testing.T, line string) int64 {
+	t.Helper()
+	fields := strings.Fields(line)
+	for i, f := range fields {
+		if f == "p99_sched_lag_ns" && i+1 < len(fields) {
+			n, err := strconv.ParseInt(fields[i+1], 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("no lag in %q", line)
+	return 0
 }
 
 const httpScenario = `name: ping

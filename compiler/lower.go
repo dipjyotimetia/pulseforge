@@ -446,13 +446,17 @@ func (b *builder) addCapture(ruleType, rule string, slot uint32) uint32 {
 	return id
 }
 
-func (b *builder) adapterID(name string) uint32 {
+func (b *builder) adapterID(n *yNode, field, name string) (uint32, bool) {
+	if len(b.plan.Capabilities) == 0 {
+		return 0, true
+	}
 	for i, c := range b.plan.Capabilities {
 		if c.GetAdapter() == name {
-			return uint32(i)
+			return uint32(i), true
 		}
 	}
-	return 0
+	b.diagf(n, "PF009", field, "unknown adapter %q", name)
+	return 0, false
 }
 
 var stepVerbs = map[string]bool{
@@ -572,7 +576,11 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 		b.diagf(target, "PF009", field+".op", "op must be a string")
 		return
 	}
-	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: b.adapterID(opName)}
+	adapter, okID := b.adapterID(opNode, field+".op", opName)
+	if !okID {
+		return
+	}
+	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter}
 	if k := n.get("kind"); k != nil {
 		s, ok := k.str()
 		if !ok {
