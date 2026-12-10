@@ -18,8 +18,13 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	"github.com/dipjyotimetia/pulseforge/adapters/driver"
 	grpcadapter "github.com/dipjyotimetia/pulseforge/adapters/grpc"
+	grpcstream "github.com/dipjyotimetia/pulseforge/adapters/grpcstream"
 	"github.com/dipjyotimetia/pulseforge/adapters/http"
+	"github.com/dipjyotimetia/pulseforge/adapters/pubsub"
+	"github.com/dipjyotimetia/pulseforge/adapters/temporal"
+	"github.com/dipjyotimetia/pulseforge/adapters/ws"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/bundle"
@@ -181,13 +186,43 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	httpAd.SetClock(clock)
 	h.Register("http", httpAd)
 	h.Register("grpc", grpcadapter.New())
+	h.Register("grpcstream", grpcstream.New())
+	h.Register("websocket", ws.New())
+	h.Register("pubsub", pubsub.New())
+	h.Register("temporal", temporal.New(nil))
+	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
+		return "", errors.New("driver: no step handler configured")
+	}))
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
-	adapterPort, err := h.Port("http")
+	portOf := func(name string) (port.AdapterPort, error) {
+		return h.Port(name)
+	}
+	adapterPort, err := portOf("http")
 	if err != nil {
 		return Summary{ExitCode: 3}, err
 	}
-	grpcPort, err := h.Port("grpc")
+	grpcPort, err := portOf("grpc")
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	streamPort, err := portOf("grpcstream")
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	wsPort, err := portOf("websocket")
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	pubsubPort, err := portOf("pubsub")
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	temporalPort, err := portOf("temporal")
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	driverPort, err := portOf("driver")
 	if err != nil {
 		return Summary{ExitCode: 3}, err
 	}
@@ -196,13 +231,24 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		"lab":         fmt.Sprintf("%t", cfg.Lab),
 		"synthetic":   "true",
 	}
-	if err := adapterPort.Prepare(ctx, nil, prep); err != nil {
+	wrapped := &markingPort{
+		inner: adapterPort,
+		grpc:  grpcPort,
+		runID: cfg.RunID,
+		byKind: map[string]port.AdapterPort{
+			"bidi":           streamPort,
+			"websocket":      wsPort,
+			"publish":        pubsubPort,
+			"pull":           pubsubPort,
+			"start_workflow": temporalPort,
+			"signal":         temporalPort,
+			"query":          temporalPort,
+			"step":           driverPort,
+		},
+	}
+	if err := wrapped.Prepare(ctx, nil, prep); err != nil {
 		return Summary{ExitCode: 3}, err
 	}
-	if err := grpcPort.Prepare(ctx, nil, prep); err != nil {
-		return Summary{ExitCode: 3}, err
-	}
-	wrapped := &markingPort{inner: adapterPort, grpc: grpcPort, runID: cfg.RunID}
 
 	pipe, err := pfotel.NewPipeline(ctx, pfotel.Config{
 		ServiceName: "pulseforge",
@@ -295,6 +341,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 						for _, key := range keys {
 							rec.Add(key, 1)
 							rec.Observe(key, lat)
+							pipe.RecordLatency(sctx, key, lat)
 						}
 						if op.Dispatched > 0 {
 							delta := op.Dispatched - op.Intended

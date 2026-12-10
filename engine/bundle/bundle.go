@@ -236,6 +236,17 @@ func writeTree(root string, f Files) error {
 	if err := add("plan.pb", planBytes); err != nil {
 		return err
 	}
+	runDoc, err := encodeJSON(map[string]any{
+		"run_id":          f.RunID,
+		"start_unix_nano": f.StartUnixNano,
+		"end_unix_nano":   f.EndUnixNano,
+	})
+	if err != nil {
+		return err
+	}
+	if err := add("run.json", runDoc); err != nil {
+		return err
+	}
 	for _, item := range []struct {
 		name string
 		v    any

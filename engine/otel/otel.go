@@ -82,7 +82,13 @@ func NewPipeline(ctx context.Context, cfg Config) (*Pipeline, error) {
 		_ = provider.Shutdown(ctx)
 		return nil, err
 	}
-	latency, err := meter.Int64Histogram("pulseforge.latency", metric.WithUnit("ns"))
+	latency, err := meter.Int64Histogram("pulseforge.latency",
+		metric.WithUnit("ns"),
+		metric.WithExplicitBucketBoundaries(
+			1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000,
+			1_000_000_000, 10_000_000_000, 60_000_000_000,
+		),
+	)
 	if err != nil {
 		_ = provider.Shutdown(ctx)
 		return nil, err
@@ -220,9 +226,6 @@ func Inject(trace map[string]string, ctx context.Context) map[string]string {
 	}
 	sc := oteltrace.SpanContextFromContext(ctx)
 	if !sc.IsValid() {
-		if len(out) == 0 {
-			return trace
-		}
 		return out
 	}
 	out["traceparent"] = fmt.Sprintf("00-%s-%s-%02x", sc.TraceID().String(), sc.SpanID().String(), byte(sc.TraceFlags()))

@@ -726,7 +726,7 @@ func TestRunWorkerBufconn(t *testing.T) {
 	default:
 		t.Fatal("start was not observed")
 	}
-	if saw.ShardID != 0 || saw.ShardCount != 1 || len(saw.Scenarios) != 0 || !saw.AllowHighLoad || saw.Plan == nil {
+	if saw.ShardID != 0 || saw.ShardCount != 1 || len(saw.Scenarios) != 0 || saw.AllowHighLoad || saw.Plan == nil {
 		t.Fatalf("exec config %+v", saw)
 	}
 	if saw.HardEnd != time.Hour {

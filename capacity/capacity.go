@@ -52,6 +52,9 @@ func Discover(ctx context.Context, low, high float64, rounds int, probe Probe) (
 		}
 		mid := (low + high) / 2
 		ok, detail := probe(ctx, mid)
+		if err := ctx.Err(); err != nil {
+			return resultOf(orig, low, high, steps), err
+		}
 		steps = append(steps, Step{Rate: mid, OK: ok, Detail: detail})
 		if ok {
 			low = mid
@@ -77,8 +80,12 @@ func ExecuteProbe(plan *planv0.Plan, base run.Config, window time.Duration) Prob
 	return func(ctx context.Context, rate float64) (bool, string) {
 		cfg := base
 		cfg.Plan = plan
-		cfg.MaxArrivals = arrivals(rate, window)
+		n := arrivals(rate, window)
+		cfg.MaxArrivals = n
 		cfg.HardEnd = window
+		if n > 10000 {
+			cfg.AllowHighLoad = true
+		}
 		sum, err := run.Execute(ctx, cfg)
 		if err == nil && sum.ExitCode == 0 {
 			return true, ""

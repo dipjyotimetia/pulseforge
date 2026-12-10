@@ -74,16 +74,20 @@ func Render(in RenderInput) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ns := in.Namespace
-	if strings.TrimSpace(ns) == "" {
-		ns = "pulseforge"
+	ns, err := dnsLabel(in.Namespace, "pulseforge")
+	if err != nil {
+		return nil, err
+	}
+	runID, err := dnsLabel(in.RunID, "run")
+	if err != nil {
+		return nil, err
 	}
 	cpu := fmt.Sprintf("%dm", res.CPUMillis)
 	mem := fmt.Sprintf("%dMi", res.MemoryMi)
 	docs := []deployment{
-		makeDeploy("pulseforge-controller", "controller", 1, ns, in.RunID, in.Image, cpu, mem),
-		makeDeploy("pulseforge-worker", "worker", res.Replicas, ns, in.RunID, in.Image, cpu, mem),
-		makeDeploy("pulseforge-correlator", "correlator", 1, ns, in.RunID, in.Image, cpu, mem),
+		makeDeploy("pulseforge-controller", "controller", 1, ns, runID, in.Image, cpu, mem),
+		makeDeploy("pulseforge-worker", "worker", res.Replicas, ns, runID, in.Image, cpu, mem),
+		makeDeploy("pulseforge-correlator", "correlator", 1, ns, runID, in.Image, cpu, mem),
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -132,7 +136,7 @@ type podTemplate struct {
 }
 
 type podMeta struct {
-	Namespace string `yaml:"namespace"`
+	Namespace string `yaml:"namespace,omitempty"`
 	Labels    labels `yaml:"labels"`
 }
 
@@ -156,6 +160,35 @@ type requests struct {
 	Memory string `yaml:"memory"`
 }
 
+func dnsLabel(raw, fallback string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		s = fallback
+	}
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+		if ok {
+			b.WriteRune(r)
+			prevDash = false
+			continue
+		}
+		if !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 63 {
+		out = strings.Trim(out[:63], "-")
+	}
+	if out == "" {
+		return "", fmt.Errorf("provisioner: %q is not a legal Kubernetes label", raw)
+	}
+	return out, nil
+}
+
 func makeDeploy(name, command string, replicas int, namespace, runID, image, cpu, memory string) deployment {
 	lbl := labels{App: "pulseforge", RunID: runID}
 	return deployment{
@@ -170,7 +203,7 @@ func makeDeploy(name, command string, replicas int, namespace, runID, image, cpu
 			Replicas: replicas,
 			Selector: selector{MatchLabels: lbl},
 			Template: podTemplate{
-				Metadata: podMeta{Namespace: namespace, Labels: lbl},
+				Metadata: podMeta{Labels: lbl},
 				Spec: podSpec{
 					Containers: []container{{
 						Name:      name,

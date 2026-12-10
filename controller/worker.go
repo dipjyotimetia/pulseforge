@@ -148,13 +148,31 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	scenarios := append([]uint32(nil), binding.GetScenarioIndices()...)
 	hard := hardEndDuration(plan)
-	summary, err := exec(ctx, run.Config{
+	execCtx, execCancel := context.WithCancel(ctx)
+	defer execCancel()
+	go func() {
+		for {
+			frame, rerr := stream.Recv()
+			if rerr != nil {
+				return
+			}
+			if frame.GetStop() != nil {
+				execCancel()
+				return
+			}
+			if cmd := frame.GetScenarioCommand(); cmd != nil && cmd.GetAbort() != nil {
+				execCancel()
+				return
+			}
+		}
+	}()
+	summary, err := exec(execCtx, run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
 		Scenarios:     scenarios,
 		OutDir:        outDir,
-		AllowHighLoad: true,
+		AllowHighLoad: false,
 		HardEnd:       hard,
 		RunID:         planRunID(plan),
 	})
