@@ -4,14 +4,13 @@ Third-language reference implementation of `pulseforge.adapter.v0.Adapter`.
 
 ## Generate stubs
 
-From the repository root:
+From the repository root (needs network access to the Buf Schema Registry):
 
 ```bash
-python3 -m grpc_tools.protoc -I. \
-  --python_out=adapters/echo/python/gen \
-  --grpc_python_out=adapters/echo/python/gen \
-  contracts/adapter/v0/adapter.proto
+make proto-python
 ```
+
+This runs `buf generate --template buf.gen.python.yaml` with pinned remote plugins.
 
 ## Run
 

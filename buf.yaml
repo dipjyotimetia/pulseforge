@@ -1,0 +1,27 @@
+# Buf configuration for the PulseForge contracts.
+# The root module keeps descriptor paths as contracts/<name>/v0/<name>.proto,
+# so generated code and registered file names match the protoc era exactly.
+version: v2
+modules:
+  - path: .
+    excludes:
+      - refserver/gen/v0
+  - path: refserver/gen/v0
+lint:
+  use:
+    - STANDARD
+  # The v0 contracts are frozen (contracts/VERSION 0.1.0). Each rule below would
+  # rename a package, service, RPC message or enum value, which changes gRPC
+  # paths or JSON names on the wire. Revisit them together in a v1 package.
+  except:
+    - ENUM_VALUE_PREFIX
+    - ENUM_ZERO_VALUE_SUFFIX
+    - PACKAGE_DIRECTORY_MATCH
+    - PACKAGE_VERSION_SUFFIX
+    - RPC_REQUEST_RESPONSE_UNIQUE
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+    - SERVICE_SUFFIX
+breaking:
+  use:
+    - WIRE_JSON

@@ -1,27 +1,43 @@
-.PHONY: proto test conformance lint gate refserver
+.PHONY: proto proto-check proto-python proto-lint test test-race conformance lint vuln gate refserver
 
 export PATH := $(PATH):$(shell go env GOPATH)/bin
 
-PROTO_FILES := \
-	contracts/plan/v0/plan.proto \
-	contracts/adapter/v0/adapter.proto \
-	contracts/evidence/v0/evidence.proto \
-	contracts/worker/v0/worker.proto
+# Buf drives proto generation, lint, format and breaking checks. The Go
+# plugins are pinned as Go tool dependencies in go.mod, so `make proto` needs
+# no network beyond the first module download.
+BUF_VERSION ?= v1.76.0
+BUF ?= go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 
 proto:
-	protoc -I . \
-		--go_out=. --go_opt=module=github.com/dipjyotimetia/pulseforge \
-		--go-grpc_out=. --go-grpc_opt=module=github.com/dipjyotimetia/pulseforge \
-		$(PROTO_FILES)
+	$(BUF) generate
+
+# proto-check fails when checked-in generated code is stale.
+proto-check: proto
+	git diff --exit-code -- '*.pb.go'
+
+# proto-python regenerates the echo sidecar's stubs from BSR remote plugins.
+proto-python:
+	$(BUF) generate --template buf.gen.python.yaml
+
+proto-lint:
+	$(BUF) lint
+	$(BUF) format --diff --exit-code
+	$(BUF) breaking --against '.git#branch=main'
 
 test:
 	go test ./...
 
-conformance: proto
+test-race:
+	go test -race ./...
+
+conformance:
 	go test ./conformance/...
 
 lint:
 	go vet ./...
+
+vuln:
+	GOTOOLCHAIN=go1.27.5 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 refserver:
 	go build -o bin/refserver ./refserver

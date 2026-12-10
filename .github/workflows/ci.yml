@@ -6,7 +6,27 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  # Buf: build, lint, format, and breaking-change checks against the base branch.
+  buf:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bufbuild/buf-action@v1
+        with:
+          version: 1.76.0
+          # Breaking checks compare against the PR's base branch by default.
+          # The v0 contracts are frozen: any wire- or JSON-breaking change fails.
+          push: false
+          archive: false
+
+  # Generated Go code must match the checked-in .pb.go files.
   proto:
     runs-on: ubuntu-latest
     steps:
@@ -14,48 +34,26 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - name: Install Go protobuf plugins
-        run: |
-          go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-      - name: make proto
-        run: make proto
+      - name: make proto-check
+        run: make proto-check
 
   test:
     runs-on: ubuntu-latest
-    needs: proto
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - name: Install Go protobuf plugins
-        run: |
-          go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-      - name: make proto
-        run: make proto
-      - name: make test
-        run: make test
+      - name: make test-race
+        run: make test-race
 
   conformance:
     runs-on: ubuntu-latest
-    needs: proto
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - name: Install Go protobuf plugins
-        run: |
-          go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
       - name: make conformance
         run: make conformance
 
@@ -68,6 +66,10 @@ jobs:
           go-version: "1.27.5"
       - name: make lint
         run: make lint
+      - name: gofmt
+        run: test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^prototypes/'))"
+      - name: govulncheck
+        run: make vuln
 
   gate:
     runs-on: ubuntu-latest
