@@ -1,0 +1,508 @@
+// Package bundle writes an evidence directory or a zstd-compressed tar.
+// Files land in a temporary directory and replace the destination only after
+// digests are final and a forbidden-substring scan passes.
+package bundle
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"github.com/klauspost/compress/zstd"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	contractVersion = "0.1.0"
+	mediaType       = "application/octet-stream"
+)
+
+// Files is the run output written into one evidence bundle.
+type Files struct {
+	RunID                         string
+	Plan                          *planv0.Plan
+	StartUnixNano, EndUnixNano    int64
+	WorkerIDs                     []string
+	Counters                      map[string]uint64
+	Intervals                     []*evidencev0.IntervalSnapshot
+	Histograms                    map[string]*hdr.Histogram
+	Journeys                      *evidencev0.JourneyOutcomes
+	Validity                      []evidencev0.ValidityRecord
+	Objectives                    []evidencev0.ObjectiveRecord
+	Environment, Shards, Adapters map[string]any
+	Samples, Ambiguous            []string
+	Forbidden                     []string
+}
+
+type manifestJSON struct {
+	ContractVersion         string       `json:"contract_version"`
+	RunID                   string       `json:"run_id"`
+	PlanContentDigest       string       `json:"plan_content_digest"`
+	CollectionStartUnixNano int64        `json:"collection_start_unix_nano"`
+	CollectionEndUnixNano   int64        `json:"collection_end_unix_nano"`
+	WorkerIDs               []string     `json:"worker_ids"`
+	Files                   []bundleFile `json:"files"`
+	BundleDigest            string       `json:"bundle_digest"`
+}
+
+type bundleFile struct {
+	Path          string `json:"path"`
+	MediaType     string `json:"media_type"`
+	ContentDigest string `json:"content_digest"`
+	SizeBytes     int64  `json:"size_bytes"`
+}
+
+type writtenFile struct {
+	path   string
+	digest []byte
+	size   int64
+}
+
+var protoMarshal = proto.MarshalOptions{Deterministic: true}
+
+// Write creates dir atomically. If any file contains a Forbidden substring,
+// Write returns an error and does not leave dir in place.
+func Write(dir string, f Files) error {
+	parent := filepath.Dir(dir)
+	tmp, err := stage(parent, f)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); err == nil {
+		os.RemoveAll(tmp)
+		return fmt.Errorf("bundle dir exists: %s", dir)
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		os.RemoveAll(tmp)
+		return err
+	}
+	return nil
+}
+
+// WriteTarZst writes a zstd frame whose payload is a tar of the bundle,
+// including manifest.json. Forbidden content is rejected and path is not created.
+func WriteTarZst(path string, f Files) error {
+	parent := filepath.Dir(path)
+	tmp, err := stage(parent, f)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+
+	out, err := os.CreateTemp(parent, ".pf-bundle-*.tar.zst")
+	if err != nil {
+		return err
+	}
+	outName := out.Name()
+	success := false
+	defer func() {
+		if !success {
+			os.Remove(outName)
+		}
+	}()
+
+	enc, err := zstd.NewWriter(out)
+	if err != nil {
+		out.Close()
+		return err
+	}
+	terr := writeTar(enc, tmp)
+	cerr := enc.Close()
+	ferr := out.Close()
+	if terr != nil {
+		return terr
+	}
+	if cerr != nil {
+		return cerr
+	}
+	if ferr != nil {
+		return ferr
+	}
+	if err := os.Rename(outName, path); err != nil {
+		return err
+	}
+	success = true
+	return nil
+}
+
+func stage(parent string, f Files) (string, error) {
+	if parent == "" {
+		parent = "."
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(parent, ".pf-bundle-")
+	if err != nil {
+		return "", err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			os.RemoveAll(dir)
+		}
+	}()
+	prepared, err := prepare(f)
+	if err != nil {
+		return "", err
+	}
+	if err := writeTree(dir, prepared); err != nil {
+		return "", err
+	}
+	if err := scanForbidden(dir, f.Forbidden); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return dir, nil
+}
+
+func prepare(f Files) (Files, error) {
+	if f.Plan == nil {
+		f.Plan = &planv0.Plan{}
+	}
+	if f.Counters == nil {
+		f.Counters = map[string]uint64{}
+	} else {
+		f.Counters = copyU64(f.Counters)
+	}
+	if len(f.Intervals) == 0 {
+		f.Intervals = []*evidencev0.IntervalSnapshot{{
+			StartUnixNano: f.StartUnixNano,
+			EndUnixNano:   f.EndUnixNano,
+			Counters:      &evidencev0.Counters{Values: copyU64(f.Counters)},
+		}}
+	}
+	if err := intervalSumsMatch(f.Counters, f.Intervals); err != nil {
+		return Files{}, err
+	}
+	if f.WorkerIDs == nil {
+		f.WorkerIDs = []string{}
+	}
+	if f.Validity == nil {
+		f.Validity = []evidencev0.ValidityRecord{}
+	}
+	if f.Objectives == nil {
+		f.Objectives = []evidencev0.ObjectiveRecord{}
+	}
+	if f.Environment == nil {
+		f.Environment = map[string]any{}
+	}
+	if f.Shards == nil {
+		f.Shards = map[string]any{}
+	}
+	if f.Adapters == nil {
+		f.Adapters = map[string]any{}
+	}
+	if f.Journeys == nil {
+		f.Journeys = &evidencev0.JourneyOutcomes{}
+	}
+	if f.Histograms == nil {
+		f.Histograms = map[string]*hdr.Histogram{}
+	}
+	return f, nil
+}
+
+func writeTree(root string, f Files) error {
+	var files []writtenFile
+	add := func(rel string, data []byte) error {
+		sum := sha256.Sum256(data)
+		digest := make([]byte, len(sum))
+		copy(digest, sum[:])
+		if err := writeDisk(root, rel, data); err != nil {
+			return err
+		}
+		files = append(files, writtenFile{path: rel, digest: digest, size: int64(len(data))})
+		return nil
+	}
+
+	planBytes, err := protoMarshal.Marshal(f.Plan)
+	if err != nil {
+		return err
+	}
+	if err := add("plan.pb", planBytes); err != nil {
+		return err
+	}
+	for _, item := range []struct {
+		name string
+		v    any
+	}{
+		{"environment.json", f.Environment},
+		{"shards.json", f.Shards},
+		{"adapters.json", f.Adapters},
+		{"validity.json", f.Validity},
+		{"objectives.json", f.Objectives},
+	} {
+		b, err := encodeJSON(item.v)
+		if err != nil {
+			return err
+		}
+		if err := add(item.name, b); err != nil {
+			return err
+		}
+	}
+	if err := add("samples.jsonl", jsonlBytes(f.Samples)); err != nil {
+		return err
+	}
+	if err := add("ambiguous.jsonl", jsonlBytes(f.Ambiguous)); err != nil {
+		return err
+	}
+
+	counterBytes, err := protoMarshal.Marshal(&evidencev0.Counters{Values: f.Counters})
+	if err != nil {
+		return err
+	}
+	if err := add("counters.pb", counterBytes); err != nil {
+		return err
+	}
+	journeyBytes, err := protoMarshal.Marshal(f.Journeys)
+	if err != nil {
+		return err
+	}
+	if err := add("journeys.pb", journeyBytes); err != nil {
+		return err
+	}
+
+	series := make([]string, 0, len(f.Histograms))
+	for k := range f.Histograms {
+		series = append(series, k)
+	}
+	sort.Strings(series)
+	for _, k := range series {
+		h := f.Histograms[k]
+		if h == nil {
+			return fmt.Errorf("nil histogram %q", k)
+		}
+		if stringsHasPath(k) {
+			return fmt.Errorf("invalid histogram series %q", k)
+		}
+		msg, err := iev.ToProto(k, h)
+		if err != nil {
+			return err
+		}
+		b, err := protoMarshal.Marshal(msg)
+		if err != nil {
+			return err
+		}
+		if err := add("histograms/"+k+".pb", b); err != nil {
+			return err
+		}
+	}
+
+	for i, snap := range f.Intervals {
+		if snap == nil {
+			return fmt.Errorf("nil interval %d", i)
+		}
+		b, err := protoMarshal.Marshal(snap)
+		if err != nil {
+			return err
+		}
+		if err := add(fmt.Sprintf("intervals/%03d.pb", i), b); err != nil {
+			return err
+		}
+	}
+
+	planDigest, err := planDigestHex(f.Plan)
+	if err != nil {
+		return err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
+	memberDigests := make(map[string][]byte, len(files))
+	manifestFiles := make([]bundleFile, 0, len(files))
+	for i := range files {
+		memberDigests[files[i].path] = files[i].digest
+		manifestFiles = append(manifestFiles, bundleFile{
+			Path:          files[i].path,
+			MediaType:     mediaType,
+			ContentDigest: hex.EncodeToString(files[i].digest),
+			SizeBytes:     files[i].size,
+		})
+	}
+	manifest := manifestJSON{
+		ContractVersion:         contractVersion,
+		RunID:                   f.RunID,
+		PlanContentDigest:       planDigest,
+		CollectionStartUnixNano: f.StartUnixNano,
+		CollectionEndUnixNano:   f.EndUnixNano,
+		WorkerIDs:               f.WorkerIDs,
+		Files:                   manifestFiles,
+		BundleDigest:            hex.EncodeToString(iev.BundleDigest(memberDigests)),
+	}
+	mb, err := encodeJSON(manifest)
+	if err != nil {
+		return err
+	}
+	return writeDisk(root, "manifest.json", mb)
+}
+
+func planDigestHex(p *planv0.Plan) (string, error) {
+	if p == nil {
+		p = &planv0.Plan{}
+	}
+	if h := p.GetHeader(); h != nil && len(h.GetContentDigest()) > 0 {
+		return hex.EncodeToString(h.GetContentDigest()), nil
+	}
+	sum, err := canonical.Digest(p)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func intervalSumsMatch(totals map[string]uint64, intervals []*evidencev0.IntervalSnapshot) error {
+	sum := map[string]uint64{}
+	for _, snap := range intervals {
+		if snap == nil {
+			return fmt.Errorf("nil interval snapshot")
+		}
+		if snap.GetCounters() == nil {
+			continue
+		}
+		for k, v := range snap.GetCounters().GetValues() {
+			sum[k] += v
+		}
+	}
+	for k, v := range totals {
+		if sum[k] != v {
+			return fmt.Errorf("counter %s interval sum %d != total %d", k, sum[k], v)
+		}
+	}
+	for k, v := range sum {
+		if totals[k] != v {
+			return fmt.Errorf("counter %s interval sum %d != total %d", k, v, totals[k])
+		}
+	}
+	return nil
+}
+
+func copyU64(m map[string]uint64) map[string]uint64 {
+	out := make(map[string]uint64, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func encodeJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func jsonlBytes(lines []string) []byte {
+	if len(lines) == 0 {
+		return []byte{}
+	}
+	var buf bytes.Buffer
+	for _, line := range lines {
+		buf.WriteString(line)
+		if len(line) == 0 || line[len(line)-1] != '\n' {
+			buf.WriteByte('\n')
+		}
+	}
+	return buf.Bytes()
+}
+
+func writeDisk(root, rel string, data []byte) error {
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+func stringsHasPath(series string) bool {
+	if series == "" || series == "." || series == ".." {
+		return true
+	}
+	for i := 0; i < len(series); i++ {
+		if series[i] == '/' || series[i] == '\\' {
+			return true
+		}
+	}
+	return false
+}
+
+func scanForbidden(root string, forbidden []string) error {
+	var needles [][]byte
+	for _, s := range forbidden {
+		if s != "" {
+			needles = append(needles, []byte(s))
+		}
+	}
+	if len(needles) == 0 {
+		return nil
+	}
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, n := range needles {
+			if bytes.Contains(b, n) {
+				rel, _ := filepath.Rel(root, path)
+				return fmt.Errorf("forbidden content in %s", filepath.ToSlash(rel))
+			}
+		}
+		return nil
+	})
+}
+
+func writeTar(w io.Writer, root string) error {
+	tw := tar.NewWriter(w)
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		return addTarFile(tw, root, path, info)
+	})
+	if err != nil {
+		tw.Close()
+		return err
+	}
+	return tw.Close()
+}
+
+func addTarFile(tw *tar.Writer, root, path string, info os.FileInfo) error {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
+	}
+	hdr, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	hdr.Name = filepath.ToSlash(rel)
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(tw, f)
+	return err
+}
