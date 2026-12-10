@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
@@ -114,7 +115,7 @@ func loadMerged(paths []string, opt Options) (*yNode, []Diagnostic, error) {
 		}
 		open = filepath.Clean(open)
 		display := filepath.ToSlash(open)
-		n, d, err := loadFile(open, display, nil)
+		n, d, err := loadFile(open, display, nil, filepath.Dir(open))
 		diags = append(diags, d...)
 		if err != nil {
 			return nil, diags, err
@@ -131,7 +132,7 @@ func loadMerged(paths []string, opt Options) (*yNode, []Diagnostic, error) {
 	return merged, diags, nil
 }
 
-func loadFile(path, display string, stack []string) (*yNode, []Diagnostic, error) {
+func loadFile(path, display string, stack []string, root string) (*yNode, []Diagnostic, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = filepath.Clean(path)
@@ -171,7 +172,7 @@ func loadFile(path, display string, stack []string) (*yNode, []Diagnostic, error
 	if node.kind == yMap {
 		if inc := node.get("includes"); inc != nil {
 			next := append(append([]string{}, stack...), abs)
-			expanded, d, err := expandIncludes(inc, path, display, next)
+			expanded, d, err := expandIncludes(inc, path, display, next, root)
 			if err != nil || expanded == nil {
 				return nil, d, err
 			}
@@ -188,7 +189,7 @@ func loadFile(path, display string, stack []string) (*yNode, []Diagnostic, error
 	return stripKey(node, "includes"), nil, nil
 }
 
-func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string) (*yNode, []Diagnostic, error) {
+func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string, root string) (*yNode, []Diagnostic, error) {
 	if inc.kind != ySeq {
 		return nil, []Diagnostic{{
 			Code:    "PF009",
@@ -215,9 +216,20 @@ func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string) (*
 			})
 			continue
 		}
-		resolved := resolveInclude(fromPath, spec)
+		resolved, rerr := resolveInclude(root, fromPath, spec)
+		if rerr != nil {
+			diags = append(diags, Diagnostic{
+				Code:    "PF009",
+				Message: rerr.Error(),
+				File:    item.file,
+				Field:   field,
+				Line:    posLine(item),
+				Column:  posCol(item),
+			})
+			return nil, diags, nil
+		}
 		childDisplay := displayJoin(fromDisplay, spec)
-		child, d, err := loadFile(resolved, childDisplay, stack)
+		child, d, err := loadFile(resolved, childDisplay, stack, root)
 		diags = append(diags, d...)
 		if err != nil {
 			var cyc *cycleErr
@@ -256,11 +268,16 @@ func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string) (*
 	return base, diags, nil
 }
 
-func resolveInclude(fromFile, spec string) string {
-	if filepath.IsAbs(spec) {
-		return filepath.Clean(spec)
+func resolveInclude(root, fromFile, spec string) (string, error) {
+	if spec == "" || filepath.IsAbs(spec) {
+		return "", fmt.Errorf("include %q escapes the scenario root", spec)
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(fromFile), spec))
+	cleaned := filepath.Clean(filepath.Join(filepath.Dir(fromFile), spec))
+	rel, err := filepath.Rel(root, cleaned)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("include %q escapes the scenario root", spec)
+	}
+	return cleaned, nil
 }
 
 func displayJoin(fromDisplay, spec string) string {

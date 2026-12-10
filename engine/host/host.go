@@ -26,6 +26,7 @@ const (
 type Options struct {
 	CreditWindow int
 	Grace        time.Duration
+	Clock        port.Clock
 }
 
 // Host registers built-in adapters and supervises sidecar processes.

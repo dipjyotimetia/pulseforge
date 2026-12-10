@@ -90,8 +90,8 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b.buildSecrets(doc)
 	b.buildHooks(doc)
 	b.buildAllowHosts(doc)
-	if n := len(b.plan.Metrics); uint32(n) > b.cardinality {
-		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d metrics exceed label cardinality %d", n, b.cardinality)
+	if n := labelCombinations(b.plan.Metrics); uint32(n) > b.cardinality {
+		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d label combinations exceed label cardinality %d", n, b.cardinality)
 	}
 	b.finishSteps()
 	b.checkFlow()
@@ -446,13 +446,33 @@ func (b *builder) addCapture(ruleType, rule string, slot uint32) uint32 {
 	return id
 }
 
-func (b *builder) adapterID(name string) uint32 {
+func labelCombinations(metrics []*planv0.MetricDef) int {
+	seen := map[string]struct{}{}
+	for _, m := range metrics {
+		if m == nil {
+			continue
+		}
+		key := m.GetScenario() + "\x00" + m.GetStep() + "\x00" + m.GetMeasure()
+		seen[key] = struct{}{}
+	}
+	return len(seen)
+}
+
+func (b *builder) adapterID(name string, at *yNode, field string) (uint32, bool) {
+	if len(b.plan.Capabilities) == 0 {
+		if name == "http" {
+			return 0, true
+		}
+		b.diagf(at, "PF009", field, "unknown adapter %q", name)
+		return 0, false
+	}
 	for i, c := range b.plan.Capabilities {
 		if c.GetAdapter() == name {
-			return uint32(i)
+			return uint32(i), true
 		}
 	}
-	return 0
+	b.diagf(at, "PF009", field, "unknown adapter %q", name)
+	return 0, false
 }
 
 var stepVerbs = map[string]bool{
@@ -572,7 +592,15 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 		b.diagf(target, "PF009", field+".op", "op must be a string")
 		return
 	}
-	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: b.adapterID(opName)}
+	adapterAt := opNode
+	if adapterAt == nil {
+		adapterAt = n
+	}
+	adapter, okID := b.adapterID(opName, adapterAt, field+".op")
+	if !okID {
+		return
+	}
+	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter}
 	if k := n.get("kind"); k != nil {
 		s, ok := k.str()
 		if !ok {

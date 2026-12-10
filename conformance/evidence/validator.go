@@ -108,7 +108,7 @@ func ValidateBundleDir(dir string) error {
 	validity, err := loadValidity(dir)
 	if err != nil {
 		ve.add("validity: %v", err)
-	} else if err := rederviveValidity(counters, validity); err != nil {
+	} else if err := rederviveValidity(dir, counters, validity); err != nil {
 		ve.add("%v", err)
 	}
 
@@ -201,13 +201,15 @@ func loadObjectives(dir string) ([]evidencev0.ObjectiveRecord, error) {
 	return records, nil
 }
 
-func rederviveValidity(counters map[string]uint64, records []evidencev0.ValidityRecord) error {
+func rederviveValidity(dir string, counters map[string]uint64, records []evidencev0.ValidityRecord) error {
 	for i := range records {
 		r := &records[i]
-		key := validityCounterKey(r.Signal)
-		observed := float64(counters[key])
+		observed, err := validityObserved(dir, r.Signal, counters)
+		if err != nil {
+			return err
+		}
 		if r.Observed != observed {
-			return fmt.Errorf("validity %s observed %.4f != counter %s %.0f", r.Signal, r.Observed, key, observed)
+			return fmt.Errorf("validity %s observed %.4f != recomputed %.4f", r.Signal, r.Observed, observed)
 		}
 		pass := compare(r.Comparison, observed, r.Limit)
 		if pass != r.Passed {
@@ -217,8 +219,32 @@ func rederviveValidity(counters map[string]uint64, records []evidencev0.Validity
 	return nil
 }
 
-func validityCounterKey(signal string) string {
-	return signal
+func validityObserved(dir, signal string, counters map[string]uint64) (float64, error) {
+	switch signal {
+	case "missed_arrival_rate":
+		sched := counters["scheduled"]
+		if sched == 0 {
+			return 0, nil
+		}
+		return float64(counters["missed"]) / float64(sched), nil
+	case "p99_scheduler_lag":
+		h, err := loadHistogram(dir, "scheduler_lag_nano")
+		if err != nil {
+			if os.IsNotExist(err) {
+				return 0, nil
+			}
+			return 0, err
+		}
+		return float64(iev.Percentile(h, 99)), nil
+	case "adapter_backpressure_time_fraction":
+		sched := counters["scheduled"]
+		if sched == 0 {
+			return 0, nil
+		}
+		return float64(counters["credit_starvation"]) / float64(sched), nil
+	default:
+		return float64(counters[signal]), nil
+	}
 }
 
 func rederiveObjectives(dir string, counters map[string]uint64, records []evidencev0.ObjectiveRecord) error {

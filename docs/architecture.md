@@ -169,19 +169,24 @@ Describe → Validate(plan fragment) → Prepare(run config)
 Directory archived as `*.tar.zst` ([ADR-013](adr/ADR-013.md)):
 
 ```
-manifest.json          # file paths + SHA-256 hashes
-plan.pb                # exact plan bytes executed
-run.json               # config, allowlist, timing window, git/version info
-counters/*.json        # named counters
-histograms/*.hdr       # HDR V2 bytes ([ADR-012](adr/ADR-012.md))
-intervals/*.json       # time-bounded slices
-journeys/*.jsonl       # per-journey traces (redacted)
-validity.json          # verdict + reasons vs TIMING.md limits
-objectives.json        # threshold verdicts vs Plan thresholds
-adapter_stats/*.json   # per-adapter health during run
+manifest.json            # file paths + SHA-256 hashes
+plan.pb                  # exact plan bytes executed
+counters.pb              # named counters
+histograms/<series>.pb   # HDR V2 bytes inside evidence.v0.Histogram ([ADR-012](adr/ADR-012.md))
+intervals/<n>.pb         # time-bounded counter snapshots
+journeys.pb              # journey outcome totals
+validity.json            # verdict + reasons vs TIMING.md limits
+objectives.json          # threshold verdicts vs Plan thresholds
+environment.json         # runtime notes, including partial distributed merges
+shards.json              # shard assignment
+adapters.json            # adapters used
+samples.jsonl            # optional sample lines
+ambiguous.jsonl          # optional ambiguous correlations
 ```
 
-Validator recomputes manifest digests and both verdict objects; tampering fails closed.
+A compiled plan stores `hardEnd` as a digest-stable duration in `Header.hard_end_unix_nano` when the value is below the Unix-nano floor. Standalone runs turn that duration into one absolute wall deadline at start. The worker proto can carry the same absolute deadline on `StartScenario.hard_end_unix_nano`.
+
+Validator recomputes manifest digests and both verdict objects. Rate and scheduler-lag gates are recomputed from `scheduled`, `missed`, and the `scheduler_lag_nano` histogram. Tampering fails closed.
 
 ## Run state machine (controller)
 
@@ -226,7 +231,7 @@ Pending ──grant──▶ Active ──renew──▶ Active
                 Released          Expired
 ```
 
-Controller reassigns shards when leases expire; partial evidence merges by manifest rules ([SPEC-23](specs/SPEC-23.md)).
+`controller/` is the in-memory run manager. It grants fenced leases, checks caller identity, and serves WorkerControl. `provisioner/` calibrates replica size from the plan and renders Kubernetes manifests. The correlator can run in-process or as its own role.
 
 ## Repository layout
 
