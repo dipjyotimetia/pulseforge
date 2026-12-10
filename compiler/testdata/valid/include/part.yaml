@@ -1,0 +1,11 @@
+name: part
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+      - name: fetch
+        op: http
+        kind: get
+        url: https://example.test/item
+      - end: true

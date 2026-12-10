@@ -1,0 +1,12 @@
+# expect: PF009
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    slots: 1
+    steps:
+            - op: http
+              kind: get
+              url: "https://example.test/{{0"
+            - end: true

@@ -1,0 +1,11 @@
+# expect: PF014
+name: t
+scenarios:
+  - workload: constant:1/s
+    overload: Drop
+    steps:
+      - end: true
+  - workload: constant:1/s
+    overload: Drop
+    steps:
+      - end: true

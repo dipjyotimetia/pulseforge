@@ -1,0 +1,9 @@
+# expect: PF001
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - assert: "nope == 1"
+            - end: true

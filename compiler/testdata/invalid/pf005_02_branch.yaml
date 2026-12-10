@@ -1,0 +1,15 @@
+# expect: PF005
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    slots: 1
+    steps:
+            - jumpIf:
+                expr: "true"
+                target: later
+            - awaitReg: {key: order, slot: 0}
+            - name: later
+              await: {slot: 0, timeout: 1s}
+            - end: true

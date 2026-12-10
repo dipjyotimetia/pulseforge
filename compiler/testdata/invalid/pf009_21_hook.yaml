@@ -1,0 +1,10 @@
+# expect: PF009
+hooks:
+  before: ["echo"]
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - end: true

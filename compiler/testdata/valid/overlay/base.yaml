@@ -1,0 +1,11 @@
+name: base
+seed: 1
+hooks:
+  setup: ["echo a"]
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+      - end: true
+allowHosts: [a.test]

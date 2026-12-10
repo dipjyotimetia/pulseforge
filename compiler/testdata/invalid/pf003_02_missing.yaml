@@ -1,0 +1,11 @@
+# expect: PF003
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - loop:
+                steps:
+                  - pause: 1ms
+            - end: true

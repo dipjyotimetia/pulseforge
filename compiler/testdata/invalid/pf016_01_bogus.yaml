@@ -1,0 +1,8 @@
+# expect: PF016
+name: t
+scenarios:
+  - name: browse
+    workload: bogus
+    overload: Drop
+    steps:
+            - end: true

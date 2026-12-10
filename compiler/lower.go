@@ -1,0 +1,1247 @@
+package compiler
+
+import (
+	"fmt"
+	"strconv"
+
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
+)
+
+type builder struct {
+	plan        *planv0.Plan
+	env         *pfcel.Env
+	diags       []Diagnostic
+	rootFile    string
+	emitted     []emitted
+	names       map[string]int
+	ranges      []scenRange
+	cardinality uint32
+}
+
+type emitted struct {
+	step        *planv0.Step
+	file        string
+	line, col   int
+	field       string
+	targetName  string
+	targetField string
+	targetNode  *yNode
+	unresolved  bool
+}
+
+type scenRange struct {
+	begin, end int
+	entry      int
+	slots      uint32
+}
+
+func (b *builder) diagf(n *yNode, code, field, format string, args ...any) {
+	file := b.rootFile
+	line, col := 1, 1
+	if n != nil {
+		if n.file != "" {
+			file = n.file
+		}
+		if n.line > 0 {
+			line = n.line
+		}
+		if n.col > 0 {
+			col = n.col
+		}
+	}
+	if field == "" {
+		field = "document"
+	}
+	b.diags = append(b.diags, Diagnostic{
+		Code:    code,
+		Message: fmt.Sprintf(format, args...),
+		File:    file,
+		Field:   field,
+		Line:    line,
+		Column:  col,
+	})
+}
+
+func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
+	b := &builder{
+		plan:        &planv0.Plan{Header: &planv0.Header{ContractVersion: contractVersion}},
+		env:         env,
+		cardinality: 32,
+	}
+	if doc != nil {
+		b.rootFile = doc.file
+	}
+	if doc == nil || doc.kind == yNull {
+		b.diagf(doc, "PF015", "scenarios", "no scenarios")
+		return nil, b.diags
+	}
+	if doc.kind != yMap {
+		b.diagf(doc, "PF009", "document", "scenario document must be a mapping")
+		return nil, b.diags
+	}
+	b.unknownKeys(doc, "document", topLevelKeys)
+	b.buildHeader(doc)
+	b.buildCapabilities(doc)
+	b.buildScenarios(doc)
+	b.buildMetrics(doc)
+	b.buildThresholds(doc)
+	b.buildDataSources(doc)
+	b.buildSecrets(doc)
+	b.buildHooks(doc)
+	b.buildAllowHosts(doc)
+	if n := len(b.plan.Metrics); uint32(n) > b.cardinality {
+		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d metrics exceed label cardinality %d", n, b.cardinality)
+	}
+	b.finishSteps()
+	b.checkFlow()
+	if len(b.diags) > 0 {
+		return nil, b.diags
+	}
+	return b.plan, nil
+}
+
+var topLevelKeys = map[string]bool{
+	"name": true, "seed": true, "hardEnd": true, "includes": true,
+	"allowHosts": true, "labelCardinality": true, "capabilities": true,
+	"scenarios": true, "metrics": true, "thresholds": true,
+	"dataSources": true, "secrets": true, "hooks": true,
+}
+
+func (b *builder) unknownKeys(n *yNode, field string, allowed map[string]bool) {
+	if n == nil || n.kind != yMap {
+		return
+	}
+	for _, k := range n.keys {
+		if allowed[k] {
+			continue
+		}
+		path := k
+		if field != "" && field != "document" {
+			path = field + "." + k
+		}
+		b.diagf(n.vals[k], "PF009", path, "unknown field %q", k)
+	}
+}
+
+func (b *builder) buildHeader(doc *yNode) {
+	if n := doc.get("name"); n != nil {
+		s, ok := n.str()
+		if !ok {
+			b.diagf(n, "PF009", "name", "name must be a string")
+		} else {
+			b.plan.Header.Name = s
+		}
+	}
+	if n := doc.get("seed"); n != nil {
+		v, ok := n.uint64()
+		if !ok {
+			b.diagf(n, "PF009", "seed", "seed must be a non-negative integer")
+		} else {
+			b.plan.Header.Seed = v
+		}
+	}
+	if n := doc.get("hardEnd"); n != nil {
+		d, ok := durationNanos(n)
+		if !ok {
+			b.diagf(n, "PF009", "hardEnd", "hardEnd must be a duration")
+		} else {
+			b.plan.Header.HardEndUnixNano = d
+		}
+	}
+	if n := doc.get("labelCardinality"); n != nil {
+		v, ok := n.uint32()
+		if !ok {
+			b.diagf(n, "PF009", "labelCardinality", "labelCardinality must be a non-negative integer")
+		} else if v > 0 {
+			b.cardinality = v
+		}
+	}
+}
+
+func (b *builder) buildCapabilities(doc *yNode) {
+	n := doc.get("capabilities")
+	if n == nil {
+		return
+	}
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", "capabilities", "capabilities must be a sequence")
+		return
+	}
+	allowed := map[string]bool{
+		"adapter": true, "minContractVersion": true, "operationKinds": true, "imageDigest": true,
+	}
+	for i, item := range n.items {
+		field := fmt.Sprintf("capabilities[%d]", i)
+		if item == nil || item.kind != yMap {
+			b.diagf(item, "PF009", field, "capability must be a mapping")
+			continue
+		}
+		b.unknownKeys(item, field, allowed)
+		cap := &planv0.Capability{}
+		if a := item.get("adapter"); a != nil {
+			s, ok := a.str()
+			if !ok {
+				b.diagf(a, "PF009", field+".adapter", "adapter must be a string")
+			} else {
+				cap.Adapter = s
+			}
+		}
+		if a := item.get("minContractVersion"); a != nil {
+			s, ok := a.str()
+			if !ok {
+				b.diagf(a, "PF009", field+".minContractVersion", "minContractVersion must be a string")
+			} else {
+				cap.MinContractVersion = s
+			}
+		}
+		if a := item.get("imageDigest"); a != nil {
+			s, ok := a.str()
+			if !ok {
+				b.diagf(a, "PF009", field+".imageDigest", "imageDigest must be a string")
+			} else {
+				cap.ImageDigest = s
+			}
+		}
+		if a := item.get("operationKinds"); a != nil {
+			if a.kind != ySeq {
+				b.diagf(a, "PF009", field+".operationKinds", "operationKinds must be a sequence")
+			} else {
+				for j, k := range a.items {
+					s, ok := k.str()
+					if !ok {
+						b.diagf(k, "PF009", fmt.Sprintf("%s.operationKinds[%d]", field, j), "operation kind must be a string")
+						continue
+					}
+					cap.OperationKinds = append(cap.OperationKinds, s)
+				}
+			}
+		}
+		b.plan.Capabilities = append(b.plan.Capabilities, cap)
+	}
+}
+
+func (b *builder) buildScenarios(doc *yNode) {
+	n := doc.get("scenarios")
+	if n == nil || n.kind == yNull || (n.kind == ySeq && len(n.items) == 0) {
+		node := n
+		if node == nil {
+			node = doc
+		}
+		b.diagf(node, "PF015", "scenarios", "no scenarios")
+		return
+	}
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", "scenarios", "scenarios must be a sequence")
+		return
+	}
+	allowed := map[string]bool{
+		"name": true, "workload": true, "overload": true, "slots": true,
+		"inFlight": true, "phases": true, "entry": true, "steps": true,
+	}
+	seen := map[string]bool{}
+	for i, item := range n.items {
+		field := fmt.Sprintf("scenarios[%d]", i)
+		if item == nil || item.kind != yMap {
+			b.diagf(item, "PF009", field, "scenario must be a mapping")
+			continue
+		}
+		b.unknownKeys(item, field, allowed)
+		name := ""
+		if nn := item.get("name"); nn != nil {
+			s, ok := nn.str()
+			if !ok {
+				b.diagf(nn, "PF009", field+".name", "scenario name must be a string")
+			} else {
+				name = s
+				if seen[name] {
+					b.diagf(nn, "PF014", field+".name", "duplicate scenario name %q", name)
+				}
+				seen[name] = true
+			}
+		} else {
+			if seen[name] {
+				b.diagf(item, "PF014", field+".name", "duplicate scenario name %q", name)
+			}
+			seen[name] = true
+		}
+		b.buildScenario(item, i, field)
+	}
+}
+
+func (b *builder) buildScenario(item *yNode, index int, field string) {
+	scen := &planv0.Scenario{}
+	if n := item.get("workload"); n != nil {
+		s, ok := n.str()
+		if !ok || !validWorkload(s) {
+			shown := ""
+			if ok {
+				shown = s
+			}
+			b.diagf(n, "PF016", field+".workload", "unknown workload %q", shown)
+		} else {
+			scen.WorkloadModel = s
+		}
+	}
+	if n := item.get("overload"); n != nil {
+		s, ok := n.str()
+		if !ok || !validOverload(s) {
+			shown := ""
+			if ok {
+				shown = s
+			}
+			b.diagf(n, "PF016", field+".overload", "unknown overload %q", shown)
+		} else {
+			scen.OverloadPolicy = s
+		}
+	}
+	var slots uint32
+	if n := item.get("slots"); n != nil {
+		v, ok := n.uint32()
+		if !ok {
+			b.diagf(n, "PF009", field+".slots", "slots must be a non-negative integer")
+		} else {
+			slots = v
+		}
+	}
+	scen.VariableSlotCount = slots
+	if n := item.get("inFlight"); n != nil {
+		v, ok := n.uint32()
+		if !ok {
+			b.diagf(n, "PF009", field+".inFlight", "inFlight must be a non-negative integer")
+		} else {
+			scen.InFlightCeiling = v
+		}
+	}
+	if n := item.get("phases"); n != nil {
+		if n.kind != ySeq {
+			b.diagf(n, "PF009", field+".phases", "phases must be a sequence")
+		} else {
+			for j, p := range n.items {
+				s, ok := p.str()
+				if !ok {
+					b.diagf(p, "PF009", fmt.Sprintf("%s.phases[%d]", field, j), "phase must be a string")
+					continue
+				}
+				scen.Phases = append(scen.Phases, s)
+			}
+		}
+	}
+
+	begin := len(b.emitted)
+	b.names = map[string]int{}
+	before := len(b.diags)
+	steps := item.get("steps")
+	switch {
+	case steps == nil || steps.kind == yNull:
+		b.diagf(item, "PF009", field+".steps", "scenario has no steps")
+	case steps.kind != ySeq:
+		b.diagf(steps, "PF009", field+".steps", "steps must be a sequence")
+	case len(steps.items) == 0:
+		b.diagf(steps, "PF009", field+".steps", "scenario has no steps")
+	default:
+		for j, st := range steps.items {
+			b.emitStep(st, fmt.Sprintf("%s.steps[%d]", field, j), slots)
+		}
+		if len(b.emitted) == begin && len(b.diags) == before {
+			b.diagf(steps, "PF009", field+".steps", "scenario has no steps")
+		}
+	}
+	end := len(b.emitted)
+	for i := begin; i < end; i++ {
+		e := &b.emitted[i]
+		if e.targetName == "" {
+			continue
+		}
+		if idx, ok := b.names[e.targetName]; ok {
+			e.step.TargetStep = uint32(idx)
+		} else {
+			b.diagf(e.targetNode, "PF009", e.targetField, "unknown jump target %q", e.targetName)
+			e.unresolved = true
+		}
+	}
+	entry := begin
+	if n := item.get("entry"); n != nil {
+		s, ok := n.str()
+		if !ok {
+			b.diagf(n, "PF009", field+".entry", "entry must be a step name")
+		} else if idx, ok := b.names[s]; ok {
+			entry = idx
+		} else {
+			b.diagf(n, "PF009", field+".entry", "unknown entry %q", s)
+			entry = begin
+		}
+	}
+	if end > begin {
+		if entry < begin || entry >= end {
+			entry = begin
+		}
+		scen.EntryStep = uint32(entry)
+		b.ranges = append(b.ranges, scenRange{begin: begin, end: end, entry: entry, slots: slots})
+	}
+	b.plan.Scenarios = append(b.plan.Scenarios, scen)
+	_ = index
+}
+
+func (b *builder) finishSteps() {
+	for i, e := range b.emitted {
+		b.plan.Steps = append(b.plan.Steps, e.step)
+		line, col := e.line, e.col
+		if line <= 0 {
+			line = 1
+		}
+		if col <= 0 {
+			col = 1
+		}
+		file := e.file
+		if file == "" {
+			file = b.rootFile
+		}
+		b.plan.SourceMap = append(b.plan.SourceMap, &planv0.SourceMapEntry{
+			StepId: uint32(i),
+			File:   file,
+			Line:   uint32(line),
+			Column: uint32(col),
+		})
+	}
+}
+
+func (b *builder) addStep(st *planv0.Step, n *yNode, field, name string) int {
+	e := emitted{
+		step:  st,
+		file:  b.rootFile,
+		line:  1,
+		col:   1,
+		field: field,
+	}
+	if n != nil {
+		if n.file != "" {
+			e.file = n.file
+		}
+		if n.line > 0 {
+			e.line = n.line
+		}
+		if n.col > 0 {
+			e.col = n.col
+		}
+	}
+	if name != "" {
+		if _, exists := b.names[name]; exists {
+			b.diagf(n, "PF009", field+".name", "duplicate step name %q", name)
+		} else {
+			b.names[name] = len(b.emitted)
+		}
+	}
+	b.emitted = append(b.emitted, e)
+	return len(b.emitted) - 1
+}
+
+func (b *builder) addCapture(ruleType, rule string, slot uint32) uint32 {
+	id := uint32(len(b.plan.Captures))
+	b.plan.Captures = append(b.plan.Captures, &planv0.Capture{
+		RuleType:   ruleType,
+		Rule:       rule,
+		TargetSlot: slot,
+	})
+	return id
+}
+
+func (b *builder) adapterID(name string) uint32 {
+	for i, c := range b.plan.Capabilities {
+		if c.GetAdapter() == name {
+			return uint32(i)
+		}
+	}
+	return 0
+}
+
+var stepVerbs = map[string]bool{
+	"op": true, "set": true, "assert": true, "pause": true, "jump": true,
+	"jumpIf": true, "loop": true, "awaitReg": true, "await": true, "bind": true,
+	"fork": true, "join": true, "txnBegin": true, "txnEnd": true,
+	"streamOpen": true, "streamSend": true, "streamRecv": true, "streamClose": true,
+	"end": true,
+}
+
+var opExtra = map[string]bool{
+	"kind": true, "url": true, "timeout": true, "captures": true,
+}
+
+func (b *builder) emitStep(n *yNode, field string, slots uint32) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "unknown step shape")
+		return
+	}
+	var verbs []string
+	var unknown []string
+	for _, k := range n.keys {
+		if k == "name" {
+			continue
+		}
+		if stepVerbs[k] {
+			verbs = append(verbs, k)
+			continue
+		}
+		unknown = append(unknown, k)
+	}
+	if len(verbs) != 1 {
+		b.diagf(n, "PF009", field, "unknown step shape")
+		return
+	}
+	verb := verbs[0]
+	if verb == "op" {
+		for _, k := range unknown {
+			if opExtra[k] {
+				continue
+			}
+			b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+			return
+		}
+	} else if len(unknown) > 0 {
+		k := unknown[0]
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	name := ""
+	if nn := n.get("name"); nn != nil {
+		s, ok := nn.str()
+		if !ok {
+			b.diagf(nn, "PF009", field+".name", "step name must be a string")
+			return
+		}
+		name = s
+	}
+	val := n.get(verb)
+	vfield := field + "." + verb
+	switch verb {
+	case "op":
+		b.emitOp(n, field, name, slots)
+	case "set":
+		b.emitSet(val, vfield, name, slots)
+	case "assert":
+		b.emitAssert(val, vfield, name, slots)
+	case "pause":
+		b.emitPause(val, vfield, name)
+	case "jump":
+		b.emitJump(val, vfield, name)
+	case "jumpIf":
+		b.emitJumpIf(val, vfield, name, slots)
+	case "loop":
+		b.emitLoop(val, vfield, name, slots)
+	case "awaitReg":
+		b.emitAwaitReg(val, vfield, name, slots)
+	case "await":
+		b.emitAwait(val, vfield, name, slots)
+	case "bind":
+		b.emitBind(val, vfield, name, slots)
+	case "fork":
+		b.emitFork(val, vfield, name)
+	case "join":
+		b.emitFlag(val, vfield, name, planv0.Opcode_JOIN, "join")
+	case "txnBegin":
+		b.emitFlag(val, vfield, name, planv0.Opcode_TXN_BEGIN, "txnBegin")
+	case "txnEnd":
+		b.emitFlag(val, vfield, name, planv0.Opcode_TXN_END, "txnEnd")
+	case "streamOpen":
+		b.emitStream(val, vfield, name, planv0.Opcode_STREAM_OPEN, false)
+	case "streamSend":
+		b.emitStream(val, vfield, name, planv0.Opcode_STREAM_SEND, false)
+	case "streamRecv":
+		b.emitStream(val, vfield, name, planv0.Opcode_STREAM_RECV, true)
+	case "streamClose":
+		b.emitStream(val, vfield, name, planv0.Opcode_STREAM_CLOSE, false)
+	case "end":
+		b.emitFlag(val, vfield, name, planv0.Opcode_END, "end")
+	default:
+		b.diagf(n, "PF009", field, "unknown step shape")
+	}
+}
+
+func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
+	opNode := n.get("op")
+	var opName string
+	ok := false
+	if opNode != nil {
+		opName, ok = opNode.str()
+	}
+	if !ok {
+		target := opNode
+		if target == nil {
+			target = n
+		}
+		b.diagf(target, "PF009", field+".op", "op must be a string")
+		return
+	}
+	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: b.adapterID(opName)}
+	if k := n.get("kind"); k != nil {
+		s, ok := k.str()
+		if !ok {
+			b.diagf(k, "PF009", field+".kind", "kind must be a string")
+			return
+		}
+		st.Kind = s
+	}
+	url := ""
+	urlNode := n.get("url")
+	if urlNode != nil {
+		s, ok := urlNode.str()
+		if !ok {
+			b.diagf(urlNode, "PF009", field+".url", "url must be a string")
+			return
+		}
+		url = s
+	}
+	if urlNode == nil {
+		urlNode = n
+	}
+	st.TemplateId = b.splitTemplate(url, slots, urlNode, field+".url")
+	if t := n.get("timeout"); t != nil && t.kind != yNull {
+		d, ok := durationNanos(t)
+		if !ok {
+			b.diagf(t, "PF009", field+".timeout", "invalid timeout")
+		} else {
+			st.TimeoutNano = d
+		}
+	}
+	if c := n.get("captures"); c != nil {
+		if c.kind != ySeq {
+			b.diagf(c, "PF009", field+".captures", "captures must be a sequence")
+		} else {
+			for i, item := range c.items {
+				cf := fmt.Sprintf("%s.captures[%d]", field, i)
+				if item == nil || item.kind != yMap {
+					b.diagf(item, "PF009", cf, "capture must be a mapping")
+					continue
+				}
+				if k := firstUnknown(item, "type", "rule", "slot"); k != "" {
+					b.diagf(item.vals[k], "PF009", cf+"."+k, "unknown field %q", k)
+					continue
+				}
+				tn, rn, sn := item.get("type"), item.get("rule"), item.get("slot")
+				if tn == nil || rn == nil || sn == nil {
+					b.diagf(item, "PF009", cf, "capture requires type, rule, and slot")
+					continue
+				}
+				ts, ok1 := tn.str()
+				rs, ok2 := rn.str()
+				slot, ok3 := sn.uint32()
+				if !ok1 || !ok2 || !ok3 {
+					b.diagf(item, "PF009", cf, "capture type and rule must be strings and slot an integer")
+					continue
+				}
+				b.checkSlot(slot, slots, sn, cf+".slot")
+				st.CaptureIds = append(st.CaptureIds, b.addCapture(ts, rs, slot))
+			}
+		}
+	}
+	b.addStep(st, n, field+".op", name)
+}
+
+func (b *builder) checkSlot(slot, slots uint32, n *yNode, field string) {
+	if slot >= slots {
+		b.diagf(n, "PF018", field, "slot index %d >= slots %d", slot, slots)
+	}
+}
+
+func (b *builder) emitSet(n *yNode, field, name string, slots uint32) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "set must be a mapping")
+		return
+	}
+	if k := firstUnknown(n, "slot", "value", "expr"); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	vn, en := n.get("value"), n.get("expr")
+	if (vn == nil) == (en == nil) {
+		b.diagf(n, "PF009", field, "set requires exactly one of value or expr")
+		return
+	}
+	sn := n.get("slot")
+	if sn == nil {
+		b.diagf(n, "PF009", field+".slot", "set requires slot")
+		return
+	}
+	slot, ok := sn.uint32()
+	if !ok {
+		b.diagf(sn, "PF009", field+".slot", "slot must be an integer")
+		return
+	}
+	b.checkSlot(slot, slots, sn, field+".slot")
+	st := &planv0.Step{Opcode: planv0.Opcode_SET, HandleSlot: slot}
+	if vn != nil {
+		text, ok := literalText(vn)
+		if !ok {
+			b.diagf(vn, "PF009", field+".value", "set value must be a scalar")
+			return
+		}
+		st.TemplateId = b.addLiteralTemplate(text)
+	} else {
+		s, ok := en.str()
+		if !ok {
+			b.diagf(en, "PF009", field+".expr", "set expr must be a string")
+			return
+		}
+		if id, ok := b.compileExpr(s, slots, en, field+".expr"); ok {
+			st.ExprId = id
+		}
+	}
+	b.addStep(st, n, field, name)
+}
+
+func (b *builder) emitAssert(n *yNode, field, name string, slots uint32) {
+	s, ok := n.str()
+	if n == nil || !ok {
+		b.diagf(n, "PF009", field, "assert must be a string expression")
+		return
+	}
+	st := &planv0.Step{Opcode: planv0.Opcode_ASSERT}
+	if id, ok := b.compileExpr(s, slots, n, field); ok {
+		st.ExprId = id
+	}
+	b.addStep(st, n, field, name)
+}
+
+func (b *builder) emitPause(n *yNode, field, name string) {
+	d, ok := durationNanos(n)
+	if !ok {
+		b.diagf(n, "PF009", field, "pause must be a duration")
+		return
+	}
+	b.addStep(&planv0.Step{Opcode: planv0.Opcode_PAUSE, TimeoutNano: d}, n, field, name)
+}
+
+func (b *builder) emitJump(n *yNode, field, name string) {
+	s, ok := n.str()
+	if !ok {
+		b.diagf(n, "PF009", field, "jump target must be a string")
+		return
+	}
+	idx := b.addStep(&planv0.Step{Opcode: planv0.Opcode_JUMP}, n, field, name)
+	b.emitted[idx].targetName = s
+	b.emitted[idx].targetField = field
+	b.emitted[idx].targetNode = n
+}
+
+func (b *builder) emitJumpIf(n *yNode, field, name string, slots uint32) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "jumpIf must be a mapping")
+		return
+	}
+	if k := firstUnknown(n, "expr", "target"); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	en, tn := n.get("expr"), n.get("target")
+	if en == nil || tn == nil {
+		missing := "expr"
+		node := n
+		if en != nil {
+			missing = "target"
+			node = n
+		}
+		b.diagf(node, "PF009", field+"."+missing, "jumpIf requires %s", missing)
+		return
+	}
+	es, ok := en.str()
+	if !ok {
+		b.diagf(en, "PF009", field+".expr", "jumpIf expr must be a string")
+		return
+	}
+	ts, ok := tn.str()
+	if !ok {
+		b.diagf(tn, "PF009", field+".target", "jumpIf target must be a string")
+		return
+	}
+	st := &planv0.Step{Opcode: planv0.Opcode_JUMP_IF}
+	if id, ok := b.compileExpr(es, slots, en, field+".expr"); ok {
+		st.ExprId = id
+	}
+	idx := b.addStep(st, n, field, name)
+	b.emitted[idx].targetName = ts
+	b.emitted[idx].targetField = field + ".target"
+	b.emitted[idx].targetNode = tn
+}
+
+func (b *builder) emitLoop(n *yNode, field, name string, slots uint32) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "loop must be a mapping")
+		return
+	}
+	if k := firstUnknown(n, "count", "steps"); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	var bound uint32
+	if cn := n.get("count"); cn == nil {
+		b.diagf(n, "PF003", field+".count", "loop is missing a positive count")
+	} else if v, ok := cn.positiveUint32(); ok {
+		bound = v
+	} else {
+		b.diagf(cn, "PF003", field+".count", "loop count must be a positive integer")
+	}
+	st := &planv0.Step{Opcode: planv0.Opcode_LOOP, LoopBound: bound}
+	loopIdx := b.addStep(st, n, field, name)
+	bodyStart := len(b.emitted)
+	if sn := n.get("steps"); sn != nil && sn.kind != yNull {
+		if sn.kind != ySeq {
+			b.diagf(sn, "PF009", field+".steps", "loop steps must be a sequence")
+		} else {
+			for i, step := range sn.items {
+				b.emitStep(step, fmt.Sprintf("%s.steps[%d]", field, i), slots)
+			}
+		}
+	}
+	jump := &planv0.Step{Opcode: planv0.Opcode_JUMP, TargetStep: uint32(loopIdx)}
+	jumpIdx := b.addStep(jump, n, field, "")
+	b.emitted[loopIdx].step.BodyStart = uint32(bodyStart)
+	b.emitted[loopIdx].step.BodyEnd = uint32(jumpIdx)
+}
+
+func (b *builder) emitAwaitReg(n *yNode, field, name string, slots uint32) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "awaitReg must be a mapping")
+		return
+	}
+	if k := firstUnknown(n, "key", "expr", "slot"); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	kn, en := n.get("key"), n.get("expr")
+	if (kn == nil) == (en == nil) {
+		b.diagf(n, "PF009", field, "awaitReg requires exactly one of key or expr")
+		return
+	}
+	sn := n.get("slot")
+	if sn == nil {
+		b.diagf(n, "PF009", field+".slot", "awaitReg requires slot")
+		return
+	}
+	slot, ok := sn.uint32()
+	if !ok {
+		b.diagf(sn, "PF009", field+".slot", "slot must be an integer")
+		return
+	}
+	b.checkSlot(slot, slots, sn, field+".slot")
+	st := &planv0.Step{Opcode: planv0.Opcode_AWAIT_REG, HandleSlot: slot}
+	if kn != nil {
+		s, ok := kn.str()
+		if !ok {
+			b.diagf(kn, "PF009", field+".key", "awaitReg key must be a string")
+			return
+		}
+		st.Kind = s
+	} else {
+		s, ok := en.str()
+		if !ok {
+			b.diagf(en, "PF009", field+".expr", "awaitReg expr must be a string")
+			return
+		}
+		if id, ok := b.compileExpr(s, slots, en, field+".expr"); ok {
+			st.ExprId = id
+		}
+	}
+	b.addStep(st, n, field, name)
+}
+
+func (b *builder) emitAwait(n *yNode, field, name string, slots uint32) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "await must be a mapping")
+		return
+	}
+	if k := firstUnknown(n, "slot", "timeout"); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	sn := n.get("slot")
+	if sn == nil {
+		b.diagf(n, "PF009", field+".slot", "await requires slot")
+		return
+	}
+	slot, ok := sn.uint32()
+	if !ok {
+		b.diagf(sn, "PF009", field+".slot", "slot must be an integer")
+		return
+	}
+	b.checkSlot(slot, slots, sn, field+".slot")
+	st := &planv0.Step{Opcode: planv0.Opcode_AWAIT, HandleSlot: slot}
+	tn := n.get("timeout")
+	if tn == nil || tn.kind == yNull {
+		b.diagf(n, "PF004", field+".timeout", "await requires a timeout")
+	} else if d, ok := durationNanos(tn); ok {
+		st.TimeoutNano = d
+	} else {
+		b.diagf(tn, "PF009", field+".timeout", "invalid timeout")
+	}
+	b.addStep(st, n, field, name)
+}
+
+func (b *builder) emitBind(n *yNode, field, name string, slots uint32) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "bind must be a mapping")
+		return
+	}
+	if k := firstUnknown(n, "slot", "type", "rule"); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	sn, tn, rn := n.get("slot"), n.get("type"), n.get("rule")
+	if sn == nil || tn == nil || rn == nil {
+		b.diagf(n, "PF009", field, "bind requires slot, type, and rule")
+		return
+	}
+	slot, ok := sn.uint32()
+	if !ok {
+		b.diagf(sn, "PF009", field+".slot", "slot must be an integer")
+		return
+	}
+	ts, ok1 := tn.str()
+	rs, ok2 := rn.str()
+	if !ok1 || !ok2 {
+		b.diagf(n, "PF009", field, "bind type and rule must be strings")
+		return
+	}
+	b.checkSlot(slot, slots, sn, field+".slot")
+	id := b.addCapture(ts, rs, slot)
+	b.addStep(&planv0.Step{Opcode: planv0.Opcode_BIND, CaptureIds: []uint32{id}}, n, field, name)
+}
+
+func (b *builder) emitFork(n *yNode, field, name string) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "fork must be a mapping")
+		return
+	}
+	if k := firstUnknown(n, "entry", "policy"); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	en := n.get("entry")
+	if en == nil {
+		b.diagf(n, "PF009", field+".entry", "fork requires entry")
+		return
+	}
+	es, ok := en.str()
+	if !ok {
+		b.diagf(en, "PF009", field+".entry", "fork entry must be a string")
+		return
+	}
+	st := &planv0.Step{Opcode: planv0.Opcode_FORK}
+	if pn := n.get("policy"); pn != nil {
+		ps, ok := pn.str()
+		if !ok {
+			b.diagf(pn, "PF009", field+".policy", "fork policy must be a string")
+		} else {
+			switch ps {
+			case "wait":
+				st.JoinPolicy = 0
+			case "abort":
+				st.JoinPolicy = 1
+			default:
+				b.diagf(pn, "PF009", field+".policy", "unknown fork policy %q", ps)
+			}
+		}
+	}
+	idx := b.addStep(st, n, field, name)
+	b.emitted[idx].targetName = es
+	b.emitted[idx].targetField = field + ".entry"
+	b.emitted[idx].targetNode = en
+}
+
+func (b *builder) emitFlag(n *yNode, field, name string, op planv0.Opcode, what string) {
+	if n == nil || n.kind != yBool || !n.boolV {
+		b.diagf(n, "PF009", field, "%s must be true", what)
+		return
+	}
+	b.addStep(&planv0.Step{Opcode: op}, n, field, name)
+}
+
+func (b *builder) emitStream(n *yNode, field, name string, op planv0.Opcode, needTimeout bool) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "stream step must be a mapping")
+		return
+	}
+	allowed := []string{"kind"}
+	if needTimeout {
+		allowed = append(allowed, "timeout")
+	}
+	if k := firstUnknown(n, allowed...); k != "" {
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return
+	}
+	st := &planv0.Step{Opcode: op}
+	if kn := n.get("kind"); kn != nil {
+		s, ok := kn.str()
+		if !ok {
+			b.diagf(kn, "PF009", field+".kind", "kind must be a string")
+			return
+		}
+		st.Kind = s
+	}
+	if needTimeout {
+		tn := n.get("timeout")
+		if tn == nil || tn.kind == yNull {
+			b.diagf(n, "PF004", field+".timeout", "streamRecv requires a timeout")
+		} else if d, ok := durationNanos(tn); ok {
+			st.TimeoutNano = d
+		} else {
+			b.diagf(tn, "PF009", field+".timeout", "invalid timeout")
+		}
+	}
+	b.addStep(st, n, field, name)
+}
+
+func firstUnknown(n *yNode, allowed ...string) string {
+	set := make(map[string]bool, len(allowed))
+	for _, a := range allowed {
+		set[a] = true
+	}
+	for _, k := range n.keys {
+		if !set[k] {
+			return k
+		}
+	}
+	return ""
+}
+
+func literalText(n *yNode) (string, bool) {
+	if n == nil {
+		return "", false
+	}
+	switch n.kind {
+	case yString:
+		return n.strV, true
+	case yBool:
+		if n.boolV {
+			return "true", true
+		}
+		return "false", true
+	case yInt:
+		if n.neg {
+			return strconv.FormatInt(n.intV, 10), true
+		}
+		if n.huge {
+			return "", false
+		}
+		return strconv.FormatUint(n.uintV, 10), true
+	case yFloat:
+		return strconv.FormatFloat(n.float, 'f', -1, 64), true
+	case yNull:
+		return "null", true
+	default:
+		return "", false
+	}
+}
+
+func (b *builder) buildMetrics(doc *yNode) {
+	n := doc.get("metrics")
+	if n == nil {
+		return
+	}
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", "metrics", "metrics must be a sequence")
+		return
+	}
+	allowed := map[string]bool{"scenario": true, "step": true, "measure": true}
+	for i, item := range n.items {
+		field := fmt.Sprintf("metrics[%d]", i)
+		if item == nil || item.kind != yMap {
+			b.diagf(item, "PF009", field, "metric must be a mapping")
+			continue
+		}
+		b.unknownKeys(item, field, allowed)
+		m := &planv0.MetricDef{}
+		if !b.takeString(item, "scenario", field, &m.Scenario) ||
+			!b.takeString(item, "step", field, &m.Step) ||
+			!b.takeString(item, "measure", field, &m.Measure) {
+			continue
+		}
+		b.plan.Metrics = append(b.plan.Metrics, m)
+	}
+}
+
+func (b *builder) takeString(n *yNode, key, field string, dst *string) bool {
+	v := n.get(key)
+	if v == nil {
+		return true
+	}
+	s, ok := v.str()
+	if !ok {
+		b.diagf(v, "PF009", field+"."+key, "%s must be a string", key)
+		return false
+	}
+	*dst = s
+	return true
+}
+
+func (b *builder) buildThresholds(doc *yNode) {
+	n := doc.get("thresholds")
+	if n == nil {
+		return
+	}
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", "thresholds", "thresholds must be a sequence")
+		return
+	}
+	allowed := map[string]bool{
+		"metric": true, "statistic": true, "comparison": true, "limit": true, "window": true,
+	}
+	nMetrics := uint64(len(b.plan.Metrics))
+	for i, item := range n.items {
+		field := fmt.Sprintf("thresholds[%d]", i)
+		if item == nil || item.kind != yMap {
+			b.diagf(item, "PF009", field, "threshold must be a mapping")
+			continue
+		}
+		b.unknownKeys(item, field, allowed)
+		th := &planv0.Threshold{}
+		if mn := item.get("metric"); mn == nil {
+			b.diagf(item, "PF009", field+".metric", "threshold requires metric")
+			continue
+		} else if mn.kind == yInt {
+			if mn.neg || mn.huge || mn.uintV > uint64(^uint32(0)) || mn.uintV >= nMetrics {
+				b.diagf(mn, "PF006", field+".metric", "metric %s out of range", metricShown(mn))
+				continue
+			}
+			th.MetricId = uint32(mn.uintV)
+		} else {
+			b.diagf(mn, "PF009", field+".metric", "metric must be an integer")
+			continue
+		}
+		if !b.takeString(item, "statistic", field, &th.Statistic) ||
+			!b.takeString(item, "comparison", field, &th.Comparison) ||
+			!b.takeString(item, "window", field, &th.Window) {
+			continue
+		}
+		if ln := item.get("limit"); ln != nil {
+			f, ok := ln.float64()
+			if !ok {
+				b.diagf(ln, "PF009", field+".limit", "limit must be a number")
+				continue
+			}
+			th.Limit = f
+		}
+		b.plan.Thresholds = append(b.plan.Thresholds, th)
+	}
+}
+
+func metricShown(n *yNode) string {
+	if n == nil || n.kind != yInt {
+		return "?"
+	}
+	if n.neg {
+		return strconv.FormatInt(n.intV, 10)
+	}
+	return strconv.FormatUint(n.uintV, 10)
+}
+
+func (b *builder) buildDataSources(doc *yNode) {
+	n := doc.get("dataSources")
+	if n == nil {
+		return
+	}
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", "dataSources", "dataSources must be a sequence")
+		return
+	}
+	allowed := map[string]bool{"location": true, "format": true, "selection": true, "partition": true}
+	for i, item := range n.items {
+		field := fmt.Sprintf("dataSources[%d]", i)
+		if item == nil || item.kind != yMap {
+			b.diagf(item, "PF009", field, "data source must be a mapping")
+			continue
+		}
+		b.unknownKeys(item, field, allowed)
+		ds := &planv0.DataSource{}
+		if !b.takeString(item, "location", field, &ds.Location) ||
+			!b.takeString(item, "format", field, &ds.Format) ||
+			!b.takeString(item, "selection", field, &ds.SelectionMode) ||
+			!b.takeString(item, "partition", field, &ds.PartitionRule) {
+			continue
+		}
+		b.plan.DataSources = append(b.plan.DataSources, ds)
+	}
+}
+
+func (b *builder) buildSecrets(doc *yNode) {
+	n := doc.get("secrets")
+	if n == nil {
+		return
+	}
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", "secrets", "secrets must be a sequence")
+		return
+	}
+	for i, item := range n.items {
+		field := fmt.Sprintf("secrets[%d]", i)
+		s, ok := item.str()
+		if !ok {
+			b.diagf(item, "PF009", field, "secret must be a string")
+			continue
+		}
+		if len(s) < len("secret://") || s[:len("secret://")] != "secret://" {
+			b.diagf(item, "PF011", field, "inline secret must use a secret:// URI")
+		}
+	}
+}
+
+func (b *builder) buildHooks(doc *yNode) {
+	n := doc.get("hooks")
+	if n == nil {
+		return
+	}
+	if n.kind != yMap {
+		b.diagf(n, "PF009", "hooks", "hooks must be a mapping")
+		return
+	}
+	allowed := map[string]bool{"setup": true, "teardown": true, "sessionInit": true}
+	b.unknownKeys(n, "hooks", allowed)
+	b.appendHook(n, "setup", "setup")
+	b.appendHook(n, "teardown", "teardown")
+	b.appendHook(n, "sessionInit", "session_init")
+}
+
+func (b *builder) appendHook(hooks *yNode, key, mode string) {
+	n := hooks.get(key)
+	if n == nil {
+		return
+	}
+	field := "hooks." + key
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", field, "%s must be a sequence", key)
+		return
+	}
+	for i, item := range n.items {
+		s, ok := item.str()
+		if !ok {
+			b.diagf(item, "PF009", fmt.Sprintf("%s[%d]", field, i), "hook command must be a string")
+			continue
+		}
+		b.plan.DataSources = append(b.plan.DataSources, &planv0.DataSource{
+			Location:      mode + ":" + s,
+			Format:        "hook",
+			SelectionMode: mode,
+		})
+	}
+}
+
+func (b *builder) buildAllowHosts(doc *yNode) {
+	n := doc.get("allowHosts")
+	if n == nil {
+		return
+	}
+	if n.kind != ySeq {
+		b.diagf(n, "PF009", "allowHosts", "allowHosts must be a sequence")
+		return
+	}
+	for i, item := range n.items {
+		s, ok := item.str()
+		if !ok {
+			b.diagf(item, "PF009", fmt.Sprintf("allowHosts[%d]", i), "host must be a string")
+			continue
+		}
+		b.plan.DataSources = append(b.plan.DataSources, &planv0.DataSource{
+			Location: s,
+			Format:   "allow",
+		})
+	}
+}

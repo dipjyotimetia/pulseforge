@@ -1,0 +1,9 @@
+# expect: PF010
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - assert: "sha256(42)"
+            - end: true

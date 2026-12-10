@@ -1,0 +1,10 @@
+# expect: PF005
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    slots: 1
+    steps:
+            - await: {slot: 0, timeout: 1s}
+            - end: true
