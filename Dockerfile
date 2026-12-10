@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+#
+# PulseForge image: one static binary on distroless, running as nonroot.
+# The same image runs `pulseforge run`, `controller`, `worker`, `correlator`
+# and `provision`. Build for several platforms without emulation:
+#
+#   docker buildx build --platform linux/amd64,linux/arm64 -t pulseforge .
+
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+ARG TARGETOS TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=""
+ARG DATE=""
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath \
+      -ldflags "-s -w -X github.com/dipjyotimetia/pulseforge/cli.Version=${VERSION} -X github.com/dipjyotimetia/pulseforge/cli.Commit=${COMMIT} -X github.com/dipjyotimetia/pulseforge/cli.Date=${DATE}" \
+      -o /out/pulseforge ./cmd/pulseforge
+
+FROM gcr.io/distroless/static-debian12:nonroot
+LABEL org.opencontainers.image.source="https://github.com/dipjyotimetia/pulseforge" \
+      org.opencontainers.image.description="Plan-driven load and journey engine" \
+      org.opencontainers.image.licenses="Apache-2.0"
+COPY --from=build /out/pulseforge /usr/local/bin/pulseforge
+WORKDIR /home/nonroot
+USER nonroot:nonroot
+# 9090 is the controller's WorkerControl port, 9091 the correlator's.
+EXPOSE 9090 9091
+ENTRYPOINT ["/usr/local/bin/pulseforge"]
+CMD ["--help"]

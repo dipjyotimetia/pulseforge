@@ -372,7 +372,7 @@ func newCorrelator() *cobra.Command {
 }
 
 func newProvision() *cobra.Command {
-	var image, namespace, out, secretName, evidenceClaim string
+	var image, namespace, out, secretName, evidenceClaim, tlsSecret string
 	var workers int
 	var correlatorOn bool
 	cmd := &cobra.Command{
@@ -414,6 +414,7 @@ must be built into the image or mounted separately.`,
 				SecretName:    secretName,
 				EvidenceClaim: evidenceClaim,
 				Correlator:    correlatorOn,
+				TLSSecret:     tlsSecret,
 			})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -432,6 +433,7 @@ must be built into the image or mounted separately.`,
 	cmd.Flags().StringVar(&secretName, "secret-name", "pulseforge-auth", "existing Secret whose key \"secret\" holds the auth secret")
 	cmd.Flags().StringVar(&evidenceClaim, "evidence-claim", "", "PersistentVolumeClaim for controller evidence (default emptyDir)")
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Deployment")
+	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
 	return cmd
 }
 

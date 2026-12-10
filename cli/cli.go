@@ -70,8 +70,10 @@ func newRoot() *cobra.Command {
 		Short:         "Plan-driven load and journey engine",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Version:       version(),
 	}
 	root.AddCommand(
+		newVersion(),
 		newInit(),
 		newValidate(),
 		newCompile(),

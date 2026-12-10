@@ -97,3 +97,13 @@ jobs:
         run: go build -o bin/refserver ./refserver
       - name: Accuracy harness
         run: go test ./bench/accuracy/... -count=1
+
+  # The container image must build; it is pushed only by the release workflow.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker build
+        run: docker build --build-arg VERSION=ci -t pulseforge:ci .
+      - name: smoke
+        run: docker run --rm pulseforge:ci version
