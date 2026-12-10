@@ -116,8 +116,9 @@ type objectMeta struct {
 }
 
 type labels struct {
-	App   string `yaml:"app.kubernetes.io/name"`
-	RunID string `yaml:"pulseforge/run-id"`
+	App       string `yaml:"app.kubernetes.io/name"`
+	Component string `yaml:"app.kubernetes.io/component"`
+	RunID     string `yaml:"pulseforge/run-id"`
 }
 
 type deploySpec struct {
@@ -190,7 +191,10 @@ func dnsLabel(raw, fallback string) (string, error) {
 }
 
 func makeDeploy(name, command string, replicas int, namespace, runID, image, cpu, memory string) deployment {
-	lbl := labels{App: "pulseforge", RunID: runID}
+	// The component label keeps the three Deployments' selectors disjoint.
+	// Without it every Deployment selects every pod of the run and their
+	// ReplicaSets fight over the same pods.
+	lbl := labels{App: "pulseforge", Component: command, RunID: runID}
 	return deployment{
 		APIVersion: "apps/v1",
 		Kind:       "Deployment",

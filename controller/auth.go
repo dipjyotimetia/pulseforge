@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -57,7 +58,7 @@ var roleActions = map[string][]string{
 }
 
 // IssueToken returns role:subject:hex for tests and workers.
-// hex is lowercase SHA-256 of secret|role|subject.
+// hex is lowercase HMAC-SHA256 keyed by secret over role|subject.
 func IssueToken(secret, role, subject string) string {
 	sum := tokenMAC(secret, role, subject)
 	return role + ":" + subject + ":" + hex.EncodeToString(sum[:])
@@ -106,8 +107,15 @@ func CheckLimits(limits Limits, workers int, virtualUsers uint64, duration time.
 	return nil
 }
 
+// tokenMAC is HMAC-SHA256(secret, role|subject). A bare hash of
+// secret|role|subject is open to length extension, which would let a holder of
+// one token mint valid tokens for longer subjects without the secret.
 func tokenMAC(secret, role, subject string) [32]byte {
-	return sha256.Sum256([]byte(secret + "|" + role + "|" + subject))
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(role + "|" + subject))
+	var out [32]byte
+	copy(out[:], mac.Sum(nil))
+	return out
 }
 
 func macEqual(secret, role, subject, hexMAC string) bool {

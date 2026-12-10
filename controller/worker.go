@@ -119,6 +119,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		<-hbDone
 	}()
 
+	var start *workerv0.StartScenario
 	for {
 		frame, err := stream.Recv()
 		if err != nil {
@@ -128,6 +129,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			return fmt.Errorf("controller: session: %w", err)
 		}
 		if cmd := frame.GetScenarioCommand(); cmd != nil && cmd.GetStart() != nil {
+			start = cmd.GetStart()
 			break
 		}
 		if frame.GetStop() != nil {
@@ -150,6 +152,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	hard := hardEndDuration(plan)
 	execCtx, execCancel := context.WithCancel(ctx)
 	defer execCancel()
+	stopped := make(chan struct{})
 	go func() {
 		for {
 			frame, rerr := stream.Recv()
@@ -157,15 +160,31 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 				return
 			}
 			if frame.GetStop() != nil {
+				close(stopped)
 				execCancel()
 				return
 			}
 			if cmd := frame.GetScenarioCommand(); cmd != nil && cmd.GetAbort() != nil {
+				close(stopped)
 				execCancel()
 				return
 			}
 		}
 	}()
+	// Every worker of a run gets the same scheduled start. Waiting for it lines
+	// up the shards' arrival processes, so the fleet-wide rate ramps together.
+	if wait := startDelay(start.GetScheduledStartUnixNano(), time.Now()); wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-stopped:
+			timer.Stop()
+			return fmt.Errorf("controller: worker stopped before start")
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
 	summary, err := exec(execCtx, run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
@@ -206,6 +225,22 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		return fmt.Errorf("controller: evidence rejected: %s", reason)
 	}
 	return nil
+}
+
+// startDelay is how long to wait for a scheduled start, capped at maxStartWait.
+// Zero or past instants start at once.
+func startDelay(scheduledUnixNano int64, now time.Time) time.Duration {
+	if scheduledUnixNano <= 0 {
+		return 0
+	}
+	d := time.Unix(0, scheduledUnixNano).Sub(now)
+	if d <= 0 {
+		return 0
+	}
+	if d > maxStartWait {
+		return maxStartWait
+	}
+	return d
 }
 
 func zipDir(dir string) ([]byte, error) {
