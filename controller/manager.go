@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
@@ -19,6 +20,13 @@ const (
 	minHardEndNanos  = int64(time.Second)
 	inboxDepth       = 32
 	pushWait         = 500 * time.Millisecond
+	// defaultStartLead is how far ahead of Start a multi-worker run schedules
+	// its common start instant, so every worker begins its arrival process
+	// together instead of whenever its StartScenario frame happens to arrive.
+	defaultStartLead = 2 * time.Second
+	// maxStartWait bounds how long a worker sleeps for a scheduled start, so a
+	// skewed controller clock cannot park a worker indefinitely.
+	maxStartWait = time.Minute
 )
 
 // Phase is the run lifecycle state.
@@ -42,6 +50,10 @@ type Options struct {
 	Limits          Limits
 	ExpectedWorkers int
 	LeaseTTL        time.Duration
+	// StartLead delays the scheduled start sent with StartScenario. Zero uses
+	// 2s when more than one worker is expected and no delay otherwise. A
+	// negative value disables the delay.
+	StartLead time.Duration
 }
 
 // Manager owns one run, its worker leases, and the WorkerControl server.
@@ -56,14 +68,18 @@ type Manager struct {
 	expected int
 	leaseTTL time.Duration
 	hbEvery  time.Duration
+	lead     time.Duration
 
 	runID    string
 	phase    Phase
 	plan     *planv0.Plan
 	digest   []byte
 	openedAt time.Time
-	hardEnd  time.Duration
-	grpcSrv  stopServer
+	// startAt is the scheduled start instant sent to workers. The hard end
+	// deadline counts from it, not from Open.
+	startAt time.Time
+	hardEnd time.Duration
+	grpcSrv stopServer
 
 	workers     map[string]*workerState
 	bySubject   map[string]string
@@ -73,6 +89,7 @@ type Manager struct {
 	nextSlot    int
 	bundles     map[string]storedEvidence
 	merged      map[string]uint64
+	mergedHists map[string]*hdr.Histogram
 }
 
 // boundShard is one scenario partition owned by a worker.
@@ -111,6 +128,13 @@ func New(opts Options) *Manager {
 	if ttl <= 0 {
 		ttl = defaultLeaseTTL
 	}
+	lead := opts.StartLead
+	switch {
+	case lead < 0:
+		lead = 0
+	case lead == 0 && opts.ExpectedWorkers > 1:
+		lead = defaultStartLead
+	}
 	return &Manager{
 		dir:       opts.Dir,
 		secret:    opts.Secret,
@@ -118,6 +142,7 @@ func New(opts Options) *Manager {
 		expected:  opts.ExpectedWorkers,
 		leaseTTL:  ttl,
 		hbEvery:   defaultHeartbeat,
+		lead:      lead,
 		phase:     PhaseCreated,
 		workers:   make(map[string]*workerState),
 		bySubject: make(map[string]string),
@@ -183,6 +208,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.digest = append([]byte(nil), sum[:]...)
 	m.runID = planRunID(plan)
 	m.openedAt = time.Now()
+	m.startAt = time.Time{}
 	m.hardEnd = hard
 	m.assignments = asg
 	m.nextSlot = 0
@@ -191,14 +217,26 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 }
 
 // Start moves a validated run to running and queues StartScenario.
+// Every worker gets the same scheduled start instant, now plus the start lead,
+// and the hard end deadline counts from that instant. Workers that register
+// after Start get the same StartScenario on registration.
 // The command is delivered before the phase changes. A full inbox returns an error
 // and leaves the phase validated.
 func (m *Manager) Start(id Identity, runID string) error {
-	return m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
+	var at time.Time
+	err := m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
+		at = time.Now().Add(m.lead)
 		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-			return startFrame(w.scenario, time.Now())
+			return startFrame(w.scenario, at)
 		})
 	})
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.startAt = at
+	m.mu.Unlock()
+	return nil
 }
 
 // Pause moves running to paused and queues PauseScenario.
@@ -243,9 +281,9 @@ func (m *Manager) Abort(id Identity, runID string) error {
 	})
 }
 
-// Finish merges uploaded worker evidence, moves running or paused through
-// finalizing to completed, and sends StopWorker. Missing uploads or conflicting
-// plan bytes leave the phase unchanged.
+// Finish merges uploaded worker evidence, moves running, paused, or finalizing
+// (Tick moves a run there at its hard end) to completed, and sends StopWorker.
+// Missing uploads or conflicting plan bytes leave the phase unchanged.
 func (m *Manager) Finish(id Identity, runID string) error {
 	if err := Authorize(id, ActionFinish); err != nil {
 		return err
@@ -255,7 +293,7 @@ func (m *Manager) Finish(id Identity, runID string) error {
 		m.mu.Unlock()
 		return err
 	}
-	if m.phase != PhaseRunning && m.phase != PhasePaused {
+	if m.phase != PhaseRunning && m.phase != PhasePaused && m.phase != PhaseFinalizing {
 		err := transitionError(m.phase, PhaseFinalizing)
 		m.mu.Unlock()
 		return err
@@ -267,9 +305,11 @@ func (m *Manager) Finish(id Identity, runID string) error {
 	frames := m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 		return stopFrame("finish")
 	})
-	if err := m.transitionLocked(PhaseFinalizing); err != nil {
-		m.mu.Unlock()
-		return err
+	if m.phase != PhaseFinalizing {
+		if err := m.transitionLocked(PhaseFinalizing); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 	}
 	if err := m.transitionLocked(PhaseCompleted); err != nil {
 		m.mu.Unlock()
@@ -295,7 +335,8 @@ func (m *Manager) MergedCounters() map[string]uint64 {
 	return out
 }
 
-// Tick expires due leases, then moves running or paused to finalizing once now is past the hard end.
+// Tick expires due leases, then moves running or paused to finalizing once now
+// is past the hard end, counted from the scheduled start.
 func (m *Manager) Tick(now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -303,10 +344,10 @@ func (m *Manager) Tick(now time.Time) error {
 	if m.phase != PhaseRunning && m.phase != PhasePaused {
 		return nil
 	}
-	if m.openedAt.IsZero() {
+	if m.startAt.IsZero() {
 		return nil
 	}
-	deadline := m.openedAt.Add(m.hardEnd)
+	deadline := m.startAt.Add(m.hardEnd)
 	if !now.After(deadline) {
 		return nil
 	}

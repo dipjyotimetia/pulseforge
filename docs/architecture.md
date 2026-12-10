@@ -188,6 +188,8 @@ A compiled plan stores `hardEnd` as a digest-stable duration in `Header.hard_end
 
 Validator recomputes manifest digests and both verdict objects. Rate and scheduler-lag gates are recomputed from `scheduled`, `missed`, and the `scheduler_lag_nano` histogram. Tampering fails closed.
 
+In a distributed run the controller's `Finish` merges every worker upload into `<evidence>/<run>/merged/`: `counters.json` (summed counters), `histograms/<series>.pb` (HDR histograms merged per series), and `latency.json` (count, min, p50, p90, p99, p99.9, max per series, read from the merged histograms). Fleet percentiles always come from the merged distribution, never from averaging per-worker percentiles.
+
 ## Run state machine (controller)
 
 ```

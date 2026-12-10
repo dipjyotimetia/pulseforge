@@ -92,6 +92,13 @@ func TestRender(t *testing.T) {
 	if len(docs) != 3 {
 		t.Fatalf("docs %d\n%s", len(docs), out)
 	}
+	seen := map[labels]bool{}
+	for _, doc := range docs {
+		if seen[doc.Spec.Selector.MatchLabels] {
+			t.Fatalf("overlapping selector %+v", doc.Spec.Selector.MatchLabels)
+		}
+		seen[doc.Spec.Selector.MatchLabels] = true
+	}
 	wantCmd := []string{"controller", "worker", "correlator"}
 	wantName := []string{"pulseforge-controller", "pulseforge-worker", "pulseforge-correlator"}
 	wantRep := []int{1, 2, 1}
@@ -107,6 +114,9 @@ func TestRender(t *testing.T) {
 		}
 		if doc.Spec.Template.Metadata.Labels.RunID != "run-1" {
 			t.Fatalf("pod labels %+v", doc.Spec.Template.Metadata.Labels)
+		}
+		if doc.Spec.Selector.MatchLabels.Component != wantCmd[i] || doc.Spec.Template.Metadata.Labels.Component != wantCmd[i] {
+			t.Fatalf("component labels %+v %+v", doc.Spec.Selector.MatchLabels, doc.Spec.Template.Metadata.Labels)
 		}
 		if doc.Spec.Replicas != wantRep[i] {
 			t.Fatalf("replicas %d want %d", doc.Spec.Replicas, wantRep[i])

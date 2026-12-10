@@ -71,6 +71,9 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if workerID == "" {
 		workerID = "worker"
 	}
+	if err := checkWorkerID(id, workerID); err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	if err := CheckLimits(m.limits, m.activeCountLocked(now, workerID), 0, 0); err != nil {
 		return nil, status.Error(codes.ResourceExhausted, "max workers exceeded")
@@ -98,6 +101,14 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	token, exp := m.grantLocked(m.runID, workerID, w.scenario, w.shard, w.count, m.leaseTTL, now)
 	w.token = token
 	w.expiry = exp
+	if m.phase == PhaseRunning && !m.startAt.IsZero() {
+		// A worker that joins after Start would otherwise wait forever for a
+		// StartScenario that was only queued to workers known at Start time.
+		select {
+		case w.inbox <- startFrame(w.scenario, m.startAt):
+		default:
+		}
+	}
 	var indices []uint32
 	if m.expected > 1 {
 		indices = make([]uint32, len(w.shards))
@@ -136,6 +147,10 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	if w == nil {
 		m.mu.Unlock()
 		return status.Error(codes.FailedPrecondition, "unknown worker")
+	}
+	if err := checkWorkerID(id, w.id); err != nil {
+		m.mu.Unlock()
+		return err
 	}
 	inbox := w.inbox
 	workerID := w.id
@@ -193,11 +208,15 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 // UploadEvidence writes an active worker's bundle bytes and returns their SHA-256.
 // Expired, released, and unknown workers are rejected without writing.
 func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
-	if _, err := m.authorizeCtx(ctx, ActionUpload); err != nil {
+	id, err := m.authorizeCtx(ctx, ActionUpload)
+	if err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return rejected("missing request")
+	}
+	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
+		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -215,21 +234,22 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		return rejected("missing bundle bytes")
 	}
 	body := append([]byte(nil), req.GetBundleBytes()...)
-	path := m.bundlePath(req.GetRunId(), req.GetWorkerId())
+	// Inspect before writing so a malformed bundle never replaces a good one on disk.
+	ev, ierr := inspectBundle(body)
+	if ierr != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
+	}
+	path := m.bundlePath(m.runID, req.GetWorkerId())
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
-	counters, files, ierr := inspectBundle(body)
-	if ierr != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
-	}
 	if m.bundles == nil {
 		m.bundles = make(map[string]storedEvidence)
 	}
-	m.bundles[req.GetWorkerId()] = storedEvidence{counters: counters, files: files}
+	m.bundles[req.GetWorkerId()] = ev
 	sum := sha256.Sum256(body)
 	digest := append([]byte(nil), sum[:]...)
 	return &workerv0.UploadEvidenceResponse{
@@ -333,6 +353,34 @@ func (m *Manager) activeCountLocked(now time.Time, workerID string) int {
 		n++
 	}
 	return n
+}
+
+// checkWorkerID rejects worker ids that are unsafe as a path element, and stops
+// a worker-role caller from acting as any worker but its own token subject.
+// Operators may act for any worker.
+func checkWorkerID(id Identity, workerID string) error {
+	if !validWorkerID(workerID) {
+		return status.Error(codes.InvalidArgument, "invalid worker id")
+	}
+	if id.Role == RoleWorker && id.Subject != "" && workerID != id.Subject {
+		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+	}
+	return nil
+}
+
+// validWorkerID allows 1-128 characters of [A-Za-z0-9._-], excluding "." and "..".
+// The id becomes a directory name under the evidence root.
+func validWorkerID(s string) bool {
+	if s == "" || len(s) > 128 || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Manager) bundlePath(runID, workerID string) string {
