@@ -9,6 +9,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"google.golang.org/protobuf/proto"
 )
@@ -86,10 +87,20 @@ type Manager struct {
 	leases      map[string]*lease
 	fence       map[shardKey]uint64
 	assignments []Assignment
-	nextSlot    int
+	// slots has one entry per expected worker. A slot whose holder died
+	// before uploading is handed to the next worker that registers.
+	slots       []slotState
+	failovers   int
 	bundles     map[string]storedEvidence
 	merged      map[string]uint64
 	mergedHists map[string]*hdr.Histogram
+	report      *verdict.Report
+}
+
+// slotState is one expected worker position and its current holder.
+type slotState struct {
+	holder   string
+	uploaded bool
 }
 
 // boundShard is one scenario partition owned by a worker.
@@ -100,6 +111,11 @@ type boundShard struct {
 }
 
 type workerState struct {
+	// slot is the index into Manager.slots, or -1 when no worker count is expected.
+	slot int
+	// evicted is set when the slot was handed to a replacement. An evicted
+	// worker that registers again competes for a free slot like a new one.
+	evicted  bool
 	id       string
 	subject  string
 	shards   []boundShard
@@ -211,7 +227,12 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.startAt = time.Time{}
 	m.hardEnd = hard
 	m.assignments = asg
-	m.nextSlot = 0
+	m.slots = nil
+	if m.expected >= 1 {
+		m.slots = make([]slotState, m.expected)
+	}
+	m.failovers = 0
+	m.report = nil
 	m.phase = PhaseValidated
 	return nil
 }
@@ -227,7 +248,7 @@ func (m *Manager) Start(id Identity, runID string) error {
 	err := m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = time.Now().Add(m.lead)
 		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-			return startFrame(w.scenario, at)
+			return startFrame(w.scenario, at, m.hardEnd)
 		})
 	})
 	if err != nil {
@@ -243,11 +264,7 @@ func (m *Manager) Start(id Identity, runID string) error {
 func (m *Manager) Pause(id Identity, runID string) error {
 	return m.mutate(id, ActionPause, runID, PhaseRunning, PhasePaused, func() []delivery {
 		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-			return scenarioFrame(&workerv0.ScenarioCommand{
-				Command: &workerv0.ScenarioCommand_Pause{
-					Pause: &workerv0.PauseScenario{Reason: "pause"},
-				},
-			})
+			return pauseFrame()
 		})
 	})
 }
@@ -270,6 +287,9 @@ func (m *Manager) Abort(id Identity, runID string) error {
 	return m.mutate(id, ActionAbort, runID, "", PhaseAborted, func() []delivery {
 		var out []delivery
 		for _, w := range m.workers {
+			if w.evicted {
+				continue
+			}
 			out = append(out, delivery{inbox: w.inbox, id: w.id, frame: scenarioFrame(&workerv0.ScenarioCommand{
 				Command: &workerv0.ScenarioCommand_Abort{
 					Abort: &workerv0.AbortScenario{Reason: "abort"},
@@ -285,6 +305,18 @@ func (m *Manager) Abort(id Identity, runID string) error {
 // (Tick moves a run there at its hard end) to completed, and sends StopWorker.
 // Missing uploads or conflicting plan bytes leave the phase unchanged.
 func (m *Manager) Finish(id Identity, runID string) error {
+	return m.finish(id, runID, false)
+}
+
+// FinishPartial is Finish for a run where some worker slots never uploaded,
+// for example because a worker died and no replacement took its slot. It
+// merges what arrived and marks the fleet verdict invalid with a
+// missing_worker_evidence record, so a partial run can never pass.
+func (m *Manager) FinishPartial(id Identity, runID string) error {
+	return m.finish(id, runID, true)
+}
+
+func (m *Manager) finish(id Identity, runID string, partial bool) error {
 	if err := Authorize(id, ActionFinish); err != nil {
 		return err
 	}
@@ -298,7 +330,7 @@ func (m *Manager) Finish(id Identity, runID string) error {
 		m.mu.Unlock()
 		return err
 	}
-	if err := m.mergeAndWriteLocked(); err != nil {
+	if err := m.mergeAndWriteLocked(partial); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -333,6 +365,56 @@ func (m *Manager) MergedCounters() map[string]uint64 {
 		out[k] = v
 	}
 	return out
+}
+
+// Report is the fleet verdict computed by the last successful Finish.
+// ok is false before then.
+func (m *Manager) Report() (verdict.Report, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.report == nil {
+		return verdict.Report{}, false
+	}
+	return *m.report, true
+}
+
+// Progress is a snapshot for drivers that run the lifecycle unattended.
+type Progress struct {
+	Phase Phase
+	// Slots is the expected worker count; zero means no count was set.
+	Slots int
+	// Registered counts slots that have a live holder or an upload.
+	Registered int
+	// Uploaded counts slots whose holder has uploaded evidence. With no
+	// expected count it is the number of uploads.
+	Uploaded  int
+	Failovers int
+	// Deadline is the hard end; zero before Start.
+	Deadline time.Time
+}
+
+// Progress reports the run phase and how many worker slots are filled.
+func (m *Manager) Progress(now time.Time) Progress {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := Progress{Phase: m.phase, Slots: len(m.slots), Failovers: m.failovers}
+	if !m.startAt.IsZero() {
+		p.Deadline = m.startAt.Add(m.hardEnd)
+	}
+	if len(m.slots) == 0 {
+		p.Uploaded = len(m.bundles)
+		return p
+	}
+	for _, sl := range m.slots {
+		switch {
+		case sl.uploaded:
+			p.Uploaded++
+			p.Registered++
+		case sl.holder != "" && !m.leaseDeadLocked(sl.holder, now):
+			p.Registered++
+		}
+	}
+	return p
 }
 
 // Tick expires due leases, then moves running or paused to finalizing once now
@@ -416,6 +498,10 @@ func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, coll
 func (m *Manager) collectLocked(build func(*workerState) *workerv0.SessionFrame) []delivery {
 	out := make([]delivery, 0, len(m.workers))
 	for _, w := range m.workers {
+		if w.evicted {
+			// Its slot belongs to a replacement, and nothing drains its inbox.
+			continue
+		}
 		out = append(out, delivery{inbox: w.inbox, id: w.id, frame: build(w)})
 	}
 	return out
@@ -493,13 +579,24 @@ func hardEndDuration(plan *planv0.Plan) time.Duration {
 	return defaultHardEnd
 }
 
-func startFrame(scenario uint32, when time.Time) *workerv0.SessionFrame {
+// startFrame carries the shared start instant and the absolute hard end, so a
+// worker that joins late (a replacement, say) runs only the time that is left.
+func startFrame(scenario uint32, when time.Time, hardEnd time.Duration) *workerv0.SessionFrame {
 	return scenarioFrame(&workerv0.ScenarioCommand{
 		Command: &workerv0.ScenarioCommand_Start{
 			Start: &workerv0.StartScenario{
 				ScenarioIndex:          scenario,
 				ScheduledStartUnixNano: when.UnixNano(),
+				HardEndUnixNano:        when.Add(hardEnd).UnixNano(),
 			},
+		},
+	})
+}
+
+func pauseFrame() *workerv0.SessionFrame {
+	return scenarioFrame(&workerv0.ScenarioCommand{
+		Command: &workerv0.ScenarioCommand_Pause{
+			Pause: &workerv0.PauseScenario{Reason: "pause"},
 		},
 	})
 }

@@ -15,6 +15,8 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 	"google.golang.org/protobuf/proto"
 )
@@ -24,6 +26,15 @@ type storedEvidence struct {
 	counters   map[string]uint64
 	files      []FileDigest
 	histograms map[string]*hdr.Histogram
+	journeys   *evidencev0.JourneyOutcomes
+	// failedValidity holds the worker's own failed validity signals.
+	failedValidity []string
+}
+
+// validityLine is one record of a worker's validity.json.
+type validityLine struct {
+	Signal string `json:"signal"`
+	Passed bool   `json:"passed"`
 }
 
 // maxBundleEntryBytes caps one decompressed zip member so a small upload
@@ -49,7 +60,9 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		isCounters := base == "counters.pb"
 		isPlan := base == "plan.pb"
 		isHist := strings.HasPrefix(f.Name, "histograms/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "histograms/"), "/")
-		if !isCounters && !isPlan && !isHist {
+		isJourneys := f.Name == "journeys.pb"
+		isValidity := f.Name == "validity.json"
+		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity {
 			continue
 		}
 		buf, err := readZipEntry(f)
@@ -64,6 +77,22 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 			}
 			if msg.GetValues() != nil {
 				out.counters = msg.GetValues()
+			}
+		case isJourneys:
+			var msg evidencev0.JourneyOutcomes
+			if err := proto.Unmarshal(buf, &msg); err != nil {
+				return storedEvidence{}, fmt.Errorf("journeys.pb: %w", err)
+			}
+			out.journeys = &msg
+		case isValidity:
+			var lines []validityLine
+			if err := json.Unmarshal(buf, &lines); err != nil {
+				return storedEvidence{}, fmt.Errorf("validity.json: %w", err)
+			}
+			for _, l := range lines {
+				if !l.Passed && l.Signal != "" {
+					out.failedValidity = append(out.failedValidity, l.Signal)
+				}
 			}
 		case isPlan:
 			sum := sha256.Sum256(buf)
@@ -163,11 +192,19 @@ func summarize(h *hdr.Histogram) SeriesSummary {
 	}
 }
 
-// mergeAndWriteLocked sums uploaded counters and rejects conflicting plan bytes.
-// The caller holds m.mu. A positive expected worker count requires that many uploads.
-func (m *Manager) mergeAndWriteLocked() error {
-	if m.expected > 0 && len(m.bundles) < m.expected {
-		return fmt.Errorf("controller: evidence missing: got %d want %d", len(m.bundles), m.expected)
+// mergeAndWriteLocked sums uploaded counters, merges latency histograms,
+// rejects conflicting plan bytes, and judges the fleet verdict.
+// The caller holds m.mu. With an expected worker count every slot must have
+// an upload from its current holder unless partial is set.
+func (m *Manager) mergeAndWriteLocked(partial bool) error {
+	missing := 0
+	for _, sl := range m.slots {
+		if !sl.uploaded {
+			missing++
+		}
+	}
+	if missing > 0 && !partial {
+		return fmt.Errorf("controller: evidence missing: %d of %d worker slots have no upload", missing, len(m.slots))
 	}
 	ids := make([]string, 0, len(m.bundles))
 	for id := range m.bundles {
@@ -177,19 +214,31 @@ func (m *Manager) mergeAndWriteLocked() error {
 	parts := make([]map[string]uint64, 0, len(ids))
 	fileParts := make([][]FileDigest, 0, len(ids))
 	histParts := make([]map[string]*hdr.Histogram, 0, len(ids))
+	journeys := &evidencev0.JourneyOutcomes{}
+	workerFailed := map[string]int{}
 	for _, id := range ids {
 		b := m.bundles[id]
 		parts = append(parts, b.counters)
 		fileParts = append(fileParts, b.files)
 		histParts = append(histParts, b.histograms)
+		if j := b.journeys; j != nil {
+			journeys.JourneysStarted += j.GetJourneysStarted()
+			journeys.JourneysCompleted += j.GetJourneysCompleted()
+			journeys.JourneysFailed += j.GetJourneysFailed()
+		}
+		for _, sig := range b.failedValidity {
+			workerFailed[sig]++
+		}
 	}
 	if _, err := MergeFiles(fileParts...); err != nil {
 		return err
 	}
 	merged := MergeCounters(parts...)
 	hists := MergeHistograms(histParts...)
+	report := fleetVerdict(m.plan, merged, hists, journeys, workerFailed, missing, m.failovers)
 	m.merged = merged
 	m.mergedHists = hists
+	m.report = &report
 	if m.dir == "" || m.runID == "" {
 		return nil
 	}
@@ -231,7 +280,80 @@ func (m *Manager) mergeAndWriteLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "latency.json"), raw, 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "latency.json"), raw, 0o644); err != nil {
+		return err
+	}
+	raw, err = json.MarshalIndent(map[string]any{
+		"workers":            ids,
+		"slots":              len(m.slots),
+		"missing_slots":      missing,
+		"failovers":          m.failovers,
+		"journeys_started":   journeys.GetJourneysStarted(),
+		"journeys_completed": journeys.GetJourneysCompleted(),
+		"journeys_failed":    journeys.GetJourneysFailed(),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fleet.json"), raw, 0o644); err != nil {
+		return err
+	}
+	raw, err = report.SummaryJSON()
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "summary.json"), raw, 0o644)
+}
+
+// fleetVerdict judges the merged run the same way a standalone run is judged:
+// validity gates and plan thresholds over the merged counters and histograms,
+// then a failed journey is an objective failure. On top of that, evidence
+// the fleet cannot vouch for makes the run invalid: a worker's own failed
+// validity signal (an overload abort, say), a slot with no upload, or a slot
+// whose first holder died, since that holder's share of the load hit the
+// target but was never measured.
+func fleetVerdict(plan *planv0.Plan, counters map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, workerFailed map[string]int, missing, failovers int) verdict.Report {
+	gates := verdict.DefaultGates()
+	report := verdict.Evaluate(verdict.Input{
+		Plan:       plan,
+		Counters:   counters,
+		Histograms: hists,
+		Gates:      gates,
+	})
+	fail := func(signal string, observed float64) {
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal:     signal,
+			Observed:   observed,
+			Limit:      0,
+			Comparison: "lte",
+			Passed:     false,
+		})
+		report.Invalid = true
+	}
+	sigs := make([]string, 0, len(workerFailed))
+	for sig := range workerFailed {
+		if _, recomputed := gates[sig]; !recomputed {
+			sigs = append(sigs, sig)
+		}
+	}
+	sort.Strings(sigs)
+	for _, sig := range sigs {
+		fail(sig, float64(workerFailed[sig]))
+	}
+	if missing > 0 {
+		fail("missing_worker_evidence", float64(missing))
+	}
+	if failovers > 0 {
+		fail("worker_failover", float64(failovers))
+	}
+	switch {
+	case report.Invalid:
+		report.ExitCode = 2
+	case report.ExitCode == 0 && journeys.GetJourneysFailed() > 0:
+		report.ExitCode = 1
+		report.ObjectiveFail = true
+	}
+	return report
 }
 
 // MergedLatency summarizes the latency histograms merged by the last

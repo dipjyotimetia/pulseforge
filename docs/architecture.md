@@ -190,6 +190,8 @@ Validator recomputes manifest digests and both verdict objects. Rate and schedul
 
 In a distributed run the controller's `Finish` merges every worker upload into `<evidence>/<run>/merged/`: `counters.json` (summed counters), `histograms/<series>.pb` (HDR histograms merged per series), and `latency.json` (count, min, p50, p90, p99, p99.9, max per series, read from the merged histograms). Fleet percentiles always come from the merged distribution, never from averaging per-worker percentiles.
 
+`Finish` also judges the fleet the way a standalone run is judged and writes `merged/summary.json` (the same evidence/v0 summary schema) and `merged/fleet.json`. Validity gates and plan thresholds are recomputed over the merged counters and histograms, and a failed journey on any worker is an objective failure. The run is also **invalid** when the fleet cannot vouch for its evidence: a worker reported a failed validity signal of its own (for example `overload_abort`), a slot never uploaded (`missing_worker_evidence`, only reachable through `FinishPartial`), or a slot changed hands after its first worker died (`worker_failover`, because that worker's share of the load hit the target but was never measured). Exit codes match standalone: 0 pass, 1 objective fail, 2 invalid, 3 tool error.
+
 ## Run state machine (controller)
 
 ```
@@ -221,7 +223,13 @@ In a distributed run the controller's `Finish` merges every worker upload into `
    └──────────┘   └──────────┘              └──────────┘
 ```
 
-**Hard end time** transitions Running → Finalizing regardless of scenario completion ([ADR-019](adr/ADR-019.md)). Evidence fragments flush during Finalizing.
+**Hard end time** transitions Running → Finalizing regardless of scenario completion ([ADR-019](adr/ADR-019.md)). Evidence fragments flush during Finalizing. The deadline counts from the scheduled start that every worker receives, not from Open, and `Finish` completes a run that is already Finalizing.
+
+**Pause** holds every worker's scheduler. Arrivals whose intended time falls inside the pause are skipped and counted as `paused`, outside both `scheduled` and `missed`, so they do not fire late in a burst on resume and do not count against the arrival-rate gate. The hard end does not move: a pause spends run time.
+
+**Worker slots and failover.** With `--workers N` the controller holds N slots. A worker that registers takes a free slot; when none is free and the run is still validated, running, or paused, it takes over a slot whose worker's lease has lapsed before that worker uploaded. The new lease gets a higher fencing token, so the dead worker's late upload is rejected, and the replacement receives the run's original start and absolute hard end so it runs only the time that is left. A slot whose worker uploaded is never reassigned. Workers retry registration while the controller is unreachable or every slot is held by a live worker.
+
+**Unattended runs.** `pulseforge controller --auto` waits for every slot to register, starts, waits for the hard end and all uploads (finishing partially after `--finish-grace`), and exits with the fleet verdict code. `pulseforge provision` renders a scenario ConfigMap, a controller Service and Job running `--auto`, and a worker Job whose failed pods are replaced; each worker's identity is its pod name and the secret comes from an existing Secret via `PULSEFORGE_SECRET`.
 
 ## Lease state machine (worker, M3)
 

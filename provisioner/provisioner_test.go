@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 	"testing"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/goccy/go-yaml"
@@ -21,7 +23,7 @@ func TestCalibrateCeilings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.CPUMillis != 550 || got.MemoryMi != 192 || got.Replicas != 3 {
+	if got.CPUMillis != 350 || got.MemoryMi != 192 || got.Replicas != 3 { // 250 + 50*ceil(6/3)
 		t.Fatalf("resources %+v", got)
 	}
 	zero, err := Calibrate(plan, 0)
@@ -57,82 +59,140 @@ func TestCalibrateClamp(t *testing.T) {
 	}
 }
 
-func TestRender(t *testing.T) {
-	plan := &planv0.Plan{
-		Scenarios: []*planv0.Scenario{
-			{InFlightCeiling: 2},
-			{InFlightCeiling: 4},
-		},
+func TestCalibrateSpreadsAcrossReplicas(t *testing.T) {
+	plan := &planv0.Plan{Scenarios: []*planv0.Scenario{{InFlightCeiling: 2}, {InFlightCeiling: 4}}}
+	got, err := Calibrate(plan, 2)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := Render(RenderInput{Plan: plan, Workers: 2, RunID: "run-1"}); err == nil {
-		t.Fatal("expected empty image error")
+	if got.CPUMillis != 400 {
+		t.Fatalf("per-replica cpu %d, want 250+50*3", got.CPUMillis)
 	}
-	out, err := Render(RenderInput{
-		Image:   "ghcr.io/example/pulseforge:1",
-		RunID:   "run-1",
-		Workers: 2,
-		Plan:    plan,
-	})
+}
+
+type doc struct {
+	APIVersion string            `yaml:"apiVersion"`
+	Kind       string            `yaml:"kind"`
+	Metadata   objectMeta        `yaml:"metadata"`
+	Data       map[string]string `yaml:"data"`
+	Spec       struct {
+		Parallelism  *int          `yaml:"parallelism"`
+		Completions  *int          `yaml:"completions"`
+		BackoffLimit *int          `yaml:"backoffLimit"`
+		Selector     labels        `yaml:"selector"`
+		Ports        []servicePort `yaml:"ports"`
+		Template     podTemplate   `yaml:"template"`
+	} `yaml:"spec"`
+}
+
+func renderDocs(t *testing.T, in RenderInput) []doc {
+	t.Helper()
+	out, err := Render(in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(out))
-	var docs []deployment
+	var docs []doc
 	for {
-		var doc deployment
-		err := dec.Decode(&doc)
+		var d doc
+		err := dec.Decode(&d)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			t.Fatalf("decode: %v\n%s", err, out)
 		}
-		docs = append(docs, doc)
+		docs = append(docs, d)
 	}
-	if len(docs) != 3 {
-		t.Fatalf("docs %d\n%s", len(docs), out)
+	return docs
+}
+
+func TestRender(t *testing.T) {
+	plan := &planv0.Plan{
+		Header:    &planv0.Header{HardEndUnixNano: int64(time.Minute)},
+		Scenarios: []*planv0.Scenario{{InFlightCeiling: 2}, {InFlightCeiling: 4}},
 	}
-	seen := map[labels]bool{}
-	for _, doc := range docs {
-		if seen[doc.Spec.Selector.MatchLabels] {
-			t.Fatalf("overlapping selector %+v", doc.Spec.Selector.MatchLabels)
-		}
-		seen[doc.Spec.Selector.MatchLabels] = true
+	files := []ScenarioFile{{Name: "dir/base.yaml", Content: []byte("name: run-1\n")}, {Name: "over lay.yaml", Content: []byte("seed: 2\n")}}
+	if _, err := Render(RenderInput{Plan: plan, Workers: 2, RunID: "run-1", Scenarios: files}); err == nil {
+		t.Fatal("expected empty image error")
 	}
-	wantCmd := []string{"controller", "worker", "correlator"}
-	wantName := []string{"pulseforge-controller", "pulseforge-worker", "pulseforge-correlator"}
-	wantRep := []int{1, 2, 1}
-	for i, doc := range docs {
-		if doc.APIVersion != "apps/v1" || doc.Kind != "Deployment" {
-			t.Fatalf("doc %d kind %s %s", i, doc.APIVersion, doc.Kind)
+	if _, err := Render(RenderInput{Image: "img", Plan: plan, Workers: 2, RunID: "run-1"}); err == nil {
+		t.Fatal("expected missing scenario error")
+	}
+	docs := renderDocs(t, RenderInput{
+		Image:     "ghcr.io/example/pulseforge:1",
+		RunID:     "run-1",
+		Workers:   2,
+		Plan:      plan,
+		Scenarios: files,
+	})
+	wantKinds := []string{"ConfigMap", "Service", "Job", "Job"}
+	if len(docs) != len(wantKinds) {
+		t.Fatalf("docs %d", len(docs))
+	}
+	for i, d := range docs {
+		if d.Kind != wantKinds[i] || d.Metadata.Namespace != "pulseforge" || d.Metadata.Labels.RunID != "run-1" {
+			t.Fatalf("doc %d %+v", i, d)
 		}
-		if doc.Metadata.Name != wantName[i] || doc.Metadata.Namespace != "pulseforge" {
-			t.Fatalf("meta %+v", doc.Metadata)
+	}
+	cm, svc, ctrl, worker := docs[0], docs[1], docs[2], docs[3]
+	if cm.Data["00-base.yaml"] != "name: run-1\n" || cm.Data["01-over_lay.yaml"] != "seed: 2\n" {
+		t.Fatalf("configmap %+v", cm.Data)
+	}
+	if svc.Spec.Selector.Component != "controller" || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 9090 {
+		t.Fatalf("service %+v", svc.Spec)
+	}
+	if ctrl.Spec.Template.Metadata.Labels.Component != "controller" || worker.Spec.Template.Metadata.Labels.Component != "worker" {
+		t.Fatal("pod labels must keep workloads apart")
+	}
+	if *ctrl.Spec.BackoffLimit != 0 || ctrl.Spec.Template.Spec.RestartPolicy != "Never" {
+		t.Fatalf("controller job %+v", ctrl.Spec)
+	}
+	c := ctrl.Spec.Template.Spec.Containers[0]
+	wantCtrl := "controller --auto --listen 0.0.0.0:9090 --workers 2 --evidence-dir /var/lib/pulseforge/evidence /etc/pulseforge/scenarios/00-base.yaml /etc/pulseforge/scenarios/01-over_lay.yaml"
+	if strings.Join(c.Args, " ") != wantCtrl || c.Command[0] != "pulseforge" {
+		t.Fatalf("controller args %v", c.Args)
+	}
+	if len(c.Env) != 1 || c.Env[0].ValueFrom.SecretKeyRef.Name != "pulseforge-auth" || c.Env[0].Value != "" {
+		t.Fatalf("controller env %+v", c.Env)
+	}
+	if *worker.Spec.Parallelism != 2 || *worker.Spec.Completions != 2 || *worker.Spec.BackoffLimit != 2 {
+		t.Fatalf("worker job %+v", worker.Spec)
+	}
+	w := worker.Spec.Template.Spec.Containers[0]
+	if w.Args[0] != "worker" || w.Args[2] != "pulseforge-controller.pulseforge.svc:9090" {
+		t.Fatalf("worker args %v", w.Args)
+	}
+	var subject bool
+	for _, e := range w.Env {
+		if e.Name == "PULSEFORGE_SUBJECT" && e.ValueFrom != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.name" {
+			subject = true
 		}
-		if doc.Metadata.Labels.App != "pulseforge" || doc.Metadata.Labels.RunID != "run-1" {
-			t.Fatalf("labels %+v", doc.Metadata.Labels)
-		}
-		if doc.Spec.Template.Metadata.Labels.RunID != "run-1" {
-			t.Fatalf("pod labels %+v", doc.Spec.Template.Metadata.Labels)
-		}
-		if doc.Spec.Selector.MatchLabels.Component != wantCmd[i] || doc.Spec.Template.Metadata.Labels.Component != wantCmd[i] {
-			t.Fatalf("component labels %+v %+v", doc.Spec.Selector.MatchLabels, doc.Spec.Template.Metadata.Labels)
-		}
-		if doc.Spec.Replicas != wantRep[i] {
-			t.Fatalf("replicas %d want %d", doc.Spec.Replicas, wantRep[i])
-		}
-		if len(doc.Spec.Template.Spec.Containers) != 1 {
-			t.Fatalf("containers %+v", doc.Spec.Template.Spec.Containers)
-		}
-		c := doc.Spec.Template.Spec.Containers[0]
-		if c.Image != "ghcr.io/example/pulseforge:1" {
-			t.Fatalf("image %s", c.Image)
-		}
-		if len(c.Command) != 1 || c.Command[0] != wantCmd[i] {
-			t.Fatalf("command %v", c.Command)
-		}
-		if c.Resources.Requests.CPU != "550m" || c.Resources.Requests.Memory != "192Mi" {
-			t.Fatalf("requests %+v", c.Resources.Requests)
-		}
+	}
+	if !subject {
+		t.Fatalf("worker env %+v", w.Env)
+	}
+	if w.Resources.Requests.CPU != "400m" || w.Resources.Requests.Memory != "192Mi" {
+		t.Fatalf("worker requests %+v", w.Resources.Requests)
+	}
+}
+
+func TestRenderCorrelatorAndClaim(t *testing.T) {
+	docs := renderDocs(t, RenderInput{
+		Image: "img", Plan: &planv0.Plan{}, Workers: 1, RunID: "r",
+		Scenarios:     []ScenarioFile{{Name: "s.yaml", Content: []byte("x: 1\n")}},
+		SecretName:    "custom",
+		EvidenceClaim: "evidence-pvc",
+		Correlator:    true,
+	})
+	if len(docs) != 5 || docs[4].Kind != "Deployment" || docs[4].Spec.Template.Metadata.Labels.Component != "correlator" {
+		t.Fatalf("correlator %+v", docs)
+	}
+	vols := docs[2].Spec.Template.Spec.Volumes
+	if len(vols) != 2 || vols[1].PersistentVolumeClaim == nil || vols[1].PersistentVolumeClaim.ClaimName != "evidence-pvc" {
+		t.Fatalf("volumes %+v", vols)
+	}
+	if docs[2].Spec.Template.Spec.Containers[0].Env[0].ValueFrom.SecretKeyRef.Name != "custom" {
+		t.Fatal("secret name")
 	}
 }

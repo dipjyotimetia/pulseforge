@@ -75,7 +75,8 @@ type Config struct {
 	Prompt func(host string) (bool, error)
 	// AllowFile receives hosts the prompt accepted, one per line.
 	AllowFile string
-	// Pause blocks the scheduler while it reports true.
+	// Pause holds the scheduler while it reports true. Arrivals intended while
+	// paused are skipped and counted as "paused", not as scheduled or missed.
 	Pause func() bool
 	// HardEndUnix is the absolute wall deadline. Zero derives it from HardEnd.
 	HardEndUnix int64
@@ -391,16 +392,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		StartMono:     start,
 		EndMono:       start + int64(hard),
 		OnlyScenarios: cfg.Scenarios,
-		BeforeWait: func(waitCtx context.Context) error {
-			for cfg.Pause != nil && cfg.Pause() {
-				select {
-				case <-waitCtx.Done():
-					return waitCtx.Err()
-				case <-time.After(5 * time.Millisecond):
-				}
-			}
-			return nil
-		},
+		Paused:        cfg.Pause,
 	}, clock, func(d scheduler.Dispatch) {
 		ch := jobs[d.Executor]
 		select {
@@ -433,6 +425,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 
 	for _, m := range misses {
 		switch m.Cause {
+		case scheduler.CausePaused:
+			// Never offered: kept out of scheduled and missed so a pause
+			// does not count against the arrival-rate gate.
+			rec.Add("paused", 1)
 		case scheduler.CausePastEnd, scheduler.CauseInFlightCeiling:
 			if m.Cause == scheduler.CauseInFlightCeiling {
 				rec.Add("in_flight_ceiling_hit", 1)

@@ -28,6 +28,10 @@ const (
 	CausePastEnd         Cause = "past_end"
 	CauseExecutorStalled Cause = "executor_stalled"
 	CauseInFlightCeiling Cause = "in_flight_ceiling"
+	// CausePaused is an arrival whose intended time fell inside a pause
+	// window. It was never offered, so it belongs in no objective or
+	// validity denominator.
+	CausePaused Cause = "paused"
 )
 
 // Arrival is one generated visit, addressed by its original index.
@@ -78,6 +82,11 @@ type Config struct {
 	OnlyScenarios []uint32
 	// BeforeWait runs before the timing thread sleeps for the next arrival.
 	BeforeWait func(ctx context.Context) error
+	// Paused reports whether load is paused. While it reports true the timing
+	// thread holds, and every arrival intended inside the pause window is
+	// skipped with CausePaused instead of being fired late in a burst.
+	// The end bound does not move: a pause spends run time.
+	Paused func() bool
 }
 
 // Accounting is the admission tally. Missed counts causes that occurred.
@@ -184,7 +193,7 @@ type driver struct {
 	mu           sync.Mutex
 	seq          *seqTracker
 	dispatched   uint64
-	missN        [5]uint64
+	missN        [6]uint64
 	abort        bool
 	ceilingHit   bool
 	keepMiss     bool
@@ -194,6 +203,8 @@ type driver struct {
 	live         bool
 	clock        port.Clock
 	on           func(Dispatch)
+	// pauseFrom and pauseTo bound the latest pause window on the mono clock.
+	pauseFrom, pauseTo int64
 }
 
 func newDriver(plan *planv0.Plan, cfg Config, stall func(executor int, index uint64) bool, keepMiss, keepDispatch bool) (*driver, error) {
@@ -247,6 +258,14 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 					return err
 				}
 			}
+			if err := d.holdWhilePaused(ctx, clock); err != nil {
+				return err
+			}
+			if d.inPause(arr.IntendedMono) {
+				d.seq.observe(arr.Scenario, arr.Index)
+				d.miss(arr, CausePaused)
+				continue
+			}
 			if err := waitUntil(ctx, clock, arr.IntendedMono); err != nil {
 				return err
 			}
@@ -256,6 +275,30 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 			return err
 		}
 	}
+}
+
+// holdWhilePaused blocks while cfg.Paused reports true and records the
+// window it held for. It returns at once when no pause is in force.
+func (d *driver) holdWhilePaused(ctx context.Context, clock port.Clock) error {
+	if d.cfg.Paused == nil || !d.cfg.Paused() {
+		return nil
+	}
+	from := clock.Mono()
+	for d.cfg.Paused() {
+		if d.cfg.EndMono > d.cfg.StartMono && clock.Mono() >= d.cfg.EndMono {
+			break
+		}
+		if err := clock.Sleep(ctx, 5*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	d.pauseFrom, d.pauseTo = from, clock.Mono()
+	return nil
+}
+
+// inPause reports whether intended falls inside the latest pause window.
+func (d *driver) inPause(intended int64) bool {
+	return d.pauseTo > d.pauseFrom && intended >= d.pauseFrom && intended < d.pauseTo
 }
 
 // waitUntil blocks until the clock reaches target. Gaps longer than 2 ms
@@ -433,6 +476,8 @@ func causeIndex(c Cause) int {
 		return 2
 	case CauseInFlightCeiling:
 		return 4
+	case CausePaused:
+		return 5
 	default:
 		return 3
 	}
@@ -454,6 +499,9 @@ func (d *driver) accounting() Accounting {
 	}
 	if d.missN[4] > 0 {
 		missed[CauseInFlightCeiling] = d.missN[4]
+	}
+	if d.missN[5] > 0 {
+		missed[CausePaused] = d.missN[5]
 	}
 	return Accounting{
 		Dispatched:   d.dispatched,
