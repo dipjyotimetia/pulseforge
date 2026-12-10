@@ -3,28 +3,28 @@
 export PATH := $(PATH):$(shell go env GOPATH)/bin
 
 PROTO_FILES := \
-        contracts/plan/v0/plan.proto \
-        contracts/adapter/v0/adapter.proto \
-        contracts/evidence/v0/evidence.proto \
-        contracts/worker/v0/worker.proto
+	contracts/plan/v0/plan.proto \
+	contracts/adapter/v0/adapter.proto \
+	contracts/evidence/v0/evidence.proto \
+	contracts/worker/v0/worker.proto
 
 proto:
-        protoc -I . \
-                --go_out=. --go_opt=module=github.com/dipjyotimetia/pulseforge \
-                --go-grpc_out=. --go-grpc_opt=module=github.com/dipjyotimetia/pulseforge \
-                $(PROTO_FILES)
+	protoc -I . \
+		--go_out=. --go_opt=module=github.com/dipjyotimetia/pulseforge \
+		--go-grpc_out=. --go-grpc_opt=module=github.com/dipjyotimetia/pulseforge \
+		$(PROTO_FILES)
 
 test:
-        go test ./...
+	go test ./...
 
 conformance: proto
-        go test ./conformance/...
+	go test ./conformance/...
 
 lint:
-        go vet ./...
+	go vet ./...
 
 refserver:
-        go build -o bin/refserver ./refserver
+	go build -o bin/refserver ./refserver
 
 gate:
 	chmod +x prototypes/gate/run_gate.sh

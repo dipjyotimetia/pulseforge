@@ -202,7 +202,8 @@ func loadObjectives(dir string) ([]evidencev0.ObjectiveRecord, error) {
 }
 
 func rederviveValidity(counters map[string]uint64, records []evidencev0.ValidityRecord) error {
-	for _, r := range records {
+	for i := range records {
+		r := &records[i]
 		key := validityCounterKey(r.Signal)
 		observed := float64(counters[key])
 		if r.Observed != observed {
@@ -221,7 +222,8 @@ func validityCounterKey(signal string) string {
 }
 
 func rederiveObjectives(dir string, counters map[string]uint64, records []evidencev0.ObjectiveRecord) error {
-	for _, r := range records {
+	for i := range records {
+		r := &records[i]
 		var observed float64
 		switch r.Statistic {
 		case "count":
