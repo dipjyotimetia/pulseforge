@@ -1,0 +1,424 @@
+package controller
+
+import (
+	"bytes"
+	"fmt"
+	"sync"
+	"time"
+
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	defaultLeaseTTL  = 15 * time.Second
+	defaultHeartbeat = time.Second
+	defaultHardEnd   = 30 * time.Second
+	minHardEndNanos  = int64(time.Second)
+	inboxDepth       = 32
+)
+
+// Phase is the run lifecycle state.
+type Phase string
+
+const (
+	PhaseCreated    Phase = "created"
+	PhaseValidated  Phase = "validated"
+	PhaseRunning    Phase = "running"
+	PhasePaused     Phase = "paused"
+	PhaseFinalizing Phase = "finalizing"
+	PhaseCompleted  Phase = "completed"
+	PhaseAborted    Phase = "aborted"
+	PhaseFailed     Phase = "failed"
+)
+
+// Options configures one in-memory manager.
+type Options struct {
+	Dir             string
+	Secret          string
+	Limits          Limits
+	ExpectedWorkers int
+	LeaseTTL        time.Duration
+}
+
+// Manager owns one run, its worker leases, and the WorkerControl server.
+type Manager struct {
+	workerv0.UnimplementedWorkerControlServer
+
+	mu sync.Mutex
+
+	dir      string
+	secret   string
+	limits   Limits
+	expected int
+	leaseTTL time.Duration
+	hbEvery  time.Duration
+
+	runID    string
+	phase    Phase
+	plan     *planv0.Plan
+	digest   []byte
+	openedAt time.Time
+	hardEnd  time.Duration
+	grpcSrv  stopServer
+
+	workers     map[string]*workerState
+	bySubject   map[string]string
+	leases      map[string]*lease
+	fence       map[shardKey]uint64
+	assignments []Assignment
+	nextSlot    int
+}
+
+type workerState struct {
+	id       string
+	subject  string
+	scenario uint32
+	shard    uint32
+	count    uint32
+	bound    bool
+	token    uint64
+	expiry   time.Time
+	inbox    chan *workerv0.SessionFrame
+}
+
+type stopServer interface {
+	Stop()
+}
+
+// New returns a manager in the created phase.
+func New(opts Options) *Manager {
+	ttl := opts.LeaseTTL
+	if ttl <= 0 {
+		ttl = defaultLeaseTTL
+	}
+	return &Manager{
+		dir:       opts.Dir,
+		secret:    opts.Secret,
+		limits:    opts.Limits,
+		expected:  opts.ExpectedWorkers,
+		leaseTTL:  ttl,
+		hbEvery:   defaultHeartbeat,
+		phase:     PhaseCreated,
+		workers:   make(map[string]*workerState),
+		bySubject: make(map[string]string),
+		leases:    make(map[string]*lease),
+		fence:     make(map[shardKey]uint64),
+	}
+}
+
+// Open stores the plan and moves created to validated.
+// An empty header digest is stamped with canonical.Digest. A mismatch returns
+// an error and leaves the phase unchanged. Limits are checked before validation.
+func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
+	if err := Authorize(id, ActionOpen); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !canTransition(m.phase, PhaseValidated) {
+		return transitionError(m.phase, PhaseValidated)
+	}
+	if plan == nil {
+		return fmt.Errorf("controller: nil plan")
+	}
+	sum, err := canonical.Digest(plan)
+	if err != nil {
+		return fmt.Errorf("controller: plan digest: %w", err)
+	}
+	got := plan.GetHeader().GetContentDigest()
+	if len(got) > 0 && !bytes.Equal(got, sum[:]) {
+		return fmt.Errorf("controller: content digest mismatch")
+	}
+	var vu uint64
+	for _, sc := range plan.GetScenarios() {
+		vu += uint64(sc.GetInFlightCeiling())
+	}
+	hard := hardEndDuration(plan)
+	if err := CheckLimits(m.limits, 0, vu, hard); err != nil {
+		return err
+	}
+	nScen := len(plan.GetScenarios())
+	if nScen < 1 {
+		nScen = 1
+	}
+	var asg []Assignment
+	if m.expected > 1 {
+		asg, err = Assign(m.expected, nScen)
+		if err != nil {
+			return err
+		}
+	}
+	if plan.Header == nil {
+		plan.Header = &planv0.Header{}
+	}
+	if len(plan.Header.ContentDigest) == 0 {
+		plan.Header.ContentDigest = append([]byte(nil), sum[:]...)
+	}
+	cloned, ok := proto.Clone(plan).(*planv0.Plan)
+	if !ok || cloned == nil {
+		return fmt.Errorf("controller: clone plan")
+	}
+	m.plan = cloned
+	m.digest = append([]byte(nil), sum[:]...)
+	m.runID = planRunID(plan)
+	m.openedAt = time.Now()
+	m.hardEnd = hard
+	m.assignments = asg
+	m.nextSlot = 0
+	m.phase = PhaseValidated
+	return nil
+}
+
+// Start moves a validated run to running and queues StartScenario.
+func (m *Manager) Start(id Identity, runID string) error {
+	return m.drive(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() {
+		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
+			return startFrame(w.scenario, time.Now())
+		})
+	})
+}
+
+// Pause moves running to paused and queues PauseScenario.
+func (m *Manager) Pause(id Identity, runID string) error {
+	return m.drive(id, ActionPause, runID, PhaseRunning, PhasePaused, func() {
+		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
+			return scenarioFrame(&workerv0.ScenarioCommand{
+				Command: &workerv0.ScenarioCommand_Pause{
+					Pause: &workerv0.PauseScenario{Reason: "pause"},
+				},
+			})
+		})
+	})
+}
+
+// Resume moves paused to running and queues ResumeScenario.
+func (m *Manager) Resume(id Identity, runID string) error {
+	return m.drive(id, ActionResume, runID, PhasePaused, PhaseRunning, func() {
+		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
+			return scenarioFrame(&workerv0.ScenarioCommand{
+				Command: &workerv0.ScenarioCommand_Resume{
+					Resume: &workerv0.ResumeScenario{},
+				},
+			})
+		})
+	})
+}
+
+// Abort moves the run to aborted and queues AbortScenario plus StopWorker.
+func (m *Manager) Abort(id Identity, runID string) error {
+	return m.drive(id, ActionAbort, runID, "", PhaseAborted, func() {
+		m.broadcastLocked(func(w *workerState) *workerv0.SessionFrame {
+			return scenarioFrame(&workerv0.ScenarioCommand{
+				Command: &workerv0.ScenarioCommand_Abort{
+					Abort: &workerv0.AbortScenario{Reason: "abort"},
+				},
+			})
+		})
+		m.broadcastStopLocked("abort")
+	})
+}
+
+// Finish moves running or paused through finalizing to completed and sends StopWorker.
+// Evidence already stored on disk is left in place.
+func (m *Manager) Finish(id Identity, runID string) error {
+	if err := Authorize(id, ActionFinish); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.gateLocked(runID); err != nil {
+		return err
+	}
+	if m.phase != PhaseRunning && m.phase != PhasePaused {
+		return transitionError(m.phase, PhaseFinalizing)
+	}
+	if err := m.transitionLocked(PhaseFinalizing); err != nil {
+		return err
+	}
+	m.broadcastStopLocked("finish")
+	return m.transitionLocked(PhaseCompleted)
+}
+
+// Fail moves the run to failed when that transition is legal.
+func (m *Manager) Fail(id Identity, runID string) error {
+	return m.drive(id, ActionFail, runID, "", PhaseFailed, nil)
+}
+
+// Tick moves running or paused to finalizing once now is past the hard end.
+func (m *Manager) Tick(now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.phase != PhaseRunning && m.phase != PhasePaused {
+		return nil
+	}
+	if m.openedAt.IsZero() {
+		return nil
+	}
+	deadline := m.openedAt.Add(m.hardEnd)
+	if !now.After(deadline) {
+		return nil
+	}
+	return m.transitionLocked(PhaseFinalizing)
+}
+
+// Phase reports the run phase. The caller must be allowed to read.
+func (m *Manager) Phase(runID string, id Identity) (Phase, error) {
+	if err := Authorize(id, ActionRead); err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runID != "" && runID != m.runID {
+		return "", fmt.Errorf("controller: unknown run")
+	}
+	return m.phase, nil
+}
+
+// WorkerAssignment returns the scenario shard stored for workerID.
+func (m *Manager) WorkerAssignment(workerID string) (scenario, shard, count uint32, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.workers[workerID]
+	if w == nil || !w.bound {
+		return 0, 0, 0, false
+	}
+	return w.scenario, w.shard, w.count, true
+}
+
+func (m *Manager) drive(id Identity, action, runID string, from, to Phase, after func()) error {
+	if err := Authorize(id, action); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.gateLocked(runID); err != nil {
+		return err
+	}
+	if from != "" && m.phase != from {
+		return transitionError(m.phase, to)
+	}
+	if err := m.transitionLocked(to); err != nil {
+		return err
+	}
+	if after != nil {
+		after()
+	}
+	return nil
+}
+
+func (m *Manager) gateLocked(runID string) error {
+	if m.runID == "" {
+		return fmt.Errorf("controller: run is not open")
+	}
+	if runID != m.runID {
+		return fmt.Errorf("controller: unknown run")
+	}
+	return nil
+}
+
+func (m *Manager) transitionLocked(to Phase) error {
+	if !canTransition(m.phase, to) {
+		return transitionError(m.phase, to)
+	}
+	m.phase = to
+	return nil
+}
+
+func (m *Manager) broadcastLocked(build func(*workerState) *workerv0.SessionFrame) {
+	for _, w := range m.workers {
+		w.push(build(w))
+	}
+}
+
+func (m *Manager) broadcastStopLocked(reason string) {
+	for _, w := range m.workers {
+		w.push(stopFrame(reason))
+	}
+}
+
+func (w *workerState) push(frame *workerv0.SessionFrame) {
+	if w == nil || w.inbox == nil || frame == nil {
+		return
+	}
+	select {
+	case w.inbox <- frame:
+	default:
+	}
+}
+
+func canTransition(from, to Phase) bool {
+	switch from {
+	case PhaseCreated:
+		return to == PhaseValidated
+	case PhaseValidated:
+		return to == PhaseRunning || to == PhaseAborted || to == PhaseFailed
+	case PhaseRunning:
+		return to == PhasePaused || to == PhaseFinalizing || to == PhaseAborted || to == PhaseFailed
+	case PhasePaused:
+		return to == PhaseRunning || to == PhaseFinalizing || to == PhaseAborted || to == PhaseFailed
+	case PhaseFinalizing:
+		return to == PhaseCompleted || to == PhaseFailed
+	default:
+		return false
+	}
+}
+
+func transitionError(from, to Phase) error {
+	return fmt.Errorf("controller: illegal transition %s -> %s", from, to)
+}
+
+func planRunID(plan *planv0.Plan) string {
+	if n := plan.GetHeader().GetName(); n != "" {
+		return n
+	}
+	return "run"
+}
+
+// hardEndDuration reads Header.HardEndUnixNano as a duration when it is at
+// least one second. Smaller, zero, and negative values use 30s.
+func hardEndDuration(plan *planv0.Plan) time.Duration {
+	n := plan.GetHeader().GetHardEndUnixNano()
+	if n >= minHardEndNanos {
+		return time.Duration(n)
+	}
+	return defaultHardEnd
+}
+
+func startFrame(scenario uint32, when time.Time) *workerv0.SessionFrame {
+	return scenarioFrame(&workerv0.ScenarioCommand{
+		Command: &workerv0.ScenarioCommand_Start{
+			Start: &workerv0.StartScenario{
+				ScenarioIndex:          scenario,
+				ScheduledStartUnixNano: when.UnixNano(),
+			},
+		},
+	})
+}
+
+func scenarioFrame(cmd *workerv0.ScenarioCommand) *workerv0.SessionFrame {
+	return &workerv0.SessionFrame{
+		Frame: &workerv0.SessionFrame_ScenarioCommand{ScenarioCommand: cmd},
+	}
+}
+
+func stopFrame(reason string) *workerv0.SessionFrame {
+	return &workerv0.SessionFrame{
+		Frame: &workerv0.SessionFrame_Stop{
+			Stop: &workerv0.StopWorker{Reason: reason, GraceNano: int64(time.Second)},
+		},
+	}
+}
+
+func ackFrame(mono, expiry int64) *workerv0.SessionFrame {
+	return &workerv0.SessionFrame{
+		Frame: &workerv0.SessionFrame_HeartbeatAck{
+			HeartbeatAck: &workerv0.HeartbeatAck{
+				MonoNano:            mono,
+				LeaseExpiryUnixNano: expiry,
+			},
+		},
+	}
+}
