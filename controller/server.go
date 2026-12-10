@@ -15,6 +15,7 @@ import (
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -26,7 +27,15 @@ var errExpectedFull = errors.New("controller: expected workers already registere
 
 // Serve registers WorkerControl on lis and blocks until the server stops.
 func (m *Manager) Serve(lis net.Listener) error {
-	s := grpc.NewServer()
+	limit := m.maxUp
+	if limit <= 0 {
+		limit = DefaultMaxUploadBytes
+	}
+	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(limit)}
+	if m.tlsCfg != nil {
+		opts = append(opts, grpc.Creds(credentials.NewTLS(m.tlsCfg)))
+	}
+	s := grpc.NewServer(opts...)
 	workerv0.RegisterWorkerControlServer(s, m)
 	m.mu.Lock()
 	m.grpcSrv = s
@@ -164,7 +173,40 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	inbox := w.inbox
 	workerID := w.id
 	token := w.token
+	// A worker that reconnects while its old stream lingers would otherwise
+	// have two streams draining one inbox, each frame reaching only one of
+	// them. The newest stream wins; the older one ends.
+	if w.sessCancel != nil {
+		w.sessCancel()
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	w.sessGen++
+	gen := w.sessGen
+	w.sessCancel = cancel
+	pending := w.redeliver
+	w.redeliver = nil
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		if w.sessGen == gen {
+			w.sessCancel = nil
+		}
+		m.mu.Unlock()
+		cancel()
+	}()
+	// keep puts frames back for the next session when this one cannot
+	// deliver them, so a broken stream does not lose Start or Pause.
+	keep := func(frames ...*workerv0.SessionFrame) {
+		m.mu.Lock()
+		w.redeliver = append(frames, w.redeliver...)
+		m.mu.Unlock()
+	}
+	for i, frame := range pending {
+		if err := stream.Send(frame); err != nil {
+			keep(pending[i:]...)
+			return err
+		}
+	}
 
 	hbCh := make(chan *workerv0.WorkerHeartbeat, 8)
 	errCh := make(chan error, 1)
@@ -188,7 +230,10 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-sctx.Done():
+			if ctx.Err() == nil {
+				return status.Error(codes.Aborted, "superseded by a newer session")
+			}
 			return status.FromContextError(ctx.Err()).Err()
 		case err := <-errCh:
 			if errors.Is(err, io.EOF) {
@@ -207,7 +252,12 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			if frame == nil {
 				continue
 			}
+			if sctx.Err() != nil {
+				keep(frame)
+				continue
+			}
 			if err := stream.Send(frame); err != nil {
+				keep(frame)
 				return err
 			}
 		}

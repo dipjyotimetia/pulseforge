@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,18 +47,29 @@ const maxBundleEntryBytes = 256 << 20
 func inspectBundle(body []byte) (storedEvidence, error) {
 	out := storedEvidence{counters: map[string]uint64{}, histograms: map[string]*hdr.Histogram{}}
 	if len(body) < 4 || body[0] != 'P' || body[1] != 'K' {
-		return out, nil
+		return storedEvidence{}, errors.New("bundle is not a zip archive")
 	}
 	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return storedEvidence{}, fmt.Errorf("zip: %w", err)
+	}
+	// counters.pb is what the fleet verdict is computed from. A bundle
+	// without it cannot be judged, so it never fills a slot.
+	hasCounters := false
+	for _, f := range zr.File {
+		if f.Name == "counters.pb" {
+			hasCounters = true
+		}
+	}
+	if !hasCounters {
+		return storedEvidence{}, errors.New("bundle has no counters.pb")
 	}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
 		base := filepath.Base(f.Name)
-		isCounters := base == "counters.pb"
+		isCounters := f.Name == "counters.pb"
 		isPlan := base == "plan.pb"
 		isHist := strings.HasPrefix(f.Name, "histograms/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "histograms/"), "/")
 		isJourneys := f.Name == "journeys.pb"

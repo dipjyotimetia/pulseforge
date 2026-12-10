@@ -19,6 +19,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -55,7 +56,14 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	if exec == nil {
 		exec = run.Execute
 	}
-	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	creds, _ := ctx.Value(credsCtxKey{}).(credentials.TransportCredentials)
+	if creds == nil {
+		creds = insecure.NewCredentials()
+	}
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(DefaultMaxUploadBytes)),
+	}
 	if dial, _ := ctx.Value(dialCtxKey{}).(DialFunc); dial != nil {
 		opts = append(opts, grpc.WithContextDialer(dial))
 	}
@@ -220,6 +228,9 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	zipped, err := zipDir(bundleDir)
 	if err != nil {
 		return fmt.Errorf("controller: zip bundle: %w", err)
+	}
+	if len(zipped) > DefaultMaxUploadBytes {
+		return fmt.Errorf("controller: evidence bundle is %d bytes, over the %d byte upload limit", len(zipped), DefaultMaxUploadBytes)
 	}
 	up, err := client.UploadEvidence(sessCtx, &workerv0.UploadEvidenceRequest{
 		RunId:        reg.GetBinding().GetRunId(),

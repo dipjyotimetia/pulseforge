@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/mcp"
 	"github.com/dipjyotimetia/pulseforge/provisioner"
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/credentials"
 )
 
 // secretEnv names the environment variable that may carry the auth secret, so
@@ -35,6 +37,7 @@ func resolveSecret(flag string) string {
 func newController() *cobra.Command {
 	var listen, secret, evidenceDir string
 	var workers, maxWorkers int
+	var tlsCert, tlsKey, tlsClientCA string
 	var maxVU, maxArrivals uint64
 	var allowHigh bool
 	var maxDur, registerTimeout, finishGrace time.Duration
@@ -71,11 +74,19 @@ finished partially and judged invalid.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
+			var tlsCfg *tls.Config
+			if tlsCert != "" || tlsKey != "" || tlsClientCA != "" {
+				tlsCfg, err = controller.ServerTLS(tlsCert, tlsKey, tlsClientCA)
+				if err != nil {
+					return &ExitError{Code: 3, Err: err}
+				}
+			}
 			lis, err := net.Listen("tcp", listen)
 			if err != nil {
 				return err
 			}
 			mgr := controller.New(controller.Options{
+				TLS:             tlsCfg,
 				Dir:             evidenceDir,
 				Secret:          secret,
 				ExpectedWorkers: workers,
@@ -143,6 +154,9 @@ finished partially and judged invalid.`,
 	cmd.Flags().DurationVar(&maxDur, "max-duration", 0, "cap on hard-end duration")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "per-scenario arrival budget for the whole fleet (0 keeps the workers' 10000 default)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 10000")
+	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve TLS with this PEM certificate")
+	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
+	cmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require worker certificates signed by this PEM CA (mutual TLS)")
 	cmd.Flags().BoolVar(&auto, "auto", false, "run the lifecycle unattended and exit with the verdict code")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for every worker slot to register")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads")
@@ -269,6 +283,8 @@ func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
 
 func newWorker() *cobra.Command {
 	var addr, secret, subject string
+	var tlsOn bool
+	var tlsCA, tlsCert, tlsKey, tlsServerName string
 	var shard, count uint32
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
@@ -293,7 +309,15 @@ func newWorker() *cobra.Command {
 			if count == 0 {
 				count = 1
 			}
-			err = controller.RunWorker(cmd.Context(), addr, plan, token, nil, shard, count, nil)
+			ctx := cmd.Context()
+			if tlsOn || tlsCA != "" || tlsCert != "" || tlsKey != "" || tlsServerName != "" {
+				cfg, terr := controller.ClientTLS(tlsCA, tlsCert, tlsKey, tlsServerName)
+				if terr != nil {
+					return &ExitError{Code: 3, Err: terr}
+				}
+				ctx = controller.WithTransportCredentials(ctx, credentials.NewTLS(cfg))
+			}
+			err = controller.RunWorker(ctx, addr, plan, token, nil, shard, count, nil)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -303,6 +327,11 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller gRPC address")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+")")
 	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set PULSEFORGE_SUBJECT)")
+	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
+	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")
+	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")
+	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
+	cmd.Flags().StringVar(&tlsServerName, "tls-server-name", "", "name to verify on the controller certificate")
 	cmd.Flags().Uint32Var(&shard, "shard", 0, "ignored; the controller binding sets the shard id")
 	cmd.Flags().Uint32Var(&count, "shard-count", 1, "ignored; the controller binding sets the shard count")
 	return cmd

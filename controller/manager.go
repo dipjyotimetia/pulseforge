@@ -2,6 +2,8 @@ package controller
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"fmt"
 	"sync"
 	"time"
@@ -58,6 +60,11 @@ type Options struct {
 	// MaxArrivals is the per-scenario arrival budget for the fleet, sent to
 	// every worker with StartScenario. Zero keeps the workers' default cap.
 	MaxArrivals uint64
+	// TLS serves WorkerControl over TLS. Nil serves plaintext.
+	TLS *tls.Config
+	// MaxUploadBytes bounds one evidence upload. Zero uses
+	// DefaultMaxUploadBytes.
+	MaxUploadBytes int
 }
 
 // Manager owns one run, its worker leases, and the WorkerControl server.
@@ -74,6 +81,8 @@ type Manager struct {
 	hbEvery  time.Duration
 	lead     time.Duration
 	budget   uint64
+	tlsCfg   *tls.Config
+	maxUp    int
 
 	runID    string
 	phase    Phase
@@ -130,6 +139,13 @@ type workerState struct {
 	token    uint64
 	expiry   time.Time
 	inbox    chan *workerv0.SessionFrame
+	// One Session stream serves a worker at a time. A newer stream cancels
+	// the older one through sessCancel; sessGen tells them apart.
+	sessGen    uint64
+	sessCancel context.CancelFunc
+	// redeliver holds frames a failed Send took off the inbox. The next
+	// session sends them before anything else.
+	redeliver []*workerv0.SessionFrame
 }
 
 type delivery struct {
@@ -164,6 +180,8 @@ func New(opts Options) *Manager {
 		hbEvery:   defaultHeartbeat,
 		lead:      lead,
 		budget:    opts.MaxArrivals,
+		tlsCfg:    opts.TLS,
+		maxUp:     opts.MaxUploadBytes,
 		phase:     PhaseCreated,
 		workers:   make(map[string]*workerState),
 		bySubject: make(map[string]string),
