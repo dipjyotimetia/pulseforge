@@ -400,6 +400,7 @@ func (a *adapter) sendLoop(sctx context.Context, stream adapterv0.Adapter_Execut
 				return
 			}
 			if err := stream.Send(fr); err != nil {
+				a.failStream(stream, err)
 				return
 			}
 		}

@@ -16,12 +16,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 )
 
 // Set is the shard-local view of a plan's data sources.
 type Set struct {
+	mu         sync.Mutex
 	shardID    uint32
 	shardCount uint32
 	sources    []source
@@ -110,6 +112,8 @@ func (s *Set) Next(sourceIndex int) (map[string]string, error) {
 	if s == nil {
 		return nil, fmt.Errorf("data: nil set")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
 		return nil, fmt.Errorf("data: closed")
 	}
@@ -158,7 +162,9 @@ func (s *Set) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.mu.Lock()
 	s.closed = true
+	s.mu.Unlock()
 	return nil
 }
 
@@ -320,10 +326,11 @@ func parseJSONObject(line string) (map[string]string, string, error) {
 		if err := dec.Decode(&raw); err != nil {
 			return nil, "", err
 		}
+		val := scalarString(raw)
 		if first == "" {
-			first = key
+			first = val
 		}
-		out[key] = scalarString(raw)
+		out[key] = val
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, "", err

@@ -14,46 +14,71 @@ import (
 // markingPort stamps an idempotency key on each call, injects traceparent,
 // and routes unary calls to the gRPC adapter. Other kinds use the HTTP port.
 type markingPort struct {
-	inner port.AdapterPort
-	grpc  port.AdapterPort
-	runID string
+	inner  port.AdapterPort
+	grpc   port.AdapterPort
+	byKind map[string]port.AdapterPort
+	runID  string
 }
 
 func (m *markingPort) pick(kind string) port.AdapterPort {
+	if m.byKind != nil {
+		if p := m.byKind[kind]; p != nil {
+			return p
+		}
+	}
 	if kind == "unary" && m.grpc != nil {
 		return m.grpc
 	}
 	return m.inner
 }
 
-func (m *markingPort) Prepare(ctx context.Context, secrets, config map[string]string) error {
-	if err := m.inner.Prepare(ctx, secrets, config); err != nil {
-		return err
+func (m *markingPort) ports() []port.AdapterPort {
+	seen := map[port.AdapterPort]struct{}{}
+	var out []port.AdapterPort
+	add := func(p port.AdapterPort) {
+		if p == nil {
+			return
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
 	}
-	if m.grpc != nil {
-		return m.grpc.Prepare(ctx, secrets, config)
+	add(m.inner)
+	add(m.grpc)
+	for _, p := range m.byKind {
+		add(p)
+	}
+	return out
+}
+
+func (m *markingPort) Prepare(ctx context.Context, secrets, config map[string]string) error {
+	for _, p := range m.ports() {
+		if err := p.Prepare(ctx, secrets, config); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func (m *markingPort) OpenSession(ctx context.Context, key string, attrs map[string]string) error {
-	if err := m.inner.OpenSession(ctx, key, attrs); err != nil {
-		return err
-	}
-	if m.grpc != nil {
-		return m.grpc.OpenSession(ctx, key, attrs)
+	for _, p := range m.ports() {
+		if err := p.OpenSession(ctx, key, attrs); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func (m *markingPort) CloseSession(ctx context.Context, key string) error {
-	if err := m.inner.CloseSession(ctx, key); err != nil {
-		return err
+	var err error
+	for _, p := range m.ports() {
+		if e := p.CloseSession(ctx, key); err == nil {
+			err = e
+		}
 	}
-	if m.grpc != nil {
-		return m.grpc.CloseSession(ctx, key)
-	}
-	return nil
+	return err
 }
 
 func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
@@ -69,22 +94,25 @@ func (m *markingPort) Stream(ctx context.Context, op planv0.Opcode, req port.Exe
 }
 
 func (m *markingPort) Teardown(ctx context.Context) error {
-	err := m.inner.Teardown(ctx)
-	if m.grpc != nil {
-		if gerr := m.grpc.Teardown(ctx); err == nil {
-			err = gerr
+	var err error
+	for _, p := range m.ports() {
+		if e := p.Teardown(ctx); err == nil {
+			err = e
 		}
 	}
 	return err
 }
 
 func (m *markingPort) Credits() int {
-	n := m.inner.Credits()
-	if m.grpc == nil {
-		return n
+	n := -1
+	for _, p := range m.ports() {
+		c := p.Credits()
+		if n < 0 || c < n {
+			n = c
+		}
 	}
-	if g := m.grpc.Credits(); g < n {
-		return g
+	if n < 0 {
+		return 0
 	}
 	return n
 }

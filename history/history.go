@@ -122,7 +122,7 @@ func Compare(baseline, candidate Record, threshold float64) Report {
 // U counts candidate wins plus half a tie. Both sides empty leaves U and p at 0
 // and Ranked false. Any observation sets Ranked.
 func mannWhitney(candidate, baseline []float64) (u, p float64, ranked bool) {
-	if len(candidate) == 0 && len(baseline) == 0 {
+	if len(candidate) == 0 || len(baseline) == 0 {
 		return 0, 0, false
 	}
 	ranked = true
@@ -138,9 +138,6 @@ func mannWhitney(candidate, baseline []float64) (u, p float64, ranked bool) {
 	}
 	n1 := float64(len(candidate))
 	n2 := float64(len(baseline))
-	if n1 == 0 || n2 == 0 {
-		return u, 1, true
-	}
 	n := n1 + n2
 	mu := n1 * n2 / 2
 	all := make([]float64, 0, len(candidate)+len(baseline))

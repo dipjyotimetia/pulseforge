@@ -74,6 +74,10 @@ func (r *Role) handleAwait(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, wireResp{OK: false, Error: "no engine"})
 		return
 	}
+	if Shard(body.Key, r.N) != r.ID {
+		writeJSON(w, wireResp{OK: false, Error: "rejected"})
+		return
+	}
 	timeout := time.Duration(body.TimeoutMS) * time.Millisecond
 	payload, err := r.Eng.Await(req.Context(), body.Key, timeout)
 	if err != nil {
