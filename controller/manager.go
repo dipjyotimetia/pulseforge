@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"net/http"
 	"sync"
 	"time"
 
@@ -94,7 +95,7 @@ type Manager struct {
 	// deadline counts from it, not from Open.
 	startAt time.Time
 	hardEnd time.Duration
-	grpcSrv stopServer
+	httpSrv *http.Server
 
 	workers     map[string]*workerState
 	bySubject   map[string]string
@@ -147,16 +148,16 @@ type workerState struct {
 	// redeliver holds frames a failed Send took off the inbox. The next
 	// session sends them before anything else.
 	redeliver []*workerv0.SessionFrame
+	// Last heartbeat and what it reported, for Status.
+	lastHeartbeat time.Time
+	inFlight      uint32
+	cpu           float64
 }
 
 type delivery struct {
 	inbox chan *workerv0.SessionFrame
 	id    string
 	frame *workerv0.SessionFrame
-}
-
-type stopServer interface {
-	Stop()
 }
 
 // New returns a manager in the created phase.

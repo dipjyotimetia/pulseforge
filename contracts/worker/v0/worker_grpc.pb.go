@@ -22,6 +22,7 @@ const (
 	WorkerControl_Register_FullMethodName       = "/pulseforge.worker.v0.WorkerControl/Register"
 	WorkerControl_Session_FullMethodName        = "/pulseforge.worker.v0.WorkerControl/Session"
 	WorkerControl_UploadEvidence_FullMethodName = "/pulseforge.worker.v0.WorkerControl/UploadEvidence"
+	WorkerControl_Watch_FullMethodName          = "/pulseforge.worker.v0.WorkerControl/Watch"
 )
 
 // WorkerControlClient is the client API for WorkerControl service.
@@ -33,6 +34,9 @@ type WorkerControlClient interface {
 	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
 	Session(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SessionFrame, SessionFrame], error)
 	UploadEvidence(ctx context.Context, in *UploadEvidenceRequest, opts ...grpc.CallOption) (*UploadEvidenceResponse, error)
+	// Watch streams the run's status to an operator: once straight away, then
+	// at most every interval while it changes, until the run ends.
+	Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunStatus], error)
 }
 
 type workerControlClient struct {
@@ -76,6 +80,25 @@ func (c *workerControlClient) UploadEvidence(ctx context.Context, in *UploadEvid
 	return out, nil
 }
 
+func (c *workerControlClient) Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunStatus], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerControl_ServiceDesc.Streams[1], WorkerControl_Watch_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchRequest, RunStatus]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerControl_WatchClient = grpc.ServerStreamingClient[RunStatus]
+
 // WorkerControlServer is the server API for WorkerControl service.
 // All implementations must embed UnimplementedWorkerControlServer
 // for forward compatibility.
@@ -85,6 +108,9 @@ type WorkerControlServer interface {
 	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	Session(grpc.BidiStreamingServer[SessionFrame, SessionFrame]) error
 	UploadEvidence(context.Context, *UploadEvidenceRequest) (*UploadEvidenceResponse, error)
+	// Watch streams the run's status to an operator: once straight away, then
+	// at most every interval while it changes, until the run ends.
+	Watch(*WatchRequest, grpc.ServerStreamingServer[RunStatus]) error
 	mustEmbedUnimplementedWorkerControlServer()
 }
 
@@ -103,6 +129,9 @@ func (UnimplementedWorkerControlServer) Session(grpc.BidiStreamingServer[Session
 }
 func (UnimplementedWorkerControlServer) UploadEvidence(context.Context, *UploadEvidenceRequest) (*UploadEvidenceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UploadEvidence not implemented")
+}
+func (UnimplementedWorkerControlServer) Watch(*WatchRequest, grpc.ServerStreamingServer[RunStatus]) error {
+	return status.Error(codes.Unimplemented, "method Watch not implemented")
 }
 func (UnimplementedWorkerControlServer) mustEmbedUnimplementedWorkerControlServer() {}
 func (UnimplementedWorkerControlServer) testEmbeddedByValue()                       {}
@@ -168,6 +197,17 @@ func _WorkerControl_UploadEvidence_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _WorkerControl_Watch_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(WorkerControlServer).Watch(m, &grpc.GenericServerStream[WatchRequest, RunStatus]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerControl_WatchServer = grpc.ServerStreamingServer[RunStatus]
+
 // WorkerControl_ServiceDesc is the grpc.ServiceDesc for WorkerControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -190,6 +230,11 @@ var WorkerControl_ServiceDesc = grpc.ServiceDesc{
 			Handler:       _WorkerControl_Session_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
+		},
+		{
+			StreamName:    "Watch",
+			Handler:       _WorkerControl_Watch_Handler,
+			ServerStreams: true,
 		},
 	},
 	Metadata: "contracts/worker/v0/worker.proto",

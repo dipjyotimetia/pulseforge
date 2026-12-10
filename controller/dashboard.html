@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PulseForge controller</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1b1f24; --muted:#59636e; --line:#d1d9e0; --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700; --bg:#fff; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --muted:#9198a1; --line:#3d444d; --ok:#3fb950; --bad:#f85149; --warn:#d29922; --bg:#0d1117; } }
+  body { font: 14px/1.45 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px; max-width: 1100px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin-bottom: 20px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  .tile .v { font-size: 22px; font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  form { display: flex; gap: 8px; margin-bottom: 20px; }
+  input { flex: 1; padding: 6px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  button { padding: 6px 12px; font: inherit; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+  #err { color: var(--bad); margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<h1>PulseForge controller</h1>
+<div class="sub" id="sub">Paste an operator or viewer token to watch the run.</div>
+<form id="f"><input id="tok" type="password" placeholder="viewer:name:hex token" autocomplete="off"><button>Watch</button></form>
+<div id="err"></div>
+<div class="tiles">
+  <div class="tile"><div class="k">Phase</div><div class="v" id="phase">-</div></div>
+  <div class="tile"><div class="k">Time left</div><div class="v" id="left">-</div></div>
+  <div class="tile"><div class="k">Workers active</div><div class="v" id="active">-</div></div>
+  <div class="tile"><div class="k">Uploads</div><div class="v" id="uploads">-</div></div>
+  <div class="tile"><div class="k">Failovers</div><div class="v" id="failovers">-</div></div>
+  <div class="tile"><div class="k">Verdict</div><div class="v" id="verdict">-</div></div>
+</div>
+<table>
+  <thead><tr><th>Worker</th><th>Slot</th><th>Shard</th><th>Lease</th><th>Last heartbeat</th><th>Uploaded</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const verdicts = {0: ["pass", "ok"], 1: ["objective fail", "bad"], 2: ["invalid", "bad"], 3: ["tool error", "warn"]};
+  let token = sessionStorage.getItem("pf-token") || "";
+  let timer = null;
+  $("tok").value = token;
+  $("f").addEventListener("submit", (e) => {
+    e.preventDefault();
+    token = $("tok").value.trim();
+    sessionStorage.setItem("pf-token", token);
+    poll();
+  });
+  const ago = (ns) => {
+    if (!ns || ns === "0") return "-";
+    const s = (Date.now() - Number(BigInt(ns) / 1000000n)) / 1000;
+    return s < 1 ? "now" : s.toFixed(0) + "s ago";
+  };
+  const cell = (text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; return td; };
+  function render(st) {
+    $("sub").textContent = "Run " + (st.runId || "-");
+    $("phase").textContent = st.phase || "-";
+    const end = Number(BigInt(st.hardEndUnixNano || "0") / 1000000n);
+    $("left").textContent = end ? Math.max(0, (end - Date.now()) / 1000).toFixed(0) + "s" : "-";
+    const workers = st.workers || [];
+    $("active").textContent = workers.filter((w) => w.lease === "active").length;
+    $("uploads").textContent = (st.slotsUploaded || 0) + (st.slots ? " / " + st.slots : "");
+    $("failovers").textContent = st.failovers || 0;
+    const v = st.verdictReady ? verdicts[st.exitCode] || ["exit " + st.exitCode, "warn"] : ["pending", ""];
+    $("verdict").textContent = v[0];
+    $("verdict").className = "v " + v[1];
+    const rows = $("rows");
+    rows.replaceChildren();
+    for (const w of workers) {
+      const tr = document.createElement("tr");
+      tr.append(
+        cell(w.workerId + (w.evicted ? " (replaced)" : "")),
+        cell(w.slot >= 0 ? String(w.slot) : "-"),
+        cell((w.shardId || 0) + "/" + (w.shardCount || 1)),
+        cell(w.lease || "-", w.lease === "active" ? "ok" : (w.lease ? "warn" : "")),
+        cell(ago(w.lastHeartbeatUnixNano)),
+        cell(w.uploaded ? "yes" : "no", w.uploaded ? "ok" : ""));
+      rows.append(tr);
+    }
+  }
+  async function poll() {
+    clearTimeout(timer);
+    if (!token) return;
+    try {
+      const r = await fetch("api/status", {headers: {Authorization: "Bearer " + token}, cache: "no-store"});
+      if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? "token rejected" : "HTTP " + r.status);
+      $("err").textContent = "";
+      const st = await r.json();
+      render(st);
+      if (st.verdictReady) return;
+    } catch (e) {
+      $("err").textContent = String(e.message || e);
+    }
+    timer = setTimeout(poll, 1000);
+  }
+  poll();
+})();
+</script>
+</body>
+</html>

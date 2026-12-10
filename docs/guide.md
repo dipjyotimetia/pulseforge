@@ -92,6 +92,13 @@ ceilings (256 for a scenario without one, at most 4096). Override it with
 `run --executors N`. A journey still running at the hard end is counted as
 `interrupted`, not failed.
 
+### Live metrics
+
+`run --metrics-listen 127.0.0.1:9464` (and `worker --metrics-listen`) serves
+Prometheus metrics for the length of the run: every counter as
+`pulseforge_<name>_total` and each latency series as the
+`pulseforge_latency_seconds` summary (p50 to p99.9).
+
 ### Arrival cap
 
 A single run is capped at 10,000 arrivals per scenario unless you pass
@@ -133,6 +140,16 @@ On Kubernetes, render Jobs instead:
 kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
 pulseforge provision checkout.yaml --image ghcr.io/dipjyotimetia/pulseforge:latest \
   --workers 4 --namespace load --tls-secret pulseforge-tls | kubectl apply -f -
+```
+
+While a run is live, the controller's address also serves a dashboard at
+`/` (paste a token from `pulseforge token --role viewer --subject you`), `GET /api/status` as JSON, and Prometheus gauges at
+`/metrics`. Operators can stream the same status with the `Watch` RPC from
+any Connect or gRPC client, for example:
+
+```bash
+buf curl --protocol grpc --header "Authorization: Bearer $TOKEN" \
+  http://ctrl:9090/pulseforge.worker.v0.WorkerControl/Watch
 ```
 
 The controller Job exits with the fleet verdict code. A worker that dies

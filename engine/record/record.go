@@ -276,3 +276,26 @@ func (r *Recorder) SampleCPU() {
 		r.addLocked(counterCPUNanos, delta)
 	}
 }
+
+// SeriesQuantiles is one histogram's count and values at requested
+// percentiles, in nanoseconds.
+type SeriesQuantiles struct {
+	Count  int64
+	Values []int64
+}
+
+// Quantiles reads every histogram under the lock, so it is safe while the
+// run is still observing.
+func (r *Recorder) Quantiles(percentiles ...float64) map[string]SeriesQuantiles {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]SeriesQuantiles, len(r.histograms))
+	for k, h := range r.histograms {
+		q := SeriesQuantiles{Count: h.TotalCount(), Values: make([]int64, len(percentiles))}
+		for i, p := range percentiles {
+			q.Values[i] = h.ValueAtPercentile(p)
+		}
+		out[k] = q
+	}
+	return out
+}

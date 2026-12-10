@@ -10,10 +10,12 @@ BUF ?= go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 
 proto:
 	$(BUF) generate
+	$(BUF) generate --template buf.gen.connect.yaml
 
-# proto-check fails when checked-in generated code is stale.
+# proto-check fails when checked-in generated code is stale or missing.
 proto-check: proto
-	git diff --exit-code -- '*.pb.go'
+	git add -N -- '*.pb.go' '*.connect.go'
+	git diff --exit-code -- '*.pb.go' '*.connect.go'
 
 # proto-python regenerates the echo sidecar's stubs from BSR remote plugins.
 proto-python:

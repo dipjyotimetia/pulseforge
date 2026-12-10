@@ -90,6 +90,9 @@ type Config struct {
 	// OTELEndpoint is an OTLP HTTP host:port. Empty keeps metrics in-process.
 	OTELEndpoint string
 	OTELInsecure bool
+	// MetricsListen serves live Prometheus metrics at http://<addr>/metrics
+	// for the length of the run. Empty disables it.
+	MetricsListen string
 	// Correlator is the process-wide mailbox. Nil selects a new engine.
 	Correlator *correlator.Engine
 	// Hook runs a plan hook command. Nil records the command and succeeds.
@@ -189,6 +192,15 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	defer tables.Close()
 
 	rec := record.New()
+	if cfg.MetricsListen != "" {
+		addr, merr := serveMetrics(ctx, cfg.MetricsListen, cfg.RunID, rec)
+		if merr != nil {
+			return Summary{ExitCode: 3}, merr
+		}
+		if cfg.Status != nil {
+			fmt.Fprintf(cfg.Status, "metrics: http://%s/metrics\n", addr)
+		}
+	}
 	clock := port.NewSystem()
 	h := host.New(host.Options{
 		Clock:          clock,

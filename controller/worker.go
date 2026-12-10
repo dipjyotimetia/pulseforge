@@ -38,6 +38,18 @@ func WithDialer(ctx context.Context, dial DialFunc) context.Context {
 	return context.WithValue(ctx, dialCtxKey{}, dial)
 }
 
+type runOptsCtxKey struct{}
+
+// WithRunOptions returns a context whose RunWorker applies tune to the
+// engine config after the controller's binding is filled in, for local
+// settings such as the executor pool or a metrics listener.
+func WithRunOptions(ctx context.Context, tune func(*run.Config)) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, runOptsCtxKey{}, tune)
+}
+
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
 type ExecFunc func(context.Context, run.Config) (run.Summary, error)
 
@@ -205,7 +217,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			return ctx.Err()
 		}
 	}
-	summary, err := exec(execCtx, run.Config{
+	cfg := run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
@@ -217,7 +229,11 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		HardEndUnix:   start.GetHardEndUnixNano(),
 		Pause:         paused.Load,
 		RunID:         planRunID(plan),
-	})
+	}
+	if tune, _ := ctx.Value(runOptsCtxKey{}).(func(*run.Config)); tune != nil {
+		tune(&cfg)
+	}
+	summary, err := exec(execCtx, cfg)
 	if err != nil {
 		return fmt.Errorf("controller: execute: %w", err)
 	}

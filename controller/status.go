@@ -1,0 +1,211 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	_ "embed"
+
+	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+// defaultWatchInterval is the Watch update gap when the request sets none.
+const defaultWatchInterval = time.Second
+
+// Status is a snapshot of the run for operators: phase, timing, every slot's
+// holder and lease, and the verdict once there is one.
+func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := &workerv0.RunStatus{
+		RunId:     m.runID,
+		Phase:     string(m.phase),
+		Slots:     uint32(len(m.slots)),
+		Failovers: uint32(m.failovers),
+	}
+	if !m.startAt.IsZero() {
+		st.StartUnixNano = m.startAt.UnixNano()
+		st.HardEndUnixNano = m.startAt.Add(m.hardEnd).UnixNano()
+	}
+	for _, sl := range m.slots {
+		if sl.uploaded {
+			st.SlotsUploaded++
+		}
+	}
+	if len(m.slots) == 0 {
+		st.SlotsUploaded = uint32(len(m.bundles))
+	}
+	ids := make([]string, 0, len(m.workers))
+	for id := range m.workers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		w := m.workers[id]
+		ws := &workerv0.WorkerStatus{
+			WorkerId:       id,
+			Slot:           int32(w.slot),
+			ScenarioIndex:  w.scenario,
+			ShardId:        w.shard,
+			ShardCount:     w.count,
+			Evicted:        w.evicted,
+			InFlightOps:    w.inFlight,
+			CpuUtilization: w.cpu,
+		}
+		if !w.lastHeartbeat.IsZero() {
+			ws.LastHeartbeatUnixNano = w.lastHeartbeat.UnixNano()
+		}
+		if l := m.leases[id]; l != nil {
+			ws.Lease = l.state
+			if l.state == leaseActive && !now.Before(l.expiry) {
+				ws.Lease = leaseExpired
+			}
+			ws.LeaseExpiryUnixNano = l.expiry.UnixNano()
+		}
+		if _, ok := m.bundles[id]; ok {
+			ws.Uploaded = true
+		}
+		st.Workers = append(st.Workers, ws)
+	}
+	if m.report != nil {
+		st.VerdictReady = true
+		st.ExitCode = int32(m.report.ExitCode)
+	}
+	return st
+}
+
+// watch sends a status at once, then each interval in which it changed,
+// until ctx ends or the run reaches a final phase.
+func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*workerv0.RunStatus) error) error {
+	if interval <= 0 {
+		interval = defaultWatchInterval
+	}
+	if interval < 50*time.Millisecond {
+		interval = 50 * time.Millisecond
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	var last *workerv0.RunStatus
+	for {
+		st := m.Status(time.Now())
+		if last == nil || !proto.Equal(st, last) {
+			if err := send(st); err != nil {
+				return err
+			}
+			last = st
+		}
+		if final(Phase(st.GetPhase())) && st.GetVerdictReady() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+func final(p Phase) bool {
+	return p == PhaseCompleted || p == PhaseAborted || p == PhaseFailed
+}
+
+// Watch is the grpc-go form of the operator status stream.
+func (m *Manager) Watch(req *workerv0.WatchRequest, stream workerv0.WorkerControl_WatchServer) error {
+	if _, err := m.authorizeCtx(stream.Context(), ActionRead); err != nil {
+		return err
+	}
+	return m.watch(stream.Context(), time.Duration(req.GetIntervalNano()), stream.Send)
+}
+
+// Handler serves WorkerControl (Connect, gRPC and gRPC-Web), plus:
+//
+//	GET /api/status  the RunStatus as JSON (bearer token with read access)
+//	GET /metrics     Prometheus text exposition of fleet progress
+//	GET /            a live dashboard that polls /api/status
+func (m *Manager) Handler() http.Handler {
+	mux := http.NewServeMux()
+	m.mountConnect(mux)
+	mux.HandleFunc("GET /api/status", m.serveStatus)
+	mux.HandleFunc("GET /metrics", m.serveMetrics)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
+		_, _ = io.WriteString(w, dashboardHTML)
+	})
+	return mux
+}
+
+func (m *Manager) serveStatus(w http.ResponseWriter, r *http.Request) {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		http.Error(w, "missing bearer token", http.StatusUnauthorized)
+		return
+	}
+	id, err := ParseToken(m.secret, strings.TrimSpace(tok))
+	if err != nil {
+		http.Error(w, "bad token", http.StatusUnauthorized)
+		return
+	}
+	if err := Authorize(id, ActionRead); err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	raw, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(m.Status(time.Now()))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(raw)
+}
+
+// serveMetrics writes fleet progress in the Prometheus text format. It holds
+// counts only, no worker identities, so it needs no token.
+func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
+	st := m.Status(time.Now())
+	var b strings.Builder
+	gauge := func(name, help string, v float64, labels string) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s%s %g\n", name, help, name, name, labels, v)
+	}
+	for _, p := range []Phase{PhaseCreated, PhaseValidated, PhaseRunning, PhasePaused, PhaseFinalizing, PhaseCompleted, PhaseAborted, PhaseFailed} {
+		v := 0.0
+		if string(p) == st.GetPhase() {
+			v = 1
+		}
+		if p == PhaseCreated {
+			fmt.Fprintf(&b, "# HELP pulseforge_controller_phase 1 for the run's current phase.\n# TYPE pulseforge_controller_phase gauge\n")
+		}
+		fmt.Fprintf(&b, "pulseforge_controller_phase{phase=%q} %g\n", string(p), v)
+	}
+	active := 0
+	for _, ws := range st.GetWorkers() {
+		if ws.GetLease() == leaseActive {
+			active++
+		}
+	}
+	gauge("pulseforge_controller_slots", "Expected worker slots.", float64(st.GetSlots()), "")
+	gauge("pulseforge_controller_slots_uploaded", "Slots whose holder uploaded evidence.", float64(st.GetSlotsUploaded()), "")
+	gauge("pulseforge_controller_workers_active", "Workers holding a live lease.", float64(active), "")
+	gauge("pulseforge_controller_failovers", "Slots handed to a replacement worker.", float64(st.GetFailovers()), "")
+	ready := 0.0
+	if st.GetVerdictReady() {
+		ready = 1
+	}
+	gauge("pulseforge_controller_verdict_ready", "1 once the fleet verdict exists.", ready, "")
+	if st.GetVerdictReady() {
+		gauge("pulseforge_controller_exit_code", "Fleet verdict exit code.", float64(st.GetExitCode()), "")
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = io.WriteString(w, b.String())
+}
+
+//go:embed dashboard.html
+var dashboardHTML string

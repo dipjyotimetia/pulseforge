@@ -7,15 +7,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -25,31 +24,46 @@ var _ workerv0.WorkerControlServer = (*Manager)(nil)
 
 var errExpectedFull = errors.New("controller: expected workers already registered")
 
-// Serve registers WorkerControl on lis and blocks until the server stops.
+// Serve answers WorkerControl on lis until Stop: ConnectRPC handlers that
+// also speak gRPC and gRPC-Web, next to the status API, Prometheus metrics
+// and the dashboard (see Handler). Plaintext serves HTTP/1.1 and h2c; with
+// Options.TLS it serves HTTPS with HTTP/2.
 func (m *Manager) Serve(lis net.Listener) error {
-	limit := m.maxUp
-	if limit <= 0 {
-		limit = DefaultMaxUploadBytes
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	srv := &http.Server{
+		Handler:           m.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		Protocols:         protocols,
 	}
-	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(limit)}
 	if m.tlsCfg != nil {
-		opts = append(opts, grpc.Creds(credentials.NewTLS(m.tlsCfg)))
+		protocols.SetHTTP2(true)
+		srv.TLSConfig = m.tlsCfg.Clone()
+	} else {
+		protocols.SetUnencryptedHTTP2(true)
 	}
-	s := grpc.NewServer(opts...)
-	workerv0.RegisterWorkerControlServer(s, m)
 	m.mu.Lock()
-	m.grpcSrv = s
+	m.httpSrv = srv
 	m.mu.Unlock()
-	return s.Serve(lis)
+	var err error
+	if m.tlsCfg != nil {
+		err = srv.ServeTLS(lis, "", "")
+	} else {
+		err = srv.Serve(lis)
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
-// Stop unblocks Serve.
+// Stop closes the listener and every open stream, unblocking Serve.
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	s := m.grpcSrv
+	s := m.httpSrv
 	m.mu.Unlock()
 	if s != nil {
-		s.Stop()
+		_ = s.Close()
 	}
 }
 
@@ -241,7 +255,13 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			}
 			return err
 		case hb := <-hbCh:
-			exp, rerr := m.Renew(workerID, token, time.Now())
+			now := time.Now()
+			m.mu.Lock()
+			w.lastHeartbeat = now
+			w.inFlight = hb.GetInFlightOps()
+			w.cpu = hb.GetCpuUtilization()
+			m.mu.Unlock()
+			exp, rerr := m.Renew(workerID, token, now)
 			if rerr != nil {
 				return status.Error(codes.Aborted, "lease rejected")
 			}

@@ -105,7 +105,7 @@ finished partially and judged invalid.`,
 			if runID == "" {
 				runID = "run"
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "listening %s run %s\n", lis.Addr(), runID)
+			fmt.Fprintf(cmd.OutOrStdout(), "listening %s run %s (dashboard and /metrics on the same address)\n", lis.Addr(), runID)
 			errCh := make(chan error, 1)
 			go func() { errCh <- mgr.Serve(lis) }()
 			tickCtx, tickStop := context.WithCancel(cmd.Context())
@@ -284,7 +284,8 @@ func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
 func newWorker() *cobra.Command {
 	var addr, secret, subject string
 	var tlsOn bool
-	var tlsCA, tlsCert, tlsKey, tlsServerName string
+	var tlsCA, tlsCert, tlsKey, tlsServerName, metricsAt string
+	var executors int
 	var shard, count uint32
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
@@ -317,6 +318,13 @@ func newWorker() *cobra.Command {
 				}
 				ctx = controller.WithTransportCredentials(ctx, credentials.NewTLS(cfg))
 			}
+			if metricsAt != "" || executors > 0 {
+				ctx = controller.WithRunOptions(ctx, func(c *run.Config) {
+					c.MetricsListen = metricsAt
+					c.Executors = executors
+					c.Status = cmd.ErrOrStderr()
+				})
+			}
 			err = controller.RunWorker(ctx, addr, plan, token, nil, shard, count, nil)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -327,6 +335,8 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller gRPC address")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+")")
 	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set PULSEFORGE_SUBJECT)")
+	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics while the shard runs")
+	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
 	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")
@@ -500,4 +510,36 @@ func newMCP() *cobra.Command {
 			return mcp.NewServer().Serve(cmd.Context(), os.Stdin, cmd.OutOrStdout())
 		},
 	}
+}
+
+func newToken() *cobra.Command {
+	var secret, role, subject string
+	cmd := &cobra.Command{
+		Use:   "token",
+		Short: "Print a bearer token for the controller (viewer, operator or worker)",
+		Long: `Print a bearer token signed with the run secret (--secret or ` + secretEnv + `).
+A viewer token reads the dashboard, /api/status and the Watch stream; an
+operator token can also drive the run.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			secret = resolveSecret(secret)
+			if secret == "" {
+				return &ExitError{Code: 3, Err: fmt.Errorf("token: --secret or %s is required", secretEnv)}
+			}
+			switch role {
+			case controller.RoleViewer, controller.RoleOperator, controller.RoleWorker:
+			default:
+				return &ExitError{Code: 3, Err: fmt.Errorf("token: unknown role %q", role)}
+			}
+			if subject == "" {
+				return &ExitError{Code: 3, Err: fmt.Errorf("token: --subject is required")}
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), controller.IssueToken(secret, role, subject))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+")")
+	cmd.Flags().StringVar(&role, "role", controller.RoleViewer, "viewer, operator or worker")
+	cmd.Flags().StringVar(&subject, "subject", "", "who the token is for")
+	return cmd
 }
