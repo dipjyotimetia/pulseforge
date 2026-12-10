@@ -68,3 +68,16 @@ jobs:
           go-version: "1.22"
       - name: make lint
         run: make lint
+
+  # Host class: ubuntu-latest (4 vCPU). Re-run five times locally for stability checks (SPEC-06).
+  accuracy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Build refserver
+        run: go build -o bin/refserver ./refserver
+      - name: Accuracy harness
+        run: go test ./bench/accuracy/... -count=1

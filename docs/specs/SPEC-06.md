@@ -25,8 +25,8 @@ refserver logs service times as truth. Accuracy harness must flag a broken gener
 
 ## Tasks
 
-- [ ] Implement refserver behaviours.
-- [ ] Build accuracy benchmark.
-- [ ] Add compare wrappers.
-- [ ] Wire CI job on fixed runner label.
+- [x] Implement refserver behaviours.
+- [x] Build accuracy benchmark.
+- [x] Add compare wrappers.
+- [x] Wire CI job on fixed runner label.
 

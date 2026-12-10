@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package pulseforge.refserver.v0;
+
+option go_package = "github.com/dipjyotimetia/pulseforge/refserver/gen/v0;refserverv0";
+
+service Echo {
+  rpc Echo(EchoRequest) returns (EchoResponse);
+}
+
+message EchoRequest {
+  bytes body = 1;
+}
+
+message EchoResponse {
+  bytes body = 1;
+}
