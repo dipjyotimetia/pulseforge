@@ -1,159 +1,128 @@
 package provisioner
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
-	"sync"
+	"bytes"
+	"errors"
+	"io"
 	"testing"
-	"time"
 
-	"github.com/dipjyotimetia/pulseforge/compiler"
-	ce "github.com/dipjyotimetia/pulseforge/conformance/evidence"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"google.golang.org/protobuf/proto"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/goccy/go-yaml"
 )
 
-func TestManifestsNameTheRun(t *testing.T) {
-	text, err := Manifests(ManifestSpec{
-		Name: "load", Namespace: "perf", Image: "pulseforge:dev",
-		RunID: "run-9", PlanDigest: "abc", ShardCount: 3,
+func TestCalibrateCeilings(t *testing.T) {
+	plan := &planv0.Plan{
+		Scenarios: []*planv0.Scenario{
+			{InFlightCeiling: 2},
+			{InFlightCeiling: 4},
+		},
+	}
+	got, err := Calibrate(plan, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CPUMillis != 550 || got.MemoryMi != 192 || got.Replicas != 3 {
+		t.Fatalf("resources %+v", got)
+	}
+	zero, err := Calibrate(plan, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zero.Replicas != 1 {
+		t.Fatalf("replicas %d", zero.Replicas)
+	}
+	if _, err := Calibrate(nil, 1); err == nil {
+		t.Fatal("expected nil plan error")
+	}
+}
+
+func TestCalibrateClamp(t *testing.T) {
+	empty, err := Calibrate(&planv0.Plan{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.CPUMillis != 250 || empty.MemoryMi != 128 {
+		t.Fatalf("floor %+v", empty)
+	}
+	hot := &planv0.Plan{Scenarios: []*planv0.Scenario{{InFlightCeiling: 1000}}}
+	for i := 0; i < 99; i++ {
+		hot.Scenarios = append(hot.Scenarios, &planv0.Scenario{})
+	}
+	capped, err := Calibrate(hot, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capped.CPUMillis != 4000 || capped.MemoryMi != 2048 {
+		t.Fatalf("cap %+v", capped)
+	}
+}
+
+func TestRender(t *testing.T) {
+	plan := &planv0.Plan{
+		Scenarios: []*planv0.Scenario{
+			{InFlightCeiling: 2},
+			{InFlightCeiling: 4},
+		},
+	}
+	if _, err := Render(RenderInput{Plan: plan, Workers: 2, RunID: "run-1"}); err == nil {
+		t.Fatal("expected empty image error")
+	}
+	out, err := Render(RenderInput{
+		Image:   "ghcr.io/example/pulseforge:1",
+		RunID:   "run-1",
+		Workers: 2,
+		Plan:    plan,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"kind: Deployment",
-		"kind: Service",
-		"kind: Job",
-		"completionMode: Indexed",
-		"-run",
-		"run-9",
-		"-plan-digest",
-		"abc",
-		"load-controller:7443",
-		"completions: 3",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("manifest missing %q\n%s", want, text)
-		}
-	}
-}
-
-func TestLocalTwoWorkers(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	var mu sync.Mutex
-	hits := map[string]int{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		hits[r.URL.Path]++
-		mu.Unlock()
-		_, _ = w.Write([]byte("ok"))
-	}))
-	t.Cleanup(srv.Close)
-
-	dir := t.TempDir()
-	body := strings.ReplaceAll(`name: dist
-seed: 1
-hardEnd: 20s
-allowHosts: ["127.0.0.1"]
-scenarios:
-  - name: ping
-    workload: constant:20/s
-    overload: Queue
-    slots: 1
-    inFlight: 8
-    steps:
-      - name: get
-        op: http
-        kind: get
-        url: SERVER/ping
-        timeout: 2s
-      - end: true
-`, "SERVER", srv.URL)
-	scenario := filepath.Join(dir, "scenario.yaml")
-	if err := os.WriteFile(scenario, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	plan, diags, err := compiler.Compile([]string{scenario}, compiler.Options{})
-	if err != nil {
-		t.Fatalf("compile %v %v", err, diags)
-	}
-	raw, err := proto.Marshal(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	planPath := filepath.Join(dir, "plan.pb")
-	if err := os.WriteFile(planPath, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	digest, err := canonical.DigestHex(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctlBin := filepath.Join(dir, "controller")
-	workerBin := filepath.Join(dir, "worker")
-	build := func(out, pkg string) {
-		t.Helper()
-		cmd := exec.Command("go", "build", "-o", out, pkg)
-		cmd.Dir = moduleRoot(t)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	build(ctlBin, "./cmd/pulseforge-controller")
-	build(workerBin, "./cmd/pulseforge-worker")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out := filepath.Join(dir, "evidence")
-	err = (Local{
-		ControllerBin: ctlBin,
-		WorkerBin:     workerBin,
-		PlanPath:      planPath,
-		RunID:         "dist-run",
-		OutDir:        out,
-		Listen:        "127.0.0.1:0",
-		ShardCount:    2,
-		MaxArrivals:   4,
-		Allow:         "127.0.0.1",
-		PlanDigest:    digest,
-	}).Run(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ce.ValidateBundleDir(out); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if hits["/ping"] < 2 {
-		t.Fatalf("hits %v", hits)
-	}
-}
-
-func moduleRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	dec := yaml.NewDecoder(bytes.NewReader(out))
+	var docs []deployment
 	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
+		var doc deployment
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("go.mod not found")
+		if err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
 		}
-		dir = parent
+		docs = append(docs, doc)
+	}
+	if len(docs) != 3 {
+		t.Fatalf("docs %d\n%s", len(docs), out)
+	}
+	wantCmd := []string{"controller", "worker", "correlator"}
+	wantName := []string{"pulseforge-controller", "pulseforge-worker", "pulseforge-correlator"}
+	wantRep := []int{1, 2, 1}
+	for i, doc := range docs {
+		if doc.APIVersion != "apps/v1" || doc.Kind != "Deployment" {
+			t.Fatalf("doc %d kind %s %s", i, doc.APIVersion, doc.Kind)
+		}
+		if doc.Metadata.Name != wantName[i] || doc.Metadata.Namespace != "pulseforge" {
+			t.Fatalf("meta %+v", doc.Metadata)
+		}
+		if doc.Metadata.Labels.App != "pulseforge" || doc.Metadata.Labels.RunID != "run-1" {
+			t.Fatalf("labels %+v", doc.Metadata.Labels)
+		}
+		if doc.Spec.Template.Metadata.Labels.RunID != "run-1" {
+			t.Fatalf("pod labels %+v", doc.Spec.Template.Metadata.Labels)
+		}
+		if doc.Spec.Replicas != wantRep[i] {
+			t.Fatalf("replicas %d want %d", doc.Spec.Replicas, wantRep[i])
+		}
+		if len(doc.Spec.Template.Spec.Containers) != 1 {
+			t.Fatalf("containers %+v", doc.Spec.Template.Spec.Containers)
+		}
+		c := doc.Spec.Template.Spec.Containers[0]
+		if c.Image != "ghcr.io/example/pulseforge:1" {
+			t.Fatalf("image %s", c.Image)
+		}
+		if len(c.Command) != 1 || c.Command[0] != wantCmd[i] {
+			t.Fatalf("command %v", c.Command)
+		}
+		if c.Resources.Requests.CPU != "550m" || c.Resources.Requests.Memory != "192Mi" {
+			t.Fatalf("requests %+v", c.Resources.Requests)
+		}
 	}
 }

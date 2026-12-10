@@ -16,13 +16,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	grpcadapter "github.com/dipjyotimetia/pulseforge/adapters/grpc"
 	"github.com/dipjyotimetia/pulseforge/adapters/http"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/bundle"
+	"github.com/dipjyotimetia/pulseforge/engine/correlator"
 	"github.com/dipjyotimetia/pulseforge/engine/data"
 	"github.com/dipjyotimetia/pulseforge/engine/host"
 	"github.com/dipjyotimetia/pulseforge/engine/interp"
+	pfotel "github.com/dipjyotimetia/pulseforge/engine/otel"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/engine/record"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
@@ -61,6 +65,11 @@ type Config struct {
 	Pause func() bool
 	// HardEndUnix is the absolute wall deadline. Zero derives it from HardEnd.
 	HardEndUnix int64
+	// OTELEndpoint is an OTLP HTTP host:port. Empty keeps metrics in-process.
+	OTELEndpoint string
+	OTELInsecure bool
+	// Correlator is the process-wide mailbox. Nil selects a new engine.
+	Correlator *correlator.Engine
 	// Hook runs a plan hook command. Nil records the command and succeeds.
 	// Commands are not executed as a shell.
 	Hook func(ctx context.Context, command string) error
@@ -158,20 +167,44 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	httpAd := httpadapter.New()
 	httpAd.SetClock(clock)
 	h.Register("http", httpAd)
+	h.Register("grpc", grpcadapter.New())
 	defer func() { _ = h.Shutdown(context.Background()) }()
 
 	adapterPort, err := h.Port("http")
 	if err != nil {
 		return Summary{ExitCode: 3}, err
 	}
-	if err := adapterPort.Prepare(ctx, nil, map[string]string{
+	grpcPort, err := h.Port("grpc")
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	prep := map[string]string{
 		"allow_hosts": strings.Join(allowList(allow), ","),
 		"lab":         fmt.Sprintf("%t", cfg.Lab),
 		"synthetic":   "true",
-	}); err != nil {
+	}
+	if err := adapterPort.Prepare(ctx, nil, prep); err != nil {
 		return Summary{ExitCode: 3}, err
 	}
-	wrapped := &markingPort{inner: adapterPort, runID: cfg.RunID}
+	if err := grpcPort.Prepare(ctx, nil, prep); err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	wrapped := &markingPort{inner: adapterPort, grpc: grpcPort, runID: cfg.RunID}
+
+	pipe, err := pfotel.NewPipeline(ctx, pfotel.Config{
+		ServiceName: "pulseforge",
+		Endpoint:    cfg.OTELEndpoint,
+		Insecure:    cfg.OTELInsecure,
+	})
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	defer func() { _ = pipe.Shutdown(context.Background()) }()
+
+	engine := cfg.Correlator
+	if engine == nil {
+		engine = correlator.New()
+	}
 
 	rec := record.New()
 	keys := metricKeys(cfg.Plan)
@@ -200,7 +233,9 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 					defer d.Done()
 					_ = hooks.SessionAll(ctx)
 					slots := rowSlots(tables)
-					res, err := interp.Execute(ctx, interp.Request{
+					sctx, endSpan := pipe.StartSession(ctx, "session")
+					defer endSpan()
+					res, err := interp.Execute(sctx, interp.Request{
 						Plan:         cfg.Plan,
 						Scenario:     d.Arrival.Scenario,
 						Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
@@ -209,7 +244,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 						SessionKey:   fmt.Sprintf("%s-%d", cfg.RunID, d.Arrival.Index),
 						Clock:        clock,
 						Adapter:      wrapped,
-						Correlator:   interp.NewMemoryCorrelator(),
+						Correlator:   engine,
 						Debug:        cfg.Debug,
 						InitialSlots: slots,
 						IntendedMono: d.Arrival.IntendedMono,
@@ -341,6 +376,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	lagCopy := append([]int64(nil), lag...)
 	traceCopy := append([]interp.StepTrace(nil), traces...)
 	mu.Unlock()
+	pipe.RecordCounters(ctx, rec.Counters())
+	for series, hist := range rec.Histograms() {
+		pipe.RecordLatency(ctx, series, histogramP99(hist))
+	}
 	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), lagCopy)
 	if err != nil && started.Load() == 0 {
 		return Summary{ExitCode: 3}, err
@@ -379,7 +418,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		Objectives:    report.Objectives,
 		Environment:   map[string]any{"go": "standalone", "hard_end_unix_nano": hardEndUnix},
 		Shards:        map[string]any{"shard": cfg.ShardID, "count": cfg.ShardCount},
-		Adapters:      map[string]any{"http": "builtin"},
+		Adapters:      map[string]any{"http": "builtin", "grpc": "builtin"},
 		Samples:       []string{},
 		Ambiguous:     []string{},
 	}); werr != nil {
@@ -397,6 +436,13 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 }
 
 const unixDeadlineFloor int64 = 1_000_000_000_000_000_000
+
+func histogramP99(h *hdr.Histogram) int64 {
+	if h == nil || h.TotalCount() == 0 {
+		return 0
+	}
+	return h.ValueAtQuantile(99)
+}
 
 func resolveAllow(cfg Config, allow map[string]struct{}) error {
 	missing := unlisted(cfg.Plan, allow)

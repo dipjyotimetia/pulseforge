@@ -1,93 +1,45 @@
 package controller
 
-import (
-	"archive/tar"
-	"bytes"
-	"fmt"
-	"io"
-	"path"
-	"time"
+import "fmt"
 
-	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/engine/bundle"
-	"github.com/dipjyotimetia/pulseforge/engine/verdict"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
-	"google.golang.org/protobuf/proto"
-)
+// FileDigest is one relative path and its content digest.
+type FileDigest struct {
+	Path   string
+	Digest string
+}
 
-func mergeBundles(dir string, plan *planv0.Plan, runID string, parts [][]byte, partial bool) error {
-	counters := map[string]uint64{}
-	hists := map[string]*hdr.Histogram{}
-	workers := make([]string, 0, len(parts))
-	for i, part := range parts {
-		workers = append(workers, fmt.Sprintf("worker-%d", i))
-		tr := tar.NewReader(bytes.NewReader(part))
-		for {
-			hdrEnt, err := tr.Next()
-			if err == io.EOF {
-				break
+// MergeCounters sums values that share a key. Nil maps contribute nothing.
+func MergeCounters(parts ...map[string]uint64) map[string]uint64 {
+	out := make(map[string]uint64)
+	for _, part := range parts {
+		for k, v := range part {
+			out[k] += v
+		}
+	}
+	return out
+}
+
+// MergeFiles collapses identical path digests into one entry.
+// The same path with two different digests returns an error that includes the path.
+func MergeFiles(parts ...[]FileDigest) ([]FileDigest, error) {
+	seen := make(map[string]string)
+	order := make([]string, 0)
+	for _, part := range parts {
+		for _, f := range part {
+			prev, ok := seen[f.Path]
+			if !ok {
+				seen[f.Path] = f.Digest
+				order = append(order, f.Path)
+				continue
 			}
-			if err != nil {
-				return fmt.Errorf("controller: read bundle tar: %w", err)
-			}
-			body, err := io.ReadAll(tr)
-			if err != nil {
-				return err
-			}
-			name := path.Clean(hdrEnt.Name)
-			switch {
-			case name == "counters.pb":
-				var msg evidencev0.Counters
-				if err := proto.Unmarshal(body, &msg); err != nil {
-					return err
-				}
-				for k, v := range msg.GetValues() {
-					counters[k] += v
-				}
-			case len(name) > 12 && name[:11] == "histograms/" && name[len(name)-3:] == ".pb":
-				var msg evidencev0.Histogram
-				if err := proto.Unmarshal(body, &msg); err != nil {
-					return err
-				}
-				h, err := iev.Decompress(msg.GetHdrCompressed())
-				if err != nil {
-					return err
-				}
-				key := msg.GetSeriesKey()
-				if key == "" {
-					key = path.Base(name)
-					key = key[:len(key)-3]
-				}
-				if cur := hists[key]; cur == nil {
-					hists[key] = h
-				} else {
-					cur.Merge(h)
-				}
+			if prev != f.Digest {
+				return nil, fmt.Errorf("controller: digest conflict for %s", f.Path)
 			}
 		}
 	}
-	report := verdict.Evaluate(verdict.Input{
-		Plan:       plan,
-		Counters:   counters,
-		Histograms: hists,
-		Gates:      verdict.DefaultGates(),
-	})
-	env := map[string]any{"go": "distributed", "partial": partial}
-	start := time.Now()
-	return bundle.Write(dir, bundle.Files{
-		RunID:         runID,
-		Plan:          plan,
-		StartUnixNano: start.UnixNano(),
-		EndUnixNano:   start.Add(time.Millisecond).UnixNano(),
-		WorkerIDs:     workers,
-		Counters:      counters,
-		Histograms:    hists,
-		Validity:      report.Validity,
-		Objectives:    report.Objectives,
-		Environment:   env,
-		Shards:        map[string]any{"uploads": len(parts), "partial": partial},
-		Adapters:      map[string]any{"http": "builtin"},
-	})
+	out := make([]FileDigest, len(order))
+	for i, path := range order {
+		out[i] = FileDigest{Path: path, Digest: seen[path]}
+	}
+	return out, nil
 }

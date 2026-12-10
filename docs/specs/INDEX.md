@@ -1,6 +1,6 @@
 # Specification index
 
-Thirty-four specs across six milestones. Detail the next milestone's specs before coding it.
+Thirty-four specs across six milestones. SPEC-22 through SPEC-34 are detailed for implementation.
 
 | Spec | Title | Milestone | Depends on | Decisions |
 | --- | --- | --- | --- | --- |

@@ -1,0 +1,320 @@
+package kafka
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+)
+
+// Record is one Kafka message addressed by topic, partition, and offset.
+type Record struct {
+	Topic     string
+	Key       string
+	Value     []byte
+	Partition int32
+	Offset    int64
+}
+
+// Broker produces and consumes records.
+type Broker interface {
+	Produce(ctx context.Context, rec Record) (Record, error)
+	Consume(ctx context.Context, topic, group string) (<-chan Record, error)
+	Close() error
+}
+
+var errBrokerClosed = errors.New("kafka: broker closed")
+
+type cursorKey struct {
+	topic string
+	group string
+}
+
+type memoryBroker struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	topics map[string][]Record
+	cursor map[cursorKey]int
+	closed bool
+}
+
+// NewMemory returns a process-local broker. Offsets start at 0 on partition 0.
+// Each consumer group has its own cursor and observes every record once.
+func NewMemory() Broker {
+	m := &memoryBroker{
+		topics: make(map[string][]Record),
+		cursor: make(map[cursorKey]int),
+	}
+	m.cond = sync.NewCond(&m.mu)
+	return m
+}
+
+func (m *memoryBroker) Produce(ctx context.Context, rec Record) (Record, error) {
+	if err := ctx.Err(); err != nil {
+		return Record{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return Record{}, errBrokerClosed
+	}
+	stored := cloneRecord(rec)
+	stored.Partition = 0
+	stored.Offset = int64(len(m.topics[rec.Topic]))
+	m.topics[rec.Topic] = append(m.topics[rec.Topic], stored)
+	m.cond.Broadcast()
+	return cloneRecord(stored), nil
+}
+
+func (m *memoryBroker) Consume(ctx context.Context, topic, group string) (<-chan Record, error) {
+	if strings.TrimSpace(topic) == "" {
+		return nil, errors.New("kafka: topic required")
+	}
+	if strings.TrimSpace(group) == "" {
+		group = "default"
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, errBrokerClosed
+	}
+	m.mu.Unlock()
+
+	out := make(chan Record)
+	go m.deliver(ctx, cursorKey{topic: topic, group: group}, out)
+	return out, nil
+}
+
+func (m *memoryBroker) deliver(ctx context.Context, key cursorKey, out chan<- Record) {
+	defer close(out)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			m.mu.Lock()
+			m.cond.Broadcast()
+			m.mu.Unlock()
+		case <-stop:
+		}
+	}()
+
+	for {
+		m.mu.Lock()
+		for !m.closed && ctx.Err() == nil && m.cursor[key] >= len(m.topics[key.topic]) {
+			m.cond.Wait()
+		}
+		if m.closed || ctx.Err() != nil {
+			m.mu.Unlock()
+			return
+		}
+		rec := cloneRecord(m.topics[key.topic][m.cursor[key]])
+		m.cursor[key]++
+		m.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return
+		case out <- rec:
+		}
+	}
+}
+
+func (m *memoryBroker) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	m.closed = true
+	m.cond.Broadcast()
+	return nil
+}
+
+func cloneRecord(rec Record) Record {
+	rec.Key = strings.Clone(rec.Key)
+	rec.Value = bytes.Clone(rec.Value)
+	return rec
+}
+
+type closableClient struct {
+	cl   *kgo.Client
+	once sync.Once
+}
+
+func (c *closableClient) Close() {
+	if c == nil || c.cl == nil {
+		return
+	}
+	c.once.Do(func() { c.cl.Close() })
+}
+
+type franzBroker struct {
+	mu       sync.Mutex
+	brokers  []string
+	clientID string
+	prod     *closableClient
+	cons     []*closableClient
+	closed   bool
+}
+
+// NewFranz returns a broker that produces with kgo.ProduceSync and consumes
+// with PollFetches. brokers must be non-empty; tests should not call this.
+func NewFranz(brokers []string, clientID string) (Broker, error) {
+	seeds := compactBrokers(brokers)
+	if len(seeds) == 0 {
+		return nil, errors.New("kafka: brokers required")
+	}
+	opts := []kgo.Opt{kgo.SeedBrokers(seeds...)}
+	if clientID != "" {
+		opts = append(opts, kgo.ClientID(clientID))
+	}
+	cl, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &franzBroker{
+		brokers:  seeds,
+		clientID: clientID,
+		prod:     &closableClient{cl: cl},
+	}, nil
+}
+
+func (f *franzBroker) Produce(ctx context.Context, rec Record) (Record, error) {
+	f.mu.Lock()
+	closed := f.closed
+	prod := f.prod
+	f.mu.Unlock()
+	if closed || prod == nil {
+		return Record{}, errBrokerClosed
+	}
+	krec := &kgo.Record{
+		Topic: rec.Topic,
+		Key:   []byte(strings.Clone(rec.Key)),
+		Value: bytes.Clone(rec.Value),
+	}
+	out, err := prod.cl.ProduceSync(ctx, krec).First()
+	if err != nil {
+		return Record{}, err
+	}
+	return Record{
+		Topic:     out.Topic,
+		Key:       string(out.Key),
+		Value:     bytes.Clone(out.Value),
+		Partition: out.Partition,
+		Offset:    out.Offset,
+	}, nil
+}
+
+func (f *franzBroker) Consume(ctx context.Context, topic, group string) (<-chan Record, error) {
+	if strings.TrimSpace(topic) == "" {
+		return nil, errors.New("kafka: topic required")
+	}
+	if strings.TrimSpace(group) == "" {
+		group = "default"
+	}
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil, errBrokerClosed
+	}
+	seeds := append([]string(nil), f.brokers...)
+	clientID := f.clientID
+	f.mu.Unlock()
+
+	opts := []kgo.Opt{
+		kgo.SeedBrokers(seeds...),
+		kgo.ConsumeTopics(topic),
+		kgo.ConsumerGroup(group),
+	}
+	if clientID != "" {
+		opts = append(opts, kgo.ClientID(clientID))
+	}
+	cl, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, err
+	}
+	wrapped := &closableClient{cl: cl}
+
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		wrapped.Close()
+		return nil, errBrokerClosed
+	}
+	f.cons = append(f.cons, wrapped)
+	f.mu.Unlock()
+
+	out := make(chan Record)
+	go f.poll(ctx, wrapped, out)
+	return out, nil
+}
+
+func (f *franzBroker) poll(ctx context.Context, cl *closableClient, out chan<- Record) {
+	defer close(out)
+	defer cl.Close()
+	for {
+		fetches := cl.cl.PollFetches(ctx)
+		if ctx.Err() != nil || fetches.IsClientClosed() {
+			return
+		}
+		n := 0
+		fetches.EachRecord(func(r *kgo.Record) {
+			if ctx.Err() != nil {
+				return
+			}
+			rec := Record{
+				Topic:     r.Topic,
+				Key:       string(r.Key),
+				Value:     bytes.Clone(r.Value),
+				Partition: r.Partition,
+				Offset:    r.Offset,
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case out <- rec:
+				n++
+			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if n == 0 && fetches.Err() != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+}
+
+func (f *franzBroker) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return nil
+	}
+	f.closed = true
+	f.prod.Close()
+	for _, c := range f.cons {
+		c.Close()
+	}
+	return nil
+}
+
+func compactBrokers(brokers []string) []string {
+	out := make([]string, 0, len(brokers))
+	for _, b := range brokers {
+		b = strings.TrimSpace(b)
+		if b != "" {
+			out = append(out, b)
+		}
+	}
+	return out
+}

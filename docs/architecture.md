@@ -184,7 +184,7 @@ samples.jsonl            # optional sample lines
 ambiguous.jsonl          # optional ambiguous correlations
 ```
 
-A compiled plan stores `hardEnd` as a digest-stable duration in `Header.hard_end_unix_nano` when the value is below the Unix-nano floor. The controller computes one absolute wall deadline at run open and sends it on `StartScenario.hard_end_unix_nano`, so every worker shares the same barrier without changing the plan digest.
+A compiled plan stores `hardEnd` as a digest-stable duration in `Header.hard_end_unix_nano` when the value is below the Unix-nano floor. Standalone runs turn that duration into one absolute wall deadline at start. The worker proto can carry the same absolute deadline on `StartScenario.hard_end_unix_nano`.
 
 Validator recomputes manifest digests and both verdict objects. Rate and scheduler-lag gates are recomputed from `scheduled`, `missed`, and the `scheduler_lag_nano` histogram. Tampering fails closed.
 
@@ -231,7 +231,7 @@ Pending ──grant──▶ Active ──renew──▶ Active
                 Released          Expired
 ```
 
-`controller/` grants one shard per active lease, renews it on heartbeat, and reassigns the shard when the lease expires. A later upload carrying the old fencing token is rejected. `cmd/pulseforge-worker` executes the assigned shard. `provisioner/` renders a controller Deployment and an indexed worker Job, and can start that same pair as local processes. Each worker keeps an in-process correlator; cross-worker correlation is not part of this slice. SPEC-23's merge rules are still a stub, so partial uploads are summed and marked `partial` in `environment.json`.
+`controller/` is the in-memory run manager. It grants fenced leases, checks caller identity, and serves WorkerControl. `provisioner/` calibrates replica size from the plan and renders Kubernetes manifests. The correlator can run in-process or as its own role.
 
 ## Repository layout
 

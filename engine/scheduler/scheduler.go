@@ -249,12 +249,12 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 }
 
 // waitUntil blocks until the clock reaches target. Gaps longer than 2 ms
-// sleep until 1 ms before the deadline. The last slice is spun, because a
-// coarse timer that wakes late would spend the 2 ms scheduler-lag budget
-// on the arrival itself. A virtual clock does not move during that probe,
-// so the remainder is applied with Sleep and later due arrivals are released
-// together.
+// sleep until 1 ms before the deadline. The last slice is spun on a real
+// clock, because a timer that wakes late would spend the 2 ms scheduler-lag
+// budget on the arrival itself. A virtual clock does not move while this
+// function reads it, so the whole remainder is applied with Sleep.
 func waitUntil(ctx context.Context, clock port.Clock, target int64) error {
+	_, virtual := clock.(*port.Virtual)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -264,25 +264,12 @@ func waitUntil(ctx context.Context, clock port.Clock, target int64) error {
 			return nil
 		}
 		delay := target - now
-		if delay > int64(2*time.Millisecond) {
-			if err := clock.Sleep(ctx, time.Duration(delay-int64(time.Millisecond))); err != nil {
-				return err
+		if virtual || delay > int64(2*time.Millisecond) {
+			sleepFor := time.Duration(delay)
+			if !virtual {
+				sleepFor = time.Duration(delay - int64(time.Millisecond))
 			}
-			continue
-		}
-		moved := false
-		for i := 0; i < 128; i++ {
-			cur := clock.Mono()
-			if cur >= target {
-				return nil
-			}
-			if cur != now {
-				moved = true
-				break
-			}
-		}
-		if !moved {
-			if err := clock.Sleep(ctx, time.Duration(target-clock.Mono())); err != nil {
+			if err := clock.Sleep(ctx, sleepFor); err != nil {
 				return err
 			}
 			continue
