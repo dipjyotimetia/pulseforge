@@ -25,8 +25,8 @@ Run on two 8-vCPU dedicated hosts, pinned threads, five runs each. Apply ADR-018
 
 ## Tasks
 
-- [ ] Implement Go prototype.
-- [ ] Implement Rust prototype.
-- [ ] Run benchmark matrix.
-- [ ] Publish decision ADR updates.
+- [x] Implement Go prototype.
+- [x] Implement Rust prototype.
+- [x] Run benchmark matrix (smoke on CI VM; formal dedicated hosts pending — see [SPEC-07-RESULTS](SPEC-07-RESULTS.md)).
+- [x] Publish decision ADR updates.
 

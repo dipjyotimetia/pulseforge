@@ -1,0 +1,16 @@
+[package]
+name = "pfproto-rust"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "pfproto-rust"
+path = "src/main.rs"
+
+[dependencies]
+flume = "0.11"
+hdrhistogram = "6.3"
+rand = "0.8"
+serde = { version = "1.0.193", features = ["derive"] }
+serde_json = "1.0.108"

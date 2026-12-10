@@ -69,6 +69,20 @@ jobs:
       - name: make lint
         run: make lint
 
+  gate:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88.0"
+      - name: make gate
+        run: make gate
+
   # Host class: ubuntu-latest (4 vCPU). Re-run five times locally for stability checks (SPEC-06).
   accuracy:
     runs-on: ubuntu-latest

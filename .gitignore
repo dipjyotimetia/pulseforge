@@ -10,6 +10,9 @@
 !**/gen/**/*.pb.go
 /prototypes/go/target/
 /prototypes/rust/target/
+/prototypes/bin/
+/prototypes/gate/results/*.json
+!prototypes/gate/results/.gitkeep
 /bench/results/
 *.sqlite
 /evidence-out/

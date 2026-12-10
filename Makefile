@@ -27,5 +27,5 @@ refserver:
         go build -o bin/refserver ./refserver
 
 gate:
-        $(MAKE) -C prototypes/go bench || true
-        $(MAKE) -C prototypes/rust bench || true
+	chmod +x prototypes/gate/run_gate.sh
+	go run ./prototypes/gate/cmd/gate -smoke
