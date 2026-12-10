@@ -1,0 +1,10 @@
+# expect: PF008
+name: cycle
+includes:
+  - pf008_01_b.yaml
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+      - end: true

@@ -1,0 +1,10 @@
+# expect: PF018
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    slots: 2
+    steps:
+            - bind: {slot: 4, type: header, rule: X-Id}
+            - end: true

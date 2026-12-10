@@ -1,0 +1,4 @@
+# expect: PF009
+includes:
+  - pf009_broken_child.yaml
+name: parent

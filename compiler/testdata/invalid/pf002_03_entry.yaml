@@ -1,0 +1,12 @@
+# expect: PF002
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    entry: second
+    steps:
+            - name: first
+              pause: 1ms
+            - name: second
+              end: true

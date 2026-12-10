@@ -1,0 +1,10 @@
+# expect: PF018
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    slots: 2
+    steps:
+            - assert: "slot5 == 'a'"
+            - end: true

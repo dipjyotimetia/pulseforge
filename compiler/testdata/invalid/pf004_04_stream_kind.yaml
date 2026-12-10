@@ -1,0 +1,10 @@
+# expect: PF004
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - streamRecv:
+                kind: events
+            - end: true

@@ -1,0 +1,4 @@
+# expect: PF008
+includes:
+  - pf008_03_b.yaml
+name: a

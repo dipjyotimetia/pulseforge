@@ -1,0 +1,10 @@
+# expect: PF009
+capabilities:
+  - not-a-map
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - end: true

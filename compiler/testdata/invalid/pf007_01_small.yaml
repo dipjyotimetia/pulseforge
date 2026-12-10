@@ -1,0 +1,12 @@
+# expect: PF007
+labelCardinality: 1
+name: t
+scenarios:
+  - name: browse
+    workload: constant:1/s
+    overload: Drop
+    steps:
+            - end: true
+metrics:
+  - {scenario: browse, step: s0, measure: latency_nano}
+  - {scenario: browse, step: s1, measure: latency_nano}
