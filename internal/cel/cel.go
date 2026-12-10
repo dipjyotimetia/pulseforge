@@ -32,6 +32,7 @@ func NewEnv() (*Env, error) {
 		cel.Variable("seed", cel.IntType),
 		cel.Variable("shard", cel.IntType),
 		cel.Variable("arrival_index", cel.IntType),
+		cel.Variable("slots", cel.ListType(cel.StringType)),
 		cel.Function("sha256",
 			cel.Overload("sha256_string", []*cel.Type{cel.StringType}, cel.StringType,
 				cel.UnaryBinding(func(v ref.Val) ref.Val {
