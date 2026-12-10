@@ -1,0 +1,470 @@
+package scheduler
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+)
+
+type policy uint8
+
+const (
+	polDrop policy = iota
+	polQueue
+	polAbort
+)
+
+type modelKind uint8
+
+const (
+	modelConstant modelKind = iota
+	modelPoisson
+	modelRamp
+	modelClosed
+)
+
+// model is a parsed workload. Rates already include the weight suffix.
+type model struct {
+	kind   modelKind
+	rate   float64 // constant and poisson, per second
+	a, b   float64 // ramp endpoints, per second
+	closed uint64
+	gap    int64 // constant inter-arrival, nanoseconds
+}
+
+// generator is one scenario cursor. next walks arrival indexes in order and
+// yields only this shard's arrivals. Poisson and ramp state advances for
+// every index, including ones another shard owns, so an index keeps the
+// same intended time on every shard.
+type generator struct {
+	scenario   uint32
+	pol        policy
+	shardID    uint32
+	shardCount uint32
+	start      int64
+	end        int64
+	endOpen    bool
+
+	index   uint64
+	limit   uint64
+	stopped bool
+
+	kind  modelKind
+	gap   int64
+	rate  float64
+	state uint64
+	prev  int64
+	a, b  float64
+	denom float64
+	think int64
+}
+
+func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
+	if plan == nil {
+		return nil, fmt.Errorf("scheduler: nil plan")
+	}
+	if cfg.Think < 0 {
+		return nil, fmt.Errorf("scheduler: negative think")
+	}
+	gens := make([]*generator, 0, len(plan.Scenarios))
+	for i, sc := range plan.Scenarios {
+		if sc == nil {
+			return nil, fmt.Errorf("scheduler: nil scenario %d", i)
+		}
+		m, err := parseWorkload(sc.GetWorkloadModel())
+		if err != nil {
+			return nil, err
+		}
+		pol, err := parsePolicy(sc.GetOverloadPolicy())
+		if err != nil {
+			return nil, err
+		}
+		limit := cfg.MaxArrivals
+		if m.kind == modelClosed && m.closed < limit {
+			limit = m.closed
+		}
+		denom := uint64(1)
+		if cfg.MaxArrivals > 1 {
+			denom = cfg.MaxArrivals - 1
+		}
+		gens = append(gens, &generator{
+			scenario:   uint32(i),
+			pol:        pol,
+			shardID:    cfg.ShardID,
+			shardCount: cfg.ShardCount,
+			start:      cfg.StartMono,
+			end:        cfg.EndMono,
+			endOpen:    cfg.EndMono > cfg.StartMono,
+			limit:      limit,
+			kind:       m.kind,
+			gap:        m.gap,
+			rate:       m.rate,
+			state:      deriveState(cfg.Seed, uint32(i)),
+			a:          m.a,
+			b:          m.b,
+			denom:      float64(denom),
+			think:      int64(cfg.Think),
+		})
+	}
+	return gens, nil
+}
+
+func parsePolicy(s string) (policy, error) {
+	switch s {
+	case "Drop":
+		return polDrop, nil
+	case "Queue":
+		return polQueue, nil
+	case "Abort":
+		return polAbort, nil
+	default:
+		return 0, fmt.Errorf("scheduler: unknown overload policy %q", s)
+	}
+}
+
+func parseWorkload(raw string) (model, error) {
+	body, weight, err := splitWeight(raw)
+	if err != nil {
+		return model{}, err
+	}
+	switch {
+	case strings.HasPrefix(body, "constant:"):
+		rate, err := parsePerSecond(body, "constant:")
+		if err != nil {
+			return model{}, err
+		}
+		rate *= weight
+		gap, err := gapFromRate(rate)
+		if err != nil {
+			return model{}, err
+		}
+		return model{kind: modelConstant, rate: rate, gap: gap}, nil
+	case strings.HasPrefix(body, "poisson:"):
+		rate, err := parsePerSecond(body, "poisson:")
+		if err != nil {
+			return model{}, err
+		}
+		rate *= weight
+		if _, err := gapFromRate(rate); err != nil {
+			return model{}, err
+		}
+		return model{kind: modelPoisson, rate: rate}, nil
+	case strings.HasPrefix(body, "ramp:"):
+		a, b, err := parseRamp(body)
+		if err != nil {
+			return model{}, err
+		}
+		a *= weight
+		b *= weight
+		if _, err := gapFromRate(a); err != nil {
+			return model{}, err
+		}
+		if _, err := gapFromRate(b); err != nil {
+			return model{}, err
+		}
+		return model{kind: modelRamp, a: a, b: b}, nil
+	case strings.HasPrefix(body, "closed:"):
+		n, err := strconv.ParseUint(strings.TrimPrefix(body, "closed:"), 10, 64)
+		if err != nil {
+			return model{}, fmt.Errorf("scheduler: unknown workload model %q", raw)
+		}
+		return model{kind: modelClosed, closed: n}, nil
+	default:
+		return model{}, fmt.Errorf("scheduler: unknown workload model %q", raw)
+	}
+}
+
+// splitWeight peels an optional ",weight=W" suffix. Missing weight is 1.
+// Weight multiplies constant, Poisson, and ramp rates.
+func splitWeight(s string) (string, float64, error) {
+	const mark = ",weight="
+	i := strings.Index(s, mark)
+	if i < 0 {
+		return s, 1, nil
+	}
+	rest := s[i+len(mark):]
+	if rest == "" || strings.Contains(rest, ",") {
+		return "", 0, fmt.Errorf("scheduler: unknown workload model %q", s)
+	}
+	w, err := strconv.ParseFloat(rest, 64)
+	if err != nil || !(w > 0) || math.IsNaN(w) || math.IsInf(w, 0) {
+		return "", 0, fmt.Errorf("scheduler: invalid weight in %q", s)
+	}
+	return s[:i], w, nil
+}
+
+func parsePerSecond(body, prefix string) (float64, error) {
+	if !strings.HasPrefix(body, prefix) || !strings.HasSuffix(body, "/s") {
+		return 0, fmt.Errorf("scheduler: unknown workload model %q", body)
+	}
+	num := body[len(prefix) : len(body)-len("/s")]
+	v, err := strconv.ParseFloat(num, 64)
+	if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("scheduler: unknown workload model %q", body)
+	}
+	return v, nil
+}
+
+func parseRamp(body string) (float64, float64, error) {
+	if !strings.HasPrefix(body, "ramp:") || !strings.HasSuffix(body, "/s") {
+		return 0, 0, fmt.Errorf("scheduler: unknown workload model %q", body)
+	}
+	mid := body[len("ramp:") : len(body)-len("/s")]
+	aStr, bStr, ok := strings.Cut(mid, "-")
+	if !ok || aStr == "" || bStr == "" {
+		return 0, 0, fmt.Errorf("scheduler: unknown workload model %q", body)
+	}
+	a, errA := strconv.ParseFloat(aStr, 64)
+	b, errB := strconv.ParseFloat(bStr, 64)
+	if errA != nil || errB != nil || !(a > 0) || !(b > 0) || math.IsNaN(a) || math.IsNaN(b) {
+		return 0, 0, fmt.Errorf("scheduler: unknown workload model %q", body)
+	}
+	return a, b, nil
+}
+
+// gapFromRate is max(1, 1e9/rate) nanoseconds. Integer rates use truncating
+// integer division so 100/s, 10_000/s, and 50_000/s land on exact gaps.
+func gapFromRate(rate float64) (int64, error) {
+	if !(rate > 0) || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return 0, fmt.Errorf("scheduler: non-positive rate")
+	}
+	if rate == math.Trunc(rate) && rate <= float64(math.MaxInt64) {
+		g := int64(1_000_000_000) / int64(rate)
+		if g < 1 {
+			g = 1
+		}
+		return g, nil
+	}
+	ns := 1e9 / rate
+	if ns >= float64(math.MaxInt64) {
+		return math.MaxInt64, nil
+	}
+	g := int64(ns)
+	if g < 1 {
+		g = 1
+	}
+	return g, nil
+}
+
+// deriveState mixes the run seed with the scenario index. Shard id is not
+// part of the mix: index i has one intended time, and shards only filter.
+func deriveState(seed uint64, scenario uint32) uint64 {
+	z := seed ^ (uint64(scenario+1) * 0x9e3779b97f4a7c15)
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+
+// nextU is one splitmix64 draw mapped onto (0, 1]. The +1 keeps Log finite
+// when the 53-bit mantissa is zero; U == 1 is the other endpoint.
+func nextU(state *uint64) float64 {
+	*state += 0x9e3779b97f4a7c15
+	z := *state
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	z ^= z >> 31
+	return (float64(z>>11) + 1) / 9007199254740992 // 2^53
+}
+
+func (g *generator) onShard(index uint64) bool {
+	if g.shardCount <= 1 {
+		return true
+	}
+	return uint32(index%uint64(g.shardCount)) == g.shardID
+}
+
+// intend returns the intended monotonic time of index. Callers must invoke
+// it once per index, in order. Poisson gaps are max(1, int64(-log(U)/rate*1e9))
+// and accumulate. Ramp rate(i) = A + (B-A)*i/max(MaxArrivals-1, 1); the gap
+// after arrival i uses that rate, so intended times are non-decreasing.
+func (g *generator) intend(idx uint64) int64 {
+	switch g.kind {
+	case modelConstant:
+		return g.start + int64(idx)*g.gap
+	case modelPoisson:
+		if idx == 0 {
+			g.prev = g.start
+			return g.start
+		}
+		u := nextU(&g.state)
+		raw := -math.Log(u) / g.rate * 1e9
+		var gap int64
+		if raw >= float64(math.MaxInt64) {
+			gap = math.MaxInt64
+		} else {
+			gap = int64(raw)
+		}
+		if gap < 1 {
+			gap = 1
+		}
+		g.prev += gap
+		return g.prev
+	case modelRamp:
+		if idx == 0 {
+			g.prev = g.start
+			return g.start
+		}
+		rate := g.a + (g.b-g.a)*float64(idx-1)/g.denom
+		gap, err := gapFromRate(rate)
+		if err != nil {
+			gap = 1
+		}
+		g.prev += gap
+		return g.prev
+	default:
+		if g.think == 0 {
+			return g.start
+		}
+		return g.start + int64(idx)*g.think
+	}
+}
+
+// next yields the next shard-local arrival. When an index falls at or
+// beyond EndMono, that one arrival is returned and the scenario stops.
+func (g *generator) next() (Arrival, bool) {
+	if g.stopped {
+		return Arrival{}, false
+	}
+	for g.index < g.limit {
+		idx := g.index
+		intended := g.intend(idx)
+		g.index++
+		past := g.endOpen && intended >= g.end
+		if past {
+			g.stopped = true
+		}
+		if !g.onShard(idx) {
+			if past {
+				return Arrival{}, false
+			}
+			continue
+		}
+		return Arrival{Scenario: g.scenario, Index: idx, IntendedMono: intended}, true
+	}
+	g.stopped = true
+	return Arrival{}, false
+}
+
+// merger is a k-way merge of scenario cursors, ordered by intended time,
+// then scenario index, then arrival index.
+type merger struct {
+	one *generator
+	h   []hnode
+}
+
+type hnode struct {
+	g   *generator
+	arr Arrival
+}
+
+func newMerger(gens []*generator) *merger {
+	m := &merger{}
+	if len(gens) == 1 {
+		m.one = gens[0]
+		return m
+	}
+	m.h = make([]hnode, 0, len(gens))
+	for _, g := range gens {
+		arr, ok := g.next()
+		if ok {
+			m.h = append(m.h, hnode{g: g, arr: arr})
+		}
+	}
+	for i := len(m.h)/2 - 1; i >= 0; i-- {
+		m.siftDown(i)
+	}
+	return m
+}
+
+func before(a, b Arrival) bool {
+	if a.IntendedMono != b.IntendedMono {
+		return a.IntendedMono < b.IntendedMono
+	}
+	if a.Scenario != b.Scenario {
+		return a.Scenario < b.Scenario
+	}
+	return a.Index < b.Index
+}
+
+func (m *merger) pop() (Arrival, bool) {
+	if m.one != nil {
+		return m.one.next()
+	}
+	n := len(m.h)
+	if n == 0 {
+		return Arrival{}, false
+	}
+	out := m.h[0].arr
+	if arr, ok := m.h[0].g.next(); ok {
+		m.h[0].arr = arr
+	} else {
+		m.h[0] = m.h[n-1]
+		m.h = m.h[:n-1]
+	}
+	if len(m.h) > 0 {
+		m.siftDown(0)
+	}
+	return out, true
+}
+
+func (m *merger) siftDown(i int) {
+	h := m.h
+	for {
+		left := i*2 + 1
+		if left >= len(h) {
+			return
+		}
+		best := left
+		right := left + 1
+		if right < len(h) && before(h[right].arr, h[left].arr) {
+			best = right
+		}
+		if !before(h[best].arr, h[i].arr) {
+			return
+		}
+		h[i], h[best] = h[best], h[i]
+		i = best
+	}
+}
+
+// seqTracker checks that each scenario produces each of its shard indexes
+// once. Memory is one word per scenario.
+type seqTracker struct {
+	next      []uint64
+	stride    uint64
+	duplicate uint64
+	missing   uint64
+}
+
+func newSeqTracker(n int, cfg Config) *seqTracker {
+	tr := &seqTracker{next: make([]uint64, n), stride: 1}
+	var start uint64
+	if cfg.ShardCount > 1 {
+		tr.stride = uint64(cfg.ShardCount)
+		start = uint64(cfg.ShardID)
+	}
+	for i := range tr.next {
+		tr.next[i] = start
+	}
+	return tr
+}
+
+func (t *seqTracker) observe(scenario uint32, index uint64) {
+	if t == nil || int(scenario) >= len(t.next) {
+		return
+	}
+	next := t.next[scenario]
+	if index == next {
+		t.next[scenario] = next + t.stride
+		return
+	}
+	if index > next && (index-next)%t.stride == 0 {
+		t.missing += (index - next) / t.stride
+		t.next[scenario] = index + t.stride
+		return
+	}
+	t.duplicate++
+}
