@@ -1,0 +1,229 @@
+package correlator
+
+import (
+	"context"
+	"errors"
+	"hash/fnv"
+	"sync"
+	"time"
+)
+
+// ErrTimeout is returned by [Engine.Await] when the wait expires with nothing queued.
+var ErrTimeout = errors.New("await timeout")
+
+// Counters are the process-wide correlation totals.
+type Counters struct {
+	Registered uint64
+	Delivered  uint64
+	Matched    uint64
+	Expired    uint64
+	Rejected   uint64
+}
+
+// Engine is the process-wide FIFO mailbox from correlation keys to waiters.
+type Engine struct {
+	mu      sync.Mutex
+	queues  map[string][][]byte
+	waiters map[string][]chan []byte
+	stats   Counters
+}
+
+// New returns an empty engine.
+func New() *Engine {
+	return &Engine{
+		queues:  make(map[string][][]byte),
+		waiters: make(map[string][]chan []byte),
+	}
+}
+
+// Register records that a session expects key.
+// An empty key increments Rejected and returns.
+func (e *Engine) Register(key string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if key == "" {
+		e.stats.Rejected++
+		return
+	}
+	e.stats.Registered++
+}
+
+// Deliver queues a copy of payload. An empty key returns false and increments Rejected.
+// Otherwise it returns true and increments Delivered. Delivery is FIFO per key and
+// is safe before Await. A queued payload is handed to the oldest waiter when one exists.
+func (e *Engine) Deliver(key string, payload []byte) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	if key == "" {
+		e.stats.Rejected++
+		e.mu.Unlock()
+		return false
+	}
+	cp := clonePayload(payload)
+	e.stats.Delivered++
+	ws := e.waiters[key]
+	if len(ws) > 0 {
+		w := ws[0]
+		ws = ws[1:]
+		if len(ws) == 0 {
+			delete(e.waiters, key)
+		} else {
+			e.waiters[key] = ws
+		}
+		e.mu.Unlock()
+		w <- cp
+		return true
+	}
+	e.queues[key] = append(e.queues[key], cp)
+	e.mu.Unlock()
+	return true
+}
+
+// Await returns the next payload for key.
+// A non-positive timeout with an empty queue returns [ErrTimeout].
+// Context cancellation returns ctx.Err() and leaves a payload that was not
+// handed to this call queued for a later Await. A payload that arrives after
+// a timeout stays queued. A delivery that races the timeout or cancellation
+// is returned instead of dropped.
+func (e *Engine) Await(ctx context.Context, key string, timeout time.Duration) ([]byte, error) {
+	if e == nil {
+		return nil, ErrTimeout
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.mu.Lock()
+	if p, ok := e.pop(key); ok {
+		e.stats.Matched++
+		e.mu.Unlock()
+		return p, nil
+	}
+	if err := ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+	if timeout <= 0 {
+		e.stats.Expired++
+		e.mu.Unlock()
+		return nil, ErrTimeout
+	}
+	ch := make(chan []byte, 1)
+	e.waiters[key] = append(e.waiters[key], ch)
+	e.mu.Unlock()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case p := <-ch:
+		e.addMatched()
+		return p, nil
+	case <-timer.C:
+		return e.finishWait(key, ch, true, ctx)
+	case <-ctx.Done():
+		return e.finishWait(key, ch, false, ctx)
+	}
+}
+
+// Stats returns a snapshot of the correlation counters.
+func (e *Engine) Stats() Counters {
+	if e == nil {
+		return Counters{}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stats
+}
+
+// Shard returns a stable partition in [0, n). n <= 1 returns 0.
+// The partition is FNV-64a of key.
+func Shard(key string, n int) int {
+	if n <= 1 {
+		return 0
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	return int(h.Sum64() % uint64(n))
+}
+
+// finishWait drops ch from the waiter list, then takes a payload already
+// written to ch. When Deliver has claimed ch, the receive waits for that send.
+// claimedTimeout counts Expired only when the timer won and nothing was handed out.
+func (e *Engine) finishWait(key string, ch chan []byte, claimedTimeout bool, ctx context.Context) ([]byte, error) {
+	if !e.removeWaiter(key, ch) {
+		p := <-ch
+		e.addMatched()
+		return p, nil
+	}
+	select {
+	case p := <-ch:
+		e.addMatched()
+		return p, nil
+	default:
+		if claimedTimeout {
+			e.addExpired()
+			return nil, ErrTimeout
+		}
+		return nil, ctx.Err()
+	}
+}
+
+func (e *Engine) pop(key string) ([]byte, bool) {
+	q := e.queues[key]
+	if len(q) == 0 {
+		return nil, false
+	}
+	p := q[0]
+	q[0] = nil
+	if len(q) == 1 {
+		delete(e.queues, key)
+	} else {
+		e.queues[key] = q[1:]
+	}
+	return p, true
+}
+
+// removeWaiter reports whether ch was still registered. False means Deliver
+// already claimed ch and a send is in flight or complete.
+func (e *Engine) removeWaiter(key string, ch chan []byte) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ws := e.waiters[key]
+	for i, w := range ws {
+		if w == ch {
+			ws = append(ws[:i], ws[i+1:]...)
+			if len(ws) == 0 {
+				delete(e.waiters, key)
+			} else {
+				e.waiters[key] = ws
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) addMatched() {
+	e.mu.Lock()
+	e.stats.Matched++
+	e.mu.Unlock()
+}
+
+func (e *Engine) addExpired() {
+	e.mu.Lock()
+	e.stats.Expired++
+	e.mu.Unlock()
+}
+
+func clonePayload(payload []byte) []byte {
+	if payload == nil {
+		return nil
+	}
+	cp := make([]byte, len(payload))
+	copy(cp, payload)
+	return cp
+}
