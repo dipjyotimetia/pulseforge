@@ -26,7 +26,7 @@ Rust prototypes remain in-tree for comparison; do not flip the decision without 
 | ADR | Status | Note |
 | --- | --- | --- |
 | [ADR-003](adr/ADR-003.md) | **Proposed** | Unix-domain gRPC sidecar transport retained; formal sidecar gRPC overhead measurement on dedicated hosts still pending before **Accepted** |
-| [ADR-006](adr/ADR-006.md) | **Proposed** | CEL subset for plan expressions; 200-vector conformance delivered with SPEC-03; moves to **Accepted** when M1 interpreter lands or is superseded |
+| [ADR-006](adr/ADR-006.md) | **Accepted** | CEL subset via `cel-go`; 258 expression vectors green in CI |
 | [ADR-018](adr/ADR-018.md) | **Accepted (provisional)** | Go selected on smoke gate (1 of 3 Rust wins) |
 
 ## CI and quality gates
