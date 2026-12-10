@@ -1,0 +1,1 @@
+{"header":{"contractVersion":"0.1.0","name":"pad_26","seed":"926"},"steps":[{"opcode":"AWAIT_REG","keyExprId":26},{"opcode":"BIND","handleSlot":1},{"opcode":"AWAIT","subscriptionId":26},{"opcode":"STREAM_SEND","handleSlot":1},{"opcode":"END"}]}

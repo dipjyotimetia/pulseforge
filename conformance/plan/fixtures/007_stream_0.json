@@ -1,0 +1,1 @@
+{"header":{"contractVersion":"0.1.0","name":"grpc_stream_0","seed":"100"},"steps":[{"opcode":"STREAM_OPEN","adapterId":1,"kind":"Subscribe"},{"opcode":"STREAM_RECV"},{"opcode":"STREAM_CLOSE"},{"opcode":"END"}],"expressions":[{"cel":"\"key-\" + string(shard) + \"-\" + string(0)","resultType":"string"}]}
