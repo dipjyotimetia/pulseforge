@@ -52,14 +52,15 @@ type generator struct {
 	limit   uint64
 	stopped bool
 
-	kind  modelKind
-	gap   int64
-	rate  float64
-	state uint64
-	prev  int64
-	a, b  float64
-	denom float64
-	think int64
+	kind    modelKind
+	gap     int64
+	rate    float64
+	state   uint64
+	prev    int64
+	a, b    float64
+	denom   float64
+	think   int64
+	ceiling uint32
 }
 
 func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
@@ -110,6 +111,7 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 			b:          m.b,
 			denom:      float64(denom),
 			think:      int64(cfg.Think),
+			ceiling:    sc.GetInFlightCeiling(),
 		})
 	}
 	return gens, nil

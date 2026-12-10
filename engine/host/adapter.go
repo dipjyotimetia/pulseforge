@@ -20,6 +20,7 @@ type adapter struct {
 	name   string
 	window int
 	grace  time.Duration
+	clock  port.Clock
 
 	mu           sync.Mutex
 	healthy      bool
@@ -50,6 +51,7 @@ func newAdapter(name string, opt Options) *adapter {
 		name:     name,
 		window:   opt.CreditWindow,
 		grace:    opt.Grace,
+		clock:    opt.Clock,
 		sem:      make(chan struct{}, opt.CreditWindow),
 		pending:  make(map[uint64]chan *adapterv0.Outcome),
 		onStarve: opt.OnCreditStarve,
@@ -167,7 +169,7 @@ func (a *adapter) CloseSession(ctx context.Context, key string) error {
 // Execute runs one operation, bounding built-in concurrency by the credit
 // window and matching sidecar responses by op_id.
 func (a *adapter) Execute(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
-	ctx, cancel := applyDeadline(ctx, req.DeadlineMono, a.grace)
+	ctx, cancel := applyDeadline(ctx, req.DeadlineMono, a.grace, a.clock)
 	defer cancel()
 	if a.builtin != nil {
 		return a.executeBuiltin(ctx, req)
@@ -196,17 +198,19 @@ func (a *adapter) Teardown(ctx context.Context) error {
 
 func (a *adapter) executeBuiltin(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
 	if err := ctx.Err(); err != nil {
-		return outcomeFromCtx(ctx, req), nil
+		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
 	if err := a.acquire(ctx); err != nil {
-		return outcomeFromCtx(ctx, req), nil
+		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
 
 	resCh := make(chan execResult, 1)
+	var once sync.Once
+	release := func() { once.Do(a.release) }
 	go func() {
+		defer release()
 		defer func() {
 			if rec := recover(); rec != nil {
-				a.release()
 				resCh <- execResult{out: &adapterv0.Outcome{
 					OpId:         req.OpID,
 					Status:       adapterv0.Status_ERROR,
@@ -216,15 +220,15 @@ func (a *adapter) executeBuiltin(ctx context.Context, req port.ExecuteRequest) (
 			}
 		}()
 		out, err := a.builtin.Execute(ctx, req.SessionKey, operationFrom(req))
-		a.release()
 		resCh <- execResult{out: out, err: err}
 	}()
 
 	select {
 	case r := <-resCh:
-		return normalizeBuiltin(r, ctx, req), nil
+		return normalizeBuiltin(r, ctx, req, a.clock), nil
 	case <-ctx.Done():
-		return outcomeFromCtx(ctx, req), nil
+		release()
+		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
 }
 
@@ -233,38 +237,38 @@ type execResult struct {
 	err error
 }
 
-func normalizeBuiltin(r execResult, ctx context.Context, req port.ExecuteRequest) *adapterv0.Outcome {
+func normalizeBuiltin(r execResult, ctx context.Context, req port.ExecuteRequest, clock port.Clock) *adapterv0.Outcome {
 	if r.err != nil && r.out == nil {
 		if ctx.Err() != nil && (errors.Is(r.err, context.Canceled) || errors.Is(r.err, context.DeadlineExceeded) || errors.Is(r.err, ctx.Err())) {
-			return outcomeFromCtx(ctx, req)
+			return outcomeFromCtx(ctx, req, clock)
 		}
 		return stamp(&adapterv0.Outcome{
 			OpId:         req.OpID,
 			Status:       adapterv0.Status_ERROR,
 			ErrorClass:   "error",
 			ErrorMessage: r.err.Error(),
-		}, req.OpID)
+		}, req.OpID, clock)
 	}
-	return stamp(r.out, req.OpID)
+	return stamp(r.out, req.OpID, clock)
 }
 
 func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
 	if err := ctx.Err(); err != nil {
-		return outcomeFromCtx(ctx, req), nil
+		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
 	if !a.isHealthy() {
-		return faultOutcome(req, "adapter unhealthy"), nil
+		return faultOutcome(req, "adapter unhealthy", a.clock), nil
 	}
 	if err := a.acquire(ctx); err != nil {
-		return outcomeFromCtx(ctx, req), nil
+		return outcomeFromCtx(ctx, req, a.clock), nil
 	}
 	defer a.release()
 
 	if err := a.ensureStream(ctx); err != nil {
 		if ctx.Err() != nil {
-			return outcomeFromCtx(ctx, req), nil
+			return outcomeFromCtx(ctx, req, a.clock), nil
 		}
-		return faultOutcome(req, err.Error()), nil
+		return faultOutcome(req, err.Error(), a.clock), nil
 	}
 
 	ch := make(chan *adapterv0.Outcome, 1)
@@ -278,7 +282,7 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 	a.mu.Unlock()
 	if sendCh == nil || sctx == nil {
 		a.dropPending(req.OpID)
-		return faultOutcome(req, "execute stream closed"), nil
+		return faultOutcome(req, "execute stream closed", a.clock), nil
 	}
 
 	frame := &adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Op{Op: operationFrom(req)}}
@@ -286,31 +290,31 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 	case sendCh <- frame:
 	case <-ctx.Done():
 		a.dropPending(req.OpID)
-		return outcomeFromCtx(ctx, req), nil
+		return outcomeFromCtx(ctx, req, a.clock), nil
 	case <-sctx.Done():
 		a.dropPending(req.OpID)
-		return faultOutcome(req, "execute stream closed"), nil
+		return faultOutcome(req, "execute stream closed", a.clock), nil
 	}
 
 	select {
 	case out := <-ch:
-		return stamp(out, req.OpID), nil
+		return stamp(out, req.OpID, a.clock), nil
 	case <-ctx.Done():
 		select {
 		case out := <-ch:
-			return stamp(out, req.OpID), nil
+			return stamp(out, req.OpID, a.clock), nil
 		default:
 		}
 		a.dropPending(req.OpID)
-		return outcomeFromCtx(ctx, req), nil
+		return outcomeFromCtx(ctx, req, a.clock), nil
 	case <-sctx.Done():
 		select {
 		case out := <-ch:
-			return stamp(out, req.OpID), nil
+			return stamp(out, req.OpID, a.clock), nil
 		default:
 		}
 		a.dropPending(req.OpID)
-		return faultOutcome(req, "execute stream closed"), nil
+		return faultOutcome(req, "execute stream closed", a.clock), nil
 	}
 }
 
@@ -427,7 +431,6 @@ func (a *adapter) recvLoop(sctx context.Context, stream adapterv0.Adapter_Execut
 		case sendCh <- creditFrame(1):
 		case <-sctx.Done():
 			return
-		default:
 		}
 	}
 }
@@ -458,8 +461,8 @@ func (a *adapter) failStream(stream adapterv0.Adapter_ExecuteClient, err error) 
 			Status:             adapterv0.Status_ADAPTER_FAULT,
 			ErrorClass:         "adapter_fault",
 			ErrorMessage:       msg,
-			DispatchedMonoNano: time.Now().UnixNano(),
-			CompletedMonoNano:  time.Now().UnixNano(),
+			DispatchedMonoNano: monoNow(a.clock),
+			CompletedMonoNano:  monoNow(a.clock),
 		}:
 		default:
 		}
@@ -488,8 +491,8 @@ func (a *adapter) closeStream() {
 			Status:             adapterv0.Status_ADAPTER_FAULT,
 			ErrorClass:         "adapter_fault",
 			ErrorMessage:       "stream closed",
-			DispatchedMonoNano: time.Now().UnixNano(),
-			CompletedMonoNano:  time.Now().UnixNano(),
+			DispatchedMonoNano: monoNow(a.clock),
+			CompletedMonoNano:  monoNow(a.clock),
 		}:
 		default:
 		}

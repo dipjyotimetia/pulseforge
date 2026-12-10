@@ -81,8 +81,10 @@ func Write(dir string, f Files) error {
 		return err
 	}
 	if _, err := os.Stat(dir); err == nil {
-		os.RemoveAll(tmp)
-		return fmt.Errorf("bundle dir exists: %s", dir)
+		if err := os.RemoveAll(dir); err != nil {
+			os.RemoveAll(tmp)
+			return err
+		}
 	}
 	if err := os.Rename(tmp, dir); err != nil {
 		os.RemoveAll(tmp)

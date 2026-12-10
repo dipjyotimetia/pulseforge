@@ -26,16 +26,18 @@ type Session struct {
 	ctx        context.Context
 	sessionKey string
 
-	seed    int64
-	shard   int64
-	arrival int64
-	limit   int
-	steps   int
-	txn     int
-	opID    uint64
-	debug   bool
-	outcome *adapterv0.Outcome
-	detail  string
+	seed     int64
+	shard    int64
+	arrival  int64
+	limit    int
+	steps    int
+	txn      int
+	opID     uint64
+	debug    bool
+	outcome  *adapterv0.Outcome
+	detail   string
+	intended int64
+	samples  []OpSample
 }
 
 type forkFrame struct {
@@ -69,6 +71,8 @@ func (s *Session) reset() {
 	s.debug = false
 	s.detail = ""
 	s.outcome = nil
+	s.intended = 0
+	s.samples = s.samples[:0]
 	s.detach()
 }
 

@@ -2,7 +2,6 @@
 package cli
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -119,7 +118,7 @@ func newInit() *cobra.Command {
 				}
 			}
 			gi := filepath.Join(dir, ".gitignore")
-			if err := os.WriteFile(gi, []byte("evidence/\n*.pb\n"), 0o644); err != nil {
+			if err := ensureGitignore(gi); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "wrote %s\n", scenario)
@@ -241,10 +240,22 @@ func newRun(debug bool) *cobra.Command {
 				return &ExitError{Code: 3, Err: err}
 			}
 			base := filepath.Dir(args[0])
-			fileAllows := readAllowFile(filepath.Join(base, ".pulseforge", "allow"))
+			allowFile := filepath.Join(base, ".pulseforge", "allow")
+			fileAllows := readAllowFile(allowFile)
 			parsed, err := parseGates(gates)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
+			}
+			var prompt func(string) (bool, error)
+			if isTerminal(os.Stdin) {
+				prompt = func(host string) (bool, error) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "allow %s? [y/N] ", host)
+					var ans string
+					if _, err := fmt.Fscanln(os.Stdin, &ans); err != nil {
+						return false, err
+					}
+					return strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes"), nil
+				}
 			}
 			summary, err := run.Execute(cmd.Context(), run.Config{
 				Plan:          plan,
@@ -257,6 +268,8 @@ func newRun(debug bool) *cobra.Command {
 				AllowHighLoad: high,
 				Gates:         parsed,
 				Status:        cmd.ErrOrStderr(),
+				Prompt:        prompt,
+				AllowFile:     allowFile,
 				OTELEndpoint:  otelEP,
 				OTELInsecure:  otelInsec,
 			})
@@ -345,13 +358,20 @@ func newCompare() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			aj, _ := a.SummaryJSON()
-			bj, _ := b.SummaryJSON()
-			if bytes.Equal(aj, bj) {
+			objDiff, valDiff, lines := diffReports(a, b)
+			if len(lines) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "match")
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "a exit %d\n%s\nb exit %d\n%s\n", a.ExitCode, aj, b.ExitCode, bj)
+			for _, line := range lines {
+				fmt.Fprintln(cmd.OutOrStdout(), line)
+			}
+			if valDiff {
+				return &ExitError{Code: 2}
+			}
+			if objDiff {
+				return &ExitError{Code: 1}
+			}
 			return &ExitError{Code: 1}
 		},
 	}
@@ -498,6 +518,86 @@ func writeLock(path string, lock lockFile) error {
 	}
 	raw = append(raw, '\n')
 	return os.WriteFile(path, raw, 0o644)
+}
+
+func ensureGitignore(path string) error {
+	const want = "evidence/\n*.pb\n"
+	existing, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return os.WriteFile(path, []byte(want), 0o644)
+		}
+		return err
+	}
+	text := string(existing)
+	var extra string
+	if !strings.Contains(text, "evidence/") {
+		extra += "evidence/\n"
+	}
+	if !strings.Contains(text, "*.pb") {
+		extra += "*.pb\n"
+	}
+	if extra == "" {
+		return nil
+	}
+	if len(text) > 0 && !strings.HasSuffix(text, "\n") {
+		extra = "\n" + extra
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(extra)
+	return err
+}
+
+func isTerminal(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+func diffReports(a, b verdict.Report) (objDiff, valDiff bool, lines []string) {
+	if len(a.Validity) != len(b.Validity) {
+		valDiff = true
+		lines = append(lines, fmt.Sprintf("validity count %d vs %d", len(a.Validity), len(b.Validity)))
+	}
+	n := len(a.Validity)
+	if len(b.Validity) < n {
+		n = len(b.Validity)
+	}
+	for i := 0; i < n; i++ {
+		av, bv := &a.Validity[i], &b.Validity[i]
+		if av.GetSignal() != bv.GetSignal() || av.GetPassed() != bv.GetPassed() || av.GetObserved() != bv.GetObserved() || av.GetLimit() != bv.GetLimit() {
+			valDiff = true
+			lines = append(lines, fmt.Sprintf("validity %s observed %g/%g passed %v vs %s observed %g/%g passed %v",
+				av.GetSignal(), av.GetObserved(), av.GetLimit(), av.GetPassed(),
+				bv.GetSignal(), bv.GetObserved(), bv.GetLimit(), bv.GetPassed()))
+		}
+	}
+	if len(a.Objectives) != len(b.Objectives) {
+		objDiff = true
+		lines = append(lines, fmt.Sprintf("objective count %d vs %d", len(a.Objectives), len(b.Objectives)))
+	}
+	m := len(a.Objectives)
+	if len(b.Objectives) < m {
+		m = len(b.Objectives)
+	}
+	for i := 0; i < m; i++ {
+		ao, bo := &a.Objectives[i], &b.Objectives[i]
+		if ao.GetMetricKey() != bo.GetMetricKey() || ao.GetPassed() != bo.GetPassed() || ao.GetObserved() != bo.GetObserved() || ao.GetStatistic() != bo.GetStatistic() {
+			objDiff = true
+			lines = append(lines, fmt.Sprintf("objective %s %s observed %g vs %g passed %v/%v",
+				ao.GetMetricKey(), ao.GetStatistic(), ao.GetObserved(), bo.GetObserved(), ao.GetPassed(), bo.GetPassed()))
+		}
+	}
+	return objDiff, valDiff, lines
 }
 
 func fileSHA(path string) (string, error) {
