@@ -866,7 +866,7 @@ func (b *builder) emitAwaitReg(n *yNode, field, name string, slots uint32) {
 			return
 		}
 		if id, ok := b.compileExpr(s, slots, en, field+".expr"); ok {
-			st.ExprId = id
+			st.KeyExprId = id
 		}
 	}
 	b.addStep(st, n, field, name)

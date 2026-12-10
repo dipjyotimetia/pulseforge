@@ -177,18 +177,17 @@ func (s *Session) dispatch(pc uint32) (Result, error) {
 			pc = step.TargetStep
 		case planv0.Opcode_JUMP_IF:
 			idx, ok := exprIndex(step.ExprId, s.plan)
-			cond := false
-			if ok {
-				val, budget, err := s.eval(idx)
-				if err != nil {
-					if budget {
-						return s.fail(0, detailBudget)
-					}
-					return s.fail(0, detailCEL)
-				}
-				cond = truthy(val)
+			if !ok {
+				return s.fail(0, detailCEL)
 			}
-			if cond {
+			val, budget, err := s.eval(idx)
+			if err != nil {
+				if budget {
+					return s.fail(0, detailBudget)
+				}
+				return s.fail(0, detailCEL)
+			}
+			if truthy(val) {
 				pc = step.TargetStep
 			} else {
 				pc++
@@ -351,10 +350,20 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		res, err := s.fail(0, detailAdapter)
 		return res, err, true
 	}
+	callCtx := s.ctx
+	if step.TimeoutNano > 0 {
+		parent := s.ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(parent, time.Duration(step.TimeoutNano))
+		defer cancel()
+	}
 	if stream {
-		out, err = s.adapter.Stream(s.ctx, step.Opcode, req)
+		out, err = s.adapter.Stream(callCtx, step.Opcode, req)
 	} else {
-		out, err = s.adapter.Execute(s.ctx, req)
+		out, err = s.adapter.Execute(callCtx, req)
 	}
 	if s.ctx != nil && s.ctx.Err() != nil {
 		res, aerr := s.abort()
