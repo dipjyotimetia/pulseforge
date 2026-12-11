@@ -136,7 +136,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (endpoint) (increase(pulseforge_mock_requests_total{endpoint=~\"$endpoint\", outcome=\"error\"}[$__range])) / sum by (endpoint) (increase(pulseforge_mock_requests_total{endpoint=~\"$endpoint\"}[$__range]))",
+          "expr": "(sum by (endpoint) (increase(pulseforge_mock_requests_total{endpoint=~\"$endpoint\", outcome=\"error\"}[$__range])) or 0 * sum by (endpoint) (increase(pulseforge_mock_requests_total{endpoint=~\"$endpoint\"}[$__range]))) / (sum by (endpoint) (increase(pulseforge_mock_requests_total{endpoint=~\"$endpoint\"}[$__range])) > 0)",
           "refId": "B",
           "legendFormat": "",
           "format": "table",
@@ -492,7 +492,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", error_class!=\"\"}[$__range])) or 0 * sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\"}[$__range]))) / sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\"}[$__range]))",
+          "expr": "(sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", error_class!=\"\"}[$__range])) or 0 * sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\"}[$__range]))) / (sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\"}[$__range])) > 0)",
           "refId": "B",
           "legendFormat": "",
           "format": "table",
