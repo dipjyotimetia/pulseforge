@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -137,10 +138,8 @@ func loadFile(path, display string, stack []string, root string, visit func(stri
 	if err != nil {
 		abs = filepath.Clean(path)
 	}
-	for _, s := range stack {
-		if s == abs {
-			return nil, nil, &cycleErr{path: abs}
-		}
+	if slices.Contains(stack, abs) {
+		return nil, nil, &cycleErr{path: abs}
 	}
 	if fi, err := os.Stat(path); err == nil && fi.Size() > MaxScenarioBytes {
 		return nil, nil, fmt.Errorf("compiler: %s is %d bytes, over the %d byte limit for a scenario file", path, fi.Size(), MaxScenarioBytes)
@@ -244,8 +243,7 @@ func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string, ro
 		child, d, err := loadFile(resolved, childDisplay, stack, root, visit)
 		diags = append(diags, d...)
 		if err != nil {
-			var cyc *cycleErr
-			if errors.As(err, &cyc) {
+			if _, ok := errors.AsType[*cycleErr](err); ok {
 				diags = append(diags, Diagnostic{
 					Code:    "PF008",
 					Message: fmt.Sprintf("include cycle involving %s", filepath.ToSlash(resolved)),

@@ -107,7 +107,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		config = map[string]string{}
 	}
 	allow := map[string]struct{}{}
-	for _, part := range strings.Split(config["allow_hosts"], ",") {
+	for part := range strings.SplitSeq(config["allow_hosts"], ",") {
 		host := normAllow(part)
 		if host != "" {
 			allow[host] = struct{}{}
@@ -545,10 +545,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 	if cap == nil {
 		cap = []byte(`{}`)
 	}
-	done := mono()
-	if done < dispatched {
-		done = dispatched
-	}
+	done := max(mono(), dispatched)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""

@@ -198,7 +198,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		config = map[string]string{}
 	}
 	allow := map[string]struct{}{}
-	for _, part := range strings.Split(config["allow_hosts"], ",") {
+	for part := range strings.SplitSeq(config["allow_hosts"], ",") {
 		host := normHost(part)
 		if host != "" {
 			allow[host] = struct{}{}
@@ -760,8 +760,7 @@ func newUUID() string {
 }
 
 func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {
-	var pe *policyError
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[*policyError](err); ok {
 		return adapterv0.Status_REJECTED, "rejected", pe.Error()
 	}
 	if isGeneratorFault(err) {

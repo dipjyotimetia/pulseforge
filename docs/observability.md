@@ -28,7 +28,11 @@ distributed run, `local` for a standalone run).
 | `pulseforge_data_sent_bytes_total` | counter | | Request bytes: request line, headers and body. |
 | `pulseforge_data_received_bytes_total` | counter | | Response bytes: status line, headers and body. |
 | `pulseforge_dropped_arrivals_total` | counter | `scenario` | Arrivals due inside the window that were never started (queue full, `inFlight` ceiling, run cancelled). |
-| `pulseforge_scheduler_lag_seconds` | histogram | | How late the scheduler dispatched each open-loop arrival. Buckets from 50us to 10s. |
+| `pulseforge_scheduler_lag_seconds` | histogram | | How late the scheduler dispatched each open-loop arrival. Buckets: 50us, 100us, 250us, 500us, 1ms, 1.5ms, 2ms, 3ms, 5ms, 10ms and up to 10s; 2ms is a bound so that the default validity gate (p99 at most 2ms) reads exactly. |
+| `pulseforge_journey_duration_seconds` | histogram | `scenario` | Journey (k6: iteration) duration from its intended start to its end, for completed and failed journeys. Buckets: 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s, 30s, 60s, 120s, 300s, 600s, +Inf. |
+| `pulseforge_checks_total` | counter | `scenario`, `check`, `result` | Soft check outcomes; `result` is `pass` or `fail`. The plan's checks are exported from the start, at 0. At most 256 check names per process; further names are counted as `check="_other"`. |
+| `pulseforge_run_info` | gauge | `plan`, `version` | Always 1. The plan name and the pulseforge version. |
+| `pulseforge_run_start_timestamp_seconds` | gauge | | When the run started (a distributed worker: the run's scheduled start), in Unix seconds. |
 
 `step` is the step name of the plan metric bound to the step; a step without
 a metric is `step_<index>` (its index in the compiled plan). `scenario` is the
@@ -56,6 +60,16 @@ histogram_quantile(0.95, sum by (le, scenario, step) (rate(pulseforge_request_du
 
 Classic-bucket percentiles are estimates within one bucket. The exact values
 are in the evidence bundle and `summary.json`.
+
+The histograms are classic (`_bucket`, `_sum`, `_count`). Prometheus 3 can
+also store them as native histograms with custom buckets
+(`convert_classic_histograms_to_nhcb: true` in the scrape config); set
+`always_scrape_classic_histograms: true` as well if you use the shipped
+dashboard and rules, which read the `_bucket` series.
+
+`deploy/grafana` has a Grafana dashboard built on these metrics, its
+provisioning files and a Docker Compose demo stack; see
+[deploy/grafana/README.md](../deploy/grafana/README.md).
 
 ### Endpoint lifetime
 

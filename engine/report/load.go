@@ -5,6 +5,7 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +45,19 @@ type Evidence struct {
 	// Workers is the fleet's per-worker breakdown; empty for a single run.
 	Workers   []Worker
 	Failovers int
+	// Version is the pulseforge version that recorded the run, when
+	// run.json or environment.json carries one.
+	Version string
+	// HardEnd is the planned hard end; zero when unknown.
+	HardEnd time.Time
+	// RunJourneys are run.json's journey totals (absent in older
+	// bundles and merged directories).
+	RunJourneys *JourneyTotals
+}
+
+// JourneyTotals counts journeys by outcome.
+type JourneyTotals struct {
+	Started, Completed, Failed, Interrupted uint64
 }
 
 // Interval is one time-series snapshot: counters and latency over [Start, End).
@@ -253,19 +267,48 @@ func loadIntervals(dir string) ([]Interval, error) {
 }
 
 func loadRunInfo(dir string, ev *Evidence) {
+	if raw, err := os.ReadFile(filepath.Join(dir, "environment.json")); err == nil {
+		var env struct {
+			Version  string `json:"pulseforge_version"`
+			Version2 string `json:"version"`
+		}
+		if json.Unmarshal(raw, &env) == nil {
+			ev.Version = cmp.Or(env.Version, env.Version2)
+		}
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, "run.json"))
 	if err != nil {
 		return
 	}
 	var info struct {
-		RunID string `json:"run_id"`
-		Start int64  `json:"start_unix_nano"`
-		End   int64  `json:"end_unix_nano"`
+		RunID       string  `json:"run_id"`
+		Start       int64   `json:"start_unix_nano"`
+		End         int64   `json:"end_unix_nano"`
+		HardEnd     int64   `json:"hard_end_unix_nano"`
+		Version     string  `json:"pulseforge_version"`
+		Version2    string  `json:"version"`
+		Started     *uint64 `json:"journeys_started"`
+		Completed   *uint64 `json:"journeys_completed"`
+		Failed      *uint64 `json:"journeys_failed"`
+		Interrupted *uint64 `json:"journeys_interrupted"`
 	}
 	if json.Unmarshal(raw, &info) != nil {
 		return
 	}
 	ev.RunID = info.RunID
+	ev.Version = cmp.Or(info.Version, info.Version2, ev.Version)
+	if info.HardEnd > 0 {
+		ev.HardEnd = time.Unix(0, info.HardEnd)
+	}
+	if info.Started != nil {
+		val := func(p *uint64) uint64 {
+			if p == nil {
+				return 0
+			}
+			return *p
+		}
+		ev.RunJourneys = &JourneyTotals{Started: *info.Started, Completed: val(info.Completed), Failed: val(info.Failed), Interrupted: val(info.Interrupted)}
+	}
 	if info.Start > 0 {
 		ev.Start = time.Unix(0, info.Start)
 	}
@@ -279,6 +322,10 @@ type fleetDoc struct {
 	RunID     string   `json:"run_id"`
 	Workers   []string `json:"workers"`
 	Failovers int      `json:"failovers"`
+	Started   *uint64  `json:"journeys_started"`
+	Completed uint64   `json:"journeys_completed"`
+	Failed    uint64   `json:"journeys_failed"`
+	Interrupt uint64   `json:"journeys_interrupted"`
 	Start     int64    `json:"start_unix_nano"`
 	End       int64    `json:"end_unix_nano"`
 	Clock     map[string]struct {
@@ -305,6 +352,9 @@ func loadFleet(dir string, ev *Evidence) error {
 		return fmt.Errorf("fleet.json: %w", err)
 	}
 	ev.Failovers = doc.Failovers
+	if doc.Started != nil && ev.RunJourneys == nil {
+		ev.RunJourneys = &JourneyTotals{Started: *doc.Started, Completed: doc.Completed, Failed: doc.Failed, Interrupted: doc.Interrupt}
+	}
 	if ev.RunID == "" {
 		ev.RunID = doc.RunID
 	}

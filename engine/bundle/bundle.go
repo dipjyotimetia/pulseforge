@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -283,9 +284,7 @@ func writeTree(root string, f Files) error {
 		return err
 	}
 	runInfo := map[string]any{}
-	for k, v := range f.RunInfo {
-		runInfo[k] = v
-	}
+	maps.Copy(runInfo, f.RunInfo)
 	runInfo["run_id"] = f.RunID
 	runInfo["start_unix_nano"] = f.StartUnixNano
 	runInfo["end_unix_nano"] = f.EndUnixNano
@@ -432,10 +431,15 @@ func intervalSumsMatch(totals map[string]uint64, intervals []*evidencev0.Interva
 			continue
 		}
 		for k, v := range snap.GetCounters().GetValues() {
-			sum[k] += v
+			if !iev.IntervalOnly(k) {
+				sum[k] += v
+			}
 		}
 	}
 	for k, v := range totals {
+		if iev.IntervalOnly(k) {
+			continue
+		}
 		if sum[k] != v {
 			return fmt.Errorf("counter %s interval sum %d != total %d", k, sum[k], v)
 		}
@@ -450,9 +454,7 @@ func intervalSumsMatch(totals map[string]uint64, intervals []*evidencev0.Interva
 
 func copyU64(m map[string]uint64) map[string]uint64 {
 	out := make(map[string]uint64, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
+	maps.Copy(out, m)
 	return out
 }
 

@@ -149,8 +149,8 @@ func TestRunFeedsLiveMetricsTracingAndRawOutput(t *testing.T) {
 	if got := sumCounter(req, map[string]string{"run": "obs-run", "worker": "local", "scenario": "browse", "step": "get", "status": "200"}); got == 0 {
 		t.Fatalf("no browse/get/200 series: %v", req)
 	}
-	if got := sumCounter(req, map[string]string{"step": "step_1"}); got == 0 {
-		t.Fatalf("unbound step not labelled step_1: %v", req)
+	if got := sumCounter(req, map[string]string{"step": "post"}); got == 0 {
+		t.Fatalf("a step without a metrics: entry not labelled by its name: %v", req)
 	}
 	if got := sumCounter(fams[export.NameJourneys], map[string]string{"outcome": "completed"}); got != float64(sum.Completed) {
 		t.Fatalf("journeys completed %g, summary %d", got, sum.Completed)

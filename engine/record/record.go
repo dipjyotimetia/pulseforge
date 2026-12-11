@@ -3,6 +3,7 @@
 package record
 
 import (
+	"maps"
 	"sort"
 	"sync"
 
@@ -98,11 +99,20 @@ func recordHist(m map[string]*hdr.Histogram, series string, nanos int64) {
 // and resets only those interval buffers. Run totals are unchanged.
 // startUnix and endUnix are unix timestamps in nanoseconds.
 func (r *Recorder) Snapshot(startUnix, endUnix int64) *evidencev0.IntervalSnapshot {
+	return r.SnapshotWith(startUnix, endUnix, nil)
+}
+
+// SnapshotWith is Snapshot plus sampled gauges: values read at the end of
+// the interval (active journeys, users) that are stored in the interval's
+// counters only, never in the run totals. A gauge replaces any interval
+// counter of the same name.
+func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint64) *evidencev0.IntervalSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	values := r.intervalCounters
 	r.intervalCounters = map[string]uint64{}
+	maps.Copy(values, gauges)
 
 	keys := make([]string, 0, len(r.intervalHistograms))
 	for k := range r.intervalHistograms {

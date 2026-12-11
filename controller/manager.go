@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
-	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"google.golang.org/protobuf/proto"
@@ -43,6 +45,17 @@ const (
 	maxStartWait = time.Minute
 )
 
+// Errors the run lifecycle methods return, for callers that tell them
+// apart with errors.Is. Their text is part of the CLI's output.
+var (
+	// ErrRunNotOpen: no plan has been opened yet.
+	ErrRunNotOpen = errors.New("controller: run is not open")
+	// ErrUnknownRun: the run id names a run other than the open one.
+	ErrUnknownRun = errors.New("controller: unknown run")
+	// ErrIllegalTransition: the run's phase does not allow the call.
+	ErrIllegalTransition = errors.New("controller: illegal transition")
+)
+
 // DefaultLeaseTTL is the lease TTL for a heartbeat interval: three missed
 // heartbeats, and never under 5s, so one late heartbeat does not cost a
 // healthy worker its slot while a dead worker's slot fails over in seconds.
@@ -50,11 +63,7 @@ func DefaultLeaseTTL(heartbeat time.Duration) time.Duration {
 	if heartbeat <= 0 {
 		heartbeat = defaultHeartbeat
 	}
-	ttl := 3 * heartbeat
-	if ttl < 5*time.Second {
-		ttl = 5 * time.Second
-	}
-	return ttl
+	return max(3*heartbeat, 5*time.Second)
 }
 
 // CheckLeaseTTL rejects a lease TTL a worker could not keep renewed: it
@@ -342,10 +351,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	if err := CheckLimits(m.limits, 0, vu, hard); err != nil {
 		return err
 	}
-	nScen := len(plan.GetScenarios())
-	if nScen < 1 {
-		nScen = 1
-	}
+	nScen := max(len(plan.GetScenarios()), 1)
 	var asg []Assignment
 	if m.expected > 1 {
 		// Workers go to scenarios by expected load, so a 1000/s scenario
@@ -564,9 +570,7 @@ func (m *Manager) MergedCounters() map[string]uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make(map[string]uint64, len(m.merged))
-	for k, v := range m.merged {
-		out[k] = v
-	}
+	maps.Copy(out, m.merged)
 	return out
 }
 
@@ -668,7 +672,7 @@ func (m *Manager) Phase(runID string, id Identity) (Phase, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.runID != "" && runID != m.runID {
-		return "", fmt.Errorf("controller: unknown run")
+		return "", ErrUnknownRun
 	}
 	return m.phase, nil
 }
@@ -799,10 +803,10 @@ func pushAll(frames []delivery) error {
 
 func (m *Manager) gateLocked(runID string) error {
 	if m.runID == "" {
-		return fmt.Errorf("controller: run is not open")
+		return ErrRunNotOpen
 	}
 	if runID != m.runID {
-		return fmt.Errorf("controller: unknown run")
+		return ErrUnknownRun
 	}
 	return nil
 }
@@ -834,7 +838,7 @@ func canTransition(from, to Phase) bool {
 }
 
 func transitionError(from, to Phase) error {
-	return fmt.Errorf("controller: illegal transition %s -> %s", from, to)
+	return fmt.Errorf("%w %s -> %s", ErrIllegalTransition, from, to)
 }
 
 // PlanRunID is the run id the controller and workers derive from plan: its

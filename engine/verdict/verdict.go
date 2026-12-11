@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -180,12 +181,7 @@ var Statistics = []string{"count", "errors", "error_rate", "rate", "min", "max",
 
 // KnownStatistic reports whether stat is in Statistics.
 func KnownStatistic(stat string) bool {
-	for _, s := range Statistics {
-		if s == stat {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(Statistics, stat)
 }
 
 // KnownComparison reports whether a (normalized) comparison is supported.
@@ -264,10 +260,8 @@ func KnownSignal(sig string) bool {
 	case "missed_arrival_rate", "p99_scheduler_lag", "adapter_backpressure_time_fraction", "interrupted_journey_rate":
 		return true
 	}
-	for _, c := range gateCounters {
-		if sig == c {
-			return true
-		}
+	if slices.Contains(gateCounters, sig) {
+		return true
 	}
 	for _, p := range gateCounterPrefixes {
 		if strings.HasPrefix(sig, p) && len(sig) > len(p) {

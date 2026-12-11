@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +40,13 @@ func fed() *Registry {
 	r.AddInFlight(3)
 	r.DroppedArrival("browse")
 	r.SchedulerLag(int64(200 * time.Microsecond))
+	r.ObserveJourney("browse", int64(120*time.Millisecond))
+	r.ObserveJourney("browse", int64(3*time.Second))
+	r.DeclareChecks("browse", "status is 200", "has body")
+	r.Check("browse", "status is 200", true)
+	r.Check("browse", "status is 200", false)
+	r.Check("browse", "status is 200", true)
+	r.SetRunInfo(RunInfo{Plan: "checkout", Version: "v1.2.3", Start: time.Unix(1765000000, 500_000_000)})
 	return r
 }
 
@@ -83,6 +91,21 @@ func TestExpositionIsValidAndFollowsContract(t *testing.T) {
 		NameBytesReceived: dto.MetricType_COUNTER,
 		NameDropped:       dto.MetricType_COUNTER,
 		NameSchedulerLag:  dto.MetricType_HISTOGRAM,
+		NameJourneyDur:    dto.MetricType_HISTOGRAM,
+		NameChecks:        dto.MetricType_COUNTER,
+		NameRunInfo:       dto.MetricType_GAUGE,
+		NameRunStart:      dto.MetricType_GAUGE,
+	}
+	if len(want) != len(Names) {
+		t.Fatalf("test covers %d families, Names lists %d", len(want), len(Names))
+	}
+	for _, n := range Names {
+		if _, ok := want[n]; !ok {
+			t.Fatalf("Names lists %s, which the test does not cover", n)
+		}
+		if Histograms[n] != (want[n] == dto.MetricType_HISTOGRAM) {
+			t.Fatalf("Histograms[%s] = %v", n, Histograms[n])
+		}
 	}
 	for name, typ := range want {
 		f := fams[name]
@@ -181,6 +204,121 @@ func TestExpositionIsValidAndFollowsContract(t *testing.T) {
 	}
 	if c := fams[NameSchedulerLag].GetMetric()[0].GetHistogram().GetSampleCount(); c != 1 {
 		t.Fatalf("lag count %d", c)
+	}
+	jh := fams[NameJourneyDur].GetMetric()[0]
+	if l := labels(jh); l["scenario"] != "browse" {
+		t.Fatalf("journey duration labels %v", l)
+	}
+	if c, s := jh.GetHistogram().GetSampleCount(), jh.GetHistogram().GetSampleSum(); c != 2 || math.Abs(s-3.12) > 1e-9 {
+		t.Fatalf("journey duration count %d sum %g", c, s)
+	}
+	// Checks: declared zeros for both results, then the counts.
+	checks := map[[2]string]float64{}
+	for _, m := range fams[NameChecks].GetMetric() {
+		l := labels(m)
+		checks[[2]string{l["check"], l["result"]}] = m.GetCounter().GetValue()
+	}
+	wantChecks := map[[2]string]float64{
+		{"status is 200", "pass"}: 2, {"status is 200", "fail"}: 1,
+		{"has body", "pass"}: 0, {"has body", "fail"}: 0,
+	}
+	if len(checks) != len(wantChecks) {
+		t.Fatalf("checks %v", checks)
+	}
+	for k, v := range wantChecks {
+		if checks[k] != v {
+			t.Errorf("checks %v = %g, want %g", k, checks[k], v)
+		}
+	}
+	info := labels(fams[NameRunInfo].GetMetric()[0])
+	if info["plan"] != "checkout" || info["version"] != "v1.2.3" || fams[NameRunInfo].GetMetric()[0].GetGauge().GetValue() != 1 {
+		t.Fatalf("run info %v", fams[NameRunInfo].GetMetric()[0])
+	}
+	if v := fams[NameRunStart].GetMetric()[0].GetGauge().GetValue(); v != 1765000000.5 {
+		t.Fatalf("run start %f", v)
+	}
+}
+
+// Before SetRunInfo, run_info carries the build version and no start
+// timestamp is exported.
+func TestRunInfoDefaults(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteText(&buf, NewRegistry("r", "w").Gather()); err != nil {
+		t.Fatal(err)
+	}
+	fams := parse(t, buf.String())
+	if v := labels(fams[NameRunInfo].GetMetric()[0])["version"]; v != BuildVersion() || v == "" {
+		t.Fatalf("version %q", v)
+	}
+	if fams[NameRunStart] != nil {
+		t.Fatal("start timestamp exported before the run started")
+	}
+}
+
+// Distinct check names are capped; the excess shares one overflow series.
+func TestChecksCardinalityIsBounded(t *testing.T) {
+	r := NewRegistry("r", "")
+	for i := range MaxChecks + 10 {
+		r.Check("s", "check "+strconv.Itoa(i), i%2 == 0)
+	}
+	r.Check("s", "check 0", true) // an admitted name keeps its own series
+	names := map[string]float64{}
+	for _, s := range r.Gather() {
+		if s.Name != NameChecks {
+			continue
+		}
+		for _, smp := range s.Samples {
+			for _, l := range smp.Labels {
+				if l.Name == "check" {
+					names[l.Value] += smp.Value
+				}
+			}
+		}
+	}
+	if len(names) != MaxChecks+1 {
+		t.Fatalf("%d check names, want %d plus overflow", len(names), MaxChecks)
+	}
+	if names[OverflowCheck] != 10 || names["check 0"] != 2 {
+		t.Fatalf("overflow %g, check 0 %g", names[OverflowCheck], names["check 0"])
+	}
+}
+
+// Observations land in the bucket whose bound is the first >= the value;
+// the scheduler-lag layout has a bound exactly at the 2ms validity gate.
+func TestHistogramBuckets(t *testing.T) {
+	tests := []struct {
+		name   string
+		bounds []float64
+		nanos  int64
+		le     float64 // smallest bucket that counts it
+	}{
+		{"lag at the gate", LagBuckets, 2_000_000, 0.002},
+		{"lag just over the gate", LagBuckets, 2_000_001, 0.003},
+		{"lag well under", LagBuckets, 30_000, 0.00005},
+		{"request 3ms", DurationBuckets, 3_000_000, 0.005},
+		{"journey 90s", JourneyBuckets, 90 * 1e9, 120},
+		{"negative is zero", DurationBuckets, -5, 0.001},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewHistogram(tt.bounds)
+			h.Observe(tt.nanos)
+			s := h.Snapshot()
+			for i, b := range s.Bounds {
+				want := uint64(0)
+				if b >= tt.le {
+					want = 1
+				}
+				if s.Cumulative[i] != want {
+					t.Fatalf("le=%g count %d, want %d", b, s.Cumulative[i], want)
+				}
+			}
+		})
+	}
+	for _, b := range [][]float64{DurationBuckets, LagBuckets, JourneyBuckets} {
+		if !sort.Float64sAreSorted(b) {
+			t.Fatalf("bounds not ascending: %v", b)
+		}
 	}
 }
 
@@ -378,7 +516,7 @@ func TestRemoteWritePushesAndFlushes(t *testing.T) {
 			t.Fatalf("bucket without le: %+v", s)
 		}
 	}
-	for _, n := range []string{NameRequests, NameDuration + "_bucket", NameDuration + "_sum", NameDuration + "_count", NameJourneys, NameBytesSent, NameSchedulerLag + "_count"} {
+	for _, n := range []string{NameRequests, NameDuration + "_bucket", NameDuration + "_sum", NameDuration + "_count", NameJourneys, NameBytesSent, NameSchedulerLag + "_count", NameJourneyDur + "_bucket", NameChecks, NameRunInfo, NameRunStart} {
 		if !found[n] {
 			t.Errorf("series %s not pushed", n)
 		}

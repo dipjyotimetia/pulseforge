@@ -24,6 +24,18 @@ const maxBundleIntervals = 100_000
 type IntervalPart struct {
 	Snapshots []*evidencev0.IntervalSnapshot
 	Offset    time.Duration
+	// Worker, when set, adds the worker's own request and failure counts
+	// to each bucket as worker:<id>:ops.total and worker:<id>:ops.failed,
+	// so a fleet report can chart each worker over time.
+	Worker string
+}
+
+// perWorkerCounters are the counters copied per worker into merged buckets.
+var perWorkerCounters = []string{"ops.total", "ops.failed"}
+
+// WorkerCounterKey is the merged interval key of one worker's counter.
+func WorkerCounterKey(worker, counter string) string {
+	return "worker:" + worker + ":" + counter
 }
 
 // MergeIntervals merges per-worker interval snapshots into one fleet time
@@ -39,6 +51,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	type shifted struct {
 		start, end int64
 		snap       *evidencev0.IntervalSnapshot
+		worker     string
 	}
 	var all []shifted
 	var widths []int64
@@ -52,7 +65,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 			if en < st {
 				en = st
 			}
-			all = append(all, shifted{st, en, s})
+			all = append(all, shifted{st, en, s, p.Worker})
 			if en > st {
 				widths = append(widths, en-st)
 			}
@@ -100,8 +113,16 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 		}
 		b := buckets[idx]
 		b.maxEnd = max(b.maxEnd, s.end)
-		for k, v := range s.snap.GetCounters().GetValues() {
+		values := s.snap.GetCounters().GetValues()
+		for k, v := range values {
 			b.counters[k] += v
+		}
+		if s.worker != "" {
+			for _, k := range perWorkerCounters {
+				if v := values[k]; v > 0 {
+					b.counters[WorkerCounterKey(s.worker, k)] += v
+				}
+			}
 		}
 		for _, hm := range s.snap.GetHistograms() {
 			h, err := iev.Decompress(hm.GetHdrCompressed())
@@ -162,7 +183,7 @@ func (m *Manager) mergedWindowLocked() [2]int64 {
 func (m *Manager) writeMergedBundleLocked(dir string, ids []string, counters map[string]uint64, report verdict.Report, span [2]int64) error {
 	parts := make([]IntervalPart, 0, len(ids))
 	for _, id := range ids {
-		p := IntervalPart{Snapshots: m.bundles[id].intervals}
+		p := IntervalPart{Snapshots: m.bundles[id].intervals, Worker: id}
 		if w := m.workers[id]; w != nil && w.clockMeasured {
 			p.Offset = w.clockOffset
 		}
@@ -216,6 +237,9 @@ func (m *Manager) writeMergedBundleLocked(dir string, ids []string, counters map
 		"run_id":     m.runID,
 		"exit_code":  report.ExitCode,
 		"worker_ids": ids,
+	}
+	if EngineVersion != "" {
+		info["pulseforge_version"] = EngineVersion
 	}
 	if span[0] > 0 {
 		info["start_unix_nano"] = span[0]

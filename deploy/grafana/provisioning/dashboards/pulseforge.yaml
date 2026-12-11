@@ -1,0 +1,17 @@
+# Grafana dashboard provisioning: loads pulseforge-dashboard.json (uid
+# pulseforge-run) into a "PulseForge" folder. Mount at
+# /etc/grafana/provisioning/dashboards/ and mount the dashboard JSON at the
+# path below.
+apiVersion: 1
+providers:
+  - name: pulseforge
+    orgId: 1
+    folder: PulseForge
+    folderUid: pulseforge
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards/pulseforge
+      foldersFromFilesStructure: false

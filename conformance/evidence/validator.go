@@ -166,7 +166,9 @@ func checkCountersFromIntervals(dir string, totals map[string]uint64) error {
 			return err
 		}
 		for k, v := range snap.GetCounters().GetValues() {
-			agg[k] += v
+			if !iev.IntervalOnly(k) {
+				agg[k] += v
+			}
 		}
 	}
 	for k, v := range agg {

@@ -196,10 +196,7 @@ func scrubBytes(buf []byte, secrets [][]byte) []byte {
 func holdBack(buf []byte, secrets [][]byte) int {
 	max := 0
 	for _, sec := range secrets {
-		n := len(sec) - 1
-		if n > len(buf) {
-			n = len(buf)
-		}
+		n := min(len(sec)-1, len(buf))
 		for k := n; k > max; k-- {
 			if bytes.Equal(buf[len(buf)-k:], sec[:k]) {
 				max = k

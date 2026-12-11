@@ -41,7 +41,7 @@ func newLocal() *cobra.Command {
 	var leaseTTL, joinTTL, duration time.Duration
 	var tlsCert, tlsKey, tlsClientCA string
 	var gates, allows []string
-	var htmlPath, histDir, outDir string
+	var htmlPath, histDir, outDir, metricsBase string
 	cmd := &cobra.Command{
 		Use:   "local <scenario...>",
 		Short: "Run a distributed test from one command: a controller and N worker processes",
@@ -74,20 +74,8 @@ The dashboard is served on the controller address; paste the viewer token
 printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if processes < 0 || remote < 0 || processes+remote < 1 {
-				return &ExitError{Code: 3, Err: fmt.Errorf("local: need at least one worker (--processes or --remote)")}
-			}
-			if maxArrivals > run.SafetyCap && !allowHigh {
-				return &ExitError{Code: 3, Err: fmt.Errorf("local: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)}
-			}
-			if err := checkLeaseTTL(leaseTTL); err != nil {
-				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
-			}
-			if joinTTL <= 0 {
-				return &ExitError{Code: 3, Err: fmt.Errorf("local: --join-ttl must be positive")}
-			}
-			if duration < 0 {
-				return &ExitError{Code: 3, Err: fmt.Errorf("local: --duration must not be negative")}
+			if err := checkLocalFlags(processes, remote, maxArrivals, allowHigh, leaseTTL, joinTTL, duration); err != nil {
+				return &ExitError{Code: 3, Err: err}
 			}
 			parsedGates, err := parseGates(gates)
 			if err != nil {
@@ -183,18 +171,7 @@ printed at the start.`,
 
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
-			go func() {
-				t := time.NewTicker(time.Second)
-				defer t.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case now := <-t.C:
-						_ = mgr.Tick(now)
-					}
-				}
-			}()
+			go tickManager(ctx, mgr, managerTickEvery)
 
 			local := loopLis.Addr().String()
 			dash, scheme := local, "http"
@@ -248,6 +225,13 @@ printed at the start.`,
 				name := fmt.Sprintf("local-%d", i+1)
 				wargs := []string{"worker", "--controller", local}
 				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, executors)...)
+				if metricsBase != "" {
+					addr, err := workerMetricsAddr(metricsBase, i)
+					if err != nil {
+						return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
+					}
+					wargs = append(wargs, "--metrics-listen", addr)
+				}
 				wargs = append(wargs, args...)
 				c := exec.Command(exe, wargs...)
 				c.SysProcAttr = workerSysProcAttr()
@@ -264,15 +248,13 @@ printed at the start.`,
 				pipes.Add(2)
 				go func() { defer pipes.Done(); prefixLines(errOut, "["+name+"] ", stdout, quiet) }()
 				go func() { defer pipes.Done(); prefixLines(errOut, "["+name+"] ", stderr, quiet) }()
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					defer close(wp.done)
 					pipes.Wait()
 					if err := c.Wait(); err != nil && ctx.Err() == nil {
 						failed <- fmt.Errorf("worker %s exited: %w", name, err)
 					}
-				}()
+				})
 			}
 
 			// A worker process that dies leaves a slot nobody else will take
@@ -328,7 +310,7 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: the run ended without a verdict")}
 			}
 			if !quiet {
-				writeHuman(cmd.OutOrStdout(), sum)
+				printRunSummary(cmd.OutOrStdout(), mgr.MergedDir(), sum, 0)
 			}
 			fmt.Fprintf(errOut, "merged evidence: %s\n", mgr.MergedDir())
 			if err := fleetOutputs(errOut, mgr, plan, sum, outDir, htmlPath, histDir); err != nil {
@@ -356,6 +338,7 @@ printed at the start.`,
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
+	cmd.Flags().StringVar(&metricsBase, "metrics-listen-base", "", "serve Prometheus /metrics from each worker process: worker i listens on this host:port plus i (e.g. 127.0.0.1:9465)")
 	cmd.Flags().StringVar(&histDir, "history", "", "append this run's summary to DIR/history.jsonl")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not echo worker output or print the summary")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 2*time.Minute, "how long to wait for every worker to register")
@@ -371,6 +354,40 @@ printed at the start.`,
 		}
 	}
 	return cmd
+}
+
+// checkLocalFlags rejects `local` flag values that cannot make a run,
+// before anything is compiled, listened on or started.
+func checkLocalFlags(processes, remote int, maxArrivals uint64, allowHigh bool, leaseTTL, joinTTL, duration time.Duration) error {
+	if processes < 0 || remote < 0 || processes+remote < 1 {
+		return fmt.Errorf("local: need at least one worker (--processes or --remote)")
+	}
+	if maxArrivals > run.SafetyCap && !allowHigh {
+		return fmt.Errorf("local: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)
+	}
+	if err := checkLeaseTTL(leaseTTL); err != nil {
+		return fmt.Errorf("local: %w", err)
+	}
+	if joinTTL <= 0 {
+		return fmt.Errorf("local: --join-ttl must be positive")
+	}
+	if duration < 0 {
+		return fmt.Errorf("local: --duration must not be negative")
+	}
+	return nil
+}
+
+// workerMetricsAddr is worker i's metrics address: base's port plus i.
+func workerMetricsAddr(base string, i int) (string, error) {
+	host, port, err := net.SplitHostPort(base)
+	if err != nil {
+		return "", fmt.Errorf("--metrics-listen-base %q: %w", base, err)
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p <= 0 || p+i > 65535 {
+		return "", fmt.Errorf("--metrics-listen-base %q: need a port that leaves room for every worker", base)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(p+i)), nil
 }
 
 // workerPassThrough is the worker flags that must match `local`'s own:
@@ -403,10 +420,7 @@ func loopbackServer(h http.Handler) *http.Server {
 }
 
 func defaultProcesses() int {
-	n := runtime.NumCPU()
-	if n > 8 {
-		n = 8
-	}
+	n := min(runtime.NumCPU(), 8)
 	if n < 1 {
 		n = 1
 	}

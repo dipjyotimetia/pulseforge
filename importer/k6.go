@@ -174,7 +174,7 @@ func gjsonPointer(path string) string {
 		return ""
 	}
 	var b strings.Builder
-	for _, seg := range strings.Split(path, ".") {
+	for seg := range strings.SplitSeq(path, ".") {
 		b.WriteString("/" + strings.ReplaceAll(strings.ReplaceAll(seg, "~", "~0"), "/", "~1"))
 	}
 	return b.String()

@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"regexp"
 	"sort"
@@ -330,7 +331,7 @@ func (c *jmxCtx) csv(el *xnode, doc *Doc, planLevel bool) {
 	if d, _ := el.prop("delimiter"); d != "" && d != "," {
 		c.notes["CSV data set "+name+" uses delimiter "+strconv.Quote(d)+": pulseforge reads commas"] = true
 	}
-	for _, v := range strings.Split(varNames, ",") {
+	for v := range strings.SplitSeq(varNames, ",") {
 		if v = strings.TrimSpace(v); v != "" {
 			c.slots[v] = len(c.slots)
 		}
@@ -349,9 +350,7 @@ func (c *jmxCtx) scope(tree *xnode) *jmxCtx {
 		switch p.el.Name {
 		case "Arguments":
 			vars := make(map[string]string, len(next.vars))
-			for k, v := range next.vars {
-				vars[k] = v
-			}
+			maps.Copy(vars, next.vars)
 			next.vars = vars
 			next.addVars(p.el)
 		case "ConfigTestElement":
@@ -466,9 +465,7 @@ func threadGroup(p jmxPair, parent *jmxCtx) (Scenario, []Threshold, time.Duratio
 
 func cloneSlots(m map[string]int) map[string]int {
 	out := make(map[string]int, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
+	maps.Copy(out, m)
 	return out
 }
 

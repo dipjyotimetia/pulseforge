@@ -190,7 +190,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		config = map[string]string{}
 	}
 	allow := map[string]struct{}{}
-	for _, part := range strings.Split(config["allow_hosts"], ",") {
+	for part := range strings.SplitSeq(config["allow_hosts"], ",") {
 		host := normAllow(part)
 		if host != "" {
 			allow[host] = struct{}{}
@@ -326,8 +326,7 @@ type rejectErr struct{ msg string }
 func (e *rejectErr) Error() string { return e.msg }
 
 func (a *Adapter) failed(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error) *adapterv0.Outcome {
-	var re *rejectErr
-	if errors.As(err, &re) {
+	if re, ok := errors.AsType[*rejectErr](err); ok {
 		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", re.msg)
 	}
 	st, class, msg := classify(ctx, err)
@@ -554,19 +553,15 @@ func (a *Adapter) Shutdown(context.Context) error {
 	// the lock would stall every Execute meanwhile.
 	var wg sync.WaitGroup
 	for c := range open {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_ = c.Close(websocket.StatusGoingAway, "shutdown")
-		}()
+		})
 	}
 	for _, named := range sessions {
 		for _, s := range named {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				s.close(websocket.StatusGoingAway, "shutdown")
-			}()
+			})
 		}
 	}
 	wg.Wait()
@@ -697,10 +692,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 	if cap == nil {
 		cap = []byte(`{}`)
 	}
-	done := mono()
-	if done < dispatched {
-		done = dispatched
-	}
+	done := max(mono(), dispatched)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""

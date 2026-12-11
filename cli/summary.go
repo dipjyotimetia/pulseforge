@@ -3,16 +3,34 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/report"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/engine/summary"
 	"github.com/dipjyotimetia/pulseforge/history"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 )
+
+// printRunSummary prints the end-of-run summary from the evidence in dir:
+// the report's grouped text summary, or the short form when the evidence
+// cannot be read.
+func printRunSummary(w io.Writer, dir string, s run.Summary, apdexT time.Duration) {
+	color := false
+	if f, ok := w.(*os.File); ok {
+		color = isTerminal(f)
+	}
+	if dir != "" {
+		if err := report.WriteTextDir(dir, w, report.TextOptions{Color: color, ApdexT: apdexT}); err == nil {
+			return
+		}
+	}
+	writeHuman(w, s)
+}
 
 // writeHuman prints a short, readable account of a run: requests,
 // throughput, failures by class and status, and latency per metric.
@@ -85,6 +103,15 @@ func breakdown(c map[string]uint64, prefix string) []string {
 
 func d(ns int64) string { return time.Duration(ns).Round(time.Microsecond).String() }
 
+// historySeries reports whether histogram key k is a plan metric that
+// history records: not the scheduler's own lag, and not a derived series
+// such as journey_nano:<scenario>, whose keys carry ':' or '@'. A journey
+// spans every step, so counting it would make the record's worst p99 the
+// journey time rather than the slowest step.
+func historySeries(k string) bool {
+	return k != "scheduler_lag_nano" && !strings.ContainsAny(k, ":@")
+}
+
 // appendHistory records a run in DIR/history.jsonl for `history list`:
 // each plan metric's p50/p95/p99, count, errors and rate, the plan name,
 // the verdict and when the run started.
@@ -96,7 +123,7 @@ func appendHistory(dir string, plan *planv0.Plan, s run.Summary) error {
 	metrics := map[string]history.MetricStats{}
 	secs := s.Duration.Seconds()
 	for k, h := range s.Histograms {
-		if k == "scheduler_lag_nano" || h == nil || h.TotalCount() == 0 {
+		if !historySeries(k) || h == nil || h.TotalCount() == 0 {
 			continue
 		}
 		m := history.MetricStats{

@@ -3,8 +3,6 @@ package controller
 import (
 	"archive/zip"
 	"bytes"
-	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -22,6 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
@@ -442,12 +442,12 @@ func (s *workerSession) leaseExpired(now time.Time) bool {
 	return now.UnixNano() >= toLocalClock(exp, s.clock.offset())
 }
 
-// waitClock waits up to max for the first clock sample.
-func (s *workerSession) waitClock(ctx context.Context, max time.Duration) {
+// waitClock waits up to limit for the first clock sample.
+func (s *workerSession) waitClock(ctx context.Context, limit time.Duration) {
 	if _, _, ok := s.clock.best(); ok || s.clockReady == nil {
 		return
 	}
-	t := time.NewTimer(max)
+	t := time.NewTimer(limit)
 	defer t.Stop()
 	select {
 	case <-s.clockReady:
@@ -471,11 +471,7 @@ func sessErr(s *workerSession) error {
 // leaseCheckEvery is how often the worker compares its lease with the
 // clock: a quarter heartbeat, at least 50ms.
 func leaseCheckEvery(interval time.Duration) time.Duration {
-	d := interval / 4
-	if d < 50*time.Millisecond {
-		d = 50 * time.Millisecond
-	}
-	return d
+	return max(interval/4, 50*time.Millisecond)
 }
 
 // uploadRetryFor bounds how long a worker retries an evidence upload that

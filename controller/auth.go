@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -154,10 +155,8 @@ func Authorize(id Identity, action string) error {
 	if id.Role == "" {
 		return errUnauthorized
 	}
-	for _, allowed := range roleActions[id.Role] {
-		if allowed == action {
-			return nil
-		}
+	if slices.Contains(roleActions[id.Role], action) {
+		return nil
 	}
 	return errUnauthorized
 }

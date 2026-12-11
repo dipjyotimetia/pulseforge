@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"sync"
 	"time"
 
@@ -74,9 +75,7 @@ func (s *Server) Prepare(_ context.Context, req *adapterv0.PrepareRequest) (*ada
 		return &adapterv0.PrepareResponse{Ready: false, ErrorMessage: "config required"}, nil
 	}
 	s.config = make(map[string]string, len(req.GetConfig()))
-	for k, v := range req.GetConfig() {
-		s.config[k] = v
-	}
+	maps.Copy(s.config, req.GetConfig())
 	s.prepared = true
 	return &adapterv0.PrepareResponse{Ready: true}, nil
 }

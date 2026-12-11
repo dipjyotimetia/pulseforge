@@ -263,7 +263,7 @@ func dialDescribe(ctx context.Context, socketPath string) (*grpc.ClientConn, ada
 
 func dialDescribeRetry(ctx context.Context, socketPath string) (*grpc.ClientConn, adapterv0.AdapterClient, error) {
 	var last error
-	for attempt := 0; attempt < 50; attempt++ {
+	for range 50 {
 		if err := ctx.Err(); err != nil {
 			if last != nil {
 				return nil, nil, last

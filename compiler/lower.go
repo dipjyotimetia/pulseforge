@@ -41,6 +41,8 @@ type builder struct {
 
 type emitted struct {
 	step        *planv0.Step
+	scenario    string
+	name        string
 	file        string
 	line, col   int
 	field       string
@@ -115,6 +117,7 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	if n := labelCombinations(b.plan.Metrics); uint32(n) > b.cardinality {
 		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d label combinations exceed label cardinality %d", n, b.cardinality)
 	}
+	b.measureEveryOp()
 	b.finishSteps()
 	b.checkFlow()
 	if len(b.diags) > 0 {
@@ -476,11 +479,13 @@ func (b *builder) finishSteps() {
 
 func (b *builder) addStep(st *planv0.Step, n *yNode, field, name string) int {
 	e := emitted{
-		step:  st,
-		file:  b.rootFile,
-		line:  1,
-		col:   1,
-		field: field,
+		step:     st,
+		scenario: b.curScenario,
+		name:     name,
+		file:     b.rootFile,
+		line:     1,
+		col:      1,
+		field:    field,
 	}
 	if n != nil {
 		if n.file != "" {
@@ -537,6 +542,58 @@ func (b *builder) addCapture(ruleType, rule string, slot uint32) uint32 {
 		TargetSlot: slot,
 	})
 	return id
+}
+
+// measureEveryOp gives every op step of a scenario a latency metric, so
+// reports, summaries and Prometheus cover each request without a metrics:
+// entry per step. A step the metrics: block already measures keeps that
+// metric. The added metrics come after the declared ones, so threshold
+// metric indexes do not move. An unnamed step is called L<line>_<kind>.
+func (b *builder) measureEveryOp() {
+	taken := map[[2]string]bool{}
+	for _, m := range b.plan.Metrics {
+		taken[[2]string{m.GetScenario(), m.GetStep()}] = true
+	}
+	for i := range b.emitted {
+		e := &b.emitted[i]
+		st := e.step
+		if st == nil || st.GetOpcode() != planv0.Opcode_OP || st.GetMetricId() != 0 || e.scenario == "" {
+			continue
+		}
+		name := e.name
+		if name == "" {
+			base := generatedStepName(e.line, st.GetKind())
+			name = base
+			for n := 2; ; n++ {
+				key := [2]string{e.scenario, name}
+				if _, named := b.stepByName[key]; !named && !taken[key] {
+					break
+				}
+				name = base + "_" + strconv.Itoa(n)
+			}
+		}
+		taken[[2]string{e.scenario, name}] = true
+		b.plan.Metrics = append(b.plan.Metrics, &planv0.MetricDef{Scenario: e.scenario, Step: name, Measure: "latency_nano"})
+		st.MetricId = uint32(len(b.plan.Metrics))
+	}
+}
+
+// generatedStepName names an unnamed op step from its source line and kind,
+// using only characters that are safe in metric keys and labels.
+func generatedStepName(line int, kind string) string {
+	var sb strings.Builder
+	sb.WriteString("L" + strconv.Itoa(line))
+	if kind != "" {
+		sb.WriteByte('_')
+		for _, r := range strings.ToLower(kind) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				sb.WriteRune(r)
+			} else {
+				sb.WriteByte('_')
+			}
+		}
+	}
+	return sb.String()
 }
 
 func labelCombinations(metrics []*planv0.MetricDef) int {

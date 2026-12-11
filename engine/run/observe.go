@@ -47,6 +47,9 @@ type Observe struct {
 	OutRequests string
 	// SampleRate keeps this fraction of requests in OutRequests (0 or 1: all).
 	SampleRate float64
+	// Version is the pulseforge version for pulseforge_run_info. Empty uses
+	// the module version recorded in the binary.
+	Version string
 }
 
 // observer feeds the live metric sinks from the run's hot path. Every
@@ -104,7 +107,18 @@ func newObserver(cfg Config, clock port.Clock) (*observer, error) {
 	} else {
 		o.reg.SetLabels(cfg.RunID, cfg.Observe.WorkerID)
 	}
+	start := o.wall0
+	if cfg.StartUnixNano > 0 {
+		start = time.Unix(0, cfg.StartUnixNano)
+	}
+	o.reg.SetRunInfo(export.RunInfo{Plan: cfg.Plan.GetHeader().GetName(), Version: cfg.Observe.Version, Start: start})
 	o.reg.Declare(o.activeScenarios(cfg)...)
+	checks := scenarioChecks(cfg.Plan)
+	for i, name := range o.scenarios {
+		if scenarioActive(cfg.Scenarios, uint32(i)) {
+			o.reg.DeclareChecks(name, checks[i]...)
+		}
+	}
 	if cfg.Observe.OutRequests != "" {
 		raw, err := export.OpenRaw(cfg.Observe.OutRequests, cfg.Observe.SampleRate)
 		if err != nil {
@@ -196,15 +210,30 @@ func (o *observer) journeyAttrs(scenario uint32, index uint64) []attribute.KeyVa
 	}
 }
 
-// journey counts one journey outcome.
-func (o *observer) journey(ctx context.Context, scenario uint32, outcome string) {
+// journey counts one journey outcome; nanos is its duration from the
+// intended start (0 for an interrupted journey).
+func (o *observer) journey(ctx context.Context, scenario uint32, outcome string, nanos int64) {
 	if o == nil {
 		return
 	}
 	name := o.scenario(scenario)
 	o.reg.Journey(name, outcome)
+	if nanos > 0 {
+		o.reg.ObserveJourney(name, nanos)
+	}
 	if o.otlp {
 		o.pipe.RecordJourney(ctx, name, outcome)
+	}
+}
+
+// checks counts a journey's soft check outcomes.
+func (o *observer) checks(scenario uint32, checks []interp.CheckSample) {
+	if o == nil || len(checks) == 0 {
+		return
+	}
+	name := o.scenario(scenario)
+	for _, c := range checks {
+		o.reg.Check(name, c.Name, c.Pass)
 	}
 }
 
@@ -269,7 +298,7 @@ func (o *observer) dropped(ctx context.Context, scenario uint32) {
 		return
 	}
 	o.reg.DroppedArrival(o.scenario(scenario))
-	o.journey(ctx, scenario, export.OutcomeMissed)
+	o.journey(ctx, scenario, export.OutcomeMissed, 0)
 }
 
 // miss accounts the scheduler's own misses, reported when it returns.
@@ -279,7 +308,7 @@ func (o *observer) miss(ctx context.Context, m scheduler.Miss) {
 	}
 	switch m.Cause {
 	case scheduler.CausePaused:
-		o.journey(ctx, m.Arrival.Scenario, export.OutcomePaused)
+		o.journey(ctx, m.Arrival.Scenario, export.OutcomePaused, 0)
 	case scheduler.CausePastEnd:
 		// Outside the window: never due, not a journey outcome.
 	default:
@@ -417,6 +446,39 @@ func closedChan() <-chan struct{} {
 	return c
 }
 
+// scenarioRange is the [begin, end) step range of scenario i: from its entry
+// step to the next scenario's entry step.
+func scenarioRange(plan *planv0.Plan, i int) (begin, end int) {
+	scens := plan.GetScenarios()
+	begin = int(scens[i].GetEntryStep())
+	end = len(plan.GetSteps())
+	for j, other := range scens {
+		if e := int(other.GetEntryStep()); j != i && e > begin && e < end {
+			end = e
+		}
+	}
+	return begin, end
+}
+
+// scenarioChecks lists each scenario's soft check names, in step order and
+// without repeats, so their counters can be declared before the first
+// journey.
+func scenarioChecks(plan *planv0.Plan) [][]string {
+	steps := plan.GetSteps()
+	out := make([][]string, len(plan.GetScenarios()))
+	for i := range out {
+		begin, end := scenarioRange(plan, i)
+		seen := map[string]bool{}
+		for k := begin; k < end && k < len(steps); k++ {
+			if n, ok := strings.CutPrefix(steps[k].GetKind(), interp.CheckKindPrefix); ok && !seen[n] {
+				seen[n] = true
+				out[i] = append(out[i], n)
+			}
+		}
+	}
+	return out
+}
+
 // scenarioNames names each scenario from the plan metrics bound to its
 // steps (the plan keeps no scenario names of its own). A scenario's steps
 // run from its entry step to the next scenario's; one without a bound
@@ -426,15 +488,9 @@ func scenarioNames(plan *planv0.Plan) []string {
 	steps := plan.GetSteps()
 	metrics := plan.GetMetrics()
 	out := make([]string, len(scens))
-	for i, sc := range scens {
+	for i := range scens {
 		out[i] = "scenario_" + strconv.Itoa(i)
-		begin := int(sc.GetEntryStep())
-		end := len(steps)
-		for j, other := range scens {
-			if j != i && int(other.GetEntryStep()) > begin && int(other.GetEntryStep()) < end {
-				end = int(other.GetEntryStep())
-			}
-		}
+		begin, end := scenarioRange(plan, i)
 		for k := begin; k < end && k < len(steps); k++ {
 			id := steps[k].GetMetricId()
 			if id > 0 && int(id) <= len(metrics) && metrics[id-1].GetScenario() != "" {

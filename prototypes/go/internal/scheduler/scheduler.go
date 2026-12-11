@@ -158,10 +158,11 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 	deadline := start.Add(cfg.Duration)
 
 	next := start
+arrivals:
 	for time.Now().Before(deadline) {
 		select {
 		case <-runCtx.Done():
-			break
+			break arrivals
 		default:
 		}
 		now := time.Now()
@@ -190,7 +191,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 			select {
 			case <-runCtx.Done():
 				timer.Stop()
-				break
+				break arrivals
 			case <-timer.C:
 			}
 		}

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -109,8 +110,7 @@ func toConnect(err error) error {
 	if err == nil {
 		return nil
 	}
-	var ce *connect.Error
-	if errors.As(err, &ce) {
+	if _, ok := errors.AsType[*connect.Error](err); ok {
 		return err
 	}
 	if s, ok := status.FromError(err); ok {
@@ -157,5 +157,12 @@ func (s *sessionStream) Recv() (*workerv0.SessionFrame, error) { return s.s.Rece
 func (s *sessionStream) SetHeader(metadata.MD) error           { return nil }
 func (s *sessionStream) SendHeader(metadata.MD) error          { return s.s.SendHeaders() }
 func (s *sessionStream) SetTrailer(metadata.MD)                {}
-func (s *sessionStream) SendMsg(m any) error                   { return s.s.Send(m.(*workerv0.SessionFrame)) }
-func (s *sessionStream) RecvMsg(m any) error                   { return errors.New("controller: RecvMsg unsupported") }
+func (s *sessionStream) SendMsg(m any) error {
+	f, ok := m.(*workerv0.SessionFrame)
+	if !ok {
+		return fmt.Errorf("controller: SendMsg wants *SessionFrame, got %T", m)
+	}
+	return s.s.Send(f)
+}
+
+func (s *sessionStream) RecvMsg(m any) error { return errors.New("controller: RecvMsg unsupported") }

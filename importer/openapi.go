@@ -100,7 +100,7 @@ func (o *oaImport) resolve(n oaNode) oaNode {
 			return nil
 		}
 		cur := o.root
-		for _, seg := range strings.Split(path, "/") {
+		for seg := range strings.SplitSeq(path, "/") {
 			seg = strings.ReplaceAll(strings.ReplaceAll(seg, "~1", "/"), "~0", "~")
 			cur = oaGet(cur, seg)
 		}

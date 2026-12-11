@@ -12,7 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -196,11 +196,8 @@ func P99(samples []int64) int64 {
 	}
 	ordered := make([]int64, n)
 	copy(ordered, samples)
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i] < ordered[j] })
-	idx := (n*99+99)/100 - 1
-	if idx < 0 {
-		idx = 0
-	}
+	slices.Sort(ordered)
+	idx := max((n*99+99)/100-1, 0)
 	if idx >= n {
 		idx = n - 1
 	}

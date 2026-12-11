@@ -1,32 +1,50 @@
 // Package deploy holds monitoring assets (Grafana, Prometheus, Kubernetes).
-// Its test keeps them on the shared metric contract.
+// Its test keeps them on the metric contract that engine/export exports.
 package deploy
 
 import (
 	"encoding/json"
 	"os"
+	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/dipjyotimetia/pulseforge/engine/export"
 	"github.com/goccy/go-yaml"
 )
 
-// contract is the shared metric naming contract (docs/reporting.md):
-// each name and the labels it carries.
+// contract is every metric family engine/export exports, with the labels
+// it carries (docs/observability.md).
 var contract = map[string][]string{
-	"pulseforge_requests_total":            {"run", "scenario", "step", "status", "error_class", "worker"},
-	"pulseforge_request_duration_seconds":  {"run", "scenario", "step", "worker"},
-	"pulseforge_journeys_total":            {"run", "scenario", "outcome", "worker"},
-	"pulseforge_vus":                       {"run", "scenario", "worker"},
-	"pulseforge_in_flight":                 {"run", "worker"},
-	"pulseforge_data_sent_bytes_total":     {"run", "worker"},
-	"pulseforge_data_received_bytes_total": {"run", "worker"},
-	"pulseforge_dropped_arrivals_total":    {"run", "scenario", "worker"},
-	"pulseforge_scheduler_lag_seconds":     {"run", "worker"},
+	export.NameRequests:      {"run", "scenario", "step", "status", "error_class", "worker"},
+	export.NameDuration:      {"run", "scenario", "step", "worker"},
+	export.NameJourneys:      {"run", "scenario", "outcome", "worker"},
+	export.NameJourneyDur:    {"run", "scenario", "worker"},
+	export.NameChecks:        {"run", "scenario", "check", "result", "worker"},
+	export.NameVUs:           {"run", "scenario", "worker"},
+	export.NameInFlight:      {"run", "worker"},
+	export.NameBytesSent:     {"run", "worker"},
+	export.NameBytesReceived: {"run", "worker"},
+	export.NameDropped:       {"run", "scenario", "worker"},
+	export.NameSchedulerLag:  {"run", "worker"},
+	export.NameRunInfo:       {"run", "plan", "version", "worker"},
+	export.NameRunStart:      {"run", "worker"},
 }
 
-var histograms = map[string]bool{"pulseforge_request_duration_seconds": true, "pulseforge_scheduler_lag_seconds": true}
+// The label table above covers exactly the families the registry exports.
+func TestContractCoversExportedFamilies(t *testing.T) {
+	if len(contract) != len(export.Names) {
+		t.Fatalf("contract lists %d families, engine/export %d", len(contract), len(export.Names))
+	}
+	for _, n := range export.Names {
+		if _, ok := contract[n]; !ok {
+			t.Errorf("engine/export exports %s; add its labels to the contract", n)
+		}
+	}
+}
 
 var metricRe = regexp.MustCompile(`\bpulseforge_[a-z_]+`)
 
@@ -35,111 +53,344 @@ var selectorRe = regexp.MustCompile(`\b(pulseforge_[a-z_]+)\{([^}]*)\}`)
 
 var labelRe = regexp.MustCompile(`([a-z_]+)\s*(=~|!~|!=|=)`)
 
-// checkExpr fails on a metric name outside the contract, or a label the
-// metric does not carry.
-func checkExpr(t *testing.T, where, expr string) int {
+// windowRe matches a range or subquery window: [5m], [$__range:].
+var windowRe = regexp.MustCompile(`\[([^\]:]+)(:[^\]]*)?\]`)
+
+// family maps a series name (with a histogram suffix) to its family.
+func family(name string) string {
+	for _, sfx := range []string{"_bucket", "_sum", "_count"} {
+		if b, ok := strings.CutSuffix(name, sfx); ok && export.Histograms[b] {
+			return b
+		}
+	}
+	return name
+}
+
+// checkExpr fails on a metric name engine/export does not export, or a
+// label the metric does not carry. It returns the families it read.
+func checkExpr(t *testing.T, where, expr string) []string {
 	t.Helper()
-	n := 0
+	var fams []string
 	for _, name := range metricRe.FindAllString(expr, -1) {
-		base := name
-		for _, sfx := range []string{"_bucket", "_sum", "_count"} {
-			if b, ok := strings.CutSuffix(name, sfx); ok && histograms[b] {
-				base = b
-			}
-		}
+		base := family(name)
 		if _, ok := contract[base]; !ok {
-			t.Errorf("%s: metric %s is not in the contract", where, name)
+			t.Errorf("%s: metric %s is not exported by engine/export", where, name)
 		}
-		n++
+		fams = append(fams, base)
 	}
 	for _, m := range selectorRe.FindAllStringSubmatch(expr, -1) {
-		base := m[1]
-		for _, sfx := range []string{"_bucket", "_sum", "_count"} {
-			base = strings.TrimSuffix(base, sfx)
-		}
-		labels := contract[base]
+		base := family(m[1])
 		for _, l := range labelRe.FindAllStringSubmatch(m[2], -1) {
-			ok := l[1] == "le" && histograms[base]
-			for _, have := range labels {
-				ok = ok || have == l[1]
-			}
+			ok := (l[1] == "le" && export.Histograms[base]) || slices.Contains(contract[base], l[1])
 			if !ok {
 				t.Errorf("%s: %s has no label %q", where, m[1], l[1])
 			}
 		}
 	}
-	return n
+	return fams
 }
 
-func TestGrafanaDashboardUsesContractMetrics(t *testing.T) {
-	raw, err := os.ReadFile("grafana/pulseforge-dashboard.json")
+type target struct {
+	Expr       string         `json:"expr"`
+	RefID      string         `json:"refId"`
+	Datasource map[string]any `json:"datasource"`
+}
+
+type panel struct {
+	ID          int            `json:"id"`
+	Title       string         `json:"title"`
+	Type        string         `json:"type"`
+	Description string         `json:"description"`
+	Datasource  map[string]any `json:"datasource"`
+	GridPos     struct{ H, W, X, Y int }
+	Targets     []target `json:"targets"`
+	Panels      []panel  `json:"panels"` // a collapsed row's panels
+}
+
+type variable struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Query   any    `json:"query"`
+	Options []struct {
+		Value string `json:"value"`
+	} `json:"options"`
+}
+
+type dashboard struct {
+	UID        string   `json:"uid"`
+	Title      string   `json:"title"`
+	Tags       []string `json:"tags"`
+	Links      []any    `json:"links"`
+	Templating struct {
+		List []variable `json:"list"`
+	} `json:"templating"`
+	Annotations struct {
+		List []struct {
+			Name       string         `json:"name"`
+			Expr       string         `json:"expr"`
+			Datasource map[string]any `json:"datasource"`
+		} `json:"list"`
+	} `json:"annotations"`
+	Panels []panel `json:"panels"`
+}
+
+const dashboardPath = "grafana/pulseforge-dashboard.json"
+
+func loadDashboard(t *testing.T) dashboard {
+	t.Helper()
+	raw, err := os.ReadFile(dashboardPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dash struct {
-		Templating struct {
-			List []struct {
-				Name  string `json:"name"`
-				Type  string `json:"type"`
-				Query any    `json:"query"`
-			} `json:"list"`
-		} `json:"templating"`
-		Panels []struct {
-			Title   string `json:"title"`
-			Type    string `json:"type"`
-			Targets []struct {
-				Expr string `json:"expr"`
-			} `json:"targets"`
-		} `json:"panels"`
+	var d dashboard
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatalf("%s: %v", dashboardPath, err)
 	}
-	if err := json.Unmarshal(raw, &dash); err != nil {
-		t.Fatal(err)
+	return d
+}
+
+// all flattens the dashboard's panels, including those inside collapsed rows.
+func (d dashboard) all() []panel {
+	var out []panel
+	for _, p := range d.Panels {
+		out = append(out, p)
+		out = append(out, p.Panels...)
 	}
-	vars := map[string]bool{}
-	for _, v := range dash.Templating.List {
-		vars[v.Name] = true
+	return out
+}
+
+func TestDashboardIdentity(t *testing.T) {
+	d := loadDashboard(t)
+	if d.UID != "pulseforge-run" {
+		t.Errorf("uid %q: keep it stable, links point at /d/pulseforge-run", d.UID)
+	}
+	if d.Title == "" || !slices.Contains(d.Tags, "pulseforge") || len(d.Links) == 0 {
+		t.Errorf("title %q tags %v links %d", d.Title, d.Tags, len(d.Links))
+	}
+	vars := map[string]variable{}
+	for _, v := range d.Templating.List {
+		vars[v.Name] = v
 		if q, ok := v.Query.(map[string]any); ok {
 			if s, _ := q["query"].(string); s != "" {
 				checkExpr(t, "variable "+v.Name, s)
 			}
 		}
 	}
-	for _, want := range []string{"datasource", "run", "scenario", "step", "worker"} {
-		if !vars[want] {
+	for _, want := range []string{"datasource", "run", "scenario", "step", "worker", "apdex_t", "apdex_f", "slo_p95", "slo_error"} {
+		if _, ok := vars[want]; !ok {
 			t.Errorf("dashboard lacks variable %s", want)
 		}
 	}
-	seen := map[string]bool{}
-	exprs := 0
-	for _, p := range dash.Panels {
+	// Apdex is computed from le buckets, so its thresholds must be bounds.
+	for _, name := range []string{"apdex_t", "apdex_f"} {
+		for _, o := range vars[name].Options {
+			f, err := strconv.ParseFloat(o.Value, 64)
+			if err != nil || !slices.Contains(export.DurationBuckets, f) {
+				t.Errorf("%s option %q is not a request-duration bucket bound", name, o.Value)
+			}
+		}
+	}
+}
+
+func TestDashboardPanels(t *testing.T) {
+	d := loadDashboard(t)
+	ids := map[int]string{}
+	read := map[string]bool{}
+	rows := 0
+	for _, p := range d.all() {
+		if prev, dup := ids[p.ID]; dup {
+			t.Errorf("panel id %d used by %q and %q", p.ID, prev, p.Title)
+		}
+		ids[p.ID] = p.Title
+		if p.Description == "" {
+			t.Errorf("panel %q has no description", p.Title)
+		}
 		if p.Type == "row" {
+			rows++
 			continue
+		}
+		if uid, _ := p.Datasource["uid"].(string); uid != "${datasource}" {
+			t.Errorf("panel %q datasource %v, want ${datasource}", p.Title, p.Datasource)
 		}
 		if len(p.Targets) == 0 {
 			t.Errorf("panel %q has no query", p.Title)
 		}
 		for _, tg := range p.Targets {
-			exprs += checkExpr(t, "panel "+p.Title, tg.Expr)
-			for _, n := range metricRe.FindAllString(tg.Expr, -1) {
-				seen[n] = true
+			where := "panel " + p.Title + "/" + tg.RefID
+			if uid, _ := tg.Datasource["uid"].(string); uid != "${datasource}" {
+				t.Errorf("%s: datasource %v, want ${datasource}", where, tg.Datasource)
+			}
+			for _, f := range checkExpr(t, where, tg.Expr) {
+				read[f] = true
+			}
+			checkWindows(t, where, tg.Expr)
+		}
+	}
+	if rows < 6 {
+		t.Errorf("%d rows, want the overview, throughput, latency, journeys, fleet, health and step rows", rows)
+	}
+	for _, a := range d.Annotations.List {
+		if a.Expr == "" {
+			continue
+		}
+		if uid, _ := a.Datasource["uid"].(string); uid != "${datasource}" {
+			t.Errorf("annotation %q datasource %v", a.Name, a.Datasource)
+		}
+		for _, f := range checkExpr(t, "annotation "+a.Name, a.Expr) {
+			read[f] = true
+		}
+	}
+	for _, name := range export.Names {
+		if !read[name] {
+			t.Errorf("no panel or annotation reads %s", name)
+		}
+	}
+}
+
+// badWindows lists the range windows that neither follow the scrape
+// interval ($__rate_interval) nor cover the time range ($__range).
+func badWindows(expr string) []string {
+	var bad []string
+	for _, m := range windowRe.FindAllStringSubmatch(expr, -1) {
+		if w := m[1]; w != "$__rate_interval" && w != "$__range" {
+			bad = append(bad, w)
+		}
+	}
+	return bad
+}
+
+func checkWindows(t *testing.T, where, expr string) {
+	t.Helper()
+	for _, w := range badWindows(expr) {
+		t.Errorf("%s: window [%s]; use $__rate_interval or $__range", where, w)
+	}
+}
+
+func TestDashboardLayout(t *testing.T) {
+	type rect struct {
+		title      string
+		x, y, w, h int
+	}
+	var placed []rect
+	for _, p := range loadDashboard(t).all() {
+		g := p.GridPos
+		if g.W <= 0 || g.H <= 0 || g.X < 0 || g.X+g.W > 24 {
+			t.Errorf("panel %q gridPos %+v outside the 24-column grid", p.Title, g)
+		}
+		r := rect{p.Title, g.X, g.Y, g.W, g.H}
+		for _, o := range placed {
+			if r.x < o.x+o.w && o.x < r.x+r.w && r.y < o.y+o.h && o.y < r.y+r.h {
+				t.Errorf("panels %q and %q overlap", r.title, o.title)
+			}
+		}
+		placed = append(placed, r)
+	}
+}
+
+func TestWindowCheckRejectsFixedWindows(t *testing.T) {
+	tests := []struct {
+		expr string
+		ok   bool
+	}{
+		{`sum(rate(pulseforge_requests_total{run=~"$run"}[$__rate_interval]))`, true},
+		{`sum(increase(pulseforge_requests_total[$__range]))`, true},
+		{`avg_over_time((sum(rate(pulseforge_requests_total[$__rate_interval])) > 0)[$__range:])`, true},
+		{`sum(rate(pulseforge_requests_total[1m]))`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			if bad := badWindows(tt.expr); (len(bad) == 0) != tt.ok {
+				t.Fatalf("bad windows %v, want ok=%v", bad, tt.ok)
+			}
+		})
+	}
+}
+
+func readYAML(t *testing.T, file string, v any) {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(raw, v); err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+}
+
+func TestGrafanaProvisioning(t *testing.T) {
+	var ds struct {
+		APIVersion  int `yaml:"apiVersion"`
+		Datasources []struct {
+			Name, Type, URL string
+			UID             string         `yaml:"uid"`
+			JSONData        map[string]any `yaml:"jsonData"`
+		} `yaml:"datasources"`
+	}
+	readYAML(t, "grafana/provisioning/datasources/prometheus.yaml", &ds)
+	if ds.APIVersion != 1 || len(ds.Datasources) != 1 || ds.Datasources[0].Type != "prometheus" || ds.Datasources[0].URL == "" {
+		t.Fatalf("datasource provisioning %+v", ds)
+	}
+	if ds.Datasources[0].JSONData["timeInterval"] != "5s" {
+		t.Errorf("timeInterval %v: match the 5s scrape interval", ds.Datasources[0].JSONData["timeInterval"])
+	}
+
+	var dp struct {
+		APIVersion int `yaml:"apiVersion"`
+		Providers  []struct {
+			Type    string `yaml:"type"`
+			Options struct {
+				Path string `yaml:"path"`
+			} `yaml:"options"`
+		} `yaml:"providers"`
+	}
+	readYAML(t, "grafana/provisioning/dashboards/pulseforge.yaml", &dp)
+	if dp.APIVersion != 1 || len(dp.Providers) != 1 || dp.Providers[0].Type != "file" || dp.Providers[0].Options.Path == "" {
+		t.Fatalf("dashboard provisioning %+v", dp)
+	}
+	dir := dp.Providers[0].Options.Path
+
+	var compose struct {
+		Services map[string]struct {
+			Image       string            `yaml:"image"`
+			Volumes     []string          `yaml:"volumes"`
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	readYAML(t, "grafana/docker-compose.yaml", &compose)
+	g, p := compose.Services["grafana"], compose.Services["prometheus"]
+	if g.Image == "" || p.Image == "" {
+		t.Fatalf("compose services %v", compose.Services)
+	}
+	mounts := map[string]string{}
+	for _, v := range append(g.Volumes, p.Volumes...) {
+		parts := strings.Split(v, ":")
+		if len(parts) >= 2 && strings.HasPrefix(parts[0], ".") {
+			mounts[parts[1]] = parts[0]
+			if _, err := os.Stat(path.Join("grafana", parts[0])); err != nil {
+				t.Errorf("compose mounts %s, which does not exist", parts[0])
 			}
 		}
 	}
-	if exprs == 0 {
-		t.Fatal("no PromQL found")
+	if src := mounts[path.Join(dir, "pulseforge-dashboard.json")]; src != "./pulseforge-dashboard.json" {
+		t.Errorf("compose does not mount the dashboard into the provider path %s (mounts %v)", dir, mounts)
 	}
-	// Every contract metric has a panel.
-	for name := range contract {
-		found := false
-		for s := range seen {
-			found = found || strings.HasPrefix(s, name)
-		}
-		if !found {
-			t.Errorf("no panel reads %s", name)
-		}
+	if g.Environment["GF_AUTH_ANONYMOUS_ENABLED"] != "true" || g.Environment["GF_AUTH_ANONYMOUS_ORG_ROLE"] != "Viewer" {
+		t.Errorf("anonymous viewer access not enabled: %v", g.Environment)
 	}
-	if !strings.Contains(string(raw), `histogram_quantile(0.99, sum by (le, step) (rate(pulseforge_request_duration_seconds_bucket{`) {
-		t.Error("latency percentiles are not computed from the duration buckets by step")
+
+	var prom struct {
+		Global struct {
+			ScrapeInterval string `yaml:"scrape_interval"`
+		} `yaml:"global"`
+		RuleFiles     []string `yaml:"rule_files"`
+		ScrapeConfigs []struct {
+			JobName     string `yaml:"job_name"`
+			HonorLabels bool   `yaml:"honor_labels"`
+		} `yaml:"scrape_configs"`
+	}
+	readYAML(t, "grafana/prometheus.yaml", &prom)
+	if prom.Global.ScrapeInterval != "5s" || len(prom.ScrapeConfigs) == 0 || !prom.ScrapeConfigs[0].HonorLabels || len(prom.RuleFiles) == 0 {
+		t.Errorf("demo Prometheus config %+v: want a 5s scrape with honor_labels and the rules", prom)
 	}
 }
 
@@ -156,26 +407,14 @@ func TestRulesUseContractMetrics(t *testing.T) {
 	var plain struct {
 		Groups []group `yaml:"groups"`
 	}
-	raw, err := os.ReadFile("prometheus/pulseforge-rules.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(raw, &plain); err != nil {
-		t.Fatal(err)
-	}
+	readYAML(t, "prometheus/pulseforge-rules.yaml", &plain)
 	var crd struct {
 		Kind string `yaml:"kind"`
 		Spec struct {
 			Groups []group `yaml:"groups"`
 		} `yaml:"spec"`
 	}
-	raw, err = os.ReadFile("k8s/prometheusrule.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(raw, &crd); err != nil {
-		t.Fatal(err)
-	}
+	readYAML(t, "k8s/prometheusrule.yaml", &crd)
 	if crd.Kind != "PrometheusRule" || len(crd.Spec.Groups) != len(plain.Groups) {
 		t.Fatalf("PrometheusRule out of step with the plain rules: kind %q, %d groups vs %d", crd.Kind, len(crd.Spec.Groups), len(plain.Groups))
 	}

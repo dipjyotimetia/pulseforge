@@ -561,9 +561,28 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	// the arrival scheduler and feed the scheduler-lag series; closed-loop
 	// (vus) iterations start when the user is ready, so they have no lag.
 	live := newLiveWindow()
+	scenNames := scenarioNames(cfg.Plan)
+	active := make([]atomic.Int64, len(scenNames))
+	// sampleGauges reads the concurrency gauges that each interval snapshot
+	// stores: journeys in progress per scenario and in total, and live
+	// closed-loop users.
+	sampleGauges := func() map[string]uint64 {
+		g := map[string]uint64{
+			"in_flight": uint64(max(live.inFlight.Load(), 0)),
+			"vus":       uint64(max(live.vus.Load(), 0)),
+		}
+		for i := range active {
+			g["active."+scenNames[i]] = uint64(max(active[i].Load(), 0))
+		}
+		return g
+	}
 	runJourney := func(scenario uint32, index uint64, intended int64, openLoop bool) {
 		live.inFlight.Add(1)
 		defer live.inFlight.Add(-1)
+		if int(scenario) < len(active) {
+			active[scenario].Add(1)
+			defer active[scenario].Add(-1)
+		}
 		defer obs.journeyStart(scenario)()
 		if cfg.Hold != nil {
 			cfg.Hold(ctx)
@@ -580,7 +599,8 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			rec.Add("ops.errors", 1)
 			rec.Add("data_exhausted", 1)
 			rec.Add(FailureCounter("data_exhausted", ""), 1)
-			obs.journey(ctx, scenario, journeyOutcome(false, false))
+			rec.Add("journeys."+scenNames[scenario]+"."+journeyOutcome(false, false), 1)
+			obs.journey(ctx, scenario, journeyOutcome(false, false), 0)
 			return
 		}
 		sctx, endSpan := pipe.StartSession(ctx, "journey", obs.journeyAttrs(scenario, index)...)
@@ -641,7 +661,20 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			rec.Add("ops.errors", 1)
 			recordFailure(rec, cfg.Plan, res, err)
 		}
-		obs.journey(ctx, scenario, journeyOutcome(ok, interrupted))
+		outcome := journeyOutcome(ok, interrupted)
+		var journeyNanos int64
+		if !interrupted {
+			journeyNanos = max(clock.Mono()-intended, 0)
+		}
+		name := scenNames[scenario]
+		rec.Update(func(tx record.Tx) {
+			tx.Add("journeys."+name+"."+outcome, 1)
+			if !interrupted {
+				tx.Observe("journey_nano:"+name, journeyNanos)
+			}
+		})
+		obs.journey(ctx, scenario, outcome, journeyNanos)
+		obs.checks(scenario, res.Checks)
 		recordChecks(rec, res.Checks)
 		for _, op := range res.Ops {
 			obs.op(sctx, scenario, int64(index), op, interrupted)
@@ -652,6 +685,12 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 				// One lock round trip per op, with prebuilt keys.
 				rec.Update(func(tx record.Tx) {
 					tx.Add("ops.total", 1)
+					if op.BytesSent > 0 {
+						tx.Add("bytes.sent", uint64(op.BytesSent))
+					}
+					if op.BytesRecv > 0 {
+						tx.Add("bytes.received", uint64(op.BytesRecv))
+					}
 					if !op.OK {
 						tx.Add("ops.failed", 1)
 						tx.Add(failedKey(op.ErrorClass), 1)
@@ -878,7 +917,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 				progress(time.Now(), false)
 			case <-snap.C:
 				now := time.Now().UnixNano()
-				intervals = append(intervals, rec.Snapshot(lastSnap, now))
+				intervals = append(intervals, rec.SnapshotWith(lastSnap, now, sampleGauges()))
 				lastSnap = now
 			}
 		}
@@ -1047,7 +1086,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if endUnix < lastSnap {
 		endUnix = lastSnap
 	}
-	intervals = append(intervals, rec.Snapshot(lastSnap, endUnix))
+	intervals = append(intervals, rec.SnapshotWith(lastSnap, endUnix, sampleGauges()))
 	if werr := bundle.Write(cfg.OutDir, bundle.Files{
 		RunID:         cfg.RunID,
 		Plan:          cfg.Plan,
@@ -1062,6 +1101,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			"journeys_completed":   doneN.Load(),
 			"journeys_failed":      failed.Load(),
 			"journeys_interrupted": interruptedN.Load(),
+			"pulseforge_version":   cfg.Observe.Version,
 		},
 		WorkerIDs:   []string{"local"},
 		Counters:    rec.Counters(),

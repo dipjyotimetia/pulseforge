@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 )
 
 // metadataAddrs are cloud instance metadata addresses that are not
@@ -46,10 +47,8 @@ func IsMetadata(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	for _, v4 := range embeddedV4s(ip) {
-		if isMetadataExact(v4) {
-			return true
-		}
+	if slices.ContainsFunc(embeddedV4s(ip), isMetadataExact) {
+		return true
 	}
 	return isMetadataExact(ip)
 }
@@ -58,12 +57,7 @@ func isMetadataExact(ip net.IP) bool {
 	if ip.Equal(net.IPv4(169, 254, 169, 254)) {
 		return true
 	}
-	for _, m := range metadataAddrs {
-		if ip.Equal(m) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(metadataAddrs, ip.Equal)
 }
 
 // embeddedV4s returns every IPv4 address ip may lead to: an IPv4 address
