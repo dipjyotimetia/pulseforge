@@ -52,6 +52,7 @@ func phaseSum(t *testing.T, out *adapterv0.Outcome) int64 {
 
 func TestPhasesNewThenReusedConnection(t *testing.T) {
 	const think, trickle = 30 * time.Millisecond, 30 * time.Millisecond
+	const receiveSlack = 5 * time.Millisecond
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(think)
 		_, _ = w.Write([]byte("head"))
@@ -77,7 +78,11 @@ func TestPhasesNewThenReusedConnection(t *testing.T) {
 	if ph[phTLS] != 0 {
 		t.Fatalf("plain http has no tls: %v", ph)
 	}
-	if ph[phWaiting] < int64(think) || ph[phReceiving] < int64(trickle) {
+	// waiting cannot be shorter than think: the request leaves before the
+	// server starts sleeping. receiving can be a little shorter than
+	// trickle when the head reaches the client late (a busy -race run), so
+	// it gets a few milliseconds of slack.
+	if ph[phWaiting] < int64(think) || ph[phReceiving] < int64(trickle-receiveSlack) {
 		t.Fatalf("waiting/receiving below the server's delays: %v", ph)
 	}
 
