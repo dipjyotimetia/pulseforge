@@ -377,6 +377,26 @@ func nextU(state *uint64) float64 {
 	return (float64(z>>11) + 1) / 9007199254740992 // 2^53
 }
 
+// stateless reports whether intend(idx) depends on idx alone, so indexes
+// may be skipped without calling it.
+func (g *generator) stateless() bool {
+	return g.kind == modelConstant || g.kind == modelStages
+}
+
+// nextOnShard is the first index after idx that this shard owns.
+func (g *generator) nextOnShard(idx uint64) uint64 {
+	n := uint64(g.shardCount)
+	want := uint64(g.shardID)
+	next := idx - idx%n + want
+	if next <= idx {
+		next += n
+	}
+	if next < idx { // wrapped
+		return math.MaxUint64
+	}
+	return next
+}
+
 func (g *generator) onShard(index uint64) bool {
 	if g.shardCount <= 1 {
 		return true
@@ -446,6 +466,13 @@ func (g *generator) next() (Arrival, bool) {
 	}
 	for g.index < g.limit {
 		idx := g.index
+		// Constant and stages times are a pure function of the index, so
+		// another shard's indexes are skipped in one step. Walking each
+		// one cost every worker O(fleet arrivals), not O(its own).
+		if g.stateless() && !g.onShard(idx) {
+			g.index = g.nextOnShard(idx)
+			continue
+		}
 		intended := g.intend(idx)
 		g.index++
 		past := g.endOpen && intended >= g.end

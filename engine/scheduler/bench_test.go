@@ -28,3 +28,16 @@ func BenchmarkAccountPoisson(b *testing.B) { benchAccount(b, "poisson:100000/s",
 func BenchmarkAccountStages(b *testing.B) {
 	benchAccount(b, "stages:0/s,500ms:100000/s,500ms:100000/s", "Drop")
 }
+
+// BenchmarkShardConstant is one worker's share of a 100-worker fleet at
+// 1M/s for a second: it costs that shard's 10k arrivals, not the fleet's.
+func BenchmarkShardConstant(b *testing.B) {
+	plan := planWith("constant:1000000/s", "Drop")
+	cfg := Config{EndMono: int64(time.Second), MaxArrivals: 1 << 30, ExecutorCount: 4, QueueCap: 1024, ShardID: 7, ShardCount: 100}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Account(plan, cfg, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
