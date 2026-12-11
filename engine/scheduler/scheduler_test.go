@@ -905,3 +905,40 @@ func TestSkipBeforeContinuesProfile(t *testing.T) {
 		t.Fatalf("%d arrivals in the second half, want about 387", n)
 	}
 }
+
+// Shards that skip other shards' indexes in one step (constant, stages)
+// still produce exactly the unsharded arrivals between them, at the same
+// times, for a shard count that does not divide the arrival count.
+func TestShardSkipMatchesUnsharded(t *testing.T) {
+	for _, model := range []string{"constant:997/s", "stages:0/s,300ms:900/s,700ms:900/s"} {
+		p := planWith(model, "Drop")
+		base := Config{EndMono: int64(time.Second), MaxArrivals: 1 << 20, ExecutorCount: 4, QueueCap: 1 << 20}
+		all, _, err := Simulate(p, base, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byIndex := map[uint64]int64{}
+		for _, d := range all {
+			byIndex[d.Arrival.Index] = d.Arrival.IntendedMono
+		}
+		got := 0
+		for shard := uint32(0); shard < 7; shard++ {
+			cfg := base
+			cfg.ShardCount, cfg.ShardID = 7, shard
+			part, _, err := Simulate(p, cfg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range part {
+				want, ok := byIndex[d.Arrival.Index]
+				if !ok || want != d.Arrival.IntendedMono || uint32(d.Arrival.Index%7) != shard {
+					t.Fatalf("%s shard %d index %d at %d, unsharded %d (%v)", model, shard, d.Arrival.Index, d.Arrival.IntendedMono, want, ok)
+				}
+				got++
+			}
+		}
+		if got != len(all) {
+			t.Fatalf("%s: shards produced %d arrivals, unsharded %d", model, got, len(all))
+		}
+	}
+}

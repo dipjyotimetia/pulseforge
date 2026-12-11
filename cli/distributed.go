@@ -666,6 +666,10 @@ func newCorrelator() *cobra.Command {
 	return cmd
 }
 
+// joinTTLSlack is how long a minted join token outlives the run's hard end:
+// time for the Jobs to be applied and the pods scheduled first.
+const joinTTLSlack = 2 * time.Hour
+
 func newProvision() *cobra.Command {
 	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret, corrSecret string
 	var workers int
@@ -686,7 +690,8 @@ token of its own back. Create both Secrets first, for example:
     --from-literal=token=$(pulseforge token --role join --subject <run id>)
 
 The run id is the scenario's name: field. A join token expires (24h by
-default). Or pass --mint-join-token to render the join Secret into the
+default; a token from --mint-join-token lasts the run's hardEnd plus 2h when
+that is longer, so a replacement pod can still join a long soak run). Or pass --mint-join-token to render the join Secret into the
 manifests with a fresh per-run nonce that the controller Job also gets, so
 only this render's token can join; a file written with --out is then
 created readable by its owner only (also when it replaces an existing
@@ -738,7 +743,11 @@ The controller Job exits with the fleet verdict code.`,
 					return &ExitError{Code: 3, Err: err}
 				}
 				joinNonce = n
-				joinToken = controller.IssueJoinToken(secret, controller.PlanRunID(plan), joinNonce, time.Now().Add(controller.DefaultJoinTTL))
+				// A replacement pod registers with this token whenever a
+				// worker is evicted, so it must outlive the run: a fixed
+				// 24h stopped failover half way through a 48h soak run.
+				ttl := max(controller.DefaultJoinTTL, provisioner.HardEnd(plan)+joinTTLSlack)
+				joinToken = controller.IssueJoinToken(secret, controller.PlanRunID(plan), joinNonce, time.Now().Add(ttl))
 			}
 			files := make([]provisioner.ScenarioFile, 0, len(args))
 			for _, path := range args {

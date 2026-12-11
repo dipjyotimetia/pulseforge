@@ -238,10 +238,7 @@ func TestSessionsAndClock(t *testing.T) {
 	if err := a.CloseSession(t.Context(), "s"); err != nil {
 		t.Fatal(err)
 	}
-	a.mu.Lock()
-	_, ok := a.sessions["s"]
-	a.mu.Unlock()
-	if ok {
+	if _, ok := a.sessions.Load("s"); ok {
 		t.Fatal("session kept after CloseSession")
 	}
 	a.SetClock(port.NewVirtual(42))

@@ -172,6 +172,12 @@ func run(ctx context.Context, plan *planv0.Plan, cfg Config, stall func(executor
 	d.live = true
 	d.clock = clock
 	d.on = onDispatch
+	if _, virtual := clock.(*port.Virtual); !virtual {
+		// The timing thread sleeps through most of each sub-2 ms gap
+		// with a precise kernel sleep where the platform has one; pin it
+		// to one OS thread so that thread's timer settings hold.
+		defer preciseTimingThread()()
+	}
 	if cfg.OnMiss != nil {
 		d.keepMiss = false
 	}
@@ -339,9 +345,10 @@ func (d *driver) inPause(intended int64) bool {
 }
 
 // waitUntil blocks until the clock reaches target. Gaps longer than 2 ms
-// sleep until 1 ms before the deadline. The last slice is spun on a real
-// clock, because a timer that wakes late would spend the 2 ms scheduler-lag
-// budget on the arrival itself. A virtual clock does not move while this
+// sleep until 1 ms before the deadline: a Go timer can wake a millisecond
+// late, which would spend the 2 ms scheduler-lag budget on the arrival
+// itself. The last slice uses a precise kernel sleep (Linux) to within
+// preciseLead of the target and spins the rest. A virtual clock does not move while this
 // function reads it, so the whole remainder is applied with Sleep.
 func waitUntil(ctx context.Context, clock port.Clock, target int64, paused func() bool) (interrupted bool, err error) {
 	_, virtual := clock.(*port.Virtual)
@@ -375,12 +382,25 @@ func waitUntil(ctx context.Context, clock port.Clock, target int64, paused func(
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
-			if clock.Mono() >= target {
+			now := clock.Mono()
+			if now >= target {
 				return false, nil
+			}
+			// Sleep the kernel's way up to preciseLead before the target,
+			// then spin the rest. Spinning the whole slice held a core at
+			// 100% once arrivals came faster than every 2 ms (~500/s).
+			// Where there is no precise sleep this returns at once and
+			// the loop spins as before.
+			if rem := target - now; rem > int64(preciseLead) {
+				preciseSleep(time.Duration(rem) - preciseLead)
 			}
 		}
 	}
 }
+
+// preciseLead is how long before an arrival a precise sleep wakes, so the
+// kernel's wake-up latency is spent spinning, not late.
+const preciseLead = 30 * time.Microsecond
 
 // pausePoll is how often a wait checks the pause signal.
 const pausePoll = 5 * time.Millisecond

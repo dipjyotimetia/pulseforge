@@ -47,8 +47,10 @@ const payloadSchema = `{"type":"object","properties":{"url":{"type":"string"},"m
 
 // Adapter is an in-process HTTP client with a cookie jar per session.
 type Adapter struct {
-	mu       sync.Mutex
-	sessions map[string]http.CookieJar
+	// sessions maps a journey's session key to its cookie jar. A journey
+	// writes its entry once and the runner deletes it when the journey
+	// ends, so a sync.Map keeps requests off a shared lock.
+	sessions sync.Map // string -> http.CookieJar
 
 	pol atomic.Value // policy
 	tr  atomic.Value // *transports
@@ -56,7 +58,10 @@ type Adapter struct {
 	dnsMu sync.Mutex
 	dns   map[string]dnsEntry
 
-	clock port.Clock
+	// clock is read for every phase timestamp (several per request), so
+	// it is an atomic, not a field under mu: an adapter-wide lock there
+	// was the run's most contended mutex at a few thousand requests/s.
+	clock atomic.Pointer[port.Clock]
 
 	debug atomic.Pointer[debugHook] // --http-debug; see debug.go
 }
@@ -64,17 +69,16 @@ type Adapter struct {
 // SetClock selects the monotonic clock used for phase timestamps.
 // A nil clock keeps wall-clock nanoseconds.
 func (a *Adapter) SetClock(c port.Clock) {
-	a.mu.Lock()
-	a.clock = c
-	a.mu.Unlock()
+	if c == nil {
+		a.clock.Store(nil)
+		return
+	}
+	a.clock.Store(&c)
 }
 
 func (a *Adapter) now() int64 {
-	a.mu.Lock()
-	c := a.clock
-	a.mu.Unlock()
-	if c != nil {
-		return c.Mono()
+	if c := a.clock.Load(); c != nil {
+		return (*c).Mono()
 	}
 	return time.Now().UnixNano()
 }
@@ -157,7 +161,7 @@ func (e *policyError) Error() string { return e.msg }
 
 // New returns an HTTP adapter. Prepare must run before Execute.
 func New() *Adapter {
-	a := &Adapter{sessions: make(map[string]http.CookieJar)}
+	a := &Adapter{}
 	a.pol.Store(policy{
 		allow:         map[string]struct{}{},
 		synthetic:     true,
@@ -328,20 +332,13 @@ func (a *Adapter) OpenSession(_ context.Context, key string, _ map[string]string
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sessions == nil {
-		a.sessions = make(map[string]http.CookieJar)
-	}
-	a.sessions[key] = jar
+	a.sessions.Store(key, jar)
 	return nil
 }
 
 // CloseSession drops the session cookie jar.
 func (a *Adapter) CloseSession(_ context.Context, key string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.sessions, key)
+	a.sessions.Delete(key)
 	return nil
 }
 
@@ -600,18 +597,15 @@ func (a *Adapter) jar(key string) http.CookieJar {
 	if key == "" {
 		return nil
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	j := a.sessions[key]
-	if j != nil {
-		return j
+	if j, ok := a.sessions.Load(key); ok {
+		return j.(http.CookieJar)
 	}
 	j, err := cookiejar.New(nil)
 	if err != nil {
 		return nil
 	}
-	a.sessions[key] = j
-	return j
+	got, _ := a.sessions.LoadOrStore(key, http.CookieJar(j))
+	return got.(http.CookieJar)
 }
 
 func (a *Adapter) policy() policy {

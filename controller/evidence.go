@@ -26,10 +26,18 @@ import (
 
 // storedEvidence is one accepted worker upload, kept for the finish merge.
 type storedEvidence struct {
-	counters   map[string]uint64
-	files      []FileDigest
-	histograms map[string]*hdr.Histogram
-	journeys   *evidencev0.JourneyOutcomes
+	counters map[string]uint64
+	files    []FileDigest
+	// histograms holds each run-total series as the worker sent it (HDR
+	// V2 compressed), checked at upload. Decoded, one is ~200 KB, so a
+	// fleet of workers each keeping a few hundred decoded series held
+	// gigabytes until the finish; they are decoded one at a time when
+	// the fleet merges.
+	histograms map[string][]byte
+	// p99Nano is the worker's p99 over its op latency series, taken at
+	// upload for the per-worker status.
+	p99Nano  int64
+	journeys *evidencev0.JourneyOutcomes
 	// failedValidity holds the worker's own failed validity signals.
 	failedValidity []string
 	// intervals is the worker's time series (intervals/NNN.pb).
@@ -57,7 +65,8 @@ const (
 // inspectBundle reads counters, latency histograms, and the plan digest from a
 // worker zip. A payload that is not a zip has no counters and no files.
 func inspectBundle(body []byte) (storedEvidence, error) {
-	out := storedEvidence{counters: map[string]uint64{}, histograms: map[string]*hdr.Histogram{}}
+	out := storedEvidence{counters: map[string]uint64{}, histograms: map[string][]byte{}}
+	var latency *hdr.Histogram
 	if len(body) < 4 || body[0] != 'P' || body[1] != 'K' {
 		return storedEvidence{}, errors.New("bundle is not a zip archive")
 	}
@@ -160,7 +169,37 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 			if !validSeries(series) {
 				return storedEvidence{}, fmt.Errorf("invalid histogram series %q", series)
 			}
-			out.histograms[series] = h
+			out.histograms[series] = msg.GetHdrCompressed()
+			if strings.HasSuffix(series, ".latency_nano") && !strings.Contains(series, "@") {
+				if latency == nil {
+					latency = h
+				} else {
+					latency.Merge(h)
+				}
+			}
+		}
+	}
+	if latency != nil && latency.TotalCount() > 0 {
+		out.p99Nano = latency.ValueAtPercentile(99)
+	}
+	return out, nil
+}
+
+// mergeStoredHistograms decodes each worker's run-total series and merges
+// them by series key, holding one decoded worker histogram at a time.
+func mergeStoredHistograms(parts ...map[string][]byte) (map[string]*hdr.Histogram, error) {
+	out := make(map[string]*hdr.Histogram)
+	for _, part := range parts {
+		for k, raw := range part {
+			h, err := iev.Decompress(raw)
+			if err != nil {
+				return nil, fmt.Errorf("controller: histogram %q: %w", k, err)
+			}
+			if dst, ok := out[k]; ok {
+				dst.Merge(h)
+				continue
+			}
+			out[k] = h
 		}
 	}
 	return out, nil
@@ -346,7 +385,7 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 func mergeFleet(in *finishInput) (*mergedRun, error) {
 	parts := make([]map[string]uint64, 0, len(in.ids))
 	fileParts := make([][]FileDigest, 0, len(in.ids))
-	histParts := make([]map[string]*hdr.Histogram, 0, len(in.ids))
+	histParts := make([]map[string][]byte, 0, len(in.ids))
 	journeys := &evidencev0.JourneyOutcomes{}
 	workerFailed := map[string]int{}
 	for _, b := range in.bundles {
@@ -367,7 +406,10 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		return nil, err
 	}
 	merged := MergeCounters(parts...)
-	hists := MergeHistograms(histParts...)
+	hists, err := mergeStoredHistograms(histParts...)
+	if err != nil {
+		return nil, err
+	}
 	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers)
 	pausedValidity(&report, merged, in.allowPause)
 	if in.interrupted {

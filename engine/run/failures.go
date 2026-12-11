@@ -6,7 +6,6 @@ import (
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/engine/record"
 )
 
 // CheckMeasure is the MetricDef measure of a soft-check metric. A metric
@@ -73,8 +72,11 @@ func failureReason(detail string, err error) string {
 	}
 }
 
+// counterAdder is a recorder, or a recorder transaction (record.Tx).
+type counterAdder interface{ Add(name string, n uint64) }
+
 // recordFailure counts why a journey failed and at which step.
-func recordFailure(rec *record.Recorder, plan *planv0.Plan, res interp.Result, err error) {
+func recordFailure(rec counterAdder, plan *planv0.Plan, res interp.Result, err error) {
 	reason := failureReason(res.Reason, err)
 	rec.Add(FailureCounter(reason, ""), 1)
 	if label := StepLabel(plan, res.FailPC); label != "" && err == nil && res.Reason != "" {
@@ -83,7 +85,7 @@ func recordFailure(rec *record.Recorder, plan *planv0.Plan, res interp.Result, e
 }
 
 // recordChecks counts each soft check's outcome.
-func recordChecks(rec *record.Recorder, checks []interp.CheckSample) {
+func recordChecks(rec counterAdder, checks []interp.CheckSample) {
 	for _, c := range checks {
 		for _, series := range [2]string{CheckSeries(""), CheckSeries(c.Name)} {
 			rec.Add(series, 1)

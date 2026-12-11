@@ -57,7 +57,6 @@ func (r *runner) runJourney(scenario uint32, index uint64, intended int64) (exha
 		OpTimeout:    cfg.OpTimeout,
 	})
 	r.started.Add(1)
-	r.rec.Add("started", 1)
 	ok, interrupted := classifyJourney(res, err, ctx.Err() != nil, r.cutAt)
 	r.recordJourney(ctx, scenario, res, err, ok, interrupted, intended)
 	for _, op := range res.Ops {
@@ -119,19 +118,13 @@ func classifyJourney(res interp.Result, err error, cancelled bool, cutAt func() 
 // recordJourney counts the journey's outcome, its end-to-end time and its
 // checks.
 func (r *runner) recordJourney(ctx context.Context, scenario uint32, res interp.Result, err error, ok, interrupted bool, intended int64) {
-	rec := r.rec
 	switch {
 	case ok:
 		r.done.Add(1)
-		rec.Add("ops.completed", 1)
-		rec.Add("completed", 1)
 	case interrupted:
 		r.interrupted.Add(1)
-		rec.Add("interrupted", 1)
 	default:
 		r.failed.Add(1)
-		rec.Add("ops.errors", 1)
-		recordFailure(rec, r.cfg.Plan, res, err)
 	}
 	outcome := journeyOutcome(ok, interrupted)
 	var journeyNanos int64
@@ -139,15 +132,29 @@ func (r *runner) recordJourney(ctx context.Context, scenario uint32, res interp.
 		journeyNanos = max(r.clock.Mono()-intended, 0)
 	}
 	name := r.scenNames[scenario]
-	rec.Update(func(tx record.Tx) {
+	// One lock round trip per journey: at thousands of journeys a second
+	// every extra acquisition of the shared recorder lock adds to the
+	// convoy the executors form on it.
+	r.rec.Update(func(tx record.Tx) {
+		tx.Add("started", 1)
+		switch {
+		case ok:
+			tx.Add("ops.completed", 1)
+			tx.Add("completed", 1)
+		case interrupted:
+			tx.Add("interrupted", 1)
+		default:
+			tx.Add("ops.errors", 1)
+			recordFailure(tx, r.cfg.Plan, res, err)
+		}
 		tx.Add("journeys."+name+"."+outcome, 1)
 		if !interrupted {
 			tx.Observe("journey_nano:"+name, journeyNanos)
 		}
+		recordChecks(tx, res.Checks)
 	})
 	r.obs.journey(ctx, scenario, outcome, journeyNanos)
 	r.obs.checks(scenario, res.Checks)
-	recordChecks(rec, res.Checks)
 }
 
 // recordOp records one op of a journey: its counters, then its latency
@@ -159,29 +166,36 @@ func (r *runner) recordOp(sctx context.Context, scenario uint32, index uint64, o
 	r.phaseNames.Filter(&op.Phases)
 	r.obs.op(sctx, scenario, int64(index), &op, interrupted)
 	cutOff := interrupted && !op.OK
-	if !cutOff {
-		r.countOp(scenario, &op)
+	timed := !(op.Intended <= 0 || op.Completed < op.Intended || cutOff)
+	ms := r.keys.forOp(op.MetricID)
+	if timed {
+		r.live.observe(op.Completed-op.Intended, op.OK)
 	}
-	if op.Intended <= 0 || op.Completed < op.Intended || cutOff {
+	if cutOff {
+		// Cut off by the hard end: not a failure of the target, no latency.
 		return
 	}
-	r.live.observe(op.Completed-op.Intended, op.OK)
-	ms := r.keys.forOp(op.MetricID)
-	if len(ms) > 0 {
-		r.rec.Update(func(tx record.Tx) {
-			for _, m := range ms {
-				v, ok := m.value(op)
-				if !ok {
-					continue
-				}
-				m.observe(tx, m.key, v)
-				for _, w := range m.windows {
-					if w.win.Contains(time.Duration(op.Intended - r.start)) {
-						m.observe(tx, w.series, v)
-					}
+	// The op's counters and its latency series go in under one lock.
+	r.rec.Update(func(tx record.Tx) {
+		r.countOpTx(tx, scenario, &op)
+		if !timed {
+			return
+		}
+		for _, m := range ms {
+			v, ok := m.value(op)
+			if !ok {
+				continue
+			}
+			m.observe(tx, m.key, v)
+			for _, w := range m.windows {
+				if w.win.Contains(time.Duration(op.Intended - r.start)) {
+					m.observe(tx, w.series, v)
 				}
 			}
-		})
+		}
+	})
+	if !timed {
+		return
 	}
 	for _, m := range ms {
 		if v, ok := m.value(op); ok {
@@ -193,13 +207,13 @@ func (r *runner) recordOp(sctx context.Context, scenario uint32, index uint64, o
 	// executor queue wait, hooks, data and rendering.
 }
 
-// countOp adds an op's per-op counters: requests sent, bytes (run-wide
+// countOpTx adds an op's per-op counters: requests sent, bytes (run-wide
 // and per scenario), failures by class and by protocol status, and the
 // plan's metric counts; and its phase histograms. One lock round trip per
 // op, with prebuilt keys.
-func (r *runner) countOp(scenario uint32, op *interp.OpSample) {
+func (r *runner) countOpTx(tx record.Tx, scenario uint32, op *interp.OpSample) {
 	keys := r.opKeys.forOp(scenario, op.PlanStep)
-	r.rec.Update(func(tx record.Tx) {
+	{
 		tx.Add("ops.total", 1)
 		if op.BytesSent > 0 {
 			tx.Add("bytes.sent", uint64(op.BytesSent))
@@ -223,5 +237,5 @@ func (r *runner) countOp(scenario uint32, op *interp.OpSample) {
 				}
 			}
 		}
-	})
+	}
 }
