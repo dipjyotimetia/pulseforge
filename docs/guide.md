@@ -207,8 +207,24 @@ On Kubernetes, render Jobs instead:
 ```bash
 kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
 pulseforge provision checkout.yaml --image ghcr.io/dipjyotimetia/pulseforge:latest \
-  --workers 4 --namespace load --tls-secret pulseforge-tls | kubectl apply -f -
+  --workers 4 --namespace load --tls-secret pulseforge-tls --mint-join-token | kubectl apply -f -
 ```
+
+Only the controller pod holds the secret. Worker pods hold a join token,
+which can do nothing but register workers of this one run; each pod
+registers under its pod name and gets a worker token of its own back.
+`--mint-join-token` writes the join Secret into the manifests. To keep it out
+of them, create it yourself and leave the flag off:
+
+```bash
+kubectl create secret generic pulseforge-join \
+  --from-literal=token=$(pulseforge token --role join --subject <scenario name>)
+```
+
+The scenario files ship in a ConfigMap together with the files they
+include and their csv and jsonl data sources, laid out as they are on disk,
+so relative paths resolve the same way in the pods (1 MB in all; build
+larger data into the image).
 
 While a run is live, the controller's address also serves a dashboard at
 `/` (paste a token from `pulseforge token --role viewer --subject you`), `GET /api/status` as JSON, and Prometheus gauges at

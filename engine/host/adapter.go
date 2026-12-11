@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -40,7 +41,11 @@ type adapter struct {
 	streamCtx    context.Context
 	streamCancel context.CancelFunc
 	sendCh       chan *adapterv0.ExecuteFrame
-	pending      map[uint64]chan *adapterv0.Outcome
+	// pending is keyed by a host-wide wire op id from opSeq. Request op ids
+	// count per session and restart at 1, so two sessions sharing one
+	// sidecar stream would collide on them.
+	pending map[uint64]chan *adapterv0.Outcome
+	opSeq   atomic.Uint64
 
 	sem      chan struct{}
 	onStarve func()
@@ -272,50 +277,62 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 	}
 
 	ch := make(chan *adapterv0.Outcome, 1)
+	wire := a.opSeq.Add(1)
 	a.mu.Lock()
 	if a.pending == nil {
 		a.pending = make(map[uint64]chan *adapterv0.Outcome)
 	}
-	a.pending[req.OpID] = ch
+	a.pending[wire] = ch
 	sendCh := a.sendCh
 	sctx := a.streamCtx
 	a.mu.Unlock()
 	if sendCh == nil || sctx == nil {
-		a.dropPending(req.OpID)
+		a.dropPending(wire)
 		return faultOutcome(req, "execute stream closed", a.clock), nil
 	}
 
-	frame := &adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Op{Op: operationFrom(req)}}
+	op := operationFrom(req)
+	op.OpId = wire // stamp puts req.OpID back on the outcome
+	frame := &adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Op{Op: op}}
 	select {
 	case sendCh <- frame:
 	case <-ctx.Done():
-		a.dropPending(req.OpID)
+		a.dropPending(wire)
 		return outcomeFromCtx(ctx, req, a.clock), nil
 	case <-sctx.Done():
-		a.dropPending(req.OpID)
+		a.dropPending(wire)
 		return faultOutcome(req, "execute stream closed", a.clock), nil
 	}
 
 	select {
 	case out := <-ch:
-		return stamp(out, req.OpID, a.clock), nil
+		return a.fromWire(out, req.OpID), nil
 	case <-ctx.Done():
 		select {
 		case out := <-ch:
-			return stamp(out, req.OpID, a.clock), nil
+			return a.fromWire(out, req.OpID), nil
 		default:
 		}
-		a.dropPending(req.OpID)
+		a.dropPending(wire)
 		return outcomeFromCtx(ctx, req, a.clock), nil
 	case <-sctx.Done():
 		select {
 		case out := <-ch:
-			return stamp(out, req.OpID, a.clock), nil
+			return a.fromWire(out, req.OpID), nil
 		default:
 		}
-		a.dropPending(req.OpID)
+		a.dropPending(wire)
 		return faultOutcome(req, "execute stream closed", a.clock), nil
 	}
+}
+
+// fromWire puts the caller's op id back on an outcome that carries the wire
+// id it was sent under.
+func (a *adapter) fromWire(out *adapterv0.Outcome, opID uint64) *adapterv0.Outcome {
+	if out != nil {
+		out.OpId = opID
+	}
+	return stamp(out, opID, a.clock)
 }
 
 func (a *adapter) ensureStream(ctx context.Context) error {

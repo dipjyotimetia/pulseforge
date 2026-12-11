@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -312,11 +313,15 @@ func newWorker() *cobra.Command {
 			if token == "" {
 				token = os.Getenv(tokenEnv)
 			}
+			if subject == "" {
+				subject = os.Getenv("PULSEFORGE_SUBJECT")
+			}
+			joining := strings.HasPrefix(token, controller.RoleJoin+":")
+			if joining && subject == "" {
+				return &ExitError{Code: 3, Err: fmt.Errorf("worker: a join token needs --subject (or PULSEFORGE_SUBJECT) to name this worker")}
+			}
 			if token == "" {
 				secret = resolveSecret(secret)
-				if subject == "" {
-					subject = os.Getenv("PULSEFORGE_SUBJECT")
-				}
 				if secret == "" || subject == "" {
 					return &ExitError{Code: 3, Err: fmt.Errorf("worker: pass --token (or %s), or --secret (or %s) with --subject (or PULSEFORGE_SUBJECT)", tokenEnv, secretEnv)}
 				}
@@ -333,6 +338,9 @@ func newWorker() *cobra.Command {
 				count = 1
 			}
 			ctx := cmd.Context()
+			if joining {
+				ctx = controller.WithInstanceID(ctx, subject)
+			}
 			if tlsOn || tlsCA != "" || tlsCert != "" || tlsKey != "" || tlsServerName != "" {
 				cfg, terr := controller.ClientTLS(tlsCA, tlsCert, tlsKey, tlsServerName)
 				if terr != nil {
@@ -340,13 +348,16 @@ func newWorker() *cobra.Command {
 				}
 				ctx = controller.WithClientTLS(ctx, cfg)
 			}
-			if metricsAt != "" || executors > 0 {
-				ctx = controller.WithRunOptions(ctx, func(c *run.Config) {
-					c.MetricsListen = metricsAt
-					c.Executors = executors
+			// Data files resolve next to the first scenario, as in `run`.
+			base := filepath.Dir(args[0])
+			ctx = controller.WithRunOptions(ctx, func(c *run.Config) {
+				c.BaseDir = base
+				c.MetricsListen = metricsAt
+				c.Executors = executors
+				if metricsAt != "" || executors > 0 {
 					c.Status = cmd.ErrOrStderr()
-				})
-			}
+				}
+			})
 			err = controller.RunWorker(ctx, addr, plan, token, nil, shard, count, nil)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -357,7 +368,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller address: host:port or an http(s):// URL")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+"); prefer --token so workers never hold the secret")
 	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set PULSEFORGE_SUBJECT)")
-	cmd.Flags().StringVar(&token, "token", "", "pre-issued worker token from `pulseforge token --role worker` (or set "+tokenEnv+")")
+	cmd.Flags().StringVar(&token, "token", "", "pre-issued worker or join token from `pulseforge token` (or set "+tokenEnv+"); a join token also needs --subject")
 	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics while the shard runs")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
@@ -373,6 +384,7 @@ func newWorker() *cobra.Command {
 func newCorrelator() *cobra.Command {
 	var listen string
 	var n, id int
+	var maxQueued int64
 	cmd := &cobra.Command{
 		Use:   "correlator",
 		Short: "Serve one correlation partition over HTTP",
@@ -380,7 +392,9 @@ func newCorrelator() *cobra.Command {
 			if n < 1 {
 				n = 1
 			}
-			role := &correlator.Role{Eng: correlator.New(), N: n, ID: id}
+			eng := correlator.New()
+			eng.SetMaxQueuedBytes(maxQueued)
+			role := &correlator.Role{Eng: eng, N: n, ID: id}
 			lis, err := net.Listen("tcp", listen)
 			if err != nil {
 				return err
@@ -405,33 +419,54 @@ func newCorrelator() *cobra.Command {
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:9091", "HTTP listen address")
 	cmd.Flags().IntVar(&n, "partitions", 1, "partition count")
 	cmd.Flags().IntVar(&id, "id", 0, "this role's partition id")
+	cmd.Flags().Int64Var(&maxQueued, "max-queued-bytes", correlator.DefaultMaxQueuedBytes, "payload bytes held for keys nobody awaits yet; deliveries past it are refused")
 	return cmd
 }
 
 func newProvision() *cobra.Command {
-	var image, namespace, out, secretName, evidenceClaim, tlsSecret string
+	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret string
 	var workers int
-	var correlatorOn bool
+	var correlatorOn, mintJoin bool
 	cmd := &cobra.Command{
 		Use:   "provision <scenario...>",
 		Short: "Render Kubernetes manifests for a distributed run",
 		Long: `Render Kubernetes manifests for a distributed run: a ConfigMap with the
 scenario files, a controller Service and Job (pulseforge controller --auto),
-and a worker Job. Create the auth Secret first, for example:
+and a worker Job. Only the controller holds the auth secret. Workers hold a
+join token that can only register workers of this run; each worker gets a
+token of its own back. Create both Secrets first, for example:
 
-  kubectl create secret generic pulseforge-auth --from-literal=secret=$(openssl rand -hex 32)
+  export PULSEFORGE_SECRET=$(openssl rand -hex 32)
+  kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
+  kubectl create secret generic pulseforge-join \
+    --from-literal=token=$(pulseforge token --role join --subject <scenario name>)
 
-The controller Job exits with the fleet verdict code. Only the files named on
-the command line are shipped: files pulled in by includes or data sources
-must be built into the image or mounted separately.`,
+or pass --mint-join-token to render the join Secret into the manifests.
+
+The scenario files, the files they include and their csv and jsonl data
+sources ship in the ConfigMap with their relative layout kept (1 MB in all).
+The controller Job exits with the fleet verdict code.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			plan, diags, err := compiler.Compile(args, compiler.Options{})
+			var visited []string
+			plan, diags, err := compiler.Compile(args, compiler.Options{Visit: func(p string) { visited = append(visited, p) }})
 			for _, d := range diags {
 				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
 			}
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
+			}
+			support, err := provisioner.SupportFiles(args, visited, plan)
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			var joinToken string
+			if mintJoin {
+				secret = resolveSecret(secret)
+				if secret == "" {
+					return &ExitError{Code: 3, Err: fmt.Errorf("provision: --mint-join-token needs --secret or %s", secretEnv)}
+				}
+				joinToken = controller.IssueToken(secret, controller.RoleJoin, controller.PlanRunID(plan))
 			}
 			files := make([]provisioner.ScenarioFile, 0, len(args))
 			for _, path := range args {
@@ -442,16 +477,19 @@ must be built into the image or mounted separately.`,
 				files = append(files, provisioner.ScenarioFile{Name: path, Content: body})
 			}
 			raw, err := provisioner.Render(provisioner.RenderInput{
-				Image:         image,
-				Namespace:     namespace,
-				RunID:         plan.GetHeader().GetName(),
-				Workers:       workers,
-				Plan:          plan,
-				Scenarios:     files,
-				SecretName:    secretName,
-				EvidenceClaim: evidenceClaim,
-				Correlator:    correlatorOn,
-				TLSSecret:     tlsSecret,
+				Image:          image,
+				Namespace:      namespace,
+				RunID:          plan.GetHeader().GetName(),
+				Workers:        workers,
+				Plan:           plan,
+				Scenarios:      files,
+				Files:          support,
+				SecretName:     secretName,
+				JoinSecretName: joinSecretName,
+				JoinToken:      joinToken,
+				EvidenceClaim:  evidenceClaim,
+				Correlator:     correlatorOn,
+				TLSSecret:      tlsSecret,
 			})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -468,6 +506,9 @@ must be built into the image or mounted separately.`,
 	cmd.Flags().StringVar(&out, "out", "-", "manifest path or - for stdout")
 	cmd.Flags().IntVar(&workers, "workers", 1, "worker replicas")
 	cmd.Flags().StringVar(&secretName, "secret-name", "pulseforge-auth", "existing Secret whose key \"secret\" holds the auth secret")
+	cmd.Flags().StringVar(&joinSecretName, "join-secret-name", "pulseforge-join", "Secret whose key \"token\" holds the workers' join token")
+	cmd.Flags().BoolVar(&mintJoin, "mint-join-token", false, "mint the join token with the auth secret and render its Secret (the manifest then holds the token)")
+	cmd.Flags().StringVar(&secret, "secret", "", "auth secret for --mint-join-token (or set "+secretEnv+"); it is never rendered")
 	cmd.Flags().StringVar(&evidenceClaim, "evidence-claim", "", "PersistentVolumeClaim for controller evidence (default emptyDir)")
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Deployment")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
@@ -553,7 +594,10 @@ func newToken() *cobra.Command {
 		Short: "Print a bearer token for the controller (viewer, operator or worker)",
 		Long: `Print a bearer token signed with the run secret (--secret or ` + secretEnv + `).
 A viewer token reads the dashboard, /api/status and the Watch stream; an
-operator token can also drive the run.`,
+operator token can also drive the run. A worker token is one worker's identity.
+A join token (--subject is the run id, the scenario name) only registers
+workers of that run: each worker gets its own token back, so a whole fleet can
+share it without holding the secret.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			secret = resolveSecret(secret)
@@ -561,7 +605,7 @@ operator token can also drive the run.`,
 				return &ExitError{Code: 3, Err: fmt.Errorf("token: --secret or %s is required", secretEnv)}
 			}
 			switch role {
-			case controller.RoleViewer, controller.RoleOperator, controller.RoleWorker:
+			case controller.RoleViewer, controller.RoleOperator, controller.RoleWorker, controller.RoleJoin:
 			default:
 				return &ExitError{Code: 3, Err: fmt.Errorf("token: unknown role %q", role)}
 			}
@@ -573,7 +617,7 @@ operator token can also drive the run.`,
 		},
 	}
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+")")
-	cmd.Flags().StringVar(&role, "role", controller.RoleViewer, "viewer, operator or worker")
+	cmd.Flags().StringVar(&role, "role", controller.RoleViewer, "viewer, operator, worker or join")
 	cmd.Flags().StringVar(&subject, "subject", "", "who the token is for")
 	return cmd
 }

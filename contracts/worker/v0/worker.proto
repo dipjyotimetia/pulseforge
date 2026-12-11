@@ -75,6 +75,10 @@ message RegisterResponse {
   uint64 fencing_token = 2;
   int64 lease_expiry_unix_nano = 3;
   RunBinding binding = 4;
+  // session_token is set when the caller registered with a join token: a
+  // worker token for worker_id that the worker uses for Session and
+  // UploadEvidence. It is empty for callers that already hold one.
+  string session_token = 5;
 }
 
 message RunBinding {

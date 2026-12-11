@@ -3,6 +3,7 @@ package correlator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -260,4 +261,43 @@ func waitForWaiters(t *testing.T, e *Engine, key string, n int) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %d waiters on %q", n, key)
+}
+
+func TestDeliverRefusesPastQueueCap(t *testing.T) {
+	e := New()
+	e.SetMaxQueuedBytes(3 * (64 + 4))
+	for i := 0; i < 3; i++ {
+		if !e.Deliver(fmt.Sprintf("k%d", i), []byte("abcd")) {
+			t.Fatalf("delivery %d refused under the cap", i)
+		}
+	}
+	if e.Deliver("k3", []byte("abcd")) {
+		t.Fatal("delivery past the cap was queued")
+	}
+	if st := e.Stats(); st.Dropped != 1 || st.Delivered != 3 {
+		t.Fatalf("stats %+v", st)
+	}
+	// Taking one frees its room.
+	if _, err := e.Await(context.Background(), "k0", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !e.Deliver("k3", []byte("abcd")) {
+		t.Fatal("room freed by Await was not reused")
+	}
+	// A waiter takes a payload directly, whatever the queue holds.
+	done := make(chan []byte, 1)
+	go func() {
+		p, _ := e.Await(context.Background(), "w", 5*time.Second)
+		done <- p
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !e.Deliver("w", []byte("direct")) {
+		if time.Now().After(deadline) {
+			t.Fatal("waiter never took the payload")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if p := <-done; string(p) != "direct" {
+		t.Fatalf("payload %q", p)
+	}
 }

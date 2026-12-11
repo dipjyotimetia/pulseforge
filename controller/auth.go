@@ -18,6 +18,11 @@ const (
 	RoleViewer = "viewer"
 	// RoleWorker may register, heartbeat, and upload evidence.
 	RoleWorker = "worker"
+	// RoleJoin may only register, and only for the run named by its subject.
+	// The controller answers with a worker token for the registering
+	// instance, so a fleet can share one join token without any pod holding
+	// the secret or a token for another pod.
+	RoleJoin = "join"
 
 	ActionOpen      = "open"
 	ActionStart     = "start"
@@ -55,6 +60,7 @@ var roleActions = map[string][]string{
 	RoleOperator: {ActionOpen, ActionStart, ActionPause, ActionResume, ActionAbort, ActionFinish, ActionFail, ActionRead, ActionRegister, ActionUpload},
 	RoleViewer:   {ActionRead},
 	RoleWorker:   {ActionRegister, ActionHeartbeat, ActionUpload},
+	RoleJoin:     {ActionRegister},
 }
 
 // IssueToken returns role:subject:hex for tests and workers.

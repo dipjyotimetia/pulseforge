@@ -329,6 +329,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if d, ok := ctx.Deadline(); ok {
 		deadlineMono = start + int64(time.Until(d))
 	}
+	// The hard end was fixed before setup hooks, data loading and adapter
+	// start-up, so the time they took comes out of the schedule: planning
+	// a full hard end from here would plan arrivals past the deadline that
+	// are then never offered or counted.
+	endMono := start + int64(hard)
+	if deadlineMono > 0 && deadlineMono < endMono {
+		endMono = deadlineMono
+	}
 	cutAt := func() int64 {
 		if c := cutMono.Load(); c != 0 {
 			return c
@@ -533,7 +541,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		QueueCap:      queueCap,
 		MaxArrivals:   maxArrivals,
 		StartMono:     start,
-		EndMono:       start + int64(hard),
+		EndMono:       endMono,
 		OnlyScenarios: cfg.Scenarios,
 		Paused:        cfg.Pause,
 	}, clock, func(d scheduler.Dispatch) {

@@ -115,7 +115,7 @@ func loadMerged(paths []string, opt Options) (*yNode, []Diagnostic, error) {
 		}
 		open = filepath.Clean(open)
 		display := filepath.ToSlash(open)
-		n, d, err := loadFile(open, display, nil, filepath.Dir(open))
+		n, d, err := loadFile(open, display, nil, filepath.Dir(open), opt.Visit)
 		diags = append(diags, d...)
 		if err != nil {
 			return nil, diags, err
@@ -132,7 +132,7 @@ func loadMerged(paths []string, opt Options) (*yNode, []Diagnostic, error) {
 	return merged, diags, nil
 }
 
-func loadFile(path, display string, stack []string, root string) (*yNode, []Diagnostic, error) {
+func loadFile(path, display string, stack []string, root string, visit func(string)) (*yNode, []Diagnostic, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = filepath.Clean(path)
@@ -145,6 +145,9 @@ func loadFile(path, display string, stack []string, root string) (*yNode, []Diag
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("compiler: read %s: %w", path, err)
+	}
+	if visit != nil {
+		visit(path)
 	}
 	file, err := parser.ParseBytes(data, 0)
 	if err != nil {
@@ -172,7 +175,7 @@ func loadFile(path, display string, stack []string, root string) (*yNode, []Diag
 	if node.kind == yMap {
 		if inc := node.get("includes"); inc != nil {
 			next := append(append([]string{}, stack...), abs)
-			expanded, d, err := expandIncludes(inc, path, display, next, root)
+			expanded, d, err := expandIncludes(inc, path, display, next, root, visit)
 			if err != nil || expanded == nil {
 				return nil, d, err
 			}
@@ -189,7 +192,7 @@ func loadFile(path, display string, stack []string, root string) (*yNode, []Diag
 	return stripKey(node, "includes"), nil, nil
 }
 
-func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string, root string) (*yNode, []Diagnostic, error) {
+func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string, root string, visit func(string)) (*yNode, []Diagnostic, error) {
 	if inc.kind != ySeq {
 		return nil, []Diagnostic{{
 			Code:    "PF009",
@@ -229,7 +232,7 @@ func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string, ro
 			return nil, diags, nil
 		}
 		childDisplay := displayJoin(fromDisplay, spec)
-		child, d, err := loadFile(resolved, childDisplay, stack, root)
+		child, d, err := loadFile(resolved, childDisplay, stack, root, visit)
 		diags = append(diags, d...)
 		if err != nil {
 			var cyc *cycleErr

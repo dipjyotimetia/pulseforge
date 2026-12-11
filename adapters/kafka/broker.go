@@ -230,6 +230,10 @@ func (f *franzBroker) Consume(ctx context.Context, topic, group string) (<-chan 
 		kgo.SeedBrokers(seeds...),
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumerGroup(group),
+		// Commit only records handed to the reader. Plain autocommit commits
+		// whatever was polled, so records fetched but dropped on cancel
+		// would be lost to the group's next consumer.
+		kgo.AutoCommitMarks(),
 	}
 	if clientID != "" {
 		opts = append(opts, kgo.ClientID(clientID))
@@ -254,9 +258,17 @@ func (f *franzBroker) Consume(ctx context.Context, topic, group string) (<-chan 
 	return out, nil
 }
 
+// commitTimeout bounds the final commit of delivered records on shutdown.
+const commitTimeout = 5 * time.Second
+
 func (f *franzBroker) poll(ctx context.Context, cl *closableClient, out chan<- Record) {
 	defer close(out)
-	defer cl.Close()
+	defer f.release(cl)
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+		defer cancel()
+		_ = cl.cl.CommitMarkedOffsets(cctx)
+	}()
 	for {
 		fetches := cl.cl.PollFetches(ctx)
 		if ctx.Err() != nil || fetches.IsClientClosed() {
@@ -278,6 +290,7 @@ func (f *franzBroker) poll(ctx context.Context, cl *closableClient, out chan<- R
 			case <-ctx.Done():
 				return
 			case out <- rec:
+				cl.cl.MarkCommitRecords(r)
 				n++
 			}
 		})
@@ -290,6 +303,20 @@ func (f *franzBroker) poll(ctx context.Context, cl *closableClient, out chan<- R
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
+		}
+	}
+}
+
+// release closes a consumer whose poll loop ended and forgets it, so a
+// long-lived broker does not keep one entry per Subscribe forever.
+func (f *franzBroker) release(cl *closableClient) {
+	cl.Close()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, c := range f.cons {
+		if c == cl {
+			f.cons = append(f.cons[:i], f.cons[i+1:]...)
+			break
 		}
 	}
 }

@@ -524,3 +524,59 @@ func isZombie(pid int) bool {
 	}
 	return s[i+2] == 'Z'
 }
+
+// Two sessions number their ops from 1, so both send op 1 at once. Each must
+// get its own outcome back under its own op id.
+func TestSidecarSessionsWithSameOpID(t *testing.T) {
+	sock := shortSock("opid")
+	defer os.Remove(sock)
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	echo.NewServer().Register(srv)
+	go srv.Serve(lis)
+	t.Cleanup(srv.Stop)
+
+	h := host.New(host.Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := h.Dial(ctx, "echo", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	p, err := h.Port("echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		out *adapterv0.Outcome
+		err error
+	}
+	slow := make(chan result, 1)
+	go func() {
+		out, err := p.Execute(ctx, port.ExecuteRequest{OpID: 1, SessionKey: "a", Kind: "echo", Payload: []byte("slow")})
+		slow <- result{out, err}
+	}()
+	time.Sleep(20 * time.Millisecond) // let the slow op reach the sidecar first
+	fast, err := p.Execute(ctx, port.ExecuteRequest{OpID: 1, SessionKey: "b", Kind: "echo", Payload: []byte("fast")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := <-slow
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	for name, c := range map[string]struct {
+		out  *adapterv0.Outcome
+		want string
+	}{"slow": {r.out, "c2xvdw=="}, "fast": {fast, "ZmFzdA=="}} {
+		if c.out.GetStatus() != adapterv0.Status_OK || c.out.GetOpId() != 1 {
+			t.Fatalf("%s: status %s op %d (%s)", name, c.out.GetStatus(), c.out.GetOpId(), c.out.GetErrorMessage())
+		}
+		if !bytes.Contains(c.out.GetCapturesJson(), []byte(c.want)) {
+			t.Fatalf("%s got another op's outcome: %s", name, c.out.GetCapturesJson())
+		}
+	}
+}

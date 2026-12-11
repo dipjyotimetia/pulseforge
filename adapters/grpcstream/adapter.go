@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -225,7 +226,14 @@ func (a *Adapter) connFor(target string) (*grpc.ClientConn, error) {
 	return c, nil
 }
 
+// exchange sends each message and reads one reply to it, then half-closes
+// and reads to the end of the stream, so a status the server sends after its
+// last reply (a failure in its trailers) is not lost. Replies past one per
+// message are read and dropped.
 func exchange(ctx context.Context, conn *grpc.ClientConn, method string, messages []string) ([]string, error) {
+	// Cancelling on return releases the stream on every early exit.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	desc := &grpc.StreamDesc{
 		StreamName:    "Talk",
 		ServerStreams: true,
@@ -239,10 +247,17 @@ func exchange(ctx context.Context, conn *grpc.ClientConn, method string, message
 	for _, m := range messages {
 		b := []byte(m)
 		if err := stream.SendMsg(&b); err != nil {
+			if errors.Is(err, io.EOF) {
+				// The stream ended under us; RecvMsg reports why.
+				return nil, finalStatus(stream)
+			}
 			return nil, err
 		}
 		var resp []byte
 		if err := stream.RecvMsg(&resp); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("stream ended after %d of %d replies", len(frames), len(messages))
+			}
 			return nil, err
 		}
 		frames = append(frames, string(resp))
@@ -250,7 +265,24 @@ func exchange(ctx context.Context, conn *grpc.ClientConn, method string, message
 	if err := stream.CloseSend(); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
+	if err := finalStatus(stream); err != nil {
+		return nil, err
+	}
 	return frames, nil
+}
+
+// finalStatus reads a stream to its end and returns its status: nil for OK.
+func finalStatus(stream grpc.ClientStream) error {
+	for {
+		var extra []byte
+		err := stream.RecvMsg(&extra)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func vetHost(host string, allow map[string]struct{}) error {
