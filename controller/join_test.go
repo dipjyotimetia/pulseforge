@@ -38,8 +38,17 @@ func TestJoinTokenRegistersAndMintsWorkerToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reg.GetWorkerId() != "pod-a" || reg.GetSessionToken() != IssueToken(testSecret, RoleWorker, "pod-a") {
+	if reg.GetWorkerId() != "pod-a" {
 		t.Fatalf("register %+v", reg)
+	}
+	minted, err := ParseToken(testSecret, reg.GetSessionToken())
+	if err != nil || minted.Role != RoleWorker || minted.Subject != "pod-a" || minted.Run != "demo" || minted.Expiry.IsZero() {
+		t.Fatalf("minted token %+v %v", minted, err)
+	}
+	// While pod-a's lease is live, the shared join token cannot take its
+	// id over.
+	if _, err := m.Register(join, &workerv0.RegisterRequest{RunId: "demo", WorkerInstanceId: "pod-a", PlanContentDigest: sum[:]}); status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("hijack of a live worker id: %v", err)
 	}
 	// The join token itself may not upload, and the minted token is bound
 	// to its own instance.
@@ -56,6 +65,19 @@ func TestJoinTokenRegistersAndMintsWorkerToken(t *testing.T) {
 	})
 	if err != nil || !up.GetAccepted() {
 		t.Fatalf("minted token upload %+v %v", up, err)
+	}
+
+	// A minted token is scoped to its run: one from another run, or one
+	// past its expiry, is refused.
+	foreign := IssueScopedToken(testSecret, RoleWorker, "pod-a", "other-run", time.Now().Add(time.Hour))
+	if _, err := m.UploadEvidence(incomingAuth(foreign), &workerv0.UploadEvidenceRequest{
+		RunId: "demo", WorkerId: "pod-a", FencingToken: reg.GetFencingToken(),
+		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: minimalBundle(t)},
+	}); err == nil {
+		t.Fatal("a token minted for another run was accepted")
+	}
+	if _, err := ParseToken(testSecret, IssueScopedToken(testSecret, RoleWorker, "pod-a", "demo", time.Now().Add(-time.Second))); err == nil {
+		t.Fatal("an expired token parsed")
 	}
 
 	// A worker token (not a join token) registering gets no session token.

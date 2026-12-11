@@ -46,6 +46,10 @@ var (
 type Identity struct {
 	Role    string
 	Subject string
+	// Run, when set, is the only run the token is good for. Worker tokens
+	// the controller mints at registration carry it, and an expiry.
+	Run    string
+	Expiry time.Time
 }
 
 // Limits caps workers, virtual users, and hard-end duration.
@@ -70,6 +74,17 @@ func IssueToken(secret, role, subject string) string {
 	return role + ":" + subject + ":" + hex.EncodeToString(sum[:])
 }
 
+// IssueScopedToken returns a token for role and subject that is good only
+// for run and only until expiry. The run and expiry are signed with the
+// subject, so neither can be changed without the secret.
+func IssueScopedToken(secret, role, subject, run string, expiry time.Time) string {
+	return IssueToken(secret, role, subject+scopeSep+run+scopeSep+fmt.Sprint(expiry.Unix()))
+}
+
+// scopeSep separates a scoped token's subject, run and expiry. Worker ids
+// and run ids never contain it.
+const scopeSep = "|"
+
 // ParseToken checks an ASCII token. Empty secret, empty token, an unknown
 // role, or a bad MAC returns an error that does not include the secret.
 func ParseToken(secret, token string) (Identity, error) {
@@ -83,7 +98,20 @@ func ParseToken(secret, token string) (Identity, error) {
 	if _, known := roleActions[role]; !known {
 		return Identity{}, errBadToken
 	}
-	return Identity{Role: role, Subject: subject}, nil
+	id := Identity{Role: role, Subject: subject}
+	if parts := strings.Split(subject, scopeSep); len(parts) == 3 {
+		var exp int64
+		if _, err := fmt.Sscan(parts[2], &exp); err != nil || exp <= 0 {
+			return Identity{}, errBadToken
+		}
+		id = Identity{Role: role, Subject: parts[0], Run: parts[1], Expiry: time.Unix(exp, 0)}
+		if time.Now().After(id.Expiry) {
+			return Identity{}, errBadToken
+		}
+	} else if len(parts) != 1 {
+		return Identity{}, errBadToken
+	}
+	return id, nil
 }
 
 // Authorize returns an error when id is zero or its role omits action.

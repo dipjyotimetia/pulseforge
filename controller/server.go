@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -87,6 +88,24 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if !bytes.Equal(req.GetPlanContentDigest(), m.digest) {
 		return nil, status.Error(codes.FailedPrecondition, "plan digest mismatch")
 	}
+	// The first worker to register sets the fleet's engine build and data
+	// digest; a worker that differs would merge results from another
+	// build or other input files into the same verdict. Workers that send
+	// neither (older builds) are not checked.
+	if v := req.GetEngineVersion(); v != "" {
+		if m.fleetVersion == "" {
+			m.fleetVersion = v
+		} else if v != m.fleetVersion {
+			return nil, status.Error(codes.FailedPrecondition, fmt.Sprintf("engine version %q differs from the fleet's %q", v, m.fleetVersion))
+		}
+	}
+	if d := req.GetDataDigest(); len(d) > 0 {
+		if m.fleetData == nil {
+			m.fleetData = append([]byte(nil), d...)
+		} else if !bytes.Equal(d, m.fleetData) {
+			return nil, status.Error(codes.FailedPrecondition, "data files differ from the fleet's (data digest mismatch)")
+		}
+	}
 	workerID := req.GetWorkerInstanceId()
 	join := id.Role == RoleJoin
 	if join {
@@ -108,12 +127,26 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if err := checkWorkerID(id, workerID); err != nil {
 		return nil, err
 	}
+	now := time.Now()
+	if m.phase == PhaseFinalizing || m.phase == PhaseCompleted || m.phase == PhaseAborted {
+		// Nothing left to run: a worker that joins now could only upload an
+		// empty bundle that would count as its slot's evidence.
+		return nil, status.Error(codes.FailedPrecondition, "run is "+string(m.phase))
+	}
 	var sessionToken string
 	if join {
+		// A join token names no worker, so whoever holds it chooses the
+		// id. Refuse an id whose holder still has a live lease: otherwise
+		// one shared token could take over any running worker's slot,
+		// fence it out and upload evidence in its name.
+		if w := m.workers[workerID]; w != nil && w.bound && !w.evicted && w.expiry.After(now) {
+			return nil, status.Error(codes.AlreadyExists, "worker id is held by a live worker")
+		}
 		id = Identity{Role: RoleWorker, Subject: workerID}
-		sessionToken = IssueToken(m.secret, RoleWorker, workerID)
+		// The minted token is good for this run only, for the hard end
+		// plus a day of slack for the upload; never forever.
+		sessionToken = IssueScopedToken(m.secret, RoleWorker, workerID, m.runID, now.Add(m.hardEnd+m.lead+24*time.Hour))
 	}
-	now := time.Now()
 	if err := CheckLimits(m.limits, m.activeCountLocked(now, workerID), 0, 0); err != nil {
 		return nil, status.Error(codes.ResourceExhausted, "max workers exceeded")
 	}
@@ -175,6 +208,7 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 			ShardCount:            w.count,
 			ScenarioIndices:       indices,
 			HeartbeatIntervalNano: int64(m.hbEvery),
+			MaxUploadBytes:        int64(m.maxUploadLocked()),
 		},
 	}, nil
 }
@@ -425,6 +459,14 @@ func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, er
 	}
 	if err := Authorize(id, action); err != nil {
 		return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+	}
+	if id.Run != "" {
+		m.mu.Lock()
+		run := m.runID
+		m.mu.Unlock()
+		if id.Run != run {
+			return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		}
 	}
 	return id, nil
 }

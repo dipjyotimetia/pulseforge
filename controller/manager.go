@@ -90,7 +90,11 @@ type Manager struct {
 	budget   uint64
 	tlsCfg   *tls.Config
 	maxUp    int
-	maxSkew  time.Duration
+	// fleetVersion and fleetData are the engine build and data digest the
+	// first registered worker reported; later workers must match.
+	fleetVersion string
+	fleetData    []byte
+	maxSkew      time.Duration
 	// stateVersion counts phase changes. Command frames and heartbeat acks
 	// carry it so a worker can tell new state from old.
 	stateVersion uint64
@@ -692,4 +696,12 @@ func ackFrame(mono, expiry, controllerNow int64) *workerv0.SessionFrame {
 			},
 		},
 	}
+}
+
+// maxUploadLocked is the largest evidence upload this controller accepts.
+func (m *Manager) maxUploadLocked() int {
+	if m.maxUp <= 0 {
+		return DefaultMaxUploadBytes
+	}
+	return m.maxUp
 }

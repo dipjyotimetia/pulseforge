@@ -31,6 +31,17 @@ const secretEnv = "PULSEFORGE_SECRET"
 // without holding the secret that mints operator tokens.
 const tokenEnv = "PULSEFORGE_TOKEN"
 
+// init names this build for the controller's fleet check, so workers from
+// different releases cannot share one run.
+func init() {
+	if controller.EngineVersion == "" {
+		controller.EngineVersion = version()
+		if Commit != "" {
+			controller.EngineVersion += "+" + Commit
+		}
+	}
+}
+
 func resolveSecret(flag string) string {
 	if flag != "" {
 		return flag

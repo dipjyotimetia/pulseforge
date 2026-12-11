@@ -72,15 +72,19 @@ func (d Dispatch) Done() {
 // partitioning. QueueCap and ExecutorCount fall back to 1024 and 1 when
 // they are not positive.
 type Config struct {
-	Seed          uint64
-	ShardID       uint32
-	ShardCount    uint32
-	QueueCap      int
-	StartMono     int64
-	EndMono       int64
-	ExecutorCount int
-	MaxArrivals   uint64
-	Think         time.Duration
+	Seed       uint64
+	ShardID    uint32
+	ShardCount uint32
+	QueueCap   int
+	StartMono  int64
+	EndMono    int64
+	// SkipBeforeMono, when set, drops arrivals intended before it without
+	// counting them: a late joiner's share of the run that had already
+	// passed when it started. They are neither scheduled nor missed.
+	SkipBeforeMono int64
+	ExecutorCount  int
+	MaxArrivals    uint64
+	Think          time.Duration
 	// OnlyScenarios, when non-empty, generates arrivals only for those
 	// scenario indexes. Other scenarios stay in the generator table with a
 	// zero limit so scenario indexes still address gens[i].

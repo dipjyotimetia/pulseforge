@@ -38,7 +38,19 @@ func Compress(h *hdr.Histogram) ([]byte, error) {
 
 // Decompress loads HDR V2 compressed bytes.
 func Decompress(data []byte) (*hdr.Histogram, error) {
-	return hdr.Decode(data)
+	h, err := hdr.Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	// Every PulseForge writer uses the default geometry. Merging needs it
+	// to match, and refusing anything else keeps an uploaded histogram from
+	// carrying an arbitrarily large bucket array into the controller.
+	if h.LowestTrackableValue() != LowestTrackableNano || h.HighestTrackableValue() != HighestTrackableNano || h.SignificantFigures() != int64(SignificantFigures) {
+		return nil, fmt.Errorf("evidence: histogram geometry %d..%d/%d differs from the default %d..%d/%d",
+			h.LowestTrackableValue(), h.HighestTrackableValue(), h.SignificantFigures(),
+			LowestTrackableNano, HighestTrackableNano, SignificantFigures)
+	}
+	return h, nil
 }
 
 // ToProto wraps compressed bytes in evidence.v0.Histogram.

@@ -42,6 +42,12 @@ import (
 
 const defaultHardEnd = 30 * time.Second
 
+// lateJoin is how far past the run's scheduled start a worker must be to
+// count as a late joiner. Workers that start on time are a few
+// milliseconds late at most; their first arrivals are sent, with the lag
+// measured, rather than skipped.
+const lateJoin = time.Second
+
 // defaultInterval is how often the bundle's interval snapshots are cut.
 const defaultInterval = 10 * time.Second
 
@@ -81,6 +87,10 @@ type Config struct {
 	Plan       *planv0.Plan
 	AllowHosts []string
 	Lab        bool
+	// StartUnixNano is the run's scheduled start, for a worker of a
+	// distributed run. A worker that begins more than a second after it
+	// (a failover replacement) continues the profile from that point.
+	StartUnixNano int64
 	// Interval is how often a counter and latency snapshot is cut for the
 	// bundle's time series. Zero means 10s.
 	Interval time.Duration
@@ -395,7 +405,20 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	// ceiling), so the queue never holds more than Executors*QueueCap.
 	jobs := make(chan scheduler.Dispatch, cfg.Executors*queueCap)
 	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
-	start := clock.Mono()
+	now := clock.Mono()
+	start := now
+	// A worker that joins a distributed run late (a failover replacement)
+	// picks the profile up where the fleet is: its timeline starts at the
+	// run's scheduled start, and the arrivals already due are skipped, not
+	// fired in a burst or replayed from the beginning.
+	var skipBefore int64
+	if cfg.StartUnixNano > 0 {
+		if late := time.Since(time.Unix(0, cfg.StartUnixNano)); late > lateJoin {
+			start = now - int64(late)
+			skipBefore = now
+			rec.Add("late_join_skipped_nano", uint64(late))
+		}
+	}
 	// cutMono is when the run's context ended (hard end or cancel), so a
 	// journey that failed before then is a real failure, not a casualty of
 	// the cut. Zero until it ends.
@@ -406,13 +429,13 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	// before the AfterFunc above has run.
 	deadlineMono := int64(0)
 	if d, ok := ctx.Deadline(); ok {
-		deadlineMono = start + int64(time.Until(d))
+		deadlineMono = now + int64(time.Until(d))
 	}
 	// The hard end was fixed before setup hooks, data loading and adapter
 	// start-up, so the time they took comes out of the schedule: planning
 	// a full hard end from here would plan arrivals past the deadline that
 	// are then never offered or counted.
-	endMono := start + int64(hard)
+	endMono := now + int64(hard)
 	if deadlineMono > 0 && deadlineMono < endMono {
 		endMono = deadlineMono
 	}
@@ -667,16 +690,17 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}()
 
 	misses, err := scheduler.Run(ctx, cfg.Plan, scheduler.Config{
-		Seed:          cfg.Plan.GetHeader().GetSeed(),
-		ShardID:       cfg.ShardID,
-		ShardCount:    cfg.ShardCount,
-		ExecutorCount: cfg.Executors,
-		QueueCap:      queueCap,
-		MaxArrivals:   maxArrivals,
-		StartMono:     start,
-		EndMono:       endMono,
-		OnlyScenarios: cfg.Scenarios,
-		Paused:        cfg.Pause,
+		Seed:           cfg.Plan.GetHeader().GetSeed(),
+		ShardID:        cfg.ShardID,
+		ShardCount:     cfg.ShardCount,
+		ExecutorCount:  cfg.Executors,
+		QueueCap:       queueCap,
+		MaxArrivals:    maxArrivals,
+		StartMono:      start,
+		SkipBeforeMono: skipBefore,
+		EndMono:        endMono,
+		OnlyScenarios:  cfg.Scenarios,
+		Paused:         cfg.Pause,
 	}, clock, func(d scheduler.Dispatch) {
 		select {
 		case jobs <- d:

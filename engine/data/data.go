@@ -5,6 +5,7 @@ package data
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -476,4 +477,39 @@ func parseRange(location string) ([]map[string]string, []string, error) {
 		firsts = append(firsts, s)
 	}
 	return rows, firsts, nil
+}
+
+// Digest is a SHA-256 over the plan's file-backed data sources, in plan
+// order, as they read from baseDir. Workers of one run compare it so a
+// fleet never merges results drawn from different inputs. A plan with no
+// file sources has a nil digest.
+func Digest(plan *planv0.Plan, baseDir string) ([]byte, error) {
+	h := sha256.New()
+	found := false
+	for i, ds := range plan.GetDataSources() {
+		switch strings.TrimSpace(ds.GetFormat()) {
+		case "csv", "jsonl":
+		default:
+			continue
+		}
+		path := ds.GetLocation()
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(baseDir, path)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("data: source %d: %w", i, err)
+		}
+		fmt.Fprintf(h, "%d:%s\n", i, ds.GetLocation())
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("data: source %d: %w", i, err)
+		}
+		found = true
+	}
+	if !found {
+		return nil, nil
+	}
+	return h.Sum(nil), nil
 }

@@ -51,6 +51,7 @@ type generator struct {
 	start      int64
 	end        int64
 	endOpen    bool
+	skipBefore int64
 
 	index   uint64
 	limit   uint64
@@ -118,6 +119,7 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 			shardID:    cfg.ShardID,
 			shardCount: cfg.ShardCount,
 			start:      cfg.StartMono,
+			skipBefore: cfg.SkipBeforeMono,
 			end:        cfg.EndMono,
 			endOpen:    cfg.EndMono > cfg.StartMono,
 			limit:      limit,
@@ -452,6 +454,9 @@ func (g *generator) next() (Arrival, bool) {
 		past := g.endOpen && intended >= g.end
 		if past {
 			g.stopped = true
+		}
+		if !past && intended < g.skipBefore {
+			continue
 		}
 		if !g.onShard(idx) {
 			if past {

@@ -351,8 +351,12 @@ type RegisterRequest struct {
 	EngineVersion     string                 `protobuf:"bytes,4,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
 	Resources         *WorkerResources       `protobuf:"bytes,5,opt,name=resources,proto3" json:"resources,omitempty"`
 	AdapterImages     []string               `protobuf:"bytes,6,rep,name=adapter_images,json=adapterImages,proto3" json:"adapter_images,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// data_digest is a SHA-256 over the plan's data files as this worker
+	// loaded them. Workers whose files differ would merge different inputs,
+	// so the controller refuses one that does not match the fleet.
+	DataDigest    []byte `protobuf:"bytes,7,opt,name=data_digest,json=dataDigest,proto3" json:"data_digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RegisterRequest) Reset() {
@@ -423,6 +427,13 @@ func (x *RegisterRequest) GetResources() *WorkerResources {
 func (x *RegisterRequest) GetAdapterImages() []string {
 	if x != nil {
 		return x.AdapterImages
+	}
+	return nil
+}
+
+func (x *RegisterRequest) GetDataDigest() []byte {
+	if x != nil {
+		return x.DataDigest
 	}
 	return nil
 }
@@ -577,8 +588,10 @@ type RunBinding struct {
 	// scenario_indices lists every scenario this worker must run.
 	// Empty means the whole plan (a single unpartitioned worker).
 	ScenarioIndices []uint32 `protobuf:"varint,7,rep,packed,name=scenario_indices,json=scenarioIndices,proto3" json:"scenario_indices,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// max_upload_bytes is the largest evidence upload the controller takes.
+	MaxUploadBytes int64 `protobuf:"varint,8,opt,name=max_upload_bytes,json=maxUploadBytes,proto3" json:"max_upload_bytes,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RunBinding) Reset() {
@@ -658,6 +671,13 @@ func (x *RunBinding) GetScenarioIndices() []uint32 {
 		return x.ScenarioIndices
 	}
 	return nil
+}
+
+func (x *RunBinding) GetMaxUploadBytes() int64 {
+	if x != nil {
+		return x.MaxUploadBytes
+	}
+	return 0
 }
 
 type SessionFrame struct {
@@ -1788,14 +1808,16 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0fcpu_utilization\x18\f \x01(\x01R\x0ecpuUtilization\x12*\n" +
 	"\x11clock_offset_nano\x18\r \x01(\x03R\x0fclockOffsetNano\x12$\n" +
 	"\x0eclock_rtt_nano\x18\x0e \x01(\x03R\fclockRttNano\x12%\n" +
-	"\x0eclock_measured\x18\x0f \x01(\bR\rclockMeasured\"\x99\x02\n" +
+	"\x0eclock_measured\x18\x0f \x01(\bR\rclockMeasured\"\xba\x02\n" +
 	"\x0fRegisterRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12,\n" +
 	"\x12worker_instance_id\x18\x02 \x01(\tR\x10workerInstanceId\x12.\n" +
 	"\x13plan_content_digest\x18\x03 \x01(\fR\x11planContentDigest\x12%\n" +
 	"\x0eengine_version\x18\x04 \x01(\tR\rengineVersion\x12C\n" +
 	"\tresources\x18\x05 \x01(\v2%.pulseforge.worker.v0.WorkerResourcesR\tresources\x12%\n" +
-	"\x0eadapter_images\x18\x06 \x03(\tR\radapterImages\"}\n" +
+	"\x0eadapter_images\x18\x06 \x03(\tR\radapterImages\x12\x1f\n" +
+	"\vdata_digest\x18\a \x01(\fR\n" +
+	"dataDigest\"}\n" +
 	"\x0fWorkerResources\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12*\n" +
@@ -1805,7 +1827,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x12:\n" +
 	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\x12#\n" +
-	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\"\x99\x02\n" +
+	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\"\xc3\x02\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
@@ -1815,7 +1837,8 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\bshard_id\x18\x05 \x01(\rR\ashardId\x12\x1f\n" +
 	"\vshard_count\x18\x06 \x01(\rR\n" +
 	"shardCount\x12)\n" +
-	"\x10scenario_indices\x18\a \x03(\rR\x0fscenarioIndices\"\x8b\x04\n" +
+	"\x10scenario_indices\x18\a \x03(\rR\x0fscenarioIndices\x12(\n" +
+	"\x10max_upload_bytes\x18\b \x01(\x03R\x0emaxUploadBytes\"\x8b\x04\n" +
 	"\fSessionFrame\x12E\n" +
 	"\theartbeat\x18\x01 \x01(\v2%.pulseforge.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12I\n" +
 	"\rheartbeat_ack\x18\x02 \x01(\v2\".pulseforge.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12R\n" +

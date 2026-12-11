@@ -62,6 +62,10 @@ message RegisterRequest {
   string engine_version = 4;
   WorkerResources resources = 5;
   repeated string adapter_images = 6;
+  // data_digest is a SHA-256 over the plan's data files as this worker
+  // loaded them. Workers whose files differ would merge different inputs,
+  // so the controller refuses one that does not match the fleet.
+  bytes data_digest = 7;
 }
 
 message WorkerResources {
@@ -91,6 +95,8 @@ message RunBinding {
   // scenario_indices lists every scenario this worker must run.
   // Empty means the whole plan (a single unpartitioned worker).
   repeated uint32 scenario_indices = 7;
+  // max_upload_bytes is the largest evidence upload the controller takes.
+  int64 max_upload_bytes = 8;
 }
 
 message SessionFrame {
