@@ -3,6 +3,7 @@ package interp
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -77,6 +78,7 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	s.corr = req.Correlator
 	s.pool = pool
 	s.sessionKey = req.SessionKey
+	s.secrets = req.Secrets
 	s.seed = req.Seed
 	s.shard = req.Shard
 	s.arrival = req.ArrivalIndex
@@ -398,11 +400,39 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		FirstByte:      out.FirstByteMonoNano,
 		Completed:      out.CompletedMonoNano,
 		OK:             out.Status == adapterv0.Status_OK,
+		Tolerated:      out.Status != adapterv0.Status_OK && step.FailureClass == 0,
+		ErrorClass:     errorClass(out),
+		NativeCode:     out.NativeCode,
 		MetricID:       step.MetricId,
 	})
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
 		return res, ferr, true
+	}
+	// An op step's captures fill their slots from this outcome, the same
+	// way a bind step does, so a login step can capture its token.
+	if out.Status == adapterv0.Status_OK && len(step.CaptureIds) > 0 && s.plan != nil {
+		for _, id := range step.CaptureIds {
+			if int(id) >= len(s.plan.Captures) || s.plan.Captures[id] == nil {
+				res, ferr := s.fail(0, detailBind)
+				return res, ferr, true
+			}
+			c := s.plan.Captures[id]
+			val, ok := applyCapture(c, out.CapturesJson)
+			if !ok {
+				res, ferr := s.fail(0, detailBind)
+				return res, ferr, true
+			}
+			if len(val) > s.limit {
+				res, ferr := s.fail(0, detailCapture)
+				return res, ferr, true
+			}
+			if int(c.TargetSlot) >= len(s.slots) {
+				res, ferr := s.fail(0, detailRange)
+				return res, ferr, true
+			}
+			s.slots[c.TargetSlot] = val
+		}
 	}
 	return Result{}, nil, false
 }
@@ -443,6 +473,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.ctx = s.ctx
 	child.pool = pool
 	child.sessionKey = s.sessionKey
+	child.secrets = s.secrets
 	child.seed = s.seed
 	child.shard = s.shard
 	child.arrival = s.arrival
@@ -608,4 +639,15 @@ func (s *Session) build(status Status, class uint32) Result {
 		res.Slots = append([]string(nil), s.slots...)
 	}
 	return res
+}
+
+// errorClass names why an op failed: the adapter's class, or its status.
+func errorClass(out *adapterv0.Outcome) string {
+	if out.Status == adapterv0.Status_OK {
+		return ""
+	}
+	if c := out.GetErrorClass(); c != "" {
+		return c
+	}
+	return strings.ToLower(out.Status.String())
 }

@@ -74,7 +74,7 @@ func (a *Adapter) dialContext(ctx context.Context, network, addr string) (net.Co
 			return nil, err
 		}
 	}
-	var d net.Dialer
+	d := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	var last error
 	for _, ip := range ips {
 		netw, ok := ipNetwork(network, ip)

@@ -3,6 +3,7 @@ package correlator
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,15 @@ type Role struct {
 	Eng *Engine
 	N   int
 	ID  int
+	// Token, when set, is the bearer token every request must carry.
+	Token string
+	// MaxBodyBytes bounds one request body. Zero is DefaultMaxBodyBytes.
+	MaxBodyBytes int64
 }
+
+// DefaultMaxBodyBytes bounds a correlator request: a key and one
+// base64 payload.
+const DefaultMaxBodyBytes int64 = 16 << 20
 
 // Accept delivers payload only when Shard(key, N) equals this role's id.
 // Any other key returns false and is not queued.
@@ -50,7 +59,25 @@ func (r *Role) Handler() http.Handler {
 	mux.HandleFunc("POST /v0/deliver", r.handleDeliver)
 	mux.HandleFunc("POST /v0/await", r.handleAwait)
 	mux.HandleFunc("GET /v0/stats", r.handleStats)
-	return mux
+	limit := DefaultMaxBodyBytes
+	token := ""
+	if r != nil {
+		token = r.Token
+		if r.MaxBodyBytes > 0 {
+			limit = r.MaxBodyBytes
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if token != "" {
+			got, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+			if !ok || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(got)), []byte(token)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+		req.Body = http.MaxBytesReader(w, req.Body, limit)
+		mux.ServeHTTP(w, req)
+	})
 }
 
 func (r *Role) handleDeliver(w http.ResponseWriter, req *http.Request) {
@@ -128,6 +155,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 // Client calls a role's HTTP handler.
 type Client struct {
 	BaseURL string
+	// Token is sent as a bearer token when set.
+	Token string
 }
 
 // Deliver posts key and payload to /v0/deliver.
@@ -193,6 +222,9 @@ func (c *Client) post(ctx context.Context, path string, body wireReq) (wireResp,
 		return wireResp{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

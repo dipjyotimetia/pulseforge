@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 )
@@ -50,6 +51,7 @@ type generator struct {
 	start      int64
 	end        int64
 	endOpen    bool
+	skipBefore int64
 
 	index   uint64
 	limit   uint64
@@ -87,6 +89,12 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 		if err != nil {
 			return nil, err
 		}
+		// With a known window, a ramp moves its rate from A to B over that
+		// window, the way a stage does. Without one (simulations that only
+		// bound arrivals) it keeps the per-arrival ramp over MaxArrivals.
+		if m.kind == modelRamp && cfg.EndMono > cfg.StartMono {
+			m = rampOverWindow(m, cfg.EndMono-cfg.StartMono)
+		}
 		limit := cfg.MaxArrivals
 		if m.kind == modelClosed && m.closed < limit {
 			limit = m.closed
@@ -111,6 +119,7 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 			shardID:    cfg.ShardID,
 			shardCount: cfg.ShardCount,
 			start:      cfg.StartMono,
+			skipBefore: cfg.SkipBeforeMono,
 			end:        cfg.EndMono,
 			endOpen:    cfg.EndMono > cfg.StartMono,
 			limit:      limit,
@@ -216,6 +225,58 @@ func parseWorkload(raw string) (model, error) {
 	default:
 		return model{}, fmt.Errorf("scheduler: unknown workload model %q", raw)
 	}
+}
+
+// rampOverWindow turns ramp:A-B/s into a one-stage profile that moves the
+// rate linearly from A to B over window nanoseconds.
+func rampOverWindow(m model, window int64) model {
+	p := profile{stages: []stage{{dur: window, r0: m.a, r1: m.b}}}
+	p.total = (m.a + m.b) / 2 * float64(window) / 1e9
+	return model{kind: modelStages, prof: p}
+}
+
+// ExpectedArrivals is how many arrivals the plan's open-loop scenarios
+// schedule over a window, scenario by scenario: the arrival budget a run
+// needs so that no scenario is cut short. Closed-loop (vus) scenarios
+// schedule no arrivals. Poisson gets six standard deviations of headroom.
+// only, when non-empty, limits the count to those scenario indexes.
+func ExpectedArrivals(plan *planv0.Plan, window time.Duration, only []uint32) (total, maxPerScenario uint64, err error) {
+	if plan == nil || window <= 0 {
+		return 0, 0, nil
+	}
+	sec := window.Seconds()
+	for i, sc := range plan.GetScenarios() {
+		if sc == nil || scenarioExcluded(Config{OnlyScenarios: only}, uint32(i)) {
+			continue
+		}
+		m, perr := parseWorkload(sc.GetWorkloadModel())
+		if perr != nil {
+			return 0, 0, perr
+		}
+		var n float64
+		switch m.kind {
+		case modelConstant:
+			n = math.Floor(sec*m.rate) + 1
+		case modelPoisson:
+			mean := sec * m.rate
+			n = math.Ceil(mean+6*math.Sqrt(mean)) + 1
+		case modelRamp:
+			n = math.Ceil((m.a+m.b)/2*sec) + 1
+		case modelStages:
+			n = float64(m.prof.count())
+		case modelClosed:
+			n = float64(m.closed)
+		}
+		if n > float64(math.MaxUint64/4) {
+			n = float64(math.MaxUint64 / 4)
+		}
+		u := uint64(n)
+		total += u
+		if u > maxPerScenario {
+			maxPerScenario = u
+		}
+	}
+	return total, maxPerScenario, nil
 }
 
 // splitWeight peels an optional ",weight=W" suffix. Missing weight is 1.
@@ -393,6 +454,9 @@ func (g *generator) next() (Arrival, bool) {
 		past := g.endOpen && intended >= g.end
 		if past {
 			g.stopped = true
+		}
+		if !past && intended < g.skipBefore {
+			continue
 		}
 		if !g.onShard(idx) {
 			if past {

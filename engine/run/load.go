@@ -1,0 +1,79 @@
+package run
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/verdict"
+	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"google.golang.org/protobuf/proto"
+)
+
+// Bundle is what a comparison reads back from an evidence directory.
+type Bundle struct {
+	Report     verdict.Report
+	Counters   map[string]uint64
+	Histograms map[string]*hdr.Histogram
+	// Duration is the run's collection window (run.json start to end).
+	Duration time.Duration
+}
+
+// LoadBundle reads an evidence directory's verdict, counters and run-total
+// histograms.
+func LoadBundle(dir string) (Bundle, error) {
+	rep, err := LoadSummary(dir)
+	if err != nil {
+		return Bundle{}, err
+	}
+	b := Bundle{Report: rep, Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{}}
+	raw, err := os.ReadFile(filepath.Join(dir, "counters.pb"))
+	if err != nil {
+		return Bundle{}, err
+	}
+	var c evidencev0.Counters
+	if err := proto.Unmarshal(raw, &c); err != nil {
+		return Bundle{}, fmt.Errorf("counters.pb: %w", err)
+	}
+	for k, v := range c.GetValues() {
+		b.Counters[k] = v
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
+		var info struct {
+			Start int64 `json:"start_unix_nano"`
+			End   int64 `json:"end_unix_nano"`
+		}
+		if json.Unmarshal(raw, &info) == nil && info.End > info.Start {
+			b.Duration = time.Duration(info.End - info.Start)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "histograms"))
+	if err != nil && !os.IsNotExist(err) {
+		return Bundle{}, err
+	}
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".pb")
+		if !ok || e.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "histograms", e.Name()))
+		if err != nil {
+			return Bundle{}, err
+		}
+		var msg evidencev0.Histogram
+		if err := proto.Unmarshal(raw, &msg); err != nil {
+			return Bundle{}, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		h, err := iev.Decompress(msg.GetHdrCompressed())
+		if err != nil {
+			return Bundle{}, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		b.Histograms[name] = h
+	}
+	return b, nil
+}

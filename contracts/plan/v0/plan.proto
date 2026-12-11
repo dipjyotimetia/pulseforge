@@ -96,6 +96,9 @@ message TemplateSegment {
   oneof part {
     bytes literal = 1;
     uint32 slot = 2;
+    // A secret:// URI the plan declared. The engine resolves it once at run
+    // start and substitutes the value; the value is never in the plan.
+    string secret = 4;
   }
   // When set on a slot segment, the slot value is escaped for the inside of
   // a JSON string. The compiler sets it for slots placed in a JSON payload

@@ -95,7 +95,7 @@ func TestExitCodesAndReports(t *testing.T) {
 	bad := Evaluate(Input{
 		Plan: &planv0.Plan{
 			Metrics:    plan.Metrics,
-			Thresholds: []*planv0.Threshold{{MetricId: 0, Statistic: "mean", Comparison: "lte", Limit: 1}},
+			Thresholds: []*planv0.Threshold{{MetricId: 0, Statistic: "p42", Comparison: "lte", Limit: 1}},
 		},
 		Counters: map[string]uint64{key: 1},
 	})
@@ -159,5 +159,72 @@ func TestExitCodesAndReports(t *testing.T) {
 	}
 	if !bytes.Contains(js, []byte("a<b")) || bytes.Contains(js, []byte(`\u003c`)) {
 		t.Fatalf("html escaped: %s", js)
+	}
+}
+
+func TestStatisticsWindowsAndEmpty(t *testing.T) {
+	h := iev.NewLatencyHistogram()
+	for v := int64(1); v <= 100; v++ {
+		_ = h.RecordValue(v * 1_000_000)
+	}
+	plan := &planv0.Plan{
+		Metrics: []*planv0.MetricDef{{Scenario: "s", Step: "a", Measure: "latency_nano"}},
+		Thresholds: []*planv0.Threshold{
+			{MetricId: 0, Statistic: "p95", Comparison: "lte", Limit: 96e6},
+			{MetricId: 0, Statistic: "max", Comparison: "lte", Limit: 101e6},
+			{MetricId: 0, Statistic: "error_rate", Comparison: "lt", Limit: 0.05},
+			{MetricId: 0, Statistic: "p50", Comparison: "lte", Limit: 1, Window: "10s.."},
+		},
+	}
+	r := Evaluate(Input{
+		Plan:       plan,
+		Counters:   map[string]uint64{"s.a.latency_nano.total": 100, "s.a.latency_nano.errors": 4},
+		Histograms: map[string]*hdr.Histogram{"s.a.latency_nano": h},
+	})
+	got := []bool{}
+	for i := range r.Objectives {
+		got = append(got, r.Objectives[i].Passed)
+	}
+	// The windowed series has no samples, so its objective fails.
+	if len(got) != 4 || !got[0] || !got[1] || !got[2] || got[3] || r.ExitCode != 1 {
+		t.Fatalf("passed %v exit %d", got, r.ExitCode)
+	}
+}
+
+func TestLagGateOnFewSamples(t *testing.T) {
+	h := iev.NewLatencyHistogram()
+	for i := 0; i < 20; i++ {
+		_ = h.RecordValue(100_000)
+	}
+	_ = h.RecordValue(50_000_000) // one cold-start outlier
+	r := Evaluate(Input{
+		Counters:   map[string]uint64{"scheduled": 21},
+		Histograms: map[string]*hdr.Histogram{"scheduler_lag_nano": h},
+		Gates:      map[string]Gate{"p99_scheduler_lag": {Comparison: "lte", Limit: 2_000_000}},
+	})
+	if r.Invalid {
+		t.Fatalf("one outlier in 21 samples invalidated the run: %+v", r.Validity)
+	}
+	_ = h.RecordValue(50_000_000) // two are a pattern
+	r = Evaluate(Input{
+		Counters:   map[string]uint64{"scheduled": 22},
+		Histograms: map[string]*hdr.Histogram{"scheduler_lag_nano": h},
+		Gates:      map[string]Gate{"p99_scheduler_lag": {Comparison: "lte", Limit: 2_000_000}},
+	})
+	if !r.Invalid {
+		t.Fatal("two 50ms lags passed the gate")
+	}
+}
+
+func TestKnownSignal(t *testing.T) {
+	for _, s := range []string{"p99_scheduler_lag", "missed_arrival_rate", "in_flight_ceiling_hit", "ops.failed.timeout", "missed_arrival.dropped"} {
+		if !KnownSignal(s) {
+			t.Errorf("%s unknown", s)
+		}
+	}
+	for _, s := range []string{"p99_schedulr_lag", "ops.failed.", "nope"} {
+		if KnownSignal(s) {
+			t.Errorf("%s accepted", s)
+		}
 	}
 }

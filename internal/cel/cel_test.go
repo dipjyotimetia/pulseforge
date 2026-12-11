@@ -69,3 +69,17 @@ func TestCompileRejectsBadTypes(t *testing.T) {
 		t.Fatal("expected type error")
 	}
 }
+
+func BenchmarkEvalCached(b *testing.B) {
+	env, err := pfcel.NewEnv()
+	if err != nil {
+		b.Fatal(err)
+	}
+	vars := map[string]any{"seed": int64(1), "shard": int64(0), "arrival_index": int64(3), "slots": []string{"a", "b"}}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := pfcel.Eval(env, `slots[0] + "-" + string(arrival_index)`, vars); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

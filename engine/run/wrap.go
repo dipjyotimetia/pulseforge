@@ -1,9 +1,13 @@
 package run
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -13,11 +17,32 @@ import (
 
 // markingPort stamps an idempotency key on each call, injects traceparent,
 // and routes unary calls to the gRPC adapter. Other kinds use the HTTP port.
+//
+// Each call gets its own key: run id, a per-process nonce (so workers of one
+// distributed run never collide) and a process-wide sequence. Session op ids
+// restart at 1 for every journey, so they cannot be used on their own.
 type markingPort struct {
 	inner  port.AdapterPort
 	grpc   port.AdapterPort
 	byKind map[string]port.AdapterPort
 	runID  string
+	nonce  string
+	seq    atomic.Uint64
+}
+
+func newNonce() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "0"
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func (m *markingPort) key() string {
+	if m.nonce == "" {
+		return m.runID + "-" + itoa(m.seq.Add(1))
+	}
+	return m.runID + "-" + m.nonce + "-" + itoa(m.seq.Add(1))
 }
 
 func (m *markingPort) pick(kind string) port.AdapterPort {
@@ -83,13 +108,13 @@ func (m *markingPort) CloseSession(ctx context.Context, key string) error {
 
 func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
 	req.Trace = pfotel.Inject(req.Trace, ctx)
-	req.Payload = decorate(req.Payload, m.runID, req.OpID)
+	req.Payload = decorate(req.Payload, m.key())
 	return m.pick(req.Kind).Execute(ctx, req)
 }
 
 func (m *markingPort) Stream(ctx context.Context, op planv0.Opcode, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
 	req.Trace = pfotel.Inject(req.Trace, ctx)
-	req.Payload = decorate(req.Payload, m.runID, req.OpID)
+	req.Payload = decorate(req.Payload, m.key())
 	return m.pick(req.Kind).Stream(ctx, op, req)
 }
 
@@ -117,12 +142,13 @@ func (m *markingPort) Credits() int {
 	return n
 }
 
-func decorate(payload []byte, runID string, opID uint64) []byte {
-	key := runID + "-" + itoa(opID)
+func decorate(payload []byte, key string) []byte {
 	raw := strings.TrimSpace(string(payload))
 	var body map[string]any
 	if len(raw) > 0 && raw[0] == '{' {
-		if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+		dec.UseNumber() // keep integers above 2^53 exact
+		if err := dec.Decode(&body); err != nil {
 			return payload
 		}
 	} else if strings.Contains(raw, "://") {

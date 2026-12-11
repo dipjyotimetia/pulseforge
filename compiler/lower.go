@@ -3,22 +3,32 @@ package compiler
 import (
 	"fmt"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/data"
+	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
 )
 
 type builder struct {
-	plan     *planv0.Plan
-	env      *pfcel.Env
-	diags    []Diagnostic
-	rootFile string
-	emitted  []emitted
-	names    map[string]int
-	ranges   []scenRange
+	// unboundMetric holds metrics that name no step, by index.
+	unboundMetric map[int]*yNode
+	plan          *planv0.Plan
+	env           *pfcel.Env
+	diags         []Diagnostic
+	rootFile      string
+	// secrets maps a declared secret's name to its secret:// URI, for
+	// {{secret.NAME}} in templates.
+	secrets map[string]string
+	emitted []emitted
+	names   map[string]int
+	ranges  []scenRange
 	// curScenario is the name of the scenario whose steps are being emitted.
 	curScenario string
 	// stepByName maps a (scenario, step) name pair to its emitted index, so
@@ -91,11 +101,12 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b.unknownKeys(doc, "document", topLevelKeys)
 	b.buildHeader(doc)
 	b.buildCapabilities(doc)
+	// Secrets are declared before the steps that reference them.
+	b.buildSecrets(doc)
 	b.buildScenarios(doc)
 	b.buildMetrics(doc)
 	b.buildThresholds(doc)
 	b.buildDataSources(doc)
-	b.buildSecrets(doc)
 	b.buildHooks(doc)
 	b.buildAllowHosts(doc)
 	if n := labelCombinations(b.plan.Metrics); uint32(n) > b.cardinality {
@@ -430,6 +441,10 @@ func (b *builder) finishSteps() {
 		if file == "" {
 			file = b.rootFile
 		}
+		// Source map paths are relative to the first scenario's directory,
+		// so the plan, and its digest, are the same wherever it is compiled
+		// from: a remote worker in another directory, or a pod's mount.
+		file = relToRoot(file, b.rootFile)
 		b.plan.SourceMap = append(b.plan.SourceMap, &planv0.SourceMapEntry{
 			StepId: uint32(i),
 			File:   file,
@@ -471,6 +486,27 @@ func (b *builder) addStep(st *planv0.Step, n *yNode, field, name string) int {
 	}
 	b.emitted = append(b.emitted, e)
 	return len(b.emitted) - 1
+}
+
+// checkCapture validates a capture's type and rule.
+func (b *builder) checkCapture(ruleType, rule string, at *yNode, field string) bool {
+	switch ruleType {
+	case "json_pointer", "jsonpointer":
+		if rule != "" && rule[0] != '/' {
+			b.diagf(at, "PF009", field+".rule", "json_pointer rule must start with / (such as /token or /body/data/id)")
+			return false
+		}
+	case "header", "body":
+	case "regex":
+		if _, err := regexp.Compile(rule); err != nil {
+			b.diagf(at, "PF009", field+".rule", "invalid regex: %v", err)
+			return false
+		}
+	default:
+		b.diagf(at, "PF009", field+".type", "unknown capture type %q (want json_pointer, header, body or regex)", ruleType)
+		return false
+	}
+	return true
 }
 
 func (b *builder) addCapture(ruleType, rule string, slot uint32) uint32 {
@@ -522,8 +558,14 @@ var stepVerbs = map[string]bool{
 
 var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
-	"method": true, "headers": true, "body": true,
+	"method": true, "headers": true, "body": true, "expectStatus": true,
+	"onError": true,
 }
+
+// failClassOp is the failure class an op step records when its operation
+// fails. A step with onError: continue keeps class 0, which lets the journey
+// carry on past a failed operation.
+const failClassOp = 1
 
 func (b *builder) emitStep(n *yNode, field string, slots uint32) {
 	if n == nil || n.kind != yMap {
@@ -638,7 +680,17 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if !okID {
 		return
 	}
-	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter}
+	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter, FailureClass: failClassOp}
+	if oe := n.get("onError"); oe != nil {
+		v, _ := oe.str()
+		switch v {
+		case "fail":
+		case "continue":
+			st.FailureClass = 0
+		default:
+			b.diagf(oe, "PF009", field+".onError", "onError must be fail or continue")
+		}
+	}
 	if k := n.get("kind"); k != nil {
 		s, ok := k.str()
 		if !ok {
@@ -660,7 +712,17 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if urlNode == nil {
 		urlNode = n
 	}
-	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil {
+	if mn := n.get("method"); mn != nil && opName == "http" {
+		// The http adapter takes the method from kind unless kind is
+		// "request"; a method that disagrees would be ignored silently.
+		if m, ok := mn.str(); ok && m != "" {
+			k := strings.ToLower(st.Kind)
+			if k != "" && k != "request" && !strings.EqualFold(m, k) {
+				b.diagf(mn, "PF009", field+".method", "method %s conflicts with kind %s; use kind: request to set the method, or drop method", strings.ToUpper(m), st.Kind)
+			}
+		}
+	}
+	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
 	} else {
 		// A bare URL keeps its original one-template form, so plans that
@@ -702,6 +764,9 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 					continue
 				}
 				b.checkSlot(slot, slots, sn, cf+".slot")
+				if !b.checkCapture(ts, rs, item, cf) {
+					continue
+				}
 				st.CaptureIds = append(st.CaptureIds, b.addCapture(ts, rs, slot))
 			}
 		}
@@ -974,6 +1039,9 @@ func (b *builder) emitBind(n *yNode, field, name string, slots uint32) {
 		return
 	}
 	b.checkSlot(slot, slots, sn, field+".slot")
+	if !b.checkCapture(ts, rs, n, field) {
+		return
+	}
 	id := b.addCapture(ts, rs, slot)
 	b.addStep(&planv0.Step{Opcode: planv0.Opcode_BIND, CaptureIds: []uint32{id}}, n, field, name)
 }
@@ -1127,6 +1195,20 @@ func (b *builder) buildMetrics(doc *yNode) {
 			!b.takeString(item, "measure", field, &m.Measure) {
 			continue
 		}
+		if m.Measure == "" {
+			m.Measure = "latency_nano"
+		}
+		if !knownMeasure(m.Measure) {
+			b.diagf(item.get("measure"), "PF009", field+".measure", "unknown measure %q (want %s)", m.Measure, strings.Join(Measures, ", "))
+			continue
+		}
+		if _, ok := b.stepByName[[2]string{m.Scenario, m.Step}]; !ok {
+			// Kept, so metric indexes stay put; a threshold on it is refused.
+			if b.unboundMetric == nil {
+				b.unboundMetric = map[int]*yNode{}
+			}
+			b.unboundMetric[len(b.plan.Metrics)] = item
+		}
 		b.plan.Metrics = append(b.plan.Metrics, m)
 		// Bind the metric to the step it names. Step.metric_id is 1-based so
 		// that 0 keeps meaning "no metric". The first metric naming a step
@@ -1184,6 +1266,11 @@ func (b *builder) buildThresholds(doc *yNode) {
 				continue
 			}
 			th.MetricId = uint32(mn.uintV)
+			if _, unbound := b.unboundMetric[int(mn.uintV)]; unbound {
+				m := b.plan.Metrics[mn.uintV]
+				b.diagf(mn, "PF006", field+".metric", "metric %d names no step %q in scenario %q, so it records nothing and the threshold could not be judged", mn.uintV, m.GetStep(), m.GetScenario())
+				continue
+			}
 		} else {
 			b.diagf(mn, "PF009", field+".metric", "metric must be an integer")
 			continue
@@ -1193,16 +1280,66 @@ func (b *builder) buildThresholds(doc *yNode) {
 			!b.takeString(item, "window", field, &th.Window) {
 			continue
 		}
+		if !verdict.KnownStatistic(th.Statistic) {
+			b.diagf(item.get("statistic"), "PF009", field+".statistic", "unknown statistic %q (want %s)", th.Statistic, strings.Join(verdict.Statistics, ", "))
+			continue
+		}
+		if !verdict.KnownComparison(th.Comparison) {
+			b.diagf(item.get("comparison"), "PF009", field+".comparison", "unknown comparison %q (want lte, lt, gte or gt)", th.Comparison)
+			continue
+		}
+		if _, err := verdict.ParseWindow(th.Window); err != nil {
+			b.diagf(item.get("window"), "PF009", field+".window", "%v", err)
+			continue
+		}
 		if ln := item.get("limit"); ln != nil {
 			f, ok := ln.float64()
 			if !ok {
-				b.diagf(ln, "PF009", field+".limit", "limit must be a number")
+				if s, isStr := ln.str(); isStr {
+					f, ok = parseLimit(s)
+				}
+			}
+			if !ok {
+				b.diagf(ln, "PF009", field+".limit", "limit must be a number, a duration such as 250ms, or a percentage such as 1%%")
 				continue
 			}
 			th.Limit = f
 		}
 		b.plan.Thresholds = append(b.plan.Thresholds, th)
 	}
+}
+
+// Measures are the metric measures the engine records. Time measures are
+// nanoseconds: latency_nano from when the op was due (intended time, so
+// queueing counts), service_nano from dispatch to completion, ttfb_nano
+// from dispatch to the first response byte.
+var Measures = []string{"latency_nano", "service_nano", "ttfb_nano"}
+
+func knownMeasure(m string) bool {
+	for _, x := range Measures {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
+
+// parseLimit reads a threshold limit written as a duration ("250ms", in
+// nanoseconds) or a percentage ("1%", as a fraction).
+func parseLimit(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if p, ok := strings.CutSuffix(s, "%"); ok {
+		f, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+		if err != nil || f < 0 {
+			return 0, false
+		}
+		return f / 100, true
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, false
+	}
+	return float64(d.Nanoseconds()), true
 }
 
 func metricShown(n *yNode) string {
@@ -1239,8 +1376,32 @@ func (b *builder) buildDataSources(doc *yNode) {
 			!b.takeString(item, "partition", field, &ds.PartitionRule) {
 			continue
 		}
+		if !oneOf(ds.Format, dataFormats...) {
+			b.diagf(item.get("format"), "PF009", field+".format", "unknown format %q (want %s)", ds.Format, strings.Join(dataFormats, ", "))
+			continue
+		}
+		if ds.SelectionMode != "" && !oneOf(ds.SelectionMode, dataModes...) {
+			b.diagf(item.get("selection"), "PF009", field+".selection", "unknown selection %q (want %s)", ds.SelectionMode, strings.Join(dataModes, ", "))
+			continue
+		}
 		b.plan.DataSources = append(b.plan.DataSources, ds)
 	}
+}
+
+// dataFormats and dataModes mirror engine/data's Formats and Modes; the
+// compiler keeps its own copy so it does not import the data loader.
+var (
+	dataFormats = []string{"csv", "jsonl", "generator"}
+	dataModes   = []string{"cycle", "sequential", "unique", "random"}
+)
+
+func oneOf(v string, set ...string) bool {
+	for _, s := range set {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *builder) buildSecrets(doc *yNode) {
@@ -1261,7 +1422,25 @@ func (b *builder) buildSecrets(doc *yNode) {
 		}
 		if len(s) < len("secret://") || s[:len("secret://")] != "secret://" {
 			b.diagf(item, "PF011", field, "inline secret must use a secret:// URI")
+			continue
 		}
+		provider, name, err := data.ParseSecretURI(s)
+		if err != nil {
+			b.diagf(item, "PF011", field, "%v", err)
+			continue
+		}
+		if provider != "env" && provider != "file" {
+			b.diagf(item, "PF011", field, "unknown secret provider %q (want env or file)", provider)
+			continue
+		}
+		if b.secrets == nil {
+			b.secrets = map[string]string{}
+		}
+		if prev, dup := b.secrets[name]; dup && prev != s {
+			b.diagf(item, "PF011", field, "secret name %q is declared twice", name)
+			continue
+		}
+		b.secrets[name] = s
 	}
 }
 
@@ -1542,10 +1721,60 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 			str(v, bn, field+".body")
 		}
 	}
+	if en := n.get("expectStatus"); en != nil {
+		codes := b.expectStatus(en, field+".expectStatus")
+		if len(codes) > 0 {
+			add(`,"expect_status":["` + strings.Join(codes, `","`) + `"]`)
+		}
+	}
 	add("}")
 	id := uint32(len(b.plan.Templates))
 	b.plan.Templates = append(b.plan.Templates, &planv0.Template{Segments: mergeLiterals(segs)})
 	return id
+}
+
+// expectStatus reads a step's expectStatus: one code or class, or a sequence
+// of them. A code is 100..599; a class is "1xx".."5xx".
+func (b *builder) expectStatus(n *yNode, field string) []string {
+	items := []*yNode{n}
+	if n.kind == ySeq {
+		items = n.items
+	}
+	if len(items) == 0 {
+		b.diagf(n, "PF009", field, "expectStatus must list at least one status")
+		return nil
+	}
+	var out []string
+	for i, it := range items {
+		f := field
+		if n.kind == ySeq {
+			f = fmt.Sprintf("%s[%d]", field, i)
+		}
+		s, ok := "", false
+		if it != nil {
+			s, ok = it.str()
+			if v, isInt := it.uint32(); !ok && isInt {
+				s, ok = strconv.FormatUint(uint64(v), 10), true
+			}
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		if !ok || !validStatusSpec(s) {
+			b.diagf(it, "PF009", f, "expectStatus entries are codes 100-599 or classes like 2xx")
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func validStatusSpec(s string) bool {
+	if len(s) != 3 || s[0] < '1' || s[0] > '5' {
+		return false
+	}
+	if s[1:] == "xx" {
+		return true
+	}
+	return s[1] >= '0' && s[1] <= '9' && s[2] >= '0' && s[2] <= '9'
 }
 
 // mergeLiterals joins adjacent literal segments.
@@ -1562,4 +1791,15 @@ func mergeLiterals(segs []*planv0.TemplateSegment) []*planv0.TemplateSegment {
 		out = append(out, s)
 	}
 	return out
+}
+
+// relToRoot writes file relative to the directory of root. Both are
+// slash-separated display paths.
+func relToRoot(file, root string) string {
+	dir := filepath.Dir(filepath.FromSlash(root))
+	rel, err := filepath.Rel(dir, filepath.FromSlash(file))
+	if err != nil {
+		return file
+	}
+	return filepath.ToSlash(rel)
 }

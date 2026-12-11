@@ -580,3 +580,107 @@ func TestSidecarSessionsWithSameOpID(t *testing.T) {
 		}
 	}
 }
+
+// foreignClockBuiltin stamps outcomes from its own process-start clock, the
+// way adapters that keep a private monotonic origin do.
+type foreignClockBuiltin struct{ noopBuiltin }
+
+func (foreignClockBuiltin) Execute(_ context.Context, _ string, op *adapterv0.Operation) (*adapterv0.Outcome, error) {
+	time.Sleep(2 * time.Millisecond)
+	return &adapterv0.Outcome{
+		OpId:               op.GetOpId(),
+		Status:             adapterv0.Status_OK,
+		DispatchedMonoNano: 1_000,
+		FirstByteMonoNano:  1_500_000,
+		CompletedMonoNano:  2_001_000,
+	}, nil
+}
+
+func TestForeignClockStampsAreRebased(t *testing.T) {
+	clock := port.NewSystem()
+	h := host.New(host.Options{Clock: clock})
+	h.Register("foreign", foreignClockBuiltin{})
+	p, err := h.Port("foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := clock.Mono()
+	out, err := p.Execute(context.Background(), port.ExecuteRequest{OpID: 7, Kind: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := clock.Mono()
+	d, fb, c := out.GetDispatchedMonoNano(), out.GetFirstByteMonoNano(), out.GetCompletedMonoNano()
+	if d < before || c > after {
+		t.Fatalf("stamps [%d,%d] outside host bracket [%d,%d]", d, c, before, after)
+	}
+	if c-d != 2_000_000 {
+		t.Fatalf("duration %d, want the adapter's 2ms", c-d)
+	}
+	if fb-d != 1_499_000 {
+		t.Fatalf("first byte offset %d, want 1.499ms", fb-d)
+	}
+}
+
+// cancelServer reads frames and reports the op ids it is told to cancel.
+type cancelServer struct {
+	adapterv0.UnimplementedAdapterServer
+	cancels chan uint64
+}
+
+func (cancelServer) Describe(context.Context, *adapterv0.DescribeRequest) (*adapterv0.AdapterDescriptor, error) {
+	return &adapterv0.AdapterDescriptor{Name: "slow", ContractVersion: "0.1.0"}, nil
+}
+
+func (c cancelServer) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame, adapterv0.OutcomeFrame]) error {
+	for {
+		f, err := stream.Recv()
+		if err != nil {
+			return nil
+		}
+		if cn := f.GetCancel(); cn != nil {
+			c.cancels <- cn.GetOpId()
+		}
+	}
+}
+
+// An operation the engine stops waiting for is cancelled in the sidecar
+// too, so it does not keep running and holding a credit.
+func TestAbandonedSidecarOpIsCancelled(t *testing.T) {
+	sock := shortSock("cancel")
+	defer os.Remove(sock)
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	cs := cancelServer{cancels: make(chan uint64, 4)}
+	adapterv0.RegisterAdapterServer(srv, cs)
+	go srv.Serve(lis)
+	t.Cleanup(srv.Stop)
+
+	h := host.New(host.Options{})
+	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dcancel()
+	if err := h.Dial(dctx, "slow", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	p, err := h.Port("slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := p.Execute(ctx, port.ExecuteRequest{OpID: 7, Kind: "echo"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-cs.cancels:
+		if id == 0 {
+			t.Fatal("cancel for op 0")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the sidecar never got a Cancel frame")
+	}
+}

@@ -72,7 +72,38 @@ func K6(text string) (string, error) {
 		reqs = append(reqs, httpReq{kind: kind, url: url})
 	}
 	workload, hard := k6Options(text)
-	return simpleDoc(reqs, workload, hard).YAML(), nil
+	doc := simpleDoc(reqs, workload, hard)
+	doc.Notes = append(doc.Notes, k6Notes(text)...)
+	return doc.YAML(), nil
+}
+
+// k6Untranslated names script features the k6 import does not carry over,
+// so the output says what to port by hand.
+var k6Untranslated = []struct {
+	re   *regexp.Regexp
+	note string
+}{
+	{regexp.MustCompile(`\bcheck\s*\(`), "check() calls: add expectStatus or assert steps"},
+	{regexp.MustCompile(`\bthresholds\s*:`), "thresholds: add metrics and thresholds"},
+	{regexp.MustCompile(`\bsleep\s*\(`), "sleep() calls: add pause steps or think time"},
+	{regexp.MustCompile(`\bhttp\.(?:batch|request|asyncRequest)\s*\(`), "http.batch/http.request calls: only http.get/post/put/patch/del are imported"},
+	{regexp.MustCompile(`\bscenarios\s*:`), "scenarios/executors: set workload by hand"},
+	{regexp.MustCompile(`\bhttp\.(?:post|put|patch)\s*\([^,)]*,`), "request bodies and params (headers, tags): add body and headers to the steps"},
+	{regexp.MustCompile(`\b__ENV\b`), "__ENV variables"},
+	{regexp.MustCompile(`\bopen\s*\(|SharedArray`), "data files (open/SharedArray): add a dataSources entry"},
+}
+
+func k6Notes(text string) []string {
+	var out []string
+	for _, u := range k6Untranslated {
+		if u.re.MatchString(text) {
+			out = append(out, "not imported: "+u.note)
+		}
+	}
+	if len(out) > 0 {
+		out = append([]string{"Imported from k6: only the request URLs, methods and the vus/duration/stages options are translated."}, out...)
+	}
+	return out
 }
 
 var (

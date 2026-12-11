@@ -378,3 +378,35 @@ func TestReloadDuringNext(t *testing.T) {
 		t.Fatal("reload after close")
 	}
 }
+
+func TestFormatsAndModesMatchCompiler(t *testing.T) {
+	// compiler/lower.go keeps a copy of these lists.
+	if strings.Join(Formats, ",") != "csv,jsonl,generator" || strings.Join(Modes, ",") != "cycle,sequential,unique,random" {
+		t.Fatalf("update compiler dataFormats/dataModes: %v %v", Formats, Modes)
+	}
+}
+
+func TestCycleAndColumnOrder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "u.csv"), []byte("user,pass\nalice,pw1\nbob,pw2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	set, err := Load(&planv0.Plan{DataSources: []*planv0.DataSource{{Location: "u.csv", Format: "csv"}}}, dir, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(set.Columns(0), ","); got != "user,pass" {
+		t.Fatalf("columns %s", got)
+	}
+	var users []string
+	for i := 0; i < 5; i++ {
+		row, err := set.Next(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		users = append(users, row["user"])
+	}
+	if strings.Join(users, ",") != "alice,bob,alice,bob,alice" {
+		t.Fatalf("cycle %v", users)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -23,6 +24,7 @@ import (
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
+	"github.com/dipjyotimetia/pulseforge/engine/data"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 )
@@ -60,6 +62,10 @@ func WithRunOptions(ctx context.Context, tune func(*run.Config)) context.Context
 	}
 	return context.WithValue(ctx, runOptsCtxKey{}, tune)
 }
+
+// EngineVersion is sent at Register so the controller can refuse a fleet
+// that mixes builds. The CLI sets it to its release version.
+var EngineVersion = ""
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
 type ExecFunc func(context.Context, run.Config) (run.Summary, error)
@@ -103,12 +109,25 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	if err != nil {
 		return fmt.Errorf("controller: plan digest: %w", err)
 	}
+	// The local options name the data directory; the data digest reads
+	// the same files the engine will.
+	var probe run.Config
+	tune, _ := ctx.Value(runOptsCtxKey{}).(func(*run.Config))
+	if tune != nil {
+		tune(&probe)
+	}
+	dataSum, err := data.Digest(plan, probe.BaseDir)
+	if err != nil {
+		return fmt.Errorf("controller: data digest: %w", err)
+	}
 	auth := http.Header{}
 	auth.Set("Authorization", "Bearer "+token)
 	reg, err := registerWithRetry(ctx, client, auth, &workerv0.RegisterRequest{
 		RunId:             planRunID(plan),
 		WorkerInstanceId:  subject,
 		PlanContentDigest: append([]byte(nil), sum[:]...),
+		EngineVersion:     EngineVersion,
+		DataDigest:        dataSum,
 		Resources:         resources,
 	})
 	if err != nil {
@@ -128,12 +147,14 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	ctl := newRunControl()
 	sess := &workerSession{
-		client:   client,
-		header:   sessHeader,
-		interval: interval,
-		ctl:      ctl,
-		done:     make(chan struct{}),
+		client:     client,
+		header:     sessHeader,
+		interval:   interval,
+		ctl:        ctl,
+		done:       make(chan struct{}),
+		clockReady: make(chan struct{}),
 	}
+	sess.setLease(reg.GetLeaseExpiryUnixNano())
 	sessCtx, sessCancel := context.WithCancel(ctx)
 	go sess.run(sessCtx)
 	defer func() {
@@ -167,15 +188,39 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	hard := hardEndDuration(plan)
 	execCtx, execCancel := context.WithCancel(ctx)
 	defer execCancel()
+	// leaseLost is set when this worker may no longer generate load: the
+	// session gave up, or the lease ran out without a renewal (a network
+	// partition). The controller fails the slot over at lease expiry, so
+	// a worker that kept going would double the load on the target.
+	var leaseLost atomic.Bool
 	go func() {
-		select {
-		case <-ctl.stopped:
-			execCancel()
-		case <-execCtx.Done():
+		tick := time.NewTicker(leaseCheckEvery(interval))
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctl.stopped:
+				execCancel()
+				return
+			case <-sess.done:
+				leaseLost.Store(true)
+				execCancel()
+				return
+			case <-execCtx.Done():
+				return
+			case now := <-tick.C:
+				if sess.leaseExpired(now) {
+					leaseLost.Store(true)
+					execCancel()
+					return
+				}
+			}
 		}
 	}()
 	// The controller's instants are on its own clock. Shifting them by the
 	// measured offset lines the shards up even when host clocks disagree.
+	// The first acknowledgement carries the first sample; wait briefly for
+	// it rather than start on an unmeasured clock.
+	sess.waitClock(ctx, 3*interval)
 	offset := sess.clock.offset()
 	scheduled := toLocalClock(start.GetScheduledStartUnixNano(), offset)
 	// Every worker of a run gets the same scheduled start. Waiting for it lines
@@ -202,13 +247,20 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		AllowHighLoad: start.GetMaxArrivals() > 0,
 		HardEnd:       hard,
 		HardEndUnix:   toLocalClock(start.GetHardEndUnixNano(), offset),
+		// A worker that starts late (a replacement after failover) picks
+		// the profile up where the fleet is now, instead of replaying it
+		// from the first stage.
+		StartUnixNano: scheduled,
 		Pause:         ctl.paused.Load,
 		RunID:         planRunID(plan),
 	}
-	if tune, _ := ctx.Value(runOptsCtxKey{}).(func(*run.Config)); tune != nil {
+	if tune != nil {
 		tune(&cfg)
 	}
 	summary, err := exec(execCtx, cfg)
+	if leaseLost.Load() {
+		return fmt.Errorf("controller: lease lost during the run; load stopped and evidence not uploaded: %w", sessErr(sess))
+	}
 	if err != nil {
 		return fmt.Errorf("controller: execute: %w", err)
 	}
@@ -220,17 +272,22 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	if err != nil {
 		return fmt.Errorf("controller: zip bundle: %w", err)
 	}
-	if len(zipped) > DefaultMaxUploadBytes {
-		return fmt.Errorf("controller: evidence bundle is %d bytes, over the %d byte upload limit", len(zipped), DefaultMaxUploadBytes)
+	limit := int(binding.GetMaxUploadBytes())
+	if limit <= 0 {
+		limit = DefaultMaxUploadBytes
 	}
-	up, err := client.UploadEvidence(withHeader(ctx, sessHeader), &workerv0.UploadEvidenceRequest{
-		RunId:        reg.GetBinding().GetRunId(),
+	if len(zipped) > limit {
+		return fmt.Errorf("controller: evidence bundle is %d bytes, over the controller's %d byte upload limit", len(zipped), limit)
+	}
+	req := &workerv0.UploadEvidenceRequest{
+		RunId:        binding.GetRunId(),
 		WorkerId:     reg.GetWorkerId(),
 		FencingToken: reg.GetFencingToken(),
 		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{
 			BundleBytes: zipped,
 		},
-	})
+	}
+	up, err := uploadWithRetry(ctx, client, sessHeader, req, sess)
 	if err != nil {
 		return fmt.Errorf("controller: upload: %w", err)
 	}
@@ -328,6 +385,110 @@ type workerSession struct {
 	err      error
 	// reconnects counts streams opened after the first.
 	reconnects atomic.Int64
+	// leaseUnix is the lease expiry on the controller's clock, from the
+	// register response and then every acknowledgement.
+	leaseUnix atomic.Int64
+	// clockReady closes on the first clock sample.
+	clockOnce  sync.Once
+	clockReady chan struct{}
+}
+
+func (s *workerSession) setLease(controllerUnixNano int64) {
+	if controllerUnixNano > 0 {
+		s.leaseUnix.Store(controllerUnixNano)
+	}
+}
+
+// leaseExpired reports whether the lease has run out on this host's clock.
+// The controller fails the slot over at that instant, so the worker must
+// not keep generating load past it.
+func (s *workerSession) leaseExpired(now time.Time) bool {
+	exp := s.leaseUnix.Load()
+	if exp <= 0 {
+		return false
+	}
+	return now.UnixNano() >= toLocalClock(exp, s.clock.offset())
+}
+
+// waitClock waits up to max for the first clock sample.
+func (s *workerSession) waitClock(ctx context.Context, max time.Duration) {
+	if _, _, ok := s.clock.best(); ok || s.clockReady == nil {
+		return
+	}
+	t := time.NewTimer(max)
+	defer t.Stop()
+	select {
+	case <-s.clockReady:
+	case <-s.done:
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+func sessErr(s *workerSession) error {
+	select {
+	case <-s.done:
+		if s.err != nil {
+			return s.err
+		}
+	default:
+	}
+	return errors.New("lease expired without renewal")
+}
+
+// leaseCheckEvery is how often the worker compares its lease with the
+// clock: a quarter heartbeat, at least 50ms.
+func leaseCheckEvery(interval time.Duration) time.Duration {
+	d := interval / 4
+	if d < 50*time.Millisecond {
+		d = 50 * time.Millisecond
+	}
+	return d
+}
+
+// uploadRetryFor bounds how long a worker retries an evidence upload that
+// failed in transit. The controller accepts the upload only while the
+// lease is live, so retrying past it is pointless.
+var uploadRetryFor = time.Minute
+
+func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
+	deadline := time.Now().Add(uploadRetryFor)
+	backoff := 250 * time.Millisecond
+	for {
+		up, err := client.UploadEvidence(withHeader(ctx, header), req)
+		if err == nil {
+			return up, nil
+		}
+		switch connect.CodeOf(err) {
+		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeUnknown, connect.CodeInternal:
+		default:
+			return nil, err
+		}
+		wait := jitter(backoff)
+		if time.Now().Add(wait).After(deadline) || (sess != nil && sess.leaseExpired(time.Now().Add(wait))) {
+			return nil, err
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+		if backoff < 4*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+// jitter spreads d over [d/2, d) so a fleet that lost the controller at the
+// same moment does not retry in lockstep.
+func jitter(d time.Duration) time.Duration {
+	if d <= 1 {
+		return d
+	}
+	half := d / 2
+	return half + time.Duration(mrand.Int64N(int64(half)))
 }
 
 func (s *workerSession) run(ctx context.Context) {
@@ -362,7 +523,7 @@ func (s *workerSession) run(ctx context.Context) {
 			s.err = err
 			return
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(jitter(backoff))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -424,6 +585,12 @@ func (s *workerSession) once(ctx context.Context) (delivered bool, err error) {
 		delivered = true
 		if ack := frame.GetHeartbeatAck(); ack != nil {
 			s.clock.observe(ack.GetMonoNano(), ack.GetControllerUnixNano(), time.Now().UnixNano())
+			s.setLease(ack.GetLeaseExpiryUnixNano())
+			if s.clockReady != nil {
+				if _, _, ok := s.clock.best(); ok {
+					s.clockOnce.Do(func() { close(s.clockReady) })
+				}
+			}
 			s.ctl.applyAck(ack)
 			continue
 		}
@@ -471,13 +638,17 @@ func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControl
 			return reg, nil
 		}
 		code := connect.CodeOf(err)
-		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted {
+		// AlreadyExists: a join registration whose id a live lease still
+		// holds, such as a restarted container in the same pod. The old
+		// lease lapses within its TTL and the id frees up.
+		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted && code != connect.CodeAlreadyExists {
 			return nil, err
 		}
-		if time.Now().Add(backoff).After(deadline) {
+		wait := jitter(backoff)
+		if time.Now().Add(wait).After(deadline) {
 			return nil, err
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

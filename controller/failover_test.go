@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -393,4 +394,68 @@ func hasFailed(recs []evidencev0.ValidityRecord, signal string) bool {
 		}
 	}
 	return false
+}
+
+// A worker whose lease the controller stops renewing stops generating load
+// and does not upload: the controller has already failed its slot over.
+func TestRunWorkerStopsOnLeaseLoss(t *testing.T) {
+	op := operator()
+	m := New(Options{Secret: testSecret, Dir: t.TempDir(), LeaseTTL: 3 * time.Second})
+	plan := testPlan("demo", int64(time.Hour), 1)
+	if err := m.Open(op, plan); err != nil {
+		t.Fatal(err)
+	}
+	lis := bufconn.Listen(1 << 20)
+	go func() { _ = m.Serve(lis) }()
+	t.Cleanup(func() {
+		m.Stop()
+		_ = lis.Close()
+	})
+	go func() {
+		for i := 0; i < 1000; i++ {
+			if _, _, _, ok := m.WorkerAssignment("w"); ok {
+				_ = m.Start(op, "demo")
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	stopped := make(chan struct{})
+	exec := func(ctx context.Context, cfg run.Config) (run.Summary, error) {
+		// Expire the lease on the controller: the next renewal fails.
+		m.mu.Lock()
+		m.leases["w"].expiry = time.Now().Add(-time.Second)
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			close(stopped)
+		case <-time.After(15 * time.Second):
+			t.Error("load kept running after the lease was lost")
+		}
+		return run.Summary{BundleDir: bundleDir(t)}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
+	err := RunWorker(ctx, "passthrough:///bufnet", plan, IssueToken(testSecret, RoleWorker, "w"), nil, 0, 0, exec)
+	if err == nil || !strings.Contains(err.Error(), "lease lost") {
+		t.Fatalf("RunWorker = %v, want a lease-lost error", err)
+	}
+	<-stopped
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if w := m.workers["w"]; w.slot >= 0 && m.slots[w.slot].uploaded {
+		t.Fatal("a worker that lost its lease uploaded evidence")
+	}
+}
+
+func TestFleetVerdictFlagsLateWorkerStart(t *testing.T) {
+	plan := testPlan("demo", int64(time.Minute), 1)
+	r := fleetVerdict(plan, map[string]uint64{"late_join_skipped_nano": uint64(5 * time.Second)}, nil, nil, nil, 0, 0)
+	if !r.Invalid || r.ExitCode != 2 || !hasFailed(r.Validity, "late_worker_start_seconds") {
+		t.Fatalf("late start not invalid: %+v", r)
+	}
+	if r := fleetVerdict(plan, map[string]uint64{}, nil, nil, nil, 0, 0); hasFailed(r.Validity, "late_worker_start_seconds") {
+		t.Fatal("on-time fleet flagged late")
+	}
 }

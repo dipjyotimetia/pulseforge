@@ -703,6 +703,7 @@ type TemplateSegment struct {
 	//
 	//	*TemplateSegment_Literal
 	//	*TemplateSegment_Slot
+	//	*TemplateSegment_Secret
 	Part isTemplateSegment_Part `protobuf_oneof:"part"`
 	// When set on a slot segment, the slot value is escaped for the inside of
 	// a JSON string. The compiler sets it for slots placed in a JSON payload
@@ -767,6 +768,15 @@ func (x *TemplateSegment) GetSlot() uint32 {
 	return 0
 }
 
+func (x *TemplateSegment) GetSecret() string {
+	if x != nil {
+		if x, ok := x.Part.(*TemplateSegment_Secret); ok {
+			return x.Secret
+		}
+	}
+	return ""
+}
+
 func (x *TemplateSegment) GetJsonEscape() bool {
 	if x != nil {
 		return x.JsonEscape
@@ -786,9 +796,17 @@ type TemplateSegment_Slot struct {
 	Slot uint32 `protobuf:"varint,2,opt,name=slot,proto3,oneof"`
 }
 
+type TemplateSegment_Secret struct {
+	// A secret:// URI the plan declared. The engine resolves it once at run
+	// start and substitutes the value; the value is never in the plan.
+	Secret string `protobuf:"bytes,4,opt,name=secret,proto3,oneof"`
+}
+
 func (*TemplateSegment_Literal) isTemplateSegment_Part() {}
 
 func (*TemplateSegment_Slot) isTemplateSegment_Part() {}
+
+func (*TemplateSegment_Secret) isTemplateSegment_Part() {}
 
 type Expression struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1244,10 +1262,11 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\rfailure_class\x18\x11 \x01(\rR\ffailureClass\x12\"\n" +
 	"\rtxn_metric_id\x18\x12 \x01(\rR\vtxnMetricId\"K\n" +
 	"\bTemplate\x12?\n" +
-	"\bsegments\x18\x01 \x03(\v2#.pulseforge.plan.v0.TemplateSegmentR\bsegments\"l\n" +
+	"\bsegments\x18\x01 \x03(\v2#.pulseforge.plan.v0.TemplateSegmentR\bsegments\"\x86\x01\n" +
 	"\x0fTemplateSegment\x12\x1a\n" +
 	"\aliteral\x18\x01 \x01(\fH\x00R\aliteral\x12\x14\n" +
-	"\x04slot\x18\x02 \x01(\rH\x00R\x04slot\x12\x1f\n" +
+	"\x04slot\x18\x02 \x01(\rH\x00R\x04slot\x12\x18\n" +
+	"\x06secret\x18\x04 \x01(\tH\x00R\x06secret\x12\x1f\n" +
 	"\vjson_escape\x18\x03 \x01(\bR\n" +
 	"jsonEscapeB\x06\n" +
 	"\x04part\"?\n" +
@@ -1366,6 +1385,7 @@ func file_contracts_plan_v0_plan_proto_init() {
 	file_contracts_plan_v0_plan_proto_msgTypes[6].OneofWrappers = []any{
 		(*TemplateSegment_Literal)(nil),
 		(*TemplateSegment_Slot)(nil),
+		(*TemplateSegment_Secret)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

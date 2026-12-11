@@ -57,3 +57,16 @@ func TestDialerVetsResolvedAddresses(t *testing.T) {
 		t.Errorf("bad address: %v", err)
 	}
 }
+
+func TestMetadataForms(t *testing.T) {
+	for _, s := range []string{"169.254.169.254", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "fd00:ec2::254", "100.100.100.200"} {
+		if err := Check(net.ParseIP(s)); err == nil {
+			t.Errorf("%s not blocked", s)
+		}
+	}
+	for _, s := range []string{"10.0.0.1", "64:ff9b::a00:1", "2001:db8::1", "127.0.0.1"} {
+		if err := Check(net.ParseIP(s)); err != nil {
+			t.Errorf("%s blocked: %v", s, err)
+		}
+	}
+}

@@ -46,6 +46,8 @@ type Files struct {
 	Environment, Shards, Adapters map[string]any
 	Samples, Ambiguous            []string
 	Forbidden                     []string
+	// RunInfo adds fields to run.json, such as the verdict exit code.
+	RunInfo map[string]any
 }
 
 type manifestJSON struct {
@@ -280,11 +282,14 @@ func writeTree(root string, f Files) error {
 	if err := add("plan.pb", planBytes); err != nil {
 		return err
 	}
-	runDoc, err := encodeJSON(map[string]any{
-		"run_id":          f.RunID,
-		"start_unix_nano": f.StartUnixNano,
-		"end_unix_nano":   f.EndUnixNano,
-	})
+	runInfo := map[string]any{}
+	for k, v := range f.RunInfo {
+		runInfo[k] = v
+	}
+	runInfo["run_id"] = f.RunID
+	runInfo["start_unix_nano"] = f.StartUnixNano
+	runInfo["end_unix_nano"] = f.EndUnixNano
+	runDoc, err := encodeJSON(runInfo)
 	if err != nil {
 		return err
 	}

@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/history"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dipjyotimetia/pulseforge/compiler"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
@@ -84,6 +86,7 @@ func newRoot() *cobra.Command {
 		newCompare(),
 		newAdapters(),
 		newController(),
+		newLocal(),
 		newToken(),
 		newWorker(),
 		newCorrelator(),
@@ -231,6 +234,9 @@ func newRun(debug bool) *cobra.Command {
 		htmlPath  string
 		otelEP    string
 		otelInsec bool
+		histDir   string
+		quiet     bool
+		duration  time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   use,
@@ -279,6 +285,7 @@ func newRun(debug bool) *cobra.Command {
 				AllowFile:     allowFile,
 				OTELEndpoint:  otelEP,
 				OTELInsecure:  otelInsec,
+				HardEnd:       duration,
 			})
 			if err != nil {
 				code := summary.ExitCode
@@ -297,9 +304,17 @@ func newRun(debug bool) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
+			if !quiet && !debug {
+				writeHuman(cmd.ErrOrStderr(), summary)
+			}
 			if htmlPath != "" {
 				if err := os.WriteFile(htmlPath, verdict.HTML(summary.Report), 0o644); err != nil {
 					return err
+				}
+			}
+			if histDir != "" {
+				if err := appendHistory(histDir, plan, summary); err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "history: %v\n", err)
 				}
 			}
 			if summary.ExitCode != 0 {
@@ -308,14 +323,17 @@ func newRun(debug bool) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&histDir, "history", "", "append this run's summary to DIR/history.jsonl")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "print only the JSON verdict, not the readable summary")
+	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
 	cmd.Flags().StringVar(&outDir, "out", "evidence", "evidence directory")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
-	cmd.Flags().Uint64Var(&maxN, "max-arrivals", 0, "cap arrivals (0 uses the default cap)")
+	cmd.Flags().Uint64Var(&maxN, "max-arrivals", 0, "cap arrivals per scenario (0 schedules what the profile needs)")
 	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
-	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow more than 10000 arrivals")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "validity gate signal=lte:1")
+	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
 	cmd.Flags().BoolVar(&otelInsec, "otel-insecure", false, "send OTLP without TLS")
@@ -354,36 +372,46 @@ func newReport() *cobra.Command {
 }
 
 func newCompare() *cobra.Command {
-	return &cobra.Command{
-		Use:   "compare <bundle> <bundle>",
-		Short: "Diff validity and objective verdicts",
-		Args:  cobra.ExactArgs(2),
+	var tol, errTol float64
+	var minDelta time.Duration
+	cmd := &cobra.Command{
+		Use:   "compare <baseline> <candidate>",
+		Short: "Compare a run with a baseline run and flag regressions",
+		Long: `Compare two evidence directories: latency percentiles per metric, error
+rate, throughput and objective verdicts. Exit 1 on a regression, 2 when
+either run is invalid, 0 otherwise. Differences inside the tolerances are
+listed but do not fail the comparison.`,
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			a, err := run.LoadSummary(args[0])
+			a, err := run.LoadBundle(args[0])
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			b, err := run.LoadSummary(args[1])
+			b, err := run.LoadBundle(args[1])
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			objDiff, valDiff, lines := diffReports(a, b)
-			if len(lines) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "match")
-				return nil
-			}
-			for _, line := range lines {
+			res := history.CompareRuns(
+				history.Run{Report: a.Report, Counters: a.Counters, Histograms: a.Histograms, Duration: a.Duration},
+				history.Run{Report: b.Report, Counters: b.Counters, Histograms: b.Histograms, Duration: b.Duration},
+				history.Options{Tolerance: tol, MinDelta: minDelta, ErrorTolerance: errTol},
+			)
+			for _, line := range res.Lines {
 				fmt.Fprintln(cmd.OutOrStdout(), line)
 			}
-			if valDiff {
-				return &ExitError{Code: 2}
+			switch code := res.ExitCode(); code {
+			case 0:
+				fmt.Fprintln(cmd.OutOrStdout(), "no regression")
+				return nil
+			default:
+				return &ExitError{Code: code}
 			}
-			if objDiff {
-				return &ExitError{Code: 1}
-			}
-			return &ExitError{Code: 1}
 		},
 	}
+	cmd.Flags().Float64Var(&tol, "tolerance", 0.10, "relative slack on latency and throughput (0.10 = 10%)")
+	cmd.Flags().DurationVar(&minDelta, "min-delta", time.Millisecond, "latency changes smaller than this are never regressions")
+	cmd.Flags().Float64Var(&errTol, "error-tolerance", 0.01, "how far the error rate may rise, absolute (0.01 = one point)")
+	return cmd
 }
 
 func newAdapters() *cobra.Command {
@@ -463,16 +491,30 @@ func newAdapters() *cobra.Command {
 	return parent
 }
 
+// parseGates applies --gate flags on top of the default validity gates: a
+// flag replaces the limit of the signal it names and leaves the others in
+// force. "signal=off" drops one gate. Unknown signals are refused, since a
+// gate on a counter that does not exist always passes.
 func parseGates(raw []string) (map[string]verdict.Gate, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	out := make(map[string]verdict.Gate, len(raw))
+	out := verdict.DefaultGates()
 	for _, item := range raw {
 		name, rest, ok := strings.Cut(item, "=")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("gate %q must look like signal=lte:1 or signal=off", item)
+		}
+		if !verdict.KnownSignal(name) {
+			return nil, fmt.Errorf("gate %q: unknown signal %q", item, name)
+		}
+		if rest == "off" {
+			delete(out, name)
+			continue
+		}
 		cmp, lim, ok2 := strings.Cut(rest, ":")
-		if !ok || !ok2 || name == "" || cmp == "" {
-			return nil, fmt.Errorf("gate %q must look like signal=lte:1", item)
+		if !ok2 || cmp == "" || !verdict.KnownComparison(cmp) {
+			return nil, fmt.Errorf("gate %q must look like signal=lte:1 (lte, lt, gte or gt) or signal=off", item)
 		}
 		n, err := strconv.ParseFloat(lim, 64)
 		if err != nil {
@@ -572,43 +614,6 @@ func isTerminal(f *os.File) bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
-func diffReports(a, b verdict.Report) (objDiff, valDiff bool, lines []string) {
-	if len(a.Validity) != len(b.Validity) {
-		valDiff = true
-		lines = append(lines, fmt.Sprintf("validity count %d vs %d", len(a.Validity), len(b.Validity)))
-	}
-	n := len(a.Validity)
-	if len(b.Validity) < n {
-		n = len(b.Validity)
-	}
-	for i := 0; i < n; i++ {
-		av, bv := &a.Validity[i], &b.Validity[i]
-		if av.GetSignal() != bv.GetSignal() || av.GetPassed() != bv.GetPassed() || av.GetObserved() != bv.GetObserved() || av.GetLimit() != bv.GetLimit() {
-			valDiff = true
-			lines = append(lines, fmt.Sprintf("validity %s observed %g/%g passed %v vs %s observed %g/%g passed %v",
-				av.GetSignal(), av.GetObserved(), av.GetLimit(), av.GetPassed(),
-				bv.GetSignal(), bv.GetObserved(), bv.GetLimit(), bv.GetPassed()))
-		}
-	}
-	if len(a.Objectives) != len(b.Objectives) {
-		objDiff = true
-		lines = append(lines, fmt.Sprintf("objective count %d vs %d", len(a.Objectives), len(b.Objectives)))
-	}
-	m := len(a.Objectives)
-	if len(b.Objectives) < m {
-		m = len(b.Objectives)
-	}
-	for i := 0; i < m; i++ {
-		ao, bo := &a.Objectives[i], &b.Objectives[i]
-		if ao.GetMetricKey() != bo.GetMetricKey() || ao.GetPassed() != bo.GetPassed() || ao.GetObserved() != bo.GetObserved() || ao.GetStatistic() != bo.GetStatistic() {
-			objDiff = true
-			lines = append(lines, fmt.Sprintf("objective %s %s observed %g vs %g passed %v/%v",
-				ao.GetMetricKey(), ao.GetStatistic(), ao.GetObserved(), bo.GetObserved(), ao.GetPassed(), bo.GetPassed()))
-		}
-	}
-	return objDiff, valDiff, lines
-}
-
 func fileSHA(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -643,5 +648,5 @@ scenarios:
 metrics:
   - {scenario: ping, step: get, measure: latency_nano}
 thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 5000000000, window: steady}
+  - {metric: 0, statistic: p99, comparison: lte, limit: 5000000000}
 `

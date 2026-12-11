@@ -279,7 +279,7 @@ func (st *execLoop) drain() {
 		st.pending = st.pending[1:]
 		st.credits--
 		st.queueDepth = uint32(len(st.pending))
-		opCtx, opCancel := context.WithCancel(st.ctx)
+		opCtx, opCancel := opContext(st.ctx, op.GetDeadlineMonoNano())
 		st.active[op.GetOpId()] = opCancel
 		st.inFlight++
 		st.mu.Unlock()
@@ -400,4 +400,23 @@ func materialize(op *adapterv0.Operation, dispatched, completed int64, out *adap
 		out.FirstByteMonoNano = first
 	}
 	return out
+}
+
+// deadlineGrace is added to an operation's deadline before the SDK cancels
+// it on its own; the host cancels on time and sends a Cancel frame, so this
+// is only the backstop for a lost frame or a host that went away.
+const deadlineGrace = time.Second
+
+// unixDeadlineFloor separates wall-clock deadlines (Unix nanoseconds, what
+// the engine sends) from small monotonic offsets some tests use, which
+// carry no meaning in this process.
+const unixDeadlineFloor = int64(1_000_000_000_000_000_000)
+
+// opContext is the context an operation runs under: cancelled by a Cancel
+// frame, the stream ending, or its deadline plus deadlineGrace.
+func opContext(parent context.Context, deadlineUnixNano int64) (context.Context, context.CancelFunc) {
+	if deadlineUnixNano < unixDeadlineFloor {
+		return context.WithCancel(parent)
+	}
+	return context.WithDeadline(parent, time.Unix(0, deadlineUnixNano).Add(deadlineGrace))
 }

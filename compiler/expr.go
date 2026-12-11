@@ -320,7 +320,8 @@ func (b *builder) templateSegments(raw string, slots uint32, n *yNode, field str
 	}
 	if jsonEscape {
 		for _, sg := range segs {
-			if _, ok := sg.GetPart().(*planv0.TemplateSegment_Slot); ok {
+			switch sg.GetPart().(type) {
+			case *planv0.TemplateSegment_Slot, *planv0.TemplateSegment_Secret:
 				sg.JsonEscape = true
 			}
 		}
@@ -337,6 +338,15 @@ func jsonInner(s string) string {
 func (b *builder) appendTemplateSlot(inner string, slots uint32, n *yNode, field string, segs *[]*planv0.TemplateSegment) {
 	if inner == "" {
 		b.diagf(n, "PF009", field, "empty template substitution")
+		return
+	}
+	if name, ok := strings.CutPrefix(inner, "secret."); ok {
+		uri, declared := b.secrets[name]
+		if !declared {
+			b.diagf(n, "PF011", field, "secret %q is not declared under secrets: (add secret://env/%s or secret://file/%s)", name, name, name)
+			return
+		}
+		*segs = append(*segs, &planv0.TemplateSegment{Part: &planv0.TemplateSegment_Secret{Secret: uri}})
 		return
 	}
 	if idx, overflow, ok := numericSlot(inner); ok {

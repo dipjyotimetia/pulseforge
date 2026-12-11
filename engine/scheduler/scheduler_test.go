@@ -600,19 +600,28 @@ func TestRunQueueWait(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("dispatched %d, stall should wedge the only slot", n)
 	}
-	var stalled, past uint64
+	var stalled, blocked, past uint64
 	for _, m := range misses {
 		switch m.Cause {
 		case CauseExecutorStalled:
 			stalled++
+		case CauseQueueBlocked:
+			// Due inside the window, still waiting when it closed.
+			if m.Arrival.IntendedMono >= cfg.EndMono {
+				t.Fatalf("queue_blocked arrival intended at %d, past the end", m.Arrival.IntendedMono)
+			}
+			blocked++
 		case CausePastEnd:
+			if m.Arrival.IntendedMono < cfg.EndMono {
+				t.Fatalf("past_end arrival intended at %d, inside the window", m.Arrival.IntendedMono)
+			}
 			past++
 		default:
 			t.Fatalf("unexpected %s", m.Cause)
 		}
 	}
-	if stalled != 1 || past == 0 {
-		t.Fatalf("stalled %d past %d misses %+v", stalled, past, misses)
+	if stalled != 1 || blocked == 0 {
+		t.Fatalf("stalled %d blocked %d past %d misses %+v", stalled, blocked, past, misses)
 	}
 	if clock.Mono() < cfg.EndMono {
 		t.Fatalf("clock %d did not reach end %d", clock.Mono(), cfg.EndMono)
@@ -849,5 +858,50 @@ func TestExtremeLowRateDoesNotWrap(t *testing.T) {
 			}
 			prev = at
 		}
+	}
+}
+
+// With a window, ramp:A-B/s moves the rate over time, not over the budget:
+// 10/s to 100/s over 10s schedules about 550 arrivals, the last near 10s.
+func TestRampOverWindow(t *testing.T) {
+	end := int64(10 * time.Second)
+	ds, _, err := Simulate(planWith("ramp:10-100/s", "Queue"), Config{MaxArrivals: 100_000, StartMono: 0, EndMono: end, ExecutorCount: 1024, QueueCap: 100_000}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ds); n < 540 || n > 560 {
+		t.Fatalf("ramp scheduled %d arrivals, want about 550", n)
+	}
+	last := ds[len(ds)-2].Arrival.IntendedMono
+	if last < end-int64(100*time.Millisecond) {
+		t.Fatalf("last in-window arrival at %s, want near 10s", time.Duration(last))
+	}
+	total, per, err := ExpectedArrivals(planWith("ramp:10-100/s", "Queue"), 10*time.Second, nil)
+	if err != nil || total != per || total < 550 || total > 552 {
+		t.Fatalf("expected %d/%d %v", total, per, err)
+	}
+}
+
+// A late joiner skips what was already due and continues the profile from
+// the current point: a 10->100/s ramp joined halfway runs at about 55/s+.
+func TestSkipBeforeContinuesProfile(t *testing.T) {
+	end := int64(10 * time.Second)
+	half := int64(5 * time.Second)
+	ds, misses, err := Simulate(planWith("ramp:10-100/s", "Queue"), Config{MaxArrivals: 100_000, StartMono: 0, EndMono: end, SkipBeforeMono: half, ExecutorCount: 1024, QueueCap: 100_000}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range misses {
+		if m.Cause != CausePastEnd {
+			t.Fatalf("skipped arrivals reported as %s", m.Cause)
+		}
+	}
+	first := ds[0].Arrival
+	if first.IntendedMono < half || first.Index < 100 {
+		t.Fatalf("first arrival index %d at %s, want the profile's index near 5s", first.Index, time.Duration(first.IntendedMono))
+	}
+	// Second half of a 10->100 ramp over 10s: (55+100)/2*5 = about 387.
+	if n := len(ds); n < 380 || n > 395 {
+		t.Fatalf("%d arrivals in the second half, want about 387", n)
 	}
 }

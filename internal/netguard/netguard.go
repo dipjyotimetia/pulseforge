@@ -10,14 +10,60 @@ import (
 	"net"
 )
 
-// metadataV6 is the AWS IPv6 instance metadata address, which is not
-// link-local.
-var metadataV6 = net.ParseIP("fd00:ec2::254")
+// metadataAddrs are cloud instance metadata addresses that are not
+// link-local: AWS over IPv6 and Alibaba Cloud.
+var metadataAddrs = []net.IP{
+	net.ParseIP("fd00:ec2::254"),
+	net.ParseIP("100.100.100.200"),
+}
+
+// nat64 is the well-known NAT64 prefix 64:ff9b::/96. An address inside it
+// reaches the IPv4 address in its last four bytes.
+var nat64 = &net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
+
+// IsMetadata reports whether ip is a cloud metadata address, including
+// 169.254.169.254 and its NAT64 and IPv4-mapped forms.
+func IsMetadata(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := embeddedV4(ip); v4 != nil {
+		ip = v4
+	}
+	if ip.Equal(net.IPv4(169, 254, 169, 254)) {
+		return true
+	}
+	for _, m := range metadataAddrs {
+		if ip.Equal(m) {
+			return true
+		}
+	}
+	return false
+}
+
+// embeddedV4 returns the IPv4 address an IPv4-mapped or NAT64 address
+// carries, or nil.
+func embeddedV4(ip net.IP) net.IP {
+	if v4 := ip.To4(); v4 != nil {
+		return v4
+	}
+	if len(ip) == net.IPv6len && nat64.Contains(ip) {
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15]).To4()
+	}
+	return nil
+}
 
 // Check reports an error for an address a load generator must not reach:
 // link-local (including 169.254.169.254, the cloud metadata service),
 // unspecified, multicast, and the AWS IPv6 metadata address.
 func Check(ip net.IP) error {
+	if ip != nil {
+		if v4 := embeddedV4(ip); v4 != nil && !ip.Equal(v4) {
+			if err := Check(v4); err != nil {
+				return err
+			}
+		}
+	}
 	switch {
 	case ip == nil:
 		return errors.New("netguard: no address")
@@ -27,7 +73,7 @@ func Check(ip net.IP) error {
 		return fmt.Errorf("netguard: unspecified address %s blocked", ip)
 	case ip.IsMulticast():
 		return fmt.Errorf("netguard: multicast address %s blocked", ip)
-	case ip.Equal(metadataV6):
+	case IsMetadata(ip):
 		return fmt.Errorf("netguard: metadata address %s blocked", ip)
 	}
 	return nil

@@ -5,6 +5,7 @@ package data
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,7 @@ type source struct {
 	location  string
 	path      string
 	rows      []map[string]string
+	columns   []string // column names in file order
 	cursor    int
 	rng       *rand.Rand
 }
@@ -72,9 +74,11 @@ func Load(plan *planv0.Plan, baseDir string, shardID, shardCount uint32, seed ui
 func newSource(ds *planv0.DataSource, baseDir string, shardID, shardCount uint32, seed uint64, index int) (source, error) {
 	mode := strings.TrimSpace(ds.GetSelectionMode())
 	switch mode {
-	case "", "sequential":
-		mode = "sequential"
-	case "random", "unique":
+	case "", "cycle":
+		// The default recycles rows, as JMeter's CSV Data Set does, so a
+		// short file never leaves later journeys with empty values.
+		mode = "cycle"
+	case "sequential", "random", "unique":
 	default:
 		return source{}, fmt.Errorf("data: unknown selection mode %q", mode)
 	}
@@ -98,16 +102,41 @@ func newSource(ds *planv0.DataSource, baseDir string, shardID, shardCount uint32
 			src.path = filepath.Join(baseDir, ds.GetLocation())
 		}
 	}
-	rows, err := src.read(shardID, shardCount)
+	rows, cols, err := src.read(shardID, shardCount)
 	if err != nil {
 		return source{}, err
 	}
 	src.rows = rows
+	src.columns = cols
 	return src, nil
 }
 
-// Next returns the next row for sourceIndex. Sequential and unique selections
-// stop with io.EOF. Random selection is deterministic for the Load seed.
+// Modes lists the selection modes a data source may use.
+var Modes = []string{"cycle", "sequential", "unique", "random"}
+
+// Formats lists the data source formats Load reads.
+var Formats = []string{"csv", "jsonl", "generator"}
+
+// Len is the number of row sources.
+func (s *Set) Len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.sources)
+}
+
+// Columns returns a source's column names in file order: the CSV header,
+// the JSONL keys as first seen, or "n" for a generator.
+func (s *Set) Columns(sourceIndex int) []string {
+	if s == nil || sourceIndex < 0 || sourceIndex >= len(s.sources) {
+		return nil
+	}
+	return append([]string(nil), s.sources[sourceIndex].columns...)
+}
+
+// Next returns the next row for sourceIndex. Cycle wraps to the first row
+// after the last. Sequential and unique selections stop with io.EOF.
+// Random selection is deterministic for the Load seed.
 func (s *Set) Next(sourceIndex int) (map[string]string, error) {
 	if s == nil {
 		return nil, fmt.Errorf("data: nil set")
@@ -121,6 +150,9 @@ func (s *Set) Next(sourceIndex int) (map[string]string, error) {
 		return nil, fmt.Errorf("data: source index %d out of range", sourceIndex)
 	}
 	src := &s.sources[sourceIndex]
+	if src.mode == "cycle" && len(src.rows) > 0 && src.cursor >= len(src.rows) {
+		src.cursor = 0
+	}
 	if len(src.rows) == 0 || (src.mode != "random" && src.cursor >= len(src.rows)) {
 		return nil, io.EOF
 	}
@@ -145,7 +177,7 @@ func (s *Set) Reload() error {
 	// configuration, never rows or cursor.
 	next := make([][]map[string]string, len(s.sources))
 	for i := range s.sources {
-		rows, err := s.sources[i].read(s.shardID, s.shardCount)
+		rows, _, err := s.sources[i].read(s.shardID, s.shardCount)
 		if err != nil {
 			return err
 		}
@@ -173,33 +205,86 @@ func (s *Set) Close() error {
 	return nil
 }
 
-func (src *source) read(shardID, shardCount uint32) ([]map[string]string, error) {
-	rows, firsts, err := src.parseAll()
+func (src *source) read(shardID, shardCount uint32) ([]map[string]string, []string, error) {
+	rows, firsts, cols, err := src.parseAll()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return filterRows(rows, firsts, src.mode, src.partition, shardID, shardCount), nil
+	return filterRows(rows, firsts, src.mode, src.partition, shardID, shardCount), cols, nil
 }
 
-func (src source) parseAll() ([]map[string]string, []string, error) {
+func (src source) parseAll() ([]map[string]string, []string, []string, error) {
 	switch src.format {
 	case "csv":
 		b, err := os.ReadFile(src.path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("data: %w", err)
+			return nil, nil, nil, fmt.Errorf("data: %w", err)
 		}
-		return parseCSV(b)
+		rows, firsts, err := parseCSV(b)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return rows, firsts, csvHeader(b), nil
 	case "jsonl":
 		b, err := os.ReadFile(src.path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("data: %w", err)
+			return nil, nil, nil, fmt.Errorf("data: %w", err)
 		}
-		return parseJSONL(b)
+		rows, firsts, err := parseJSONL(b)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return rows, firsts, jsonlKeys(b), nil
 	case "generator":
-		return parseRange(src.location)
+		rows, firsts, err := parseRange(src.location)
+		return rows, firsts, []string{"n"}, err
 	default:
-		return nil, nil, fmt.Errorf("data: unknown format %q", src.format)
+		return nil, nil, nil, fmt.Errorf("data: unknown format %q", src.format)
 	}
+}
+
+// csvHeader is the CSV header row in file order.
+func csvHeader(data []byte) []string {
+	r := csv.NewReader(bytes.NewReader(data))
+	h, err := r.Read()
+	if err != nil {
+		return nil
+	}
+	return h
+}
+
+// jsonlKeys lists the object keys of every line in first-seen order.
+func jsonlKeys(data []byte) []string {
+	seen := map[string]bool{}
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(line))
+		if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+			continue
+		}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				break
+			}
+			k, _ := kt.(string)
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				break
+			}
+		}
+	}
+	return out
 }
 
 func filterRows(rows []map[string]string, firsts []string, mode, partition string, shardID, shardCount uint32) []map[string]string {
@@ -392,4 +477,39 @@ func parseRange(location string) ([]map[string]string, []string, error) {
 		firsts = append(firsts, s)
 	}
 	return rows, firsts, nil
+}
+
+// Digest is a SHA-256 over the plan's file-backed data sources, in plan
+// order, as they read from baseDir. Workers of one run compare it so a
+// fleet never merges results drawn from different inputs. A plan with no
+// file sources has a nil digest.
+func Digest(plan *planv0.Plan, baseDir string) ([]byte, error) {
+	h := sha256.New()
+	found := false
+	for i, ds := range plan.GetDataSources() {
+		switch strings.TrimSpace(ds.GetFormat()) {
+		case "csv", "jsonl":
+		default:
+			continue
+		}
+		path := ds.GetLocation()
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(baseDir, path)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("data: source %d: %w", i, err)
+		}
+		fmt.Fprintf(h, "%d:%s\n", i, ds.GetLocation())
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return nil, fmt.Errorf("data: source %d: %w", i, err)
+		}
+		found = true
+	}
+	if !found {
+		return nil, nil
+	}
+	return h.Sum(nil), nil
 }

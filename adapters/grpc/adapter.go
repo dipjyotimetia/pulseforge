@@ -6,9 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -44,15 +48,32 @@ func mono() int64 {
 type Adapter struct {
 	mu       sync.Mutex
 	sessions map[string]struct{}
-	conns    map[string]*pooledConn
+	conns    map[string]*connSet
 	pol      policy
 	shut     bool
 }
+
+// connSet is a pool of client connections to one target. Calls take them in
+// turn, so load spreads over several HTTP/2 connections: one connection is
+// capped by the server's MaxConcurrentStreams and, behind an L4 load
+// balancer, would pin every call to one backend.
+type connSet struct {
+	conns []*pooledConn
+	next  atomic.Uint64
+}
+
+func (c *connSet) pick() *pooledConn {
+	return c.conns[int(c.next.Add(1)-1)%len(c.conns)]
+}
+
+// defaultConnsPerTarget is the pool size when Prepare sets none.
+const defaultConnsPerTarget = 4
 
 type policy struct {
 	allow map[string]struct{}
 	lab   bool
 	tls   bool
+	conns int
 }
 
 type pooledConn struct {
@@ -136,7 +157,7 @@ func (s connStats) HandleConn(_ context.Context, st stats.ConnStats) {
 func New() *Adapter {
 	return &Adapter{
 		sessions: map[string]struct{}{},
-		conns:    map[string]*pooledConn{},
+		conns:    map[string]*connSet{},
 		pol:      policy{allow: map[string]struct{}{}},
 	}
 }
@@ -170,10 +191,20 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		}
 	}
 	a.mu.Lock()
+	conns := defaultConnsPerTarget
+	if raw := strings.TrimSpace(config["conns_per_target"]); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 1024 {
+			a.mu.Unlock()
+			return fmt.Errorf("conns_per_target: want 1..1024")
+		}
+		conns = n
+	}
 	a.pol = policy{
 		allow: allow,
 		lab:   flagTrue(config["lab"]),
 		tls:   flagTrue(config["tls"]),
+		conns: conns,
 	}
 	a.mu.Unlock()
 	return nil
@@ -238,7 +269,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if useTLS {
 		mode = "tls"
 	}
-	pc, err := a.connFor(payload.Target, mode, strings.TrimSpace(payload.Authority), useTLS)
+	pc, err := a.connFor(payload.Target, mode, strings.TrimSpace(payload.Authority), useTLS, pol)
 	if err != nil {
 		return failOutcome(ctx, op, dispatched, err, nil, 0, 0), nil
 	}
@@ -280,12 +311,14 @@ func (a *Adapter) Shutdown(context.Context) error {
 		return nil
 	}
 	a.shut = true
-	for _, pc := range a.conns {
-		if pc != nil && pc.conn != nil {
-			_ = pc.conn.Close()
+	for _, set := range a.conns {
+		for _, pc := range set.conns {
+			if pc != nil && pc.conn != nil {
+				_ = pc.conn.Close()
+			}
 		}
 	}
-	a.conns = map[string]*pooledConn{}
+	a.conns = map[string]*connSet{}
 	return nil
 }
 
@@ -295,7 +328,7 @@ func (a *Adapter) policy() policy {
 	return a.pol
 }
 
-func (a *Adapter) connFor(target, mode, authority string, useTLS bool) (*pooledConn, error) {
+func (a *Adapter) connFor(target, mode, authority string, useTLS bool, pol policy) (*pooledConn, error) {
 	// The authority is fixed when a connection is made, so ops that set
 	// different authorities (virtual hosts) need their own connections.
 	key := target + "|" + mode + "|" + authority
@@ -305,11 +338,31 @@ func (a *Adapter) connFor(target, mode, authority string, useTLS bool) (*pooledC
 		return nil, errors.New("adapter shut down")
 	}
 	if a.conns == nil {
-		a.conns = map[string]*pooledConn{}
+		a.conns = map[string]*connSet{}
 	}
-	if pc, ok := a.conns[key]; ok {
-		return pc, nil
+	if set, ok := a.conns[key]; ok {
+		return set.pick(), nil
 	}
+	n := pol.conns
+	if n < 1 {
+		n = defaultConnsPerTarget
+	}
+	set := &connSet{}
+	for i := 0; i < n; i++ {
+		pc, err := newConn(target, authority, useTLS, pol.lab)
+		if err != nil {
+			for _, c := range set.conns {
+				_ = c.conn.Close()
+			}
+			return nil, err
+		}
+		set.conns = append(set.conns, pc)
+	}
+	a.conns[key] = set
+	return set.pick(), nil
+}
+
+func newConn(target, authority string, useTLS, lab bool) (*pooledConn, error) {
 	var creds credentials.TransportCredentials
 	if useTLS {
 		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
@@ -321,6 +374,15 @@ func (a *Adapter) connFor(target, mode, authority string, useTLS bool) (*pooledC
 		grpc.WithTransportCredentials(creds),
 		grpc.WithStatsHandler(connStats{c: pc}),
 	}
+	if !lab {
+		// Vet what the target resolves to at dial time, not only its
+		// name, so an allowlisted name cannot resolve (or rebind) to a
+		// metadata or link-local address.
+		guard := &netguard.Dialer{}
+		opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+			return guard.DialContext(ctx, "tcp", addr)
+		}))
+	}
 	if authority != "" {
 		opts = append(opts, grpc.WithAuthority(authority))
 	}
@@ -329,7 +391,6 @@ func (a *Adapter) connFor(target, mode, authority string, useTLS bool) (*pooledC
 		return nil, err
 	}
 	pc.conn = gc
-	a.conns[key] = pc
 	return pc, nil
 }
 
@@ -359,7 +420,7 @@ func (p policy) vet(host string) error {
 }
 
 func isMetadata(ip net.IP) bool {
-	return ip.Equal(net.ParseIP("169.254.169.254"))
+	return netguard.IsMetadata(ip)
 }
 
 func flagTrue(v string) bool {
@@ -480,7 +541,11 @@ func classify(ctx context.Context, err error) (adapterv0.Status, codes.Code, str
 	case codes.Canceled:
 		return adapterv0.Status_CANCELLED, code, "cancelled", msg
 	case codes.Unavailable:
-		return adapterv0.Status_ADAPTER_FAULT, code, "adapter_fault", msg
+		// The server (or its proxy) is overloaded or down: the target's
+		// failure, not the adapter's.
+		return adapterv0.Status_ERROR, code, "unavailable", msg
+	case codes.ResourceExhausted:
+		return adapterv0.Status_ERROR, code, "resource_exhausted", msg
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return adapterv0.Status_TIMEOUT, codes.DeadlineExceeded, "timeout", msg

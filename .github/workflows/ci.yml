@@ -47,6 +47,20 @@ jobs:
       - name: make test-race
         run: make test-race
 
+  # The release ships Windows and macOS binaries: keep them building.
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+      - name: build for windows and darwin
+        run: |
+          for target in windows/amd64 darwin/amd64 darwin/arm64 linux/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} go build ./... || exit 1
+          done
+
   conformance:
     runs-on: ubuntu-latest
     steps:

@@ -12,6 +12,8 @@ import (
 	"hash/fnv"
 	"math"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/cel-go/cel"
@@ -25,6 +27,41 @@ const DefaultStepBudget uint64 = 256
 // Env wraps a type-checked CEL environment with PulseForge builtins.
 type Env struct {
 	inner *cel.Env
+	// progs caches compiled programs by budget and source. A plan has a
+	// fixed set of expressions, so the cache stays small, and compiling
+	// (parse, type-check, plan) costs far more than evaluating.
+	progs sync.Map // progKey -> cel.Program
+	nProg atomic.Int64
+}
+
+type progKey struct {
+	expr   string
+	budget uint64
+}
+
+// maxCachedPrograms bounds the cache for callers that evaluate arbitrary,
+// unbounded sets of expressions.
+const maxCachedPrograms = 4096
+
+func (e *Env) program(expr string, budget uint64) (cel.Program, error) {
+	key := progKey{expr, budget}
+	if p, ok := e.progs.Load(key); ok {
+		return p.(cel.Program), nil
+	}
+	ast, err := e.Compile(expr)
+	if err != nil {
+		return nil, err
+	}
+	prg, err := e.inner.Program(ast, cel.CostLimit(budget))
+	if err != nil {
+		return nil, err
+	}
+	if e.nProg.Load() < maxCachedPrograms {
+		if _, loaded := e.progs.LoadOrStore(key, prg); !loaded {
+			e.nProg.Add(1)
+		}
+	}
+	return prg, nil
 }
 
 // NewEnv builds the fixed function library and standard CEL operators.
@@ -208,11 +245,7 @@ func Eval(e *Env, expr string, vars map[string]any) (any, error) {
 
 // EvalWithBudget type-checks and evaluates expr with a custom step budget.
 func (e *Env) EvalWithBudget(expr string, vars map[string]any, budget uint64) (any, error) {
-	ast, err := e.Compile(expr)
-	if err != nil {
-		return nil, err
-	}
-	prg, err := e.inner.Program(ast, cel.CostLimit(budget))
+	prg, err := e.program(expr, budget)
 	if err != nil {
 		return nil, err
 	}

@@ -25,6 +25,7 @@ type Session struct {
 	corr       Correlator
 	ctx        context.Context
 	sessionKey string
+	secrets    map[string]string
 
 	seed     int64
 	shard    int64
@@ -89,6 +90,7 @@ func (s *Session) detach() {
 	s.corr = nil
 	s.ctx = nil
 	s.sessionKey = ""
+	s.secrets = nil
 	s.seed = 0
 	s.shard = 0
 	s.arrival = 0

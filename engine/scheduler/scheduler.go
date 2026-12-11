@@ -29,6 +29,10 @@ const (
 	CausePastEnd         Cause = "past_end"
 	CauseExecutorStalled Cause = "executor_stalled"
 	CauseInFlightCeiling Cause = "in_flight_ceiling"
+	// CauseQueueBlocked is an arrival intended inside the window that was
+	// still waiting for a free executor (Queue policy) when the window
+	// closed. Unlike CausePastEnd it was due, so it is scheduled and missed.
+	CauseQueueBlocked Cause = "queue_blocked"
 	// CausePaused is an arrival whose intended time fell inside a pause
 	// window. It was never offered, so it belongs in no objective or
 	// validity denominator.
@@ -68,15 +72,19 @@ func (d Dispatch) Done() {
 // partitioning. QueueCap and ExecutorCount fall back to 1024 and 1 when
 // they are not positive.
 type Config struct {
-	Seed          uint64
-	ShardID       uint32
-	ShardCount    uint32
-	QueueCap      int
-	StartMono     int64
-	EndMono       int64
-	ExecutorCount int
-	MaxArrivals   uint64
-	Think         time.Duration
+	Seed       uint64
+	ShardID    uint32
+	ShardCount uint32
+	QueueCap   int
+	StartMono  int64
+	EndMono    int64
+	// SkipBeforeMono, when set, drops arrivals intended before it without
+	// counting them: a late joiner's share of the run that had already
+	// passed when it started. They are neither scheduled nor missed.
+	SkipBeforeMono int64
+	ExecutorCount  int
+	MaxArrivals    uint64
+	Think          time.Duration
 	// OnlyScenarios, when non-empty, generates arrivals only for those
 	// scenario indexes. Other scenarios stay in the generator table with a
 	// zero limit so scenario indexes still address gens[i].
@@ -194,7 +202,7 @@ type driver struct {
 	mu           sync.Mutex
 	seq          *seqTracker
 	dispatched   uint64
-	missN        [6]uint64
+	missN        [7]uint64
 	abort        bool
 	ceilingHit   bool
 	keepMiss     bool
@@ -424,7 +432,11 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 			}
 			if d.cfg.EndMono > d.cfg.StartMono && d.clock.Mono() >= d.cfg.EndMono {
 				d.seq.observe(arr.Scenario, arr.Index)
-				d.miss(arr, CausePastEnd)
+				if arr.IntendedMono < d.cfg.EndMono {
+					d.miss(arr, CauseQueueBlocked)
+				} else {
+					d.miss(arr, CausePastEnd)
+				}
 				return false, nil
 			}
 			if err := d.clock.Sleep(ctx, time.Millisecond); err != nil {
@@ -510,6 +522,8 @@ func causeIndex(c Cause) int {
 		return 4
 	case CausePaused:
 		return 5
+	case CauseQueueBlocked:
+		return 6
 	default:
 		return 3
 	}
@@ -531,6 +545,9 @@ func (d *driver) accounting() Accounting {
 	}
 	if d.missN[4] > 0 {
 		missed[CauseInFlightCeiling] = d.missN[4]
+	}
+	if d.missN[6] > 0 {
+		missed[CauseQueueBlocked] = d.missN[6]
 	}
 	if d.missN[5] > 0 {
 		missed[CausePaused] = d.missN[5]

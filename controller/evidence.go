@@ -43,6 +43,14 @@ type validityLine struct {
 // cannot expand into an unbounded allocation on the controller.
 const maxBundleEntryBytes = 256 << 20
 
+// maxBundleTotalBytes caps the decompressed bytes read from one bundle, and
+// maxBundleHistograms the histogram members, so many members that are each
+// under maxBundleEntryBytes cannot add up to an unbounded allocation.
+const (
+	maxBundleTotalBytes = 1 << 30
+	maxBundleHistograms = 4096
+)
+
 // inspectBundle reads counters, latency histograms, and the plan digest from a
 // worker zip. A payload that is not a zip has no counters and no files.
 func inspectBundle(body []byte) (storedEvidence, error) {
@@ -65,6 +73,7 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 	if !hasCounters {
 		return storedEvidence{}, errors.New("bundle has no counters.pb")
 	}
+	var total uint64
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -78,9 +87,16 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity {
 			continue
 		}
+		if isHist && len(out.histograms) >= maxBundleHistograms {
+			return storedEvidence{}, fmt.Errorf("bundle has more than %d histograms", maxBundleHistograms)
+		}
 		buf, err := readZipEntry(f)
 		if err != nil {
 			return storedEvidence{}, err
+		}
+		total += uint64(len(buf))
+		if total > maxBundleTotalBytes {
+			return storedEvidence{}, fmt.Errorf("bundle decompresses to more than %d bytes", maxBundleTotalBytes)
 		}
 		switch {
 		case isCounters:
@@ -272,6 +288,16 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 	}
 	m.merged = merged
 	m.mergedHists = hists
+	m.mergedJourneys = journeys
+	if !m.startAt.IsZero() {
+		end := time.Now()
+		if hard := m.startAt.Add(m.hardEnd); end.After(hard) {
+			end = hard
+		}
+		if end.After(m.startAt) {
+			m.mergedSpan = end.Sub(m.startAt)
+		}
+	}
 	m.report = &report
 	if m.dir == "" || m.runID == "" {
 		return nil
@@ -381,6 +407,13 @@ func fleetVerdict(plan *planv0.Plan, counters map[string]uint64, hists map[strin
 	}
 	if failovers > 0 {
 		fail("worker_failover", float64(failovers))
+	}
+	// A worker that started more than a second after the shared start (a
+	// slot first filled after Start, or a start frame that arrived late)
+	// skipped the arrivals it missed, so the fleet ran less load than the
+	// plan asked for.
+	if late := counters["late_join_skipped_nano"]; late > 0 {
+		fail("late_worker_start_seconds", float64(late)/1e9)
 	}
 	switch {
 	case report.Invalid:

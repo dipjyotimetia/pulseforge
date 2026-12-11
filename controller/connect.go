@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -33,7 +34,48 @@ func (m *Manager) mountConnect(mux *http.ServeMux) {
 	}
 	srv := connect.NewServer()
 	workerv0connect.RegisterWorkerControlHandler(srv, &connectService{m: m})
-	connecthttp.Mount(mux, srv, connecthttp.WithReadMaxBytes(limit))
+	inner := http.NewServeMux()
+	connecthttp.Mount(inner, srv, connecthttp.WithReadMaxBytes(limit))
+	mux.Handle("/pulseforge.worker.v0.WorkerControl/", m.guardBodies(inner, limit))
+}
+
+// smallRequestBytes bounds a unary request other than UploadEvidence.
+// Register and Watch requests are a few hundred bytes.
+const smallRequestBytes = 1 << 20
+
+// guardBodies keeps an unauthenticated client from making the controller
+// buffer a large request. Connect reads a unary body before the handler
+// can check the token, so UploadEvidence, the only large request, is
+// authenticated here from its headers first, and the other unary calls are
+// held to smallRequestBytes. Session checks its token before it reads a
+// frame, and each frame is still held to the Connect read limit.
+func (m *Manager) guardBodies(next http.Handler, limit int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case workerv0connect.WorkerControlUploadEvidenceProcedure:
+			if !m.headerAuthorized(r.Header, ActionUpload) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"code":"unauthenticated","message":"bad token"}`)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, int64(limit)+(1<<20))
+		case workerv0connect.WorkerControlSessionProcedure:
+		default:
+			r.Body = http.MaxBytesReader(w, r.Body, smallRequestBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// headerAuthorized is authorizeCtx on raw HTTP headers.
+func (m *Manager) headerAuthorized(h http.Header, action string) bool {
+	md := metadata.MD{}
+	for k, vs := range h {
+		md[strings.ToLower(k)] = vs
+	}
+	_, err := m.authorizeCtx(metadata.NewIncomingContext(context.Background(), md), action)
+	return err == nil
 }
 
 // incoming copies the Connect request headers into gRPC incoming metadata,
