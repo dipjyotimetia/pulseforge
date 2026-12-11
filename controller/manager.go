@@ -624,6 +624,10 @@ func transitionError(from, to Phase) error {
 	return fmt.Errorf("controller: illegal transition %s -> %s", from, to)
 }
 
+// PlanRunID is the run id the controller and workers derive from plan: its
+// header name, or "run". A join token's subject must equal it.
+func PlanRunID(plan *planv0.Plan) string { return planRunID(plan) }
+
 func planRunID(plan *planv0.Plan) string {
 	if n := plan.GetHeader().GetName(); n != "" {
 		return n

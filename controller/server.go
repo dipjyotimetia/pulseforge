@@ -88,6 +88,17 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 		return nil, status.Error(codes.FailedPrecondition, "plan digest mismatch")
 	}
 	workerID := req.GetWorkerInstanceId()
+	join := id.Role == RoleJoin
+	if join {
+		// A join token is scoped to one run and names no worker: the
+		// instance id names the worker, and the worker gets its own token.
+		if id.Subject != m.runID {
+			return nil, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		}
+		if workerID == "" {
+			return nil, status.Error(codes.InvalidArgument, "join registration needs a worker instance id")
+		}
+	}
 	if workerID == "" {
 		workerID = id.Subject
 	}
@@ -96,6 +107,11 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	}
 	if err := checkWorkerID(id, workerID); err != nil {
 		return nil, err
+	}
+	var sessionToken string
+	if join {
+		id = Identity{Role: RoleWorker, Subject: workerID}
+		sessionToken = IssueToken(m.secret, RoleWorker, workerID)
 	}
 	now := time.Now()
 	if err := CheckLimits(m.limits, m.activeCountLocked(now, workerID), 0, 0); err != nil {
@@ -148,6 +164,7 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	}
 	return &workerv0.RegisterResponse{
 		WorkerId:            workerID,
+		SessionToken:        sessionToken,
 		FencingToken:        token,
 		LeaseExpiryUnixNano: exp.UnixNano(),
 		Binding: &workerv0.RunBinding{

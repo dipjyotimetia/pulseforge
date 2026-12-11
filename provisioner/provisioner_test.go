@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -149,7 +151,7 @@ func TestRender(t *testing.T) {
 		t.Fatalf("controller job %+v", ctrl.Spec)
 	}
 	c := ctrl.Spec.Template.Spec.Containers[0]
-	wantCtrl := "controller --auto --listen 0.0.0.0:9090 --workers 2 --evidence-dir /var/lib/pulseforge/evidence /etc/pulseforge/scenarios/00-base.yaml /etc/pulseforge/scenarios/01-over_lay.yaml"
+	wantCtrl := "controller --auto --listen 0.0.0.0:9090 --workers 2 --evidence-dir /var/lib/pulseforge/evidence /etc/pulseforge/scenarios/dir/base.yaml /etc/pulseforge/scenarios/over lay.yaml"
 	if strings.Join(c.Args, " ") != wantCtrl || c.Command[0] != "pulseforge" {
 		t.Fatalf("controller args %v", c.Args)
 	}
@@ -163,13 +165,18 @@ func TestRender(t *testing.T) {
 	if w.Args[0] != "worker" || w.Args[2] != "pulseforge-controller.pulseforge.svc:9090" {
 		t.Fatalf("worker args %v", w.Args)
 	}
-	var subject bool
+	var subject, join bool
 	for _, e := range w.Env {
-		if e.Name == "PULSEFORGE_SUBJECT" && e.ValueFrom != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.name" {
+		switch {
+		case e.Name == "PULSEFORGE_SUBJECT" && e.ValueFrom != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.name":
 			subject = true
+		case e.Name == "PULSEFORGE_TOKEN" && e.ValueFrom != nil && e.ValueFrom.SecretKeyRef.Name == "pulseforge-join" && e.ValueFrom.SecretKeyRef.Key == "token":
+			join = true
+		case e.Name == "PULSEFORGE_SECRET":
+			t.Fatal("worker pods must not hold the auth secret")
 		}
 	}
-	if !subject {
+	if !subject || !join {
 		t.Fatalf("worker env %+v", w.Env)
 	}
 	if w.Resources.Requests.CPU != "400m" || w.Resources.Requests.Memory != "192Mi" {
@@ -224,6 +231,111 @@ func TestRenderTLS(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("%s has no TLS volume", d.Metadata.Name)
+		}
+	}
+}
+
+func TestRenderShipsSupportFilesWithLayout(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) string {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	base := write("perf/scenario.yaml", "includes: [common/http.yaml]\n")
+	inc := write("perf/common/http.yaml", "seed: 1\n")
+	write("data/users.csv", "id\n1\n")
+	write("perf/bin.dat", "")
+	if err := os.WriteFile(filepath.Join(dir, "perf/bin.dat"), []byte{0xff, 0xfe, 0}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{
+		{Location: "../data/users.csv", Format: "csv"},
+		{Location: "bin.dat", Format: "jsonl"},
+		{Location: "seq", Format: "generator"},
+		{Location: "example.com", Format: "allow"},
+	}}
+	support, err := SupportFiles([]string{base}, []string{base, inc, inc}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(support) != 3 {
+		t.Fatalf("support files %+v", support)
+	}
+	body, _ := os.ReadFile(base)
+	docs := renderDocs(t, RenderInput{
+		Image: "img", Plan: plan, RunID: "r",
+		Scenarios: []ScenarioFile{{Name: base, Content: body}},
+		Files:     support,
+	})
+	cm := docs[0]
+	vol := docs[3].Spec.Template.Spec.Volumes[0].ConfigMap
+	got := map[string]string{}
+	for _, it := range vol.Items {
+		got[it.Path] = it.Key
+	}
+	for _, want := range []string{"perf/scenario.yaml", "perf/common/http.yaml", "data/users.csv", "perf/bin.dat"} {
+		if _, ok := got[want]; !ok {
+			t.Fatalf("missing %s in items %+v", want, vol.Items)
+		}
+	}
+	if cm.Data[got["data/users.csv"]] != "id\n1\n" {
+		t.Fatalf("data file %+v", cm.Data)
+	}
+	if _, ok := cm.Data[got["perf/bin.dat"]]; ok {
+		t.Fatal("binary file must go in binaryData")
+	}
+	args := docs[3].Spec.Template.Spec.Containers[0].Args
+	if last := args[len(args)-1]; last != "/etc/pulseforge/scenarios/perf/scenario.yaml" {
+		t.Fatalf("scenario arg %s", last)
+	}
+
+	if _, err := SupportFiles([]string{base}, nil, &planv0.Plan{DataSources: []*planv0.DataSource{{Location: "/abs/users.csv", Format: "csv"}}}); err == nil {
+		t.Fatal("an absolute data path must be refused")
+	}
+	if _, err := SupportFiles([]string{base}, nil, &planv0.Plan{DataSources: []*planv0.DataSource{{Location: "missing.csv", Format: "csv"}}}); err == nil {
+		t.Fatal("a missing data file must be an error")
+	}
+}
+
+func TestRenderRefusesOversizedFiles(t *testing.T) {
+	big := bytes.Repeat([]byte("a"), maxConfigMapBytes+1)
+	_, err := Render(RenderInput{
+		Image: "img", Plan: &planv0.Plan{}, RunID: "r",
+		Scenarios: []ScenarioFile{{Name: "s.yaml", Content: []byte("x: 1\n")}},
+		Files:     []ScenarioFile{{Name: "big.csv", Content: big}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "ConfigMap limit") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestRenderJoinSecret(t *testing.T) {
+	in := RenderInput{
+		Image: "img", Plan: &planv0.Plan{}, RunID: "r",
+		Scenarios:      []ScenarioFile{{Name: "s.yaml", Content: []byte("x: 1\n")}},
+		JoinSecretName: "my-join",
+	}
+	docs := renderDocs(t, in)
+	if len(docs) != 4 {
+		t.Fatalf("no join token must render no Secret: %d docs", len(docs))
+	}
+	in.JoinToken = "join:r:abc"
+	out, err := Render(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "kind: Secret") || !strings.Contains(string(out), "token: join:r:abc") || !strings.Contains(string(out), "name: my-join") {
+		t.Fatalf("join secret missing:\n%s", out)
+	}
+	for _, e := range renderDocs(t, in)[3].Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "PULSEFORGE_TOKEN" && e.ValueFrom.SecretKeyRef.Name != "my-join" {
+			t.Fatalf("worker token env %+v", e)
 		}
 	}
 }

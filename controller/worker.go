@@ -42,6 +42,15 @@ func WithDialer(ctx context.Context, dial DialFunc) context.Context {
 
 type runOptsCtxKey struct{}
 
+type instanceCtxKey struct{}
+
+// WithInstanceID returns a context whose RunWorker registers as id instead of
+// the token's subject. A join token names no worker, so it needs one; a pod
+// name is a good choice because a replacement pod gets a new one.
+func WithInstanceID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, instanceCtxKey{}, id)
+}
+
 // WithRunOptions returns a context whose RunWorker applies tune to the
 // engine config after the controller's binding is filled in, for local
 // settings such as the executor pool or a metrics listener.
@@ -84,8 +93,11 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	defer closeIdle()
 
 	subject := "worker"
-	if _, sub, _, ok := splitToken(token); ok && sub != "" {
+	if role, sub, _, ok := splitToken(token); ok && sub != "" && role != RoleJoin {
 		subject = sub
+	}
+	if inst, _ := ctx.Value(instanceCtxKey{}).(string); inst != "" {
+		subject = inst
 	}
 	sum, err := canonical.Digest(plan)
 	if err != nil {
@@ -103,6 +115,11 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		return fmt.Errorf("controller: register: %w", err)
 	}
 	sessHeader := auth.Clone()
+	if t := reg.GetSessionToken(); t != "" {
+		// Registered with a join token: the rest of the run uses the
+		// worker token the controller minted for this instance.
+		sessHeader.Set("Authorization", "Bearer "+t)
+	}
 	sessHeader.Set("Worker-Id", reg.GetWorkerId())
 
 	interval := time.Duration(reg.GetBinding().GetHeartbeatIntervalNano())

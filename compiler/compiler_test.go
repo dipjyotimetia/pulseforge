@@ -441,3 +441,26 @@ func TestHardEndDurationKeepsDigestStable(t *testing.T) {
 		t.Fatalf("digest changed %s %s", da, db)
 	}
 }
+
+func TestVisitReportsEveryFileRead(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "common"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "scenario.yaml")
+	inc := filepath.Join(dir, "common", "seed.yaml")
+	if err := os.WriteFile(inc, []byte("seed: 7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("name: t\nincludes: [\"common/seed.yaml\"]\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - end: true\n")
+	if err := os.WriteFile(base, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	if _, _, err := Compile([]string{base}, Options{Visit: func(p string) { seen = append(seen, p) }}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != base || seen[1] != inc {
+		t.Fatalf("visited %v", seen)
+	}
+}

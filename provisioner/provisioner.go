@@ -10,12 +10,15 @@ package provisioner
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/goccy/go-yaml"
@@ -32,6 +35,9 @@ const (
 	defaultHardEnd = 30 * time.Second
 	// deadlineSlack covers worker registration, upload, and the finish grace.
 	deadlineSlack = 10 * time.Minute
+	// maxConfigMapBytes keeps the shipped files under the 1 MiB ConfigMap
+	// limit with room for the object's own fields.
+	maxConfigMapBytes = 1000 * 1000
 )
 
 // Resources is the per-replica request and the worker replica count.
@@ -41,9 +47,13 @@ type Resources struct {
 	Replicas  int
 }
 
-// ScenarioFile is one scenario YAML passed to `pulseforge controller` and
-// `pulseforge worker`, in argument order (the first is the base, the rest
-// are overlays).
+// ScenarioFile is one shipped file. In RenderInput.Scenarios it is a scenario
+// YAML passed to `pulseforge controller` and `pulseforge worker`, in argument
+// order (the first is the base, the rest are overlays). In RenderInput.Files
+// it is a file the scenarios read: an include or a data source.
+// Name is the file's path on the machine that renders; the shipped files keep
+// their layout relative to one another, so relative includes and data paths
+// resolve in the pod as they did locally.
 type ScenarioFile struct {
 	Name    string
 	Content []byte
@@ -59,9 +69,21 @@ type RenderInput struct {
 	// Scenarios are the files the plan was compiled from. They ship in a
 	// ConfigMap so the controller and every worker compile the same plan.
 	Scenarios []ScenarioFile
+	// Files are the includes and data files the scenarios read. They ship in
+	// the same ConfigMap, at the same paths relative to the scenarios.
+	Files []ScenarioFile
 	// SecretName is an existing Secret whose key "secret" holds the auth
-	// secret. Empty is "pulseforge-auth". The secret value is never rendered.
+	// secret. Empty is "pulseforge-auth". Only the controller mounts it, and
+	// its value is never rendered.
 	SecretName string
+	// JoinSecretName is the Secret whose key "token" holds the run's join
+	// token (`pulseforge token --role join --subject <run id>`). Workers
+	// register with it and get a token of their own back, so no worker pod
+	// holds the auth secret. Empty is "pulseforge-join".
+	JoinSecretName string
+	// JoinToken, when set, renders the JoinSecretName Secret with this
+	// token. Leave it empty to reference a Secret created separately.
+	JoinToken string
 	// Binary is the executable inside Image. Empty is "pulseforge".
 	Binary string
 	// EvidenceClaim is an optional PersistentVolumeClaim for the controller's
@@ -142,24 +164,28 @@ func Render(in RenderInput) ([]byte, error) {
 	if secret == "" {
 		secret = "pulseforge-auth"
 	}
+	joinSecret := in.JoinSecretName
+	if joinSecret == "" {
+		joinSecret = "pulseforge-join"
+	}
 	bin := in.Binary
 	if bin == "" {
 		bin = "pulseforge"
 	}
 
-	data := map[string]string{}
-	var paths []string
-	for i, f := range in.Scenarios {
-		key := fmt.Sprintf("%02d-%s", i, configKey(filepath.Base(f.Name)))
-		data[key] = string(f.Content)
-		paths = append(paths, scenarioMount+"/"+key)
+	layout, err := layoutFiles(in.Scenarios, in.Files)
+	if err != nil {
+		return nil, err
 	}
+	paths := layout.args
+	data, binary, items := layout.data, layout.binary, layout.items
 	cmName := "pulseforge-scenarios"
 	ctrlName := "pulseforge-controller"
 	addr := fmt.Sprintf("%s.%s.svc:%d", ctrlName, ns, controllerPort)
 
 	secretEnv := envVar{Name: "PULSEFORGE_SECRET", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: secret, Key: "secret"}}}
-	scenarioVol := volume{Name: "scenarios", ConfigMap: &configMapVol{Name: cmName}}
+	joinEnv := envVar{Name: "PULSEFORGE_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: joinSecret, Key: "token"}}}
+	scenarioVol := volume{Name: "scenarios", ConfigMap: &configMapVol{Name: cmName, Items: items}}
 	scenarioMnt := volumeMount{Name: "scenarios", MountPath: scenarioMount, ReadOnly: true}
 	evidenceVol := volume{Name: "evidence", EmptyDir: &struct{}{}}
 	if in.EvidenceClaim != "" {
@@ -201,8 +227,9 @@ func Render(in RenderInput) ([]byte, error) {
 	docs := []any{
 		object{
 			APIVersion: "v1", Kind: "ConfigMap",
-			Metadata: meta(cmName, ns, runID, "scenarios"),
-			Data:     data,
+			Metadata:   meta(cmName, ns, runID, "scenarios"),
+			Data:       data,
+			BinaryData: binary,
 		},
 		object{
 			APIVersion: "v1", Kind: "Service",
@@ -251,7 +278,9 @@ func Render(in RenderInput) ([]byte, error) {
 							Name: "worker", Image: in.Image,
 							Command: []string{bin}, Args: workerArgs,
 							Env: []envVar{
-								secretEnv,
+								// The join token only registers workers of this run;
+								// the controller hands each pod a token of its own.
+								joinEnv,
 								// Each pod name is unique, so each worker has its own
 								// identity and a replacement pod gets a new one.
 								{Name: "PULSEFORGE_SUBJECT", ValueFrom: &envSource{FieldRef: &fieldRef{FieldPath: "metadata.name"}}},
@@ -285,6 +314,14 @@ func Render(in RenderInput) ([]byte, error) {
 			},
 		})
 	}
+	if in.JoinToken != "" {
+		docs = append(docs, object{
+			APIVersion: "v1", Kind: "Secret",
+			Metadata:   meta(joinSecret, ns, runID, "join"),
+			Type:       "Opaque",
+			StringData: map[string]string{"token": in.JoinToken},
+		})
+	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	for _, doc := range docs {
@@ -311,7 +348,10 @@ type object struct {
 	APIVersion string            `yaml:"apiVersion"`
 	Kind       string            `yaml:"kind"`
 	Metadata   objectMeta        `yaml:"metadata"`
+	Type       string            `yaml:"type,omitempty"`
 	Data       map[string]string `yaml:"data,omitempty"`
+	BinaryData map[string]string `yaml:"binaryData,omitempty"`
+	StringData map[string]string `yaml:"stringData,omitempty"`
 	Spec       any               `yaml:"spec,omitempty"`
 }
 
@@ -430,7 +470,13 @@ type secretVol struct {
 }
 
 type configMapVol struct {
-	Name string `yaml:"name"`
+	Name  string    `yaml:"name"`
+	Items []keyPath `yaml:"items,omitempty"`
+}
+
+type keyPath struct {
+	Key  string `yaml:"key"`
+	Path string `yaml:"path"`
 }
 
 type claimVol struct {
@@ -466,7 +512,11 @@ func configKey(name string) string {
 	if b.Len() == 0 {
 		return "scenario.yaml"
 	}
-	return b.String()
+	out := b.String()
+	if len(out) > 200 { // keys are at most 253 characters, with the index
+		out = out[len(out)-200:]
+	}
+	return out
 }
 
 func dnsLabel(raw, fallback string) (string, error) {
@@ -496,4 +546,149 @@ func dnsLabel(raw, fallback string) (string, error) {
 		return "", fmt.Errorf("provisioner: %q is not a legal Kubernetes label", raw)
 	}
 	return out, nil
+}
+
+// fileLayout is where the shipped files land in the scenario mount.
+type fileLayout struct {
+	args   []string          // scenario paths in the pod, in argument order
+	data   map[string]string // UTF-8 files by ConfigMap key
+	binary map[string]string // other files, base64, by ConfigMap key
+	items  []keyPath         // key to path under the mount
+}
+
+// layoutFiles mounts every file at its path relative to the deepest directory
+// that holds them all. Keys are indexed names, since a ConfigMap key cannot
+// hold a slash; items put each key back at its relative path. A file named
+// twice (an include shared by two scenarios) ships once.
+func layoutFiles(scenarios, extra []ScenarioFile) (fileLayout, error) {
+	all := append(append([]ScenarioFile(nil), scenarios...), extra...)
+	abs := make([]string, len(all))
+	for i, f := range all {
+		p, err := filepath.Abs(f.Name)
+		if err != nil {
+			return fileLayout{}, fmt.Errorf("provisioner: %s: %w", f.Name, err)
+		}
+		abs[i] = p
+	}
+	root := commonDir(abs)
+	out := fileLayout{data: map[string]string{}}
+	at := map[string]string{} // abs path -> path in the pod
+	total := 0
+	for i, f := range all {
+		if mounted, ok := at[abs[i]]; ok {
+			if i < len(scenarios) {
+				out.args = append(out.args, mounted)
+			}
+			continue
+		}
+		rel, err := filepath.Rel(root, abs[i])
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return fileLayout{}, fmt.Errorf("provisioner: cannot place %s under %s", f.Name, root)
+		}
+		rel = filepath.ToSlash(rel)
+		key := fmt.Sprintf("%02d-%s", len(out.items), configKey(filepath.Base(f.Name)))
+		total += len(f.Content)
+		if total > maxConfigMapBytes {
+			return fileLayout{}, fmt.Errorf("provisioner: shipped files exceed %d bytes, over the ConfigMap limit; build large data files into the image", maxConfigMapBytes)
+		}
+		if utf8.Valid(f.Content) {
+			out.data[key] = string(f.Content)
+		} else {
+			if out.binary == nil {
+				out.binary = map[string]string{}
+			}
+			out.binary[key] = base64.StdEncoding.EncodeToString(f.Content)
+		}
+		out.items = append(out.items, keyPath{Key: key, Path: rel})
+		mounted := scenarioMount + "/" + rel
+		at[abs[i]] = mounted
+		if i < len(scenarios) {
+			out.args = append(out.args, mounted)
+		}
+	}
+	return out, nil
+}
+
+// commonDir is the deepest directory that contains every path.
+func commonDir(paths []string) string {
+	if len(paths) == 0 {
+		return string(filepath.Separator)
+	}
+	root := filepath.Dir(paths[0])
+	for _, p := range paths[1:] {
+		for !within(root, p) {
+			parent := filepath.Dir(root)
+			if parent == root {
+				break
+			}
+			root = parent
+		}
+	}
+	return root
+}
+
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// SupportFiles reads the files a compiled run needs besides its scenarios:
+// the includes the compiler read (visited, as compiler.Options.Visit reports
+// them) and the csv and jsonl data sources, which resolve next to the first
+// scenario as they do at run time. A data source with an absolute path is an
+// error, since the pod cannot see the machine that renders.
+func SupportFiles(scenarios, visited []string, plan *planv0.Plan) ([]ScenarioFile, error) {
+	if len(scenarios) == 0 {
+		return nil, errors.New("provisioner: no scenarios")
+	}
+	seen := map[string]bool{}
+	for _, p := range scenarios {
+		if a, err := filepath.Abs(p); err == nil {
+			seen[a] = true
+		}
+	}
+	var names []string
+	add := func(p string) error {
+		a, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("provisioner: %s: %w", p, err)
+		}
+		if !seen[a] {
+			seen[a] = true
+			names = append(names, p)
+		}
+		return nil
+	}
+	for _, p := range visited {
+		if err := add(p); err != nil {
+			return nil, err
+		}
+	}
+	base := filepath.Dir(scenarios[0])
+	for _, ds := range plan.GetDataSources() {
+		switch strings.TrimSpace(ds.GetFormat()) {
+		case "csv", "jsonl":
+		default:
+			continue
+		}
+		loc := ds.GetLocation()
+		if loc == "" {
+			continue
+		}
+		if filepath.IsAbs(loc) {
+			return nil, fmt.Errorf("provisioner: data source %s is an absolute path; use a path relative to the scenario so it ships with it", loc)
+		}
+		if err := add(filepath.Join(base, loc)); err != nil {
+			return nil, err
+		}
+	}
+	files := make([]ScenarioFile, 0, len(names))
+	for _, p := range names {
+		body, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("provisioner: %w", err)
+		}
+		files = append(files, ScenarioFile{Name: p, Content: body})
+	}
+	return files, nil
 }

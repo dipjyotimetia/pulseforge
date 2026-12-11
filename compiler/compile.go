@@ -17,6 +17,10 @@ const contractVersion = "0.1.0"
 // are opened under that directory.
 type Options struct {
 	BaseDir string // include root; empty means the directory of paths[0]
+	// Visit, when set, is called with the path of every scenario file read,
+	// inputs and includes alike, in read order. A file included twice is
+	// reported twice.
+	Visit func(path string)
 }
 
 // Compile merges paths[0] with overlay paths, lowers the document to a Plan,
