@@ -8,9 +8,15 @@
 # Prometheus also accepts remote-write, for runs it cannot scrape:
 #   pulseforge run plan.yaml --prom-remote-write http://localhost:9090/api/v1/write
 name: pulseforge-grafana
+
+# Third-party images are pinned by tag and multi-arch index digest, so a
+# re-pushed tag cannot change the stack; refresh both together with
+#   docker buildx imagetools inspect IMAGE:TAG --format '{{json .Manifest.Digest}}'
+# Prometheus comes from quay.io (its official mirror), away from Docker
+# Hub's anonymous pull rate limit.
 services:
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: quay.io/prometheus/prometheus:v3.17.0@sha256:6f3b8b7ead4fb2d146b89503b5d244ee51dfa58316badee0fabbbca78c141438
     command:
       - --config.file=/etc/prometheus/prometheus.yaml
       - --storage.tsdb.retention.time=15d
@@ -28,7 +34,7 @@ services:
       - prometheus-data:/prometheus
     restart: unless-stopped
   grafana:
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     depends_on:
       - prometheus
     ports:

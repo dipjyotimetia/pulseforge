@@ -33,14 +33,17 @@ flowchart LR
 | Interpreter | `engine/interp` | Opcode VM over the Plan's step table, FORK/JOIN, captures |
 | Correlator | `engine/correlator` | Match async events to open `AWAIT` handles via capture keys |
 | Adapter host | `engine/host` | Sessions, credits, Execute/Subscribe framing |
-| Built-in adapters | `adapters/http`, `adapters/grpc` | In-process shim implementing Adapter contract |
-| Sidecar adapters | `adapters/kafka`, user binaries | Out-of-process gRPC over Unix socket ([ADR-003](adr/ADR-003.md)) |
+| Built-in adapters | `adapters/http`, `adapters/grpc`, `adapters/grpcstream`, `adapters/ws`, `adapters/pubsub`, `adapters/temporal`, `adapters/driver` | In-process shims implementing the Adapter contract |
+| Sidecar adapters | `adapters/kafka`, user binaries | gRPC over a Unix socket ([ADR-003](adr/ADR-003.md)). `run` serves the Kafka adapter in-process on a private socket; `adapters/kafka/cmd/kafka-adapter` is the same adapter as a separate binary |
 | Recorder | `engine/record` | Timestamps, HDR histograms, validity counters |
+| Live metrics | `engine/export`, `engine/otel` | Prometheus `/metrics` and remote-write, OTLP metrics and traces ([observability.md](observability.md)) |
+| Reports | `engine/summary`, `engine/report` | `summary.json`, JUnit, the end-of-run summary and the HTML report ([reporting.md](reporting.md)) |
 | Evidence bundle | `engine/bundle` | Writes the evidence directory ([SPEC-14](specs/SPEC-14.md)) |
 | Verdict engine | `engine/verdict` | Validity gates and objectives from counters and histograms ([SPEC-14](specs/SPEC-14.md)) |
-| CLI | `cli/` | `pulseforge run`, plan validate, bundle inspect |
+| CLI | `cli/` | Every `pulseforge` command: `run`, `local`, `controller`, `worker`, `provision`, `report`, `capacity`, `import`, `mock-server` and the rest ([guide.md](guide.md)) |
 | Provisioner | `provisioner/` | Kubernetes manifests/jobs for distributed runs (M3) |
-| refserver | `refserver/` | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)) |
+| refserver | `refserver/` | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)); `pulseforge demo-server` serves it |
+| Mock server | `mockserver/` | Multi-protocol system under test with server-side truth (`pulseforge mock-server`, [deploy/demo](../deploy/demo/README.md)) |
 | Contracts | `contracts/` | Plan, Adapter, Evidence, Worker v0 protos + TIMING.md; compatibility rules in [contracts/README.md](../contracts/README.md) |
 | Conformance | `conformance/` | Cross-language contract tests |
 | SDK | `sdk/plan` | Go plan authoring with digest parity (a TypeScript SDK is not started) |
@@ -171,10 +174,11 @@ Describe → Validate(plan fragment) → Prepare(run config)
 
 ## Evidence bundle layout
 
-Directory archived as `*.tar.zst` ([ADR-013](adr/ADR-013.md)):
+A directory per run (a distributed worker uploads it to the controller as a zip; [ADR-013](adr/ADR-013.md), [contracts/evidence/v0/spec.md](../contracts/evidence/v0/spec.md)):
 
 ```
 manifest.json            # file paths + SHA-256 hashes
+run.json                 # run facts: run id, verdict exit code, timings
 plan.pb                  # exact plan bytes executed
 counters.pb              # named counters
 histograms/<series>.pb   # HDR V2 bytes inside evidence.v0.Histogram ([ADR-012](adr/ADR-012.md))
@@ -187,6 +191,7 @@ shards.json              # shard assignment
 adapters.json            # adapters used
 samples.jsonl            # optional sample lines
 ambiguous.jsonl          # optional ambiguous correlations
+summary.json             # derived after sealing (summary/v1); not in the manifest
 ```
 
 A compiled plan stores `hardEnd` as a digest-stable duration in `Header.hard_end_unix_nano` when the value is below the Unix-nano floor. Standalone runs turn that duration into one absolute wall deadline at start. The worker proto can carry the same absolute deadline on `StartScenario.hard_end_unix_nano`.
@@ -195,7 +200,7 @@ Validator recomputes manifest digests and both verdict objects. Rate and schedul
 
 In a distributed run the controller's `Finish` merges every worker upload into `<evidence>/<run>/merged/`: `counters.json` (summed counters), `histograms/<series>.pb` (HDR histograms merged per series), and `latency.json` (count, min, p50, p90, p99, p99.9, max per series, read from the merged histograms). Fleet percentiles always come from the merged distribution, never from averaging per-worker percentiles.
 
-`Finish` also judges the fleet the way a standalone run is judged and writes `merged/summary.json` (the same evidence/v0 summary schema) and `merged/fleet.json`. Validity gates and plan thresholds are recomputed over the merged counters and histograms, and a failed journey on any worker is an objective failure. The run is also **invalid** when the fleet cannot vouch for its evidence: a worker reported a failed validity signal of its own (for example `overload_abort`), a slot never uploaded (`missing_worker_evidence`, only reachable through `FinishPartial`), or a slot changed hands after its first worker died (`worker_failover`, because that worker's share of the load hit the target but was never measured). Exit codes match standalone: 0 pass, 1 objective fail, 2 invalid, 3 tool error.
+`Finish` also judges the fleet the way a standalone run is judged and writes `merged/summary.json` (the same `summary/v1` schema as a single run) and `merged/fleet.json`. Validity gates and plan thresholds are recomputed over the merged counters and histograms, and a failed journey on any worker is an objective failure. The run is also **invalid** when the fleet cannot vouch for its evidence: a worker reported a failed validity signal of its own (for example `overload_abort`), a slot never uploaded (`missing_worker_evidence`, only reachable through `FinishPartial`), or a slot changed hands after its first worker died (`worker_failover`, because that worker's share of the load hit the target but was never measured). Exit codes match standalone: 0 pass, 1 objective fail, 2 invalid, 3 tool error.
 
 ## Run state machine (controller)
 
@@ -238,7 +243,7 @@ In a distributed run the controller's `Finish` merges every worker upload into `
 
 **Transport.** The controller serves WorkerControl with ConnectRPC handlers on one HTTP port, so the same endpoint answers Connect, gRPC and gRPC-Web clients (workers use the Connect client over HTTP/2; adapters stay on grpc-go over Unix sockets). The same port serves `GET /api/status` (RunStatus as JSON, viewer or operator token), `GET /metrics` (Prometheus fleet gauges) and a live dashboard at `/`. Operators can also stream status with the `Watch` RPC. WorkerControl is plaintext (HTTP/1.1 and h2c) unless the controller gets `--tls-cert/--tls-key`; `--tls-client-ca` also requires worker certificates (mutual TLS). Bearer tokens are always checked. `provision --tls-secret` mounts a cert-manager style Secret (`tls.crt`, `tls.key`, `ca.crt`) into both Jobs. Uploads may be up to 256 MiB and must be a zip with `counters.pb` at the root. A worker's newer Session stream replaces its older one, and frames a failed send took are redelivered.
 
-**Arrival budget.** Each worker's local safety cap is 10,000 arrivals per scenario. `controller --max-arrivals N --allow-high-load` sends a fleet-wide budget with `StartScenario` that lifts it.
+**Arrival budget.** Each worker refuses a shard that schedules more than 10,000 arrivals unless the cap is lifted: `controller --max-arrivals N` (with `--allow-high-load` when N is above 10,000) sends a fleet-wide budget with `StartScenario` that lifts it, and `worker --allow-high-load` lifts it for one worker.
 
 ## Lease state machine (worker, M3)
 
@@ -259,12 +264,15 @@ pulseforge/
   contracts/{plan,adapter,worker,evidence}/v0/
   contracts/schemas/
   contracts/TIMING.md
-  engine/{run,scheduler,interp,host,record,bundle,verdict,correlator,data,otel,port}/
+  engine/{run,scheduler,interp,host,record,bundle,verdict,correlator,data,
+         export,otel,opmeta,port,report,summary}/
   compiler/ controller/ provisioner/ cli/ cmd/pulseforge/
+  internal/{canonical,cel,evidence,logging,netguard,tlsconf}/
   adapters/{echo,http,grpc,grpcstream,ws,kafka,pubsub,temporal,driver}/
   adapter-sdk/ sdk/plan/
   conformance/{plan,adapter,worker,evidence}/
-  refserver/ bench/ capacity/ history/ importer/ mcp/
+  refserver/ mockserver/ bench/ capacity/ history/ importer/ mcp/
+  deploy/{demo,grafana,prometheus,k8s}/
   prototypes/{go,rust}/   # throwaway SPEC-07
   docs/{adr,specs}/ Dockerfile .goreleaser.yaml
 ```
@@ -278,7 +286,8 @@ pulseforge/
 | Accuracy | `bench/accuracy` vs `refserver` | Generator vs ground truth ([SPEC-06](specs/SPEC-06.md)) |
 | Competitor compare | `bench/compare` | Black-box CLIs, same scenarios |
 | Language gate | `make gate` | SPEC-07 prototypes |
-| Integration (M1+) | `examples/` + CLI | End-to-end scenarios |
+| Integration (M1+) | `cli/` end-to-end tests | Scenarios run through the real CLI against local targets |
+| Demo accuracy | `deploy/demo` + `.github/workflows/demo-accuracy.yml` | The Docker demo stack: counts and percentiles against the mock server's record, Prometheus totals against `summary.json` |
 | Distributed (M3+) | `controller/` tests + `pulseforge provision` | Leases, failover, TLS, multi-worker |
 
 CI runs on every PR ([SPEC-01](specs/SPEC-01.md)): Buf lint (STANDARD and COMMENTS), format and FILE-level breaking checks against the base branch, a generated-code freshness check, unit tests under `-race`, conformance, the accuracy harness, `go vet`, gofmt, staticcheck, govulncheck, cross-platform builds and the container image. Changes to the engine, adapters, CLI or Go modules also run the dockerised demo accuracy check (`deploy/demo`). The contract rules are in [contracts/README.md](../contracts/README.md).

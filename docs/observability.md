@@ -38,10 +38,12 @@ distributed run, `local` for a standalone run).
 | `pulseforge_run_info` | gauge | `plan`, `version` | Always 1. The plan name and the pulseforge version. |
 | `pulseforge_run_start_timestamp_seconds` | gauge | | When the run started (a distributed worker: the run's scheduled start), in Unix seconds. |
 
-`step` is the step name of the plan metric bound to the step; a step without
-a metric is `step_<index>` (its index in the compiled plan). `scenario` is the
-scenario name taken from the plan's metrics; a scenario without one is
-`scenario_<index>`.
+`step` is the step's name. The compiler binds a metric to every op step, so
+an unnamed step gets a generated name, `L<line>_<kind>` (such as `L31_post`),
+as in the reports. Only a plan built without the compiler can have a step
+with no metric; it is labelled `step_<index>` (its index in the compiled
+plan). `scenario` is the scenario's name (`scenario_<index>` in such a
+plan).
 
 Byte counts and phases are application-level and come from the adapter
 (TLS and HTTP/2 framing are not included). What each built-in adapter counts
@@ -303,6 +305,7 @@ with no history prints `empty`.
 
 ## Logs
 
-The controller, worker, `run` and `local` commands take `--log-format text|json` and
-`--log-level`. JSON mode writes one structured record per lifecycle event on stderr, with
-`run_id` and `worker_id` fields. See [logging.md](logging.md).
+`run`, `debug`, `local`, `controller` and `worker` take `--log-format text|json`
+and `--log-level`. In JSON mode every stderr line is a structured record, and
+the controller and workers add lifecycle events, with `run_id` and
+`worker_id` fields. See [logging.md](logging.md).

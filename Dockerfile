@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -ldflags "-s -w -X github.com/dipjyotimetia/pulseforge/cli.Version=${VERSION} -X github.com/dipjyotimetia/pulseforge/cli.Commit=${COMMIT} -X github.com/dipjyotimetia/pulseforge/cli.Date=${DATE}" \
       -o /out/pulseforge ./cmd/pulseforge
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 LABEL org.opencontainers.image.source="https://github.com/dipjyotimetia/pulseforge" \
       org.opencontainers.image.description="Plan-driven load and journey engine" \
       org.opencontainers.image.licenses="Apache-2.0"

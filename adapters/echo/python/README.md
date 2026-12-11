@@ -11,13 +11,16 @@ make proto-python
 ```
 
 This runs `buf generate --template buf.gen.python.yaml` with pinned remote plugins.
+The generated modules import each other as `contracts.adapter.v0`, so `gen`
+must be on `PYTHONPATH` when the server runs. The stubs need protobuf 7.36.2
+or later at run time (`requirements.txt`).
 
 ## Run
 
 ```bash
 cd adapters/echo/python
 pip install -r requirements.txt
-python echo_server.py --socket /tmp/pulseforge-echo-python.sock
+PYTHONPATH=gen python echo_server.py --socket /tmp/pulseforge-echo-python.sock
 ```
 
 Monotonic timestamps use `time.perf_counter()` from a process-local origin (same approximation as the Go adapter).
