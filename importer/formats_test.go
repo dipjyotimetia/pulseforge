@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func read(t *testing.T, path string) string {
@@ -25,7 +26,7 @@ func TestJMeter(t *testing.T) {
 		"hardEnd: 120s",
 		"allowHosts: [api.shop.test]",
 		"name: Browse_users",
-		"workload: vus:25",
+		`workload: "vus:25,rampUp=10s"`,
 		"url: https://api.shop.test/items?page=1",
 		"      - pause: 500ms",
 		"kind: post",
@@ -33,7 +34,6 @@ func TestJMeter(t *testing.T) {
 		"Accept: application/json",
 		`body: "{\"sku\": \"A-1\", \"qty\": 2}"`,
 		"not imported: ResponseAssertion",
-		"ramp-up of 10s",
 	} {
 		if !strings.Contains(y, want) {
 			t.Errorf("missing %q in\n%s", want, y)
@@ -90,6 +90,38 @@ func TestK6Options(t *testing.T) {
 	}
 	if !strings.Contains(y, "workload: vus:10") || !strings.Contains(y, "hardEnd: 45s") || !strings.Contains(y, "kind: put") || !strings.Contains(y, "kind: delete") {
 		t.Fatalf("k6 yaml:\n%s", y)
+	}
+	mustValidate(t, y)
+}
+
+func TestK6OptionsMapping(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src, workload string
+		hard          time.Duration
+	}{
+		"compound duration": {"export const options = { vus: 3, duration: '1m30s' };", "vus:3", 90 * time.Second},
+		"stages": {`export let options = {
+  stages: [
+    { duration: '30s', target: 20 },
+    { target: 20, duration: "1m" },
+    { duration: '10s', target: 0 },
+  ],
+};`, "vustages:1,30s:20,60s:20,10s:0", 100 * time.Second},
+		"stages from vus":          {"export const options = { vus: 5, stages: [{ duration: '10s', target: 10 }] };", "vustages:5,10s:10", 10 * time.Second},
+		"duration outside options": {"const pause = { duration: '5s' };\nexport const options = { vus: 2 };", "vus:2", 0},
+		"no options":               {"const x = { vus: 9, duration: '5s' };", "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, hard := k6Options(tc.src)
+			want := tc.workload
+			if w != want || hard != tc.hard {
+				t.Fatalf("workload %q hard %s, want %q %s", w, hard, want, tc.hard)
+			}
+		})
+	}
+	y, err := K6("export const options = { stages: [{ duration: '20s', target: 4 }, { duration: '10s', target: 0 }] };\nexport default function () { http.get('https://api.test/x'); }")
+	if err != nil {
+		t.Fatal(err)
 	}
 	mustValidate(t, y)
 }

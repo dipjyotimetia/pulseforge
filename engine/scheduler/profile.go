@@ -121,39 +121,162 @@ func (p profile) offset(k uint64) int64 {
 	return at
 }
 
-// VUs is a closed-loop workload: a fixed number of virtual users, each
-// running the journey back to back with an optional think time between
-// iterations, until the hard end.
+// VUs is a closed-loop workload: virtual users, each running the journey
+// back to back with an optional think time between iterations. The number
+// of active users follows a piecewise-linear target over time: Start users
+// at time zero, then each stage moves the target linearly to its Target
+// over its Dur, and the last target holds until the hard end. User g (0
+// based, counted across shards) is active while g < target, so a ramp
+// from 0 to N over R starts user g at g*R/N, as JMeter's ramp-up does.
+// A user whose number falls above a falling target finishes its current
+// iteration and then waits.
 type VUs struct {
-	Users int
-	Think time.Duration
+	// Users is the most users ever active: the goroutines to start.
+	Users  int
+	Think  time.Duration
+	Start  int
+	Stages []VUStage
 }
 
-// ParseVUs reads "vus:N" or "vus:N,think=DUR". ok is false for any other
-// workload.
+// VUStage moves the user target linearly to Target over Dur.
+type VUStage struct {
+	Dur    time.Duration
+	Target int
+}
+
+// ParseVUs reads the closed-loop forms:
+//
+//	vus:N[,think=DUR][,rampUp=DUR]          N users, optionally started evenly over rampUp
+//	vustages:START,DUR:N[,DUR:N...][,think=DUR]  user target following stages
+//
+// ok is false for any other workload.
 func ParseVUs(workload string) (VUs, bool, error) {
+	if body, ok := strings.CutPrefix(workload, "vustages:"); ok {
+		v, err := parseVUStages(body, workload)
+		return v, true, err
+	}
 	body, ok := strings.CutPrefix(workload, "vus:")
 	if !ok {
 		return VUs{}, false, nil
 	}
-	nS, rest, _ := strings.Cut(body, ",")
-	n, err := strconv.Atoi(nS)
+	parts := strings.Split(body, ",")
+	n, err := strconv.Atoi(parts[0])
 	if err != nil || n <= 0 {
 		return VUs{}, true, fmt.Errorf("scheduler: vus needs a positive user count: %q", workload)
 	}
-	v := VUs{Users: n}
-	if rest != "" {
-		th, ok := strings.CutPrefix(rest, "think=")
-		if !ok {
+	v := VUs{Users: n, Start: n}
+	for _, opt := range parts[1:] {
+		key, val, _ := strings.Cut(opt, "=")
+		switch key {
+		case "think":
+			d, err := time.ParseDuration(val)
+			if err != nil || d < 0 {
+				return VUs{}, true, fmt.Errorf("scheduler: bad think time in %q", workload)
+			}
+			v.Think = d
+		case "rampUp":
+			d, err := time.ParseDuration(val)
+			if err != nil || d < 0 {
+				return VUs{}, true, fmt.Errorf("scheduler: bad rampUp in %q", workload)
+			}
+			if d > 0 {
+				v.Start = 0
+				v.Stages = []VUStage{{Dur: d, Target: n}}
+			}
+		default:
 			return VUs{}, true, fmt.Errorf("scheduler: unknown vus option in %q", workload)
 		}
-		d, err := time.ParseDuration(th)
-		if err != nil || d < 0 {
-			return VUs{}, true, fmt.Errorf("scheduler: bad think time in %q", workload)
-		}
-		v.Think = d
 	}
 	return v, true, nil
+}
+
+func parseVUStages(body, workload string) (VUs, error) {
+	parts := strings.Split(body, ",")
+	start, err := strconv.Atoi(parts[0])
+	if err != nil || start < 0 {
+		return VUs{}, fmt.Errorf("scheduler: vustages needs a start user count >= 0: %q", workload)
+	}
+	v := VUs{Start: start, Users: start}
+	for _, p := range parts[1:] {
+		if val, ok := strings.CutPrefix(p, "think="); ok {
+			d, err := time.ParseDuration(val)
+			if err != nil || d < 0 {
+				return VUs{}, fmt.Errorf("scheduler: bad think time in %q", workload)
+			}
+			v.Think = d
+			continue
+		}
+		ds, ts, ok := strings.Cut(p, ":")
+		if !ok {
+			return VUs{}, fmt.Errorf("scheduler: vustages stage %q is not DUR:USERS in %q", p, workload)
+		}
+		d, err := time.ParseDuration(ds)
+		if err != nil || d <= 0 {
+			return VUs{}, fmt.Errorf("scheduler: vustages stage %q needs a positive duration", p)
+		}
+		t, err := strconv.Atoi(ts)
+		if err != nil || t < 0 {
+			return VUs{}, fmt.Errorf("scheduler: vustages stage %q needs a user count >= 0", p)
+		}
+		v.Stages = append(v.Stages, VUStage{Dur: d, Target: t})
+		v.Users = max(v.Users, t)
+	}
+	if len(v.Stages) == 0 {
+		return VUs{}, fmt.Errorf("scheduler: vustages needs at least one stage: %q", workload)
+	}
+	if v.Users == 0 {
+		return VUs{}, fmt.Errorf("scheduler: vustages never has a user: %q", workload)
+	}
+	return v, nil
+}
+
+// Target is the (fractional) number of users meant to be active at
+// elapsed time since the start.
+func (v VUs) Target(elapsed time.Duration) float64 {
+	from := float64(v.Start)
+	at := time.Duration(0)
+	for _, st := range v.Stages {
+		if elapsed < at+st.Dur {
+			frac := float64(elapsed-at) / float64(st.Dur)
+			if frac < 0 {
+				frac = 0
+			}
+			return from + (float64(st.Target)-from)*frac
+		}
+		from = float64(st.Target)
+		at += st.Dur
+	}
+	return from
+}
+
+// NextActive is the earliest time at or after elapsed when user (0 based,
+// across shards) is active, that is user < Target. ok is false when the
+// user never becomes active again.
+func (v VUs) NextActive(user int, elapsed time.Duration) (time.Duration, bool) {
+	g := float64(user)
+	if g < v.Target(elapsed) {
+		return elapsed, true
+	}
+	from := float64(v.Start)
+	at := time.Duration(0)
+	for _, st := range v.Stages {
+		end := at + st.Dur
+		to := float64(st.Target)
+		if end > elapsed && to > g && to > from {
+			// Inside this rising segment the target crosses g at t.
+			// The target must exceed g strictly, so step just past the
+			// crossing. Callers re-check and wait again if rounding left
+			// the user a hair short.
+			t := at + time.Duration((g-from)/(to-from)*float64(st.Dur)) + 1
+			return min(max(t, elapsed), end), true
+		}
+		from = to
+		at = end
+	}
+	if g < from {
+		return max(elapsed, at), true
+	}
+	return 0, false
 }
 
 // ShardUsers is how many of users this shard runs: an even split, with the

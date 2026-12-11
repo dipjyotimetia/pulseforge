@@ -56,3 +56,33 @@ func TestVirtualUsersLoopUntilHardEnd(t *testing.T) {
 		t.Fatalf("completed %d iterations, want about 50", sum.Completed)
 	}
 }
+
+// Ramped closed-loop users: a JMeter-style ramp-up and k6-style user stages
+// both give about half the user-seconds of 4 users held for the whole run,
+// so about half the iterations.
+func TestVirtualUsersRamp(t *testing.T) {
+	srv := latencyServer(t)
+	for name, users := range map[string]string{
+		"rampUp": "    users: {count: 4, rampUp: 1s, think: 20ms}\n",
+		"stages": "    users:\n      start: 0\n      think: 20ms\n      stages:\n        - {duration: 500ms, target: 4}\n        - {duration: 500ms, target: 0}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+				"  - name: s\n"+users+"    slots: 1\n    steps:\n"+
+				"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/slow\n        timeout: 2s\n"+
+				"      - end: true\n")
+			sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+				AllowHosts: []string{"127.0.0.1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum.Failed != 0 || sum.ExitCode != 0 || sum.Misses != 0 {
+				t.Fatalf("exit %d failed %d missed %d", sum.ExitCode, sum.Failed, sum.Misses)
+			}
+			// 2 user-seconds at 80ms per iteration is about 25.
+			if sum.Completed < 10 || sum.Completed > 38 {
+				t.Fatalf("completed %d iterations, want about 25", sum.Completed)
+			}
+		})
+	}
+}

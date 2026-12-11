@@ -433,24 +433,47 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		stride := uint64(users)
 		for u := 0; u < users; u++ {
 			vuWG.Add(1)
-			go func(scenario uint32, user uint64, think time.Duration) {
+			go func(scenario uint32, user uint64, vus scheduler.VUs) {
 				defer vuWG.Done()
-				for iter := uint64(0); ctx.Err() == nil; iter++ {
+				// The user's number across shards; the ramp starts users in
+				// this order.
+				global := int(user*shards + uint64(cfg.ShardID))
+				for iter := uint64(0); ctx.Err() == nil; {
 					if cfg.Pause != nil && cfg.Pause() {
 						if clock.Sleep(ctx, 10*time.Millisecond) != nil {
 							return
 						}
 						continue
 					}
+					elapsed := time.Duration(clock.Mono() - start)
+					if !(float64(global) < vus.Target(elapsed)) {
+						next, ok := vus.NextActive(global, elapsed)
+						if !ok {
+							return
+						}
+						// Wake at least every second so a pause or the end
+						// of the run is noticed while waiting.
+						wait := min(max(next-elapsed, time.Millisecond), time.Second)
+						if clock.Sleep(ctx, wait) != nil {
+							return
+						}
+						continue
+					}
 					// Unique per scenario across users and shards.
 					index := (iter*stride+user)*shards + uint64(cfg.ShardID)
+					iter++
 					rec.Add("vu_iterations", 1)
 					runJourney(scenario, index, clock.Mono(), false)
-					if think > 0 && clock.Sleep(ctx, think) != nil {
+					if cfg.Debug {
+						// --debug traces one journey per user, not an
+						// unbounded stream of them.
+						return
+					}
+					if vus.Think > 0 && clock.Sleep(ctx, vus.Think) != nil {
 						return
 					}
 				}
-			}(uint32(si), uint64(u), vus.Think)
+			}(uint32(si), uint64(u), vus)
 		}
 	}
 

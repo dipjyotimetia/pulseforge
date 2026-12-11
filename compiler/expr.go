@@ -20,12 +20,13 @@ import (
 var workloadRe = regexp.MustCompile(`^(constant:\d+/s|poisson:\d+/s|ramp:\d+-\d+/s|closed:\d+)(,weight=\d+)?$`)
 
 // validWorkload also accepts the staged ("stages:...") and closed-loop
-// ("vus:N[,think=DUR]") forms, which the scheduler parses.
+// ("vus:N[,think=DUR][,rampUp=DUR]", "vustages:...") forms, which the
+// scheduler parses.
 func validWorkload(s string) bool {
 	if workloadRe.MatchString(s) {
 		return true
 	}
-	if strings.HasPrefix(s, "stages:") || strings.HasPrefix(s, "vus:") {
+	if strings.HasPrefix(s, "stages:") || strings.HasPrefix(s, "vus:") || strings.HasPrefix(s, "vustages:") {
 		return scheduler.ValidateWorkload(s) == nil
 	}
 	return false

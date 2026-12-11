@@ -76,24 +76,87 @@ func K6(text string) (string, error) {
 }
 
 var (
-	k6VUs      = regexp.MustCompile(`\bvus\s*:\s*(\d+)`)
-	k6Duration = regexp.MustCompile("\\bduration\\s*:\\s*['\"`](\\d+(?:ms|s|m|h))['\"`]")
+	k6OptionsStart = regexp.MustCompile(`export\s+(?:const|let|var)\s+options\s*=\s*\{`)
+	k6VUs          = regexp.MustCompile(`\bvus\s*:\s*(\d+)`)
+	k6DurationText = "['\"`]((?:\\d+(?:\\.\\d+)?(?:ms|s|m|h))+)['\"`]"
+	k6Duration     = regexp.MustCompile(`\bduration\s*:\s*` + k6DurationText)
+	k6Stages       = regexp.MustCompile(`\bstages\s*:\s*\[([^\]]*)\]`)
+	k6Stage        = regexp.MustCompile(`\{[^}]*\}`)
+	k6Target       = regexp.MustCompile(`\btarget\s*:\s*(\d+)`)
 )
 
-// k6Options maps "vus: N" and "duration: '30s'" from a k6 options block onto
-// closed-loop users and the hard end.
+// k6Options maps a k6 options block onto pulseforge: "vus: N" becomes N
+// closed-loop users, "stages: [...]" a user target that follows the
+// stages (k6's ramping-vus shortcut, starting from vus or 1), and
+// "duration" (or the stages' total) the hard end. Text outside the
+// exported options object is ignored, so a duration elsewhere in the
+// script is not taken for the test length.
 func k6Options(text string) (string, time.Duration) {
-	workload := ""
-	if m := k6VUs.FindStringSubmatch(text); m != nil {
+	opts := k6OptionsBlock(text)
+	if opts == "" {
+		return "", 0
+	}
+	startVUs := 0
+	if m := k6VUs.FindStringSubmatch(k6Stages.ReplaceAllString(opts, "")); m != nil {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-			workload = fmt.Sprintf("vus:%d", n)
+			startVUs = n
 		}
 	}
+	if sm := k6Stages.FindStringSubmatch(opts); sm != nil {
+		start := startVUs
+		if start == 0 {
+			start = 1
+		}
+		parts := []string{fmt.Sprintf("vustages:%d", start)}
+		var total time.Duration
+		for _, st := range k6Stage.FindAllString(sm[1], -1) {
+			dm := k6Duration.FindStringSubmatch(st)
+			tm := k6Target.FindStringSubmatch(st)
+			if dm == nil || tm == nil {
+				continue
+			}
+			d, err := time.ParseDuration(dm[1])
+			if err != nil || d <= 0 {
+				continue
+			}
+			total += d
+			parts = append(parts, fmtDuration(d)+":"+tm[1])
+		}
+		if len(parts) > 1 {
+			return strings.Join(parts, ","), total
+		}
+	}
+	workload := ""
+	if startVUs > 0 {
+		workload = fmt.Sprintf("vus:%d", startVUs)
+	}
 	var hard time.Duration
-	if m := k6Duration.FindStringSubmatch(text); m != nil {
+	if m := k6Duration.FindStringSubmatch(k6Stages.ReplaceAllString(opts, "")); m != nil {
 		hard, _ = time.ParseDuration(m[1])
 	}
 	return workload, hard
+}
+
+// k6OptionsBlock returns the body of `export const options = {...}`, with
+// braces matched, or "" when the script has none.
+func k6OptionsBlock(text string) string {
+	loc := k6OptionsStart.FindStringIndex(text)
+	if loc == nil {
+		return ""
+	}
+	depth := 0
+	for k := loc[1] - 1; k < len(text); k++ {
+		switch text[k] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return text[loc[1]:k]
+			}
+		}
+	}
+	return ""
 }
 
 func methodToken(s string) bool {
