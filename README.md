@@ -1,6 +1,6 @@
 # PulseForge
 
-PulseForge is a **plan-driven load and journey engine**. You author scenarios in YAML or via SDK, compile them to a versioned **Plan** with a stable digest, execute through a scheduler and interpreter, drive **adapters** (built-in HTTP/gRPC or sidecar processes), and collect an **evidence bundle** with validity signals and objective verdicts suitable for CI.
+PulseForge is a **plan-driven load and journey engine**. You author scenarios in YAML or via SDK, compile them to a versioned **Plan** with a stable digest, execute through a scheduler and interpreter, drive **adapters** (built-in HTTP, gRPC unary and streaming, WebSocket, Kafka, Google Cloud Pub/Sub and Temporal, or your own sidecar processes), and collect an **evidence bundle** with validity signals and objective verdicts suitable for CI.
 
 ## Who it is for
 
@@ -89,6 +89,11 @@ run's counts and percentiles against that record.
 | User guide | [docs/guide.md](docs/guide.md) |
 | Reports, dashboards, Grafana | [docs/reporting.md](docs/reporting.md) |
 | Metrics, remote-write, OTLP | [docs/observability.md](docs/observability.md) |
+| What each adapter measures | [docs/observability-adapters.md](docs/observability-adapters.md) |
+| Structured logs | [docs/logging.md](docs/logging.md) |
+| Grafana dashboard | [deploy/grafana](deploy/grafana/README.md) |
+| Demo stack (mocks, Kafka, Prometheus, Grafana, Jaeger) | [deploy/demo](deploy/demo/README.md) |
+| Contracts and compatibility rules | [contracts/README.md](contracts/README.md) |
 | Architecture | [docs/architecture.md](docs/architecture.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
 | Milestone specs | [docs/specs/](docs/specs/) (start with [SPEC-01](docs/specs/SPEC-01.md)) |
@@ -104,7 +109,7 @@ Licensed under the [Apache License, Version 2.0](LICENSE).
 
 **M0 is frozen** (2026-12-10). Plan, Adapter, and Evidence contracts are at **v0.1** (`contracts/VERSION` = 0.1.0). See [docs/M0_EXIT.md](docs/M0_EXIT.md) for the exit checklist. The standalone engine implements [SPEC-08](docs/specs/SPEC-08.md)–[SPEC-16](docs/specs/SPEC-16.md). Milestone 2 adds the gRPC unary adapter, correlation engine, Kafka sidecar, adapter SDK, and OpenTelemetry export ([SPEC-17](docs/specs/SPEC-17.md)–[SPEC-21](docs/specs/SPEC-21.md)). Milestones 3–6 ([SPEC-22](docs/specs/SPEC-22.md)–[SPEC-34](docs/specs/SPEC-34.md)) add the worker run manager, leases, provisioning, history, capacity search, plan builder, driver mode, importers, and the MCP server.
 
-The M1 engine lives in `compiler/`, `engine/`, `adapters/http/`, and `cmd/pulseforge/`. It targets the current Go release (1.27) and current module versions of CEL, gRPC, and protobuf.
+The engine lives in `compiler/`, `engine/`, `adapters/`, `controller/` and `cli/` (the binary is `cmd/pulseforge/`). It targets the current Go release (1.27) and current module versions of CEL (`cel.dev/cel-go`), gRPC, and protobuf.
 
 ## Engine implementation language
 
@@ -118,7 +123,7 @@ Runs are safe by default ([ADR-019](docs/adr/ADR-019.md)):
 - **Hard end time** — every run stops at a configured deadline.
 - **Secrets by reference** — plans and evidence bundles name secret *slots* (env/CI secret IDs), never inline secret values.
 
-M1 CLI enforces these; M0 documents the intent here and in specs.
+The CLI enforces all three.
 
 ## Development
 

@@ -439,18 +439,22 @@ up after the run so the last scrape sees final values (default 0 for `run`,
 15s for `worker`). `--prom-remote-write URL` pushes the same series every 5s
 and once at the end. Every run also writes `summary.json` into its evidence
 directory; `--junit FILE` writes thresholds and validity signals as JUnit, and
-`--out-requests FILE.csv|.jsonl` writes one row per request. The metric names
-changed in this release (the old `pulseforge_<counter>_total` and
-`pulseforge_latency_seconds` series are gone). Details:
-[observability.md](observability.md).
+`--out-requests FILE.csv|.jsonl` writes one row per request.
+`--otel-endpoint host:port` sends OTLP traces (and metrics, unless
+`--otel-metrics=false`) and puts a W3C `traceparent` on requests. Releases
+before the current metric set exported `pulseforge_<counter>_total` and a
+`pulseforge_latency_seconds` summary; those series are gone. Details:
+[observability.md](observability.md). `--log-format json` turns stderr into
+structured JSON records ([logging.md](logging.md)).
 
 ### Arrival cap
 
-A scenario whose profile schedules more than 10,000 arrivals is refused
-before any load is sent, with the number it would schedule, unless you pass
-`--max-arrivals N --allow-high-load` with N at least that number. The cap
-guards against typos like `constant:50000/s`. An explicit `--max-arrivals`
-below what the profile schedules is honoured, with a warning, and the
+A run whose profile schedules more than 10,000 arrivals in all (or whose
+`--max-arrivals` is above 10,000) is refused before any load is sent, with
+the number it would schedule, unless you pass `--allow-high-load`. The cap
+guards against typos like `constant:50000/s`; closed-loop users do not count
+toward it. An explicit `--max-arrivals N` caps each scenario at N arrivals:
+below what the profile schedules it is honoured, with a warning, and the
 arrivals it cuts are counted as `arrivals.truncated` in the evidence and the
 summary, so a short run never passes for a full one.
 
@@ -474,11 +478,14 @@ target that never answers invalid instead of passing.
 
 The evidence directory holds the plan, counters, HDR histograms per metric,
 `validity.json`, `objectives.json` and `summary.json`. `pulseforge report
-<dir>` recomputes the summary from it, and `report <dir> --html out.html`
-writes a self-contained HTML report (charts over time, per-step latency
-table, status codes, thresholds; `--apdex-t` sets the APDEX threshold,
-default 500ms). It works on a single-run directory and on a distributed
-run's `<evidence-dir>/<run>` (or its `merged/`) directory.
+<dir>` recomputes the verdict from it and prints it as JSON, `--text`
+prints the readable summary again (on stderr), and `report <dir> --html
+out.html` writes a self-contained HTML report (charts over time, per-step
+latency table, status codes, thresholds; `--apdex-t` sets the APDEX
+threshold, default 500ms, and `--title` the page title). It works on a
+single-run directory and on a distributed run's `<evidence-dir>/<run>` (or
+its `merged/`) directory. See [reporting.md](reporting.md) for everything
+the report and `summary.json` hold.
 
 While a run executes, stderr shows a progress line: elapsed / total,
 requests per second and p95 over the last window, errors so far, journeys
@@ -555,8 +562,11 @@ warning. The printed join token expires after `--join-ttl` (24h). `local`
 also prints a viewer token to paste into the dashboard.
 
 `local` takes `run`'s `--duration`, `--gate`, `--allow`, `--html`,
-`--history` and `--out` (a copy of the merged evidence); `--max-arrivals 0`
-schedules what the profile needs, as in `run`. Ctrl-C or SIGTERM stops the
+`--history`, `--executors`, `--allow-high-load` and `--out` (a copy of the
+merged evidence); `--max-arrivals 0` schedules what the profile needs, as in
+`run`. `--metrics-listen-base 127.0.0.1:9465` gives worker process i its own
+`/metrics` on port 9465+i, and `--otel-endpoint` (with the other `--otel-*`
+flags) is handed to every worker process. Ctrl-C or SIGTERM stops the
 load, merges what the workers measured and exits 2 (an interrupted run is
 invalid); a second signal quits at once. Worker processes run in their own
 process group and die with `local`, even if it is killed outright (Linux).
@@ -629,7 +639,9 @@ kubectl create secret generic pulseforge-<run id>-join \
   --from-literal=token=$(pulseforge token --role join --subject <run id>)
 ```
 
-Join tokens expire (`--ttl`, default 24h) and carry a per-run nonce that
+Join tokens expire (`--ttl`, default 24h; one from `--mint-join-token`
+lasts the run's `hardEnd` plus 2h when that is longer, so a replacement pod
+can still join a long soak) and carry a per-run nonce that
 `pulseforge token` prints on stderr; give it to the controller as
 `--join-nonce` (or `PULSEFORGE_JOIN_NONCE`) so a token minted for an
 earlier run of the same name cannot join. `--mint-join-token` does this for
@@ -670,6 +682,9 @@ Security defaults:
   every pod. `--service-account` sets the worker pods' service account for
   IRSA, GKE or Azure Workload Identity (the token is not automounted; the
   identity webhooks project their own).
+- **Logs.** Controller and worker pods log JSON records
+  (`--pod-log-format text` keeps the human lines); see
+  [logging.md](logging.md).
 - **Health and metrics.** The controller has TCP readiness and liveness
   probes on its port. Workers serve Prometheus metrics on port 9464 (port
   name `metrics`, label `app.kubernetes.io/name=pulseforge`).
@@ -731,6 +746,18 @@ fails`. Exit 0 when a rate passed, 1 when none did, 2 when a probe was
 invalid (the generator could not offer the rate, so the result says nothing
 about the target), 3 on a configuration error. `--allow`, `--lab`, `--gate`,
 `--force` and `--allow-high-load` work as in `run`.
+
+## Other commands
+
+| Command | What it does |
+| --- | --- |
+| `pulseforge compare BASE CANDIDATE` | Compares two evidence directories (latency percentiles per metric, error rate, throughput, objectives). Exit 1 on a regression beyond `--tolerance` (10% relative), `--error-tolerance` (one point) and `--min-delta` (1ms); 2 when either run is invalid. |
+| `pulseforge debug FILE` | Runs one journey on one executor and prints each step with its source location. Takes `run`'s flags. |
+| `pulseforge validate FILE` / `plan FILE` | Static checks only; `plan` also prints the digest and table sizes. |
+| `pulseforge compile FILE -o plan.pb` | Writes the compiled plan, which `run`, `validate`, `plan` and `capacity` accept. |
+| `pulseforge adapters add\|list\|verify` | Pins sidecar adapter binaries by digest in `adapters.lock` (`--lock` picks another file). |
+| `pulseforge mcp` | Serves `validate_scenario`, `compile_scenario` and `digest_plan` as MCP tools over stdio, for AI assistants. |
+| `pulseforge mock-server` / `demo-server` | Local targets: see [Try it locally](#try-it-locally). |
 
 ## Building plans in Go
 

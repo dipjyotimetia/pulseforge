@@ -414,7 +414,7 @@ func newReport() *cobra.Command {
 	var text bool
 	cmd := &cobra.Command{
 		Use:   "report <bundle>",
-		Short: "Regenerate the JSON summary (and an HTML report) from an evidence bundle or a fleet run directory",
+		Short: "Print the verdict JSON (and write an HTML report) from an evidence bundle or a fleet run directory",
 		Long: `Print a run's verdict as JSON, and optionally write the HTML report
 (--html) or print the readable end-of-run summary (--text, on stderr).
 <bundle> is a single-run evidence directory, a fleet merged/ directory,
