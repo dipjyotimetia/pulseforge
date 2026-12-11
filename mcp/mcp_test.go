@@ -205,3 +205,16 @@ func TestConcurrentCompilesAreIsolated(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestServeRefusesOversizedLineAndCarriesOn(t *testing.T) {
+	var in, out bytes.Buffer
+	in.WriteString(`{"jsonrpc":"2.0","id":1,"method":"x","params":"` + strings.Repeat("a", maxRequestBytes) + "\"}\n")
+	in.WriteString(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n")
+	if err := NewServer().Serve(context.Background(), &in, &out); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "-32600") || !strings.Contains(lines[1], `"id":2`) {
+		t.Fatalf("responses %d: %.200s", len(lines), out.String())
+	}
+}

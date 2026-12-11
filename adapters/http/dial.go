@@ -27,7 +27,16 @@ func (a *Adapter) lookup(ctx context.Context, host string) ([]net.IP, error) {
 	}
 	a.dnsMu.Unlock()
 
+	// The dialer below gets IPs, so the transport never resolves and its
+	// trace never sees DNS: report this lookup to the request's trace.
+	trace := httptrace.ContextClientTrace(ctx)
+	if trace != nil && trace.DNSStart != nil {
+		trace.DNSStart(httptrace.DNSStartInfo{Host: host})
+	}
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if trace != nil && trace.DNSDone != nil {
+		trace.DNSDone(httptrace.DNSDoneInfo{Addrs: addrs, Err: err})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +177,8 @@ func (p *phaseTrace) phases(done int64) map[string]int64 {
 	out["tls"] = span(p.tlsStart, p.tlsDone)
 	if p.reused {
 		out["pool_wait"] = span(p.getConn, p.gotConn)
+	} else if p.dnsStart > 0 {
+		out["pool_wait"] = span(p.getConn, p.dnsStart)
 	} else if p.connStart > 0 {
 		out["pool_wait"] = span(p.getConn, p.connStart)
 	} else {

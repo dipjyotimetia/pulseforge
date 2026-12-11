@@ -65,8 +65,16 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		line, err := r.ReadString('\n')
-		if strings.TrimSpace(line) != "" {
+		line, tooLong, err := readLine(r, maxRequestBytes)
+		if tooLong {
+			if werr := writeMsg(out, rpcResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &rpcError{Code: -32600, Message: fmt.Sprintf("request over %d bytes", maxRequestBytes)},
+			}); werr != nil {
+				return werr
+			}
+		} else if strings.TrimSpace(line) != "" {
 			if werr := s.handle(line, out); werr != nil {
 				return werr
 			}
@@ -77,6 +85,30 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			}
 			return err
 		}
+	}
+}
+
+// maxRequestBytes caps one JSON-RPC line, so a peer that never sends a
+// newline cannot grow the buffer without bound.
+const maxRequestBytes = 16 << 20
+
+// readLine reads one line up to max bytes. A longer line is read to its end
+// and dropped, and tooLong is true.
+func readLine(r *bufio.Reader, max int) (line string, tooLong bool, err error) {
+	var buf []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(chunk) > max {
+				tooLong, buf = true, nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return string(buf), tooLong, err
 	}
 }
 
