@@ -27,6 +27,30 @@ const produceSchema = `{"type":"object","properties":{"topic":{"type":"string"},
 
 const consumeSchema = `{"type":"object","properties":{"topic":{"type":"string"},"group":{"type":"string"}},"required":["topic"]}`
 
+// Phase names (engine/opmeta.Phases) a produce reports.
+const (
+	phBlocked = "blocked"
+	phWaiting = "waiting"
+)
+
+// producePhases splits a produce that started at start and was answered at
+// ack. With a broker that stamps acceptance (franz-go): blocked is start ->
+// the client accepting the record (buffer space, partition metadata), and
+// waiting is acceptance -> the broker's ack, which holds the linger, the
+// write and the broker's work; a record never accepted is blocked
+// throughout. franz-go writes records in batches, so no per-record sending
+// time exists. The memory broker accepts and acknowledges at once: waiting
+// only.
+func producePhases(b Broker, start, accepted, ack int64) map[string]int64 {
+	if st, ok := b.(interface{ stamps() bool }); !ok || !st.stamps() {
+		return map[string]int64{phWaiting: max(ack-start, 0)}
+	}
+	if accepted < start || accepted > ack {
+		return map[string]int64{phBlocked: max(ack-start, 0), phWaiting: 0}
+	}
+	return map[string]int64{phBlocked: accepted - start, phWaiting: ack - accepted}
+}
+
 var monoOrigin = time.Now()
 
 func monoNano() int64 { return time.Since(monoOrigin).Nanoseconds() }
@@ -391,8 +415,11 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 		default:
 		}
 
-		rec, err := b.Produce(opCtx, Record{Topic: payload.Topic, Key: payload.Key, Value: val})
+		stamp := &produceStamp{}
+		sendStart := monoNano()
+		rec, err := b.Produce(withProduceStamp(opCtx, stamp), Record{Topic: payload.Topic, Key: payload.Key, Value: val})
 		firstByte := monoNano()
+		phases := producePhases(b, sendStart, stamp.accepted.Load(), firstByte)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || opCtx.Err() != nil {
 				st := adapterv0.Status_CANCELLED
@@ -402,6 +429,7 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 				sendOutcome(&adapterv0.Outcome{
 					OpId: op.GetOpId(), Status: st,
 					DispatchedMonoNano: dispatched, FirstByteMonoNano: firstByte, CompletedMonoNano: monoNano(),
+					PhasesNano: phases,
 				})
 				return
 			}
@@ -412,9 +440,13 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 				OpId: op.GetOpId(), Status: adapterv0.Status_ERROR,
 				DispatchedMonoNano: dispatched, FirstByteMonoNano: firstByte, CompletedMonoNano: monoNano(),
 				ErrorMessage: string(s.scrub([]byte(err.Error()))),
+				PhasesNano:   phases,
 			})
 			return
 		}
+		// The record as produced: key and value (this adapter sets no
+		// headers). The broker's acknowledgement is not visible.
+		sent := int64(len(payload.Key) + len(val))
 
 		completed := monoNano()
 		if pastDeadline(op.GetDeadlineMonoNano()) {
@@ -424,6 +456,7 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 			sendOutcome(&adapterv0.Outcome{
 				OpId: op.GetOpId(), Status: adapterv0.Status_TIMEOUT,
 				DispatchedMonoNano: dispatched, FirstByteMonoNano: firstByte, CompletedMonoNano: completed,
+				PhasesNano: phases, BytesSent: sent,
 			})
 			return
 		}
@@ -444,6 +477,7 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 			OpId: op.GetOpId(), Status: adapterv0.Status_OK,
 			CapturesJson:       s.scrub(captures),
 			DispatchedMonoNano: dispatched, FirstByteMonoNano: firstByte, CompletedMonoNano: completed,
+			PhasesNano: phases, BytesSent: sent,
 		})
 	}
 

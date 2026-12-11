@@ -2,11 +2,9 @@ package httpadapter
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http/httptrace"
-	"sync"
 	"time"
 )
 
@@ -103,82 +101,4 @@ func ipNetwork(network string, ip net.IP) (string, bool) {
 	default:
 		return "tcp6", true
 	}
-}
-
-type phaseTrace struct {
-	mu                  sync.Mutex
-	now                 func() int64
-	dnsStart, dnsDone   int64
-	connStart, connDone int64
-	tlsStart, tlsDone   int64
-	getConn, gotConn    int64
-	reused              bool
-	wrote, first        int64
-}
-
-func (p *phaseTrace) stamp() int64 {
-	if p != nil && p.now != nil {
-		return p.now()
-	}
-	return time.Now().UnixNano()
-}
-
-func (p *phaseTrace) trace() *httptrace.ClientTrace {
-	return &httptrace.ClientTrace{
-		DNSStart:          func(httptrace.DNSStartInfo) { p.mark(&p.dnsStart) },
-		DNSDone:           func(httptrace.DNSDoneInfo) { p.mark(&p.dnsDone) },
-		ConnectStart:      func(string, string) { p.mark(&p.connStart) },
-		ConnectDone:       func(string, string, error) { p.mark(&p.connDone) },
-		TLSHandshakeStart: func() { p.mark(&p.tlsStart) },
-		TLSHandshakeDone:  func(tls.ConnectionState, error) { p.mark(&p.tlsDone) },
-		GetConn:           func(string) { p.mark(&p.getConn) },
-		GotConn: func(info httptrace.GotConnInfo) {
-			p.mu.Lock()
-			if p.gotConn == 0 {
-				p.gotConn = p.stamp()
-			}
-			p.reused = info.Reused
-			p.mu.Unlock()
-		},
-		WroteRequest:         func(httptrace.WroteRequestInfo) { p.mark(&p.wrote) },
-		GotFirstResponseByte: func() { p.mark(&p.first) },
-	}
-}
-
-func (p *phaseTrace) mark(slot *int64) {
-	p.mu.Lock()
-	if *slot == 0 {
-		*slot = p.stamp()
-	}
-	p.mu.Unlock()
-}
-
-func (p *phaseTrace) phases(done int64) map[string]int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := emptyPhases()
-	out["dns"] = span(p.dnsStart, p.dnsDone)
-	out["connect"] = span(p.connStart, p.connDone)
-	out["tls"] = span(p.tlsStart, p.tlsDone)
-	if p.reused {
-		out["pool_wait"] = span(p.getConn, p.gotConn)
-	} else if p.dnsStart > 0 {
-		out["pool_wait"] = span(p.getConn, p.dnsStart)
-	} else if p.connStart > 0 {
-		out["pool_wait"] = span(p.getConn, p.connStart)
-	} else {
-		out["pool_wait"] = span(p.getConn, p.gotConn)
-	}
-	out["ttfb"] = span(p.wrote, p.first)
-	if p.first > 0 {
-		out["transfer"] = span(p.first, done)
-	}
-	return out
-}
-
-func span(start, end int64) int64 {
-	if start == 0 || end == 0 || end < start {
-		return 0
-	}
-	return end - start
 }

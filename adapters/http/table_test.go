@@ -136,22 +136,6 @@ func TestIsGeneratorFault(t *testing.T) {
 	}
 }
 
-func TestHeaderBytes(t *testing.T) {
-	tests := []struct {
-		h    http.Header
-		want int64
-	}{
-		{nil, 2},
-		{http.Header{"A": {"b"}}, 2 + 1 + 1 + 4},
-		{http.Header{"Ab": {"c", "de"}}, 2 + (2 + 1 + 4) + (2 + 2 + 4)},
-	}
-	for _, tt := range tests {
-		if got := headerBytes(tt.h); got != tt.want {
-			t.Fatalf("headerBytes(%v) = %d, want %d", tt.h, got, tt.want)
-		}
-	}
-}
-
 func TestBytesReachOpmeta(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("hello"))

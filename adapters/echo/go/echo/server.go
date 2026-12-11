@@ -245,10 +245,14 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 			return
 		}
 
+		// The payload goes out and comes back unchanged. An out-of-process
+		// adapter reports bytes on the outcome; echo has no phases.
+		n := int64(len(op.GetPayload()))
 		sendOutcome(&adapterv0.Outcome{
 			OpId: op.GetOpId(), Status: adapterv0.Status_OK,
 			CapturesJson: captures, DispatchedMonoNano: dispatched,
 			FirstByteMonoNano: firstByte, CompletedMonoNano: completed,
+			BytesSent: n, BytesReceived: n,
 		})
 	}
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 )
 
@@ -135,7 +136,18 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		st, class, msg := classify(ctx, err)
 		return finish(op, dispatched, st, nil, class, msg), nil
 	}
+	reportBytes(ctx, payload.Input, output)
 	return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Output: output}), "", ""), nil
+}
+
+// reportBytes reports the step's input as sent and its output as received,
+// unless the handler reported bytes itself (it sees ctx, and so opmeta).
+// A driver step has no phases: the handler is opaque.
+func reportBytes(ctx context.Context, input, output string) {
+	if sent, recv := opmeta.From(ctx).Bytes(); sent != 0 || recv != 0 {
+		return
+	}
+	opmeta.AddBytes(ctx, int64(len(input)), int64(len(output)))
 }
 
 // Shutdown is idempotent.

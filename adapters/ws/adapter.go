@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -16,7 +17,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/httpobs"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
@@ -44,6 +47,17 @@ const (
 	// inboxSize bounds messages read but not yet received by an op; a
 	// full inbox stops reading, so the server sees backpressure.
 	inboxSize = 1024
+)
+
+// Canonical phase names (engine/opmeta.Phases) this adapter reports
+// itself; the handshake's come from httpobs.
+const (
+	phSending   = "sending"
+	phWaiting   = "waiting"
+	phReceiving = "receiving"
+	// phRTT is ws_receive's round trip from the session's last ws_send to
+	// the last wanted message, which may start before the op.
+	phRTT = "rtt"
 )
 
 var monoOrigin = time.Now()
@@ -107,7 +121,8 @@ type session struct {
 	stop  context.CancelFunc
 
 	mu       sync.Mutex
-	lastSend int64
+	lastSend int64 // the last ws_send began writing (rtt starts here)
+	sentAt   int64 // and finished (waiting starts here)
 }
 
 type inbound struct {
@@ -291,7 +306,8 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	return a.oneShot(ctx, op, payload, dispatched), nil
 }
 
-func (a *Adapter) open(ctx context.Context, payload requestPayload) (*websocket.Conn, *http.Response, error) {
+// open dials the handshake. tr, when not nil, times it (httptrace).
+func (a *Adapter) open(ctx context.Context, payload requestPayload, tr *httpobs.Trace) (*websocket.Conn, *http.Response, error) {
 	payload.URL = strings.TrimSpace(payload.URL)
 	host, err := hostOfURL(payload.URL)
 	if err != nil {
@@ -312,6 +328,9 @@ func (a *Adapter) open(ctx context.Context, payload requestPayload) (*websocket.
 	if h := hdr.Get("Host"); h != "" {
 		opts.Host = h
 		hdr.Del("Host")
+	}
+	if tr != nil {
+		ctx = httptrace.WithClientTrace(ctx, tr.ClientTrace())
 	}
 	c, resp, err := websocket.Dial(ctx, payload.URL, opts)
 	if err != nil {
@@ -335,38 +354,111 @@ func (a *Adapter) failed(ctx context.Context, op *adapterv0.Operation, dispatche
 
 // oneShot dials url, writes message as text, and returns the next frame in
 // captures_json field body.
+//
+// Phases: the handshake's (see connect), plus the exchange added to them,
+// as two requests in one op: writing the frame to sending, and frame
+// written -> reply read to waiting (the library reads a message whole, so
+// its first byte is not seen and receiving gets nothing for it). Bytes: the
+// handshake's plus both frames' payloads.
 func (a *Adapter) oneShot(ctx context.Context, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
-	conn, _, err := a.open(ctx, payload)
+	tr := httpobs.New(mono)
+	conn, resp, err := a.open(ctx, payload, tr)
+	reportHandshake(ctx, resp)
 	if err != nil {
-		return a.failed(ctx, op, dispatched, err)
+		return withPhases(a.failed(ctx, op, dispatched, err), tr, 0, nil)
 	}
+	shaken := mono()
 	if !a.track(conn) {
 		_ = conn.Close(websocket.StatusGoingAway, "shutdown")
-		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down")
+		return withPhases(finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), tr, shaken, nil)
 	}
 	defer a.release(conn)
 
-	if err := conn.Write(ctx, websocket.MessageText, []byte(payload.Message)); err != nil {
-		return a.failed(ctx, op, dispatched, err)
+	var x exchange
+	x.writeStart = mono()
+	err = conn.Write(ctx, websocket.MessageText, []byte(payload.Message))
+	x.written = mono()
+	if err != nil {
+		return withPhases(a.failed(ctx, op, dispatched, err), tr, shaken, &x)
 	}
+	opmeta.AddBytes(ctx, int64(len(payload.Message)), 0)
 	typ, data, err := conn.Read(ctx)
 	if err != nil {
-		return a.failed(ctx, op, dispatched, err)
+		return withPhases(a.failed(ctx, op, dispatched, err), tr, shaken, &x)
 	}
+	x.read = mono()
+	opmeta.AddBytes(ctx, 0, int64(len(data)))
 	body, enc := text(typ, data)
-	return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body, BodyEncoding: enc}), "", "")
+	out := finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body, BodyEncoding: enc}), "", "")
+	out.FirstByteMonoNano = min(max(x.read, dispatched), out.CompletedMonoNano)
+	return withPhases(out, tr, shaken, &x)
+}
+
+// exchange is a one-shot op's frame write and reply read, in mono.
+type exchange struct{ writeStart, written, read int64 }
+
+// withPhases sets out's phases: the handshake's, which ended at shaken (0:
+// it was still running when the op ended), plus x's frame exchange when
+// there was one. A step still open when the op ended runs to its end.
+func withPhases(out *adapterv0.Outcome, tr *httpobs.Trace, shaken int64, x *exchange) *adapterv0.Outcome {
+	done := out.CompletedMonoNano
+	if shaken <= 0 || shaken > done {
+		shaken = done
+	}
+	ph := tr.Phases(shaken)
+	if x != nil && x.writeStart > 0 {
+		written := x.written
+		if written == 0 || written > done {
+			written = done
+		}
+		ph[phSending] += span(x.writeStart, written)
+		if x.written > 0 {
+			read := x.read
+			if read == 0 || read > done {
+				read = done
+			}
+			ph[phWaiting] += span(x.written, read)
+		}
+	}
+	out.PhasesNano = ph
+	return out
+}
+
+// reportHandshake reports the upgrade request and response to opmeta, as
+// the http adapter counts a request. The 101 response has no body.
+func reportHandshake(ctx context.Context, resp *http.Response) {
+	if resp == nil {
+		return
+	}
+	var sent int64
+	if resp.Request != nil {
+		sent = httpobs.RequestBytes(resp.Request, 0)
+	}
+	opmeta.AddBytes(ctx, sent, httpobs.ResponseHeadBytes(resp))
+}
+
+func span(start, end int64) int64 {
+	if start <= 0 || end < start {
+		return 0
+	}
+	return end - start
 }
 
 // connect opens the session's connection (or its named one). A connection
-// already open under that name is closed first. The handshake time is
-// the "handshake" phase.
+// already open under that name is closed first.
+//
+// The handshake is an HTTP request, timed with httptrace as the http adapter
+// times one: blocked, dns, connect, tls, then sending the upgrade request,
+// waiting for the 101 and receiving it. Bytes are the upgrade request and
+// response heads.
 func (a *Adapter) connect(ctx context.Context, key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
-	start := mono()
-	conn, resp, err := a.open(ctx, payload)
+	tr := httpobs.New(mono)
+	conn, resp, err := a.open(ctx, payload, tr)
+	reportHandshake(ctx, resp)
 	if err != nil {
-		return a.failed(ctx, op, dispatched, err)
+		return withPhases(a.failed(ctx, op, dispatched, err), tr, 0, nil)
 	}
-	handshake := mono() - start
+	shaken := mono()
 	// The reader outlives this op: it belongs to the session and stops
 	// in session.close, so it does not derive from ctx.
 	rctx, stop := context.WithCancel(context.Background())
@@ -376,7 +468,7 @@ func (a *Adapter) connect(ctx context.Context, key string, op *adapterv0.Operati
 	if a.shut {
 		a.mu.Unlock()
 		s.close(websocket.StatusGoingAway, "shutdown")
-		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down")
+		return withPhases(finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), tr, shaken, nil)
 	}
 	if a.sessions[key] == nil {
 		a.sessions[key] = map[string]*session{}
@@ -388,8 +480,10 @@ func (a *Adapter) connect(ctx context.Context, key string, op *adapterv0.Operati
 		prev.close(websocket.StatusNormalClosure, "replaced")
 	}
 	cap := captured{Subprotocol: conn.Subprotocol()}
-	out := finish(op, dispatched, adapterv0.Status_OK, mustJSON(cap), "", "")
-	out.PhasesNano = map[string]int64{"handshake": handshake}
+	out := withPhases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(cap), "", ""), tr, shaken, nil)
+	if f := tr.First(); f > 0 {
+		out.FirstByteMonoNano = min(max(f, dispatched), out.CompletedMonoNano)
+	}
 	if resp != nil {
 		out.NativeCode = int32(resp.StatusCode)
 	}
@@ -423,18 +517,39 @@ func (a *Adapter) send(ctx context.Context, key string, op *adapterv0.Operation,
 	if payload.Binary {
 		typ = websocket.MessageBinary
 	}
+	start := mono()
 	s.mu.Lock()
-	s.lastSend = mono()
+	s.lastSend = start
+	s.sentAt = 0
 	s.mu.Unlock()
-	if err := s.c.Write(ctx, typ, data); err != nil {
-		return a.failed(ctx, op, dispatched, err)
+	err := s.c.Write(ctx, typ, data)
+	end := mono()
+	var out *adapterv0.Outcome
+	if err != nil {
+		out = a.failed(ctx, op, dispatched, err)
+	} else {
+		s.mu.Lock()
+		s.sentAt = end
+		s.mu.Unlock()
+		opmeta.AddBytes(ctx, int64(len(data)), 0)
+		out = finish(op, dispatched, adapterv0.Status_OK, nil, "", "")
 	}
-	return finish(op, dispatched, adapterv0.Status_OK, nil, "", "")
+	// Writing the frame is the op: sending, up to its end.
+	out.PhasesNano = map[string]int64{phSending: span(start, min(end, out.CompletedMonoNano))}
+	return out
 }
 
 // receive waits for count messages (default 1) that contain match (any
-// message when match is empty); others are dropped. The "rtt" phase runs
-// from the session's last send to the last wanted message.
+// message when match is empty); others are dropped.
+//
+// Phases: waiting runs from when the op could first expect a reply (the
+// session's last ws_send finished writing, or the op's dispatch if that was
+// earlier) to the first wanted message; receiving from there to the last
+// one. Both stay inside the op; a message already queued when the op began
+// gives 0. The extra "rtt" phase is the round trip from the last ws_send
+// starting to the last wanted message, which can begin before the op.
+// Bytes received are the payloads of every message the op took off the
+// inbox, wanted or dropped.
 func (a *Adapter) receive(ctx context.Context, key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
 	s := a.session(key, payload.Conn)
 	if s == nil {
@@ -449,15 +564,39 @@ func (a *Adapter) receive(ctx context.Context, key string, op *adapterv0.Operati
 		first int64
 		last  inbound
 		enc   string
+		recv  int64
 	)
+	measured := func(out *adapterv0.Outcome) *adapterv0.Outcome {
+		opmeta.AddBytes(ctx, 0, recv)
+		s.mu.Lock()
+		sendStart, sentAt := s.lastSend, s.sentAt
+		s.mu.Unlock()
+		done := out.CompletedMonoNano
+		from := max(sentAt, dispatched)
+		ph := map[string]int64{phWaiting: 0, phReceiving: 0}
+		if first > 0 {
+			ph[phWaiting] = span(from, first)
+			ph[phReceiving] = span(max(first, from), min(last.at, done))
+		} else {
+			ph[phWaiting] = span(from, done)
+		}
+		if out.Status != adapterv0.Status_OK && first > 0 {
+			// Cut off after some messages: still receiving.
+			ph[phReceiving] = span(max(first, from), done)
+		}
+		if out.Status == adapterv0.Status_OK && sendStart > 0 && last.at >= sendStart {
+			ph[phRTT] = last.at - sendStart
+		}
+		out.PhasesNano = ph
+		return out
+	}
 	for len(msgs) < want {
 		var m inbound
 		select {
 		case m = <-s.inbox:
 		case <-ctx.Done():
 			st, class, msg := classify(ctx, ctx.Err())
-			out := finish(op, dispatched, st, mustJSON(captured{Messages: msgs, Count: len(msgs)}), class, fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want))
-			return out
+			return measured(finish(op, dispatched, st, mustJSON(captured{Messages: msgs, Count: len(msgs)}), class, fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want)))
 		case <-s.done:
 			// Deliver what the reader queued before it stopped.
 			select {
@@ -467,9 +606,10 @@ func (a *Adapter) receive(ctx context.Context, key string, op *adapterv0.Operati
 				if s.err != nil {
 					msg = s.err.Error()
 				}
-				return finish(op, dispatched, adapterv0.Status_ERROR, mustJSON(captured{Messages: msgs, Count: len(msgs)}), "closed", fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want))
+				return measured(finish(op, dispatched, adapterv0.Status_ERROR, mustJSON(captured{Messages: msgs, Count: len(msgs)}), "closed", fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want)))
 			}
 		}
+		recv += int64(len(m.data))
 		body, e := text(m.typ, m.data)
 		if payload.Match != "" && !strings.Contains(string(m.data), payload.Match) {
 			continue
@@ -484,13 +624,7 @@ func (a *Adapter) receive(ctx context.Context, key string, op *adapterv0.Operati
 	if first > 0 && first >= dispatched {
 		out.FirstByteMonoNano = first
 	}
-	s.mu.Lock()
-	sent := s.lastSend
-	s.mu.Unlock()
-	if sent > 0 && last.at >= sent {
-		out.PhasesNano = map[string]int64{"rtt": last.at - sent}
-	}
-	return out
+	return measured(out)
 }
 
 func (a *Adapter) closeConn(key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {

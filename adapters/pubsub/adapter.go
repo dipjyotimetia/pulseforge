@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/httpobs"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 )
 
@@ -160,24 +163,63 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	switch kind {
 	case "publish":
-		if err := b.Publish(ctx, payload.Topic, payload.Body); err != nil {
-			st, class, msg := classify(ctx, err)
-			return finish(op, dispatched, st, nil, class, msg), nil
-		}
-		return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: payload.Body}), "", ""), nil
-	default:
-		body, ok, err := b.Pull(ctx, payload.Topic, payload.Group)
+		ph, err := timed(ctx, b, func(ctx context.Context) error { return b.Publish(ctx, payload.Topic, payload.Body) })
 		if err != nil {
 			st, class, msg := classify(ctx, err)
-			return finish(op, dispatched, st, nil, class, msg), nil
+			return withPhases(finish(op, dispatched, st, nil, class, msg), ph), nil
+		}
+		opmeta.AddBytes(ctx, int64(len(payload.Body)), 0)
+		return withPhases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: payload.Body}), "", ""), ph), nil
+	default:
+		var (
+			body string
+			ok   bool
+		)
+		ph, err := timed(ctx, b, func(ctx context.Context) (err error) {
+			body, ok, err = b.Pull(ctx, payload.Topic, payload.Group)
+			return err
+		})
+		if err != nil {
+			st, class, msg := classify(ctx, err)
+			return withPhases(finish(op, dispatched, st, nil, class, msg), ph), nil
 		}
 		if !ok {
 			// Nothing was there to consume. Reporting OK with an empty body
 			// would count it as a delivered message and overstate throughput.
-			return finish(op, dispatched, adapterv0.Status_ERROR, nil, "empty", "no message available"), nil
+			return withPhases(finish(op, dispatched, adapterv0.Status_ERROR, nil, "empty", "no message available"), ph), nil
 		}
-		return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body}), "", ""), nil
+		opmeta.AddBytes(ctx, 0, int64(len(body)))
+		return withPhases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body}), "", ""), ph), nil
 	}
+}
+
+// phWaiting is the canonical phase (engine/opmeta.Phases) a backend without
+// HTTP reports: the call until the broker answered.
+const phWaiting = "waiting"
+
+// timed runs call against b. A GCPBackend's HTTP requests (pull and its
+// acknowledge, a token refresh) are traced as the http adapter traces a
+// request, their phases summed: blocked, dns, connect, tls, sending,
+// waiting, receiving. Any other backend answers in one opaque call, timed as
+// waiting.
+func timed(ctx context.Context, b Backend, call func(context.Context) error) (func(done int64) map[string]int64, error) {
+	if _, isHTTP := b.(*GCPBackend); isHTTP {
+		tr := httpobs.New(mono)
+		err := call(httptrace.WithClientTrace(ctx, tr.ClientTrace()))
+		end := mono()
+		return func(done int64) map[string]int64 { return tr.Phases(min(end, done)) }, err
+	}
+	start := mono()
+	err := call(ctx)
+	end := mono()
+	return func(done int64) map[string]int64 {
+		return map[string]int64{phWaiting: max(min(end, done)-start, 0)}
+	}, err
+}
+
+func withPhases(out *adapterv0.Outcome, phases func(done int64) map[string]int64) *adapterv0.Outcome {
+	out.PhasesNano = phases(out.CompletedMonoNano)
+	return out
 }
 
 // Shutdown is idempotent.

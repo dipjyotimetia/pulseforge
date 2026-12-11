@@ -11,12 +11,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/grpcobs"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -37,7 +40,12 @@ const (
 var monoOrigin = time.Now()
 
 func mono() int64 {
-	d := time.Since(monoOrigin)
+	return toMono(time.Now())
+}
+
+// toMono converts a time (with its monotonic reading) to mono nanoseconds.
+func toMono(t time.Time) int64 {
+	d := t.Sub(monoOrigin)
 	if d < 0 {
 		return 0
 	}
@@ -48,7 +56,7 @@ func mono() int64 {
 type Adapter struct {
 	mu       sync.Mutex
 	allow    map[string]struct{}
-	conns    map[string]*grpc.ClientConn
+	conns    map[string]*streamConn
 	sessions map[string]struct{}
 	shut     bool
 	tls      bool
@@ -80,7 +88,7 @@ type captured struct {
 func New() *Adapter {
 	return &Adapter{
 		allow:    map[string]struct{}{},
-		conns:    map[string]*grpc.ClientConn{},
+		conns:    map[string]*streamConn{},
 		sessions: map[string]struct{}{},
 	}
 }
@@ -136,7 +144,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	a.timeout = timeout
 	// Connections carry the TLS settings they were made with.
 	old := a.conns
-	a.conns = map[string]*grpc.ClientConn{}
+	a.conns = map[string]*streamConn{}
 	a.mu.Unlock()
 	for _, c := range old {
 		_ = c.Close()
@@ -224,22 +232,25 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if tp := op.GetTraceContext()["traceparent"]; tp != "" {
 		md.Set("traceparent", tp)
 	}
-	ctx = metadata.NewOutgoingContext(ctx, md)
-	res, err := exchange(ctx, conn, payload.Method, payload.Mode, payload.Messages)
+	call := &grpcobs.Call{}
+	call.Begin(conn.obs, conn.GetState() == connectivity.Ready)
+	callCtx := grpcobs.WithCall(metadata.NewOutgoingContext(ctx, md), call)
+	res, err := exchange(callCtx, conn.ClientConn, payload.Method, payload.Mode, payload.Messages)
+	sent, recv := call.Bytes()
+	opmeta.AddBytes(ctx, sent, recv)
+	var out *adapterv0.Outcome
 	if err != nil {
-		out := failed(ctx, op, dispatched, err)
-		if res.first > 0 {
-			out.FirstByteMonoNano = res.first
+		out = failed(ctx, op, dispatched, err)
+	} else {
+		if res.frames == nil {
+			res.frames = []string{}
 		}
-		return out, nil
+		out = finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Frames: res.frames, Count: res.count, GRPCCode: codes.OK.String()}), "", "")
 	}
-	if res.frames == nil {
-		res.frames = []string{}
-	}
-	out := finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Frames: res.frames, Count: res.count, GRPCCode: codes.OK.String()}), "", "")
 	if res.first > 0 {
 		out.FirstByteMonoNano = res.first
 	}
+	out.PhasesNano = call.Phases(out.CompletedMonoNano, toMono)
 	return out, nil
 }
 
@@ -274,7 +285,7 @@ func (a *Adapter) Shutdown(context.Context) error {
 			_ = c.Close()
 		}
 	}
-	a.conns = map[string]*grpc.ClientConn{}
+	a.conns = map[string]*streamConn{}
 	return nil
 }
 
@@ -291,14 +302,20 @@ func (a *Adapter) vet(host string) error {
 	return vetHost(host, allow)
 }
 
-func (a *Adapter) connFor(target string, useTLS bool, authority string) (*grpc.ClientConn, error) {
+// streamConn is a pooled connection and the stats handler that times it.
+type streamConn struct {
+	*grpc.ClientConn
+	obs *grpcobs.Handler
+}
+
+func (a *Adapter) connFor(target string, useTLS bool, authority string) (*streamConn, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.shut {
 		return nil, errors.New("adapter shut down")
 	}
 	if a.conns == nil {
-		a.conns = map[string]*grpc.ClientConn{}
+		a.conns = map[string]*streamConn{}
 	}
 	key := fmt.Sprintf("%s|%t|%s", target, useTLS, authority)
 	if c, ok := a.conns[key]; ok {
@@ -318,8 +335,10 @@ func (a *Adapter) connFor(target string, useTLS bool, authority string) (*grpc.C
 		creds = credentials.NewTLS(cfg)
 	}
 	guard := &netguard.Dialer{}
+	obs := &grpcobs.Handler{}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
+		grpc.WithStatsHandler(obs),
 		// Vet what the target resolves to, not just its name.
 		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
 			return guard.DialContext(ctx, "tcp", addr)
@@ -329,10 +348,11 @@ func (a *Adapter) connFor(target string, useTLS bool, authority string) (*grpc.C
 	if authority != "" {
 		opts = append(opts, grpc.WithAuthority(authority))
 	}
-	c, err := grpc.NewClient(target, opts...)
+	gc, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		return nil, err
 	}
+	c := &streamConn{ClientConn: gc, obs: obs}
 	a.conns[key] = c
 	return c, nil
 }
@@ -557,8 +577,10 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 		DispatchedMonoNano: dispatched,
 		FirstByteMonoNano:  done,
 		CompletedMonoNano:  done,
-		ErrorClass:         class,
-		ErrorMessage:       msg,
+		// Ops that opened a stream replace these with measured phases.
+		PhasesNano:   (&grpcobs.Call{}).Phases(done, toMono),
+		ErrorClass:   class,
+		ErrorMessage: msg,
 	}
 }
 

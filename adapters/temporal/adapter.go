@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/httpobs"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 )
 
@@ -155,7 +158,11 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		runID  string
 		output string
 		err    error
+		// sent is the payload this op hands the server (its input).
+		sent int64
 	)
+	obs := observe(ctx, client)
+	ctx = obs.ctx
 	switch kind {
 	case "start_workflow":
 		var p startPayload
@@ -167,6 +174,8 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		if p.Workflow == "" {
 			return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "workflow is required"), nil
 		}
+		sent = int64(len(p.Input))
+		obs.start()
 		runID, err = client.StartWorkflow(ctx, p.Workflow, p.ID, p.Input)
 	case "signal":
 		var p signalPayload
@@ -179,6 +188,8 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		if p.WorkflowID == "" || p.Signal == "" {
 			return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "workflow_id and signal are required"), nil
 		}
+		sent = int64(len(p.Input))
+		obs.start()
 		err = client.Signal(ctx, p.WorkflowID, p.RunID, p.Signal, p.Input)
 		runID = p.RunID
 	case "query":
@@ -192,14 +203,57 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		if p.WorkflowID == "" || p.Query == "" {
 			return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "workflow_id and query are required"), nil
 		}
+		obs.start()
 		output, err = client.Query(ctx, p.WorkflowID, p.RunID, p.Query)
 		runID = p.RunID
 	}
+	obs.stop()
 	if err != nil {
 		st, class, msg := classify(ctx, err)
-		return finish(op, dispatched, st, nil, class, scrub(msg, secrets)), nil
+		return obs.phases(finish(op, dispatched, st, nil, class, scrub(msg, secrets))), nil
 	}
-	return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{RunID: runID, Output: output}), "", ""), nil
+	opmeta.AddBytes(ctx, sent, int64(len(output)))
+	return obs.phases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{RunID: runID, Output: output}), "", "")), nil
+}
+
+// phWaiting is the canonical phase (engine/opmeta.Phases) a client without
+// HTTP reports: the call until the server answered.
+const phWaiting = "waiting"
+
+// callObs times one client call. An HTTPClient's requests are traced as the
+// http adapter traces a request: blocked, dns, connect, tls, sending,
+// waiting, receiving. Any other client answers in one opaque call, timed as
+// waiting.
+type callObs struct {
+	ctx        context.Context
+	tr         *httpobs.Trace
+	begin, end int64
+}
+
+func observe(ctx context.Context, c Client) *callObs {
+	o := &callObs{ctx: ctx}
+	if _, isHTTP := c.(*HTTPClient); isHTTP {
+		o.tr = httpobs.New(mono)
+		o.ctx = httptrace.WithClientTrace(ctx, o.tr.ClientTrace())
+	}
+	return o
+}
+
+func (o *callObs) start() { o.begin = mono() }
+func (o *callObs) stop()  { o.end = mono() }
+
+// phases sets out's phases when the call was made.
+func (o *callObs) phases(out *adapterv0.Outcome) *adapterv0.Outcome {
+	if o.begin == 0 {
+		return out
+	}
+	end := min(o.end, out.CompletedMonoNano)
+	if o.tr != nil {
+		out.PhasesNano = o.tr.Phases(end)
+	} else {
+		out.PhasesNano = map[string]int64{phWaiting: max(end-o.begin, 0)}
+	}
+	return out
 }
 
 // Shutdown is idempotent. MemClient has no remote connection to close.

@@ -78,7 +78,7 @@ func TestKindsPhasesAndSynthetic(t *testing.T) {
 		if cap.Headers["X-Echo-Method"] != tc.method {
 			t.Fatalf("%s header %+v", tc.kind, cap.Headers)
 		}
-		for _, key := range []string{"dns", "connect", "tls", "pool_wait", "ttfb", "transfer"} {
+		for _, key := range []string{"blocked", "dns", "connect", "tls", "sending", "waiting", "receiving"} {
 			if _, ok := out.GetPhasesNano()[key]; !ok {
 				t.Fatalf("%s phases missing %s: %v", tc.kind, key, out.GetPhasesNano())
 			}
