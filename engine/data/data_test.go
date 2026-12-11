@@ -280,6 +280,19 @@ func TestSecrets(t *testing.T) {
 	if !bytes.Contains(buf.Bytes(), []byte("prefix ")) || !bytes.Contains(buf.Bytes(), []byte(" suffix")) {
 		t.Fatalf("scrubbed too much: %q", buf.Bytes())
 	}
+
+	// A tail that could start a secret is held back until Close.
+	var tail bytes.Buffer
+	cw := ScrubWriter(&tail, []string{"cd"})
+	if _, err := io.WriteString(cw, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if tail.String() != "ab" {
+		t.Fatalf("before close %q", tail.String())
+	}
+	if err := cw.Close(); err != nil || tail.String() != "abc" {
+		t.Fatalf("after close %q %v", tail.String(), err)
+	}
 }
 
 func TestTeardownAll(t *testing.T) {
@@ -329,4 +342,39 @@ func mustRow(t *testing.T, s *Set, col string) string {
 		t.Fatal(err)
 	}
 	return row[col]
+}
+
+// Reload may run while sessions draw rows (run under -race).
+func TestReloadDuringNext(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rows.csv"), []byte("id\n1\n2\n3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{{
+		Location: "rows.csv", Format: "csv", SelectionMode: "random", PartitionRule: "shard",
+	}}}
+	s, err := Load(plan, dir, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			if _, err := s.Next(0); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		if err := s.Reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+	_ = s.Close()
+	if err := s.Reload(); err == nil {
+		t.Fatal("reload after close")
+	}
 }

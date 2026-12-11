@@ -268,6 +268,15 @@ func parseRamp(body string) (float64, float64, error) {
 
 // gapFromRate is max(1, 1e9/rate) nanoseconds. Integer rates use truncating
 // integer division so 100/s, 10_000/s, and 50_000/s land on exact gaps.
+// satAdd adds two non-negative times, stopping at MaxInt64 instead of
+// wrapping negative.
+func satAdd(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
 func gapFromRate(rate float64) (int64, error) {
 	if !(rate > 0) || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		return 0, fmt.Errorf("scheduler: non-positive rate")
@@ -324,6 +333,12 @@ func (g *generator) onShard(index uint64) bool {
 func (g *generator) intend(idx uint64) int64 {
 	switch g.kind {
 	case modelConstant:
+		// Saturate: at absurdly low rates idx*gap passes MaxInt64, and a
+		// wrapped time would land before the start. A saturated time is
+		// past any end, so the arrival is simply never due.
+		if idx > 0 && g.gap > (math.MaxInt64-g.start)/int64(min(idx, math.MaxInt64)) {
+			return math.MaxInt64
+		}
 		return g.start + int64(idx)*g.gap
 	case modelPoisson:
 		if idx == 0 {
@@ -341,7 +356,7 @@ func (g *generator) intend(idx uint64) int64 {
 		if gap < 1 {
 			gap = 1
 		}
-		g.prev += gap
+		g.prev = satAdd(g.prev, gap)
 		return g.prev
 	case modelStages:
 		return g.start + g.prof.offset(idx)
@@ -355,7 +370,7 @@ func (g *generator) intend(idx uint64) int64 {
 		if err != nil {
 			gap = 1
 		}
-		g.prev += gap
+		g.prev = satAdd(g.prev, gap)
 		return g.prev
 	default:
 		if g.think == 0 {

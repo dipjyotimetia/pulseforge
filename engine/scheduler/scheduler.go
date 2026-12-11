@@ -10,6 +10,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -160,7 +161,7 @@ func run(ctx context.Context, plan *planv0.Plan, cfg Config, stall func(executor
 }
 
 // ErrAborted is returned by Run when an overload policy stops the run.
-var ErrAborted = fmt.Errorf("scheduler: overload abort")
+var ErrAborted = errors.New("scheduler: overload abort")
 
 // P99 is the nearest-rank 99th percentile: the value at ceil(0.99*n)-1
 // after sorting a copy. An empty sample is 0.
@@ -258,16 +259,30 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 					return err
 				}
 			}
-			if err := d.holdWhilePaused(ctx, clock); err != nil {
-				return err
+			skipped := false
+			for {
+				if err := d.holdWhilePaused(ctx, clock); err != nil {
+					return err
+				}
+				if d.inPause(arr.IntendedMono) {
+					d.seq.observe(arr.Scenario, arr.Index)
+					d.miss(arr, CausePaused)
+					skipped = true
+					break
+				}
+				// A pause that starts while this arrival is being waited
+				// for interrupts the wait, so the arrival is not fired
+				// mid-pause and the pause window starts when it should.
+				interrupted, err := waitUntil(ctx, clock, arr.IntendedMono, d.cfg.Paused)
+				if err != nil {
+					return err
+				}
+				if !interrupted {
+					break
+				}
 			}
-			if d.inPause(arr.IntendedMono) {
-				d.seq.observe(arr.Scenario, arr.Index)
-				d.miss(arr, CausePaused)
+			if skipped {
 				continue
-			}
-			if err := waitUntil(ctx, clock, arr.IntendedMono); err != nil {
-				return err
 			}
 		}
 		stop, err := d.accept(ctx, arr)
@@ -288,7 +303,7 @@ func (d *driver) holdWhilePaused(ctx context.Context, clock port.Clock) error {
 		if d.cfg.EndMono > d.cfg.StartMono && clock.Mono() >= d.cfg.EndMono {
 			break
 		}
-		if err := clock.Sleep(ctx, 5*time.Millisecond); err != nil {
+		if err := clock.Sleep(ctx, pausePoll); err != nil {
 			return err
 		}
 	}
@@ -306,15 +321,18 @@ func (d *driver) inPause(intended int64) bool {
 // clock, because a timer that wakes late would spend the 2 ms scheduler-lag
 // budget on the arrival itself. A virtual clock does not move while this
 // function reads it, so the whole remainder is applied with Sleep.
-func waitUntil(ctx context.Context, clock port.Clock, target int64) error {
+func waitUntil(ctx context.Context, clock port.Clock, target int64, paused func() bool) (interrupted bool, err error) {
 	_, virtual := clock.(*port.Virtual)
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
+		}
+		if paused != nil && paused() {
+			return true, nil
 		}
 		now := clock.Mono()
 		if now >= target {
-			return nil
+			return false, nil
 		}
 		delay := target - now
 		if virtual || delay > int64(2*time.Millisecond) {
@@ -322,21 +340,28 @@ func waitUntil(ctx context.Context, clock port.Clock, target int64) error {
 			if !virtual {
 				sleepFor = time.Duration(delay - int64(time.Millisecond))
 			}
+			// With a pause signal, wake often enough to notice it.
+			if paused != nil {
+				sleepFor = min(sleepFor, pausePoll)
+			}
 			if err := clock.Sleep(ctx, sleepFor); err != nil {
-				return err
+				return false, err
 			}
 			continue
 		}
 		for {
 			if err := ctx.Err(); err != nil {
-				return err
+				return false, err
 			}
 			if clock.Mono() >= target {
-				return nil
+				return false, nil
 			}
 		}
 	}
 }
+
+// pausePoll is how often a wait checks the pause signal.
+const pausePoll = 5 * time.Millisecond
 
 // accept applies the queue model:
 //
@@ -353,7 +378,14 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 		d.miss(arr, CausePastEnd)
 		return false, nil
 	}
-	ex := int(arr.Index % uint64(d.cfg.ExecutorCount))
+	// Index is global: on a shard it steps by ShardCount, so taking it mod
+	// the executor count directly would leave lanes unused whenever the two
+	// share a factor. The shard-local sequence number spreads evenly.
+	local := arr.Index
+	if d.cfg.ShardCount > 1 {
+		local /= uint64(d.cfg.ShardCount)
+	}
+	ex := int(local % uint64(d.cfg.ExecutorCount))
 	for {
 		queueFull, ceiling := d.blocked(ex, arr.Scenario)
 		if !queueFull && !ceiling {

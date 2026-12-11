@@ -780,3 +780,74 @@ func TestRunPausedSkipsWindow(t *testing.T) {
 		}
 	}
 }
+
+// A pause that begins while the scheduler waits for a far-off arrival
+// stops that arrival from firing mid-pause.
+func TestPauseDuringLongWait(t *testing.T) {
+	p := planWith("constant:1/s", "Drop")
+	const origin = 1_000_000
+	clock := port.NewVirtual(origin)
+	// Arrival 1 is due at +1s; the pause covers +100ms to +1.5s.
+	from, to := int64(origin+100_000_000), int64(origin+1_500_000_000)
+	cfg := Config{
+		Seed: 3, QueueCap: 8, StartMono: origin, ExecutorCount: 1, MaxArrivals: 3,
+		Paused: func() bool {
+			m := clock.Mono()
+			return m >= from && m < to
+		},
+	}
+	var fired []uint64
+	misses, err := Run(context.Background(), p, cfg, clock, func(d Dispatch) {
+		d.Done()
+		if m := clock.Mono(); m >= from && m < to {
+			t.Errorf("arrival %d fired at %d, inside the pause", d.Arrival.Index, m)
+		}
+		fired = append(fired, d.Arrival.Index)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(misses) != 1 || misses[0].Cause != CausePaused || misses[0].Arrival.Index != 1 {
+		t.Fatalf("misses %+v", misses)
+	}
+	if len(fired) != 2 || fired[0] != 0 || fired[1] != 2 {
+		t.Fatalf("fired %v", fired)
+	}
+}
+
+// On a shard, arrivals spread over every executor lane even when the shard
+// count and executor count share a factor.
+func TestShardUsesEveryLane(t *testing.T) {
+	stallAll := func(int, uint64) bool { return true }
+	for _, shards := range []uint32{1, 2, 4} {
+		cfg := Config{Seed: 1, QueueCap: 1, ExecutorCount: 4, MaxArrivals: 64, ShardID: 0, ShardCount: shards}
+		acc, err := Account(planWith("constant:1000/s", "Drop"), cfg, stallAll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Each lane takes one stalled arrival before it is full.
+		if got := acc.Missed[CauseExecutorStalled]; got != 4 {
+			t.Fatalf("%d shards: %d lanes took an arrival, want 4 (%v)", shards, got, acc.Missed)
+		}
+	}
+}
+
+// Rates so low that index*gap passes MaxInt64 must not wrap to a time
+// before the start.
+func TestExtremeLowRateDoesNotWrap(t *testing.T) {
+	for _, w := range []string{"constant:0.00000000001/s", "poisson:0.00000000001/s"} {
+		gens, err := compile(planWith(w, "Drop"), Config{Seed: 1, StartMono: 5, MaxArrivals: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := gens[0]
+		prev := int64(0)
+		for idx := uint64(0); idx < 4; idx++ {
+			at := g.intend(idx)
+			if at < 5 || at < prev {
+				t.Fatalf("%s: index %d at %d (prev %d)", w, idx, at, prev)
+			}
+			prev = at
+		}
+	}
+}

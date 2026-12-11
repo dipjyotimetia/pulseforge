@@ -140,9 +140,9 @@ func (s *Set) Reload() error {
 	if s == nil {
 		return fmt.Errorf("data: nil set")
 	}
-	if s.closed {
-		return fmt.Errorf("data: closed")
-	}
+	// Read the files without the lock so Next is not held up by disk I/O,
+	// then swap the rows in under it. read only uses the source's fixed
+	// configuration, never rows or cursor.
 	next := make([][]map[string]string, len(s.sources))
 	for i := range s.sources {
 		rows, err := s.sources[i].read(s.shardID, s.shardCount)
@@ -150,6 +150,11 @@ func (s *Set) Reload() error {
 			return err
 		}
 		next[i] = rows
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return fmt.Errorf("data: closed")
 	}
 	for i := range s.sources {
 		s.sources[i].rows = next[i]
@@ -168,7 +173,7 @@ func (s *Set) Close() error {
 	return nil
 }
 
-func (src source) read(shardID, shardCount uint32) ([]map[string]string, error) {
+func (src *source) read(shardID, shardCount uint32) ([]map[string]string, error) {
 	rows, firsts, err := src.parseAll()
 	if err != nil {
 		return nil, err

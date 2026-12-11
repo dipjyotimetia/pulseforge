@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,21 +76,63 @@ var protoMarshal = proto.MarshalOptions{Deterministic: true}
 
 // Write creates dir atomically. If any file contains a Forbidden substring,
 // Write returns an error and does not leave dir in place.
+//
+// An existing dir is replaced only when it is empty or is itself a bundle
+// (it has manifest.json): pointing --out at a source tree must not delete
+// it. The old bundle is moved aside and removed only after the new one is
+// in place, so a failed rename leaves the old bundle where it was.
 func Write(dir string, f Files) error {
+	if err := replaceable(dir); err != nil {
+		return err
+	}
 	parent := filepath.Dir(dir)
 	tmp, err := stage(parent, f)
 	if err != nil {
 		return err
 	}
+	var aside string
 	if _, err := os.Stat(dir); err == nil {
-		if err := os.RemoveAll(dir); err != nil {
+		aside = tmp + ".old"
+		if err := os.Rename(dir, aside); err != nil {
 			os.RemoveAll(tmp)
 			return err
 		}
 	}
 	if err := os.Rename(tmp, dir); err != nil {
 		os.RemoveAll(tmp)
+		if aside != "" {
+			_ = os.Rename(aside, dir)
+		}
 		return err
+	}
+	if aside != "" {
+		_ = os.RemoveAll(aside)
+	}
+	return nil
+}
+
+// replaceable reports an error when dir exists and holds something other
+// than an earlier bundle.
+func replaceable(dir string) error {
+	info, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("bundle: %s exists and is not a directory", dir)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("bundle: %s is not empty and holds no evidence bundle; refusing to replace it", dir)
 	}
 	return nil
 }
