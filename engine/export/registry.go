@@ -14,13 +14,19 @@
 //	pulseforge_data_received_bytes_total{run,worker}                        counter
 //	pulseforge_dropped_arrivals_total{run,scenario,worker}                  counter
 //	pulseforge_scheduler_lag_seconds{run,worker}                            histogram
+//	pulseforge_journey_duration_seconds{run,scenario,worker}                histogram
+//	pulseforge_checks_total{run,scenario,check,result,worker}               counter
+//	pulseforge_run_info{run,plan,version,worker}                            gauge (1)
+//	pulseforge_run_start_timestamp_seconds{run,worker}                      gauge
 package export
 
 import (
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // DurationBuckets are the request-duration histogram's upper bounds in
@@ -31,11 +37,36 @@ var DurationBuckets = []float64{
 }
 
 // LagBuckets are the scheduler-lag histogram's upper bounds in seconds.
-// Lag is normally well under a millisecond, so they start at 50us.
+// Lag is normally well under a millisecond, so they start at 50us. The
+// default validity gate is p99 <= 2ms, so 1.5ms, 2ms and 3ms are bounds of
+// their own: histogram_quantile interpolates within a bucket, and a bucket
+// edge at the gate makes "p99 over 2ms" exact rather than an estimate
+// spread over 1-2.5ms.
 var LagBuckets = []float64{
-	0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01,
+	0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0015, 0.002, 0.003, 0.005, 0.01,
 	0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
 }
+
+// JourneyBuckets are the journey-duration histogram's upper bounds in
+// seconds. A journey is several requests plus think time, so they reach
+// further than DurationBuckets.
+var JourneyBuckets = []float64{
+	0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600,
+}
+
+// MaxChecks bounds the distinct check names one registry exports. Check
+// names come from the plan, so a real plan stays far below it; past it,
+// further names are counted under OverflowCheck.
+const MaxChecks = 256
+
+// OverflowCheck is the check label of checks past MaxChecks.
+const OverflowCheck = "_other"
+
+// Check results for pulseforge_checks_total.
+const (
+	CheckPass = "pass"
+	CheckFail = "fail"
+)
 
 // Journey outcomes for pulseforge_journeys_total.
 const (
@@ -60,7 +91,23 @@ const (
 	NameBytesReceived = "pulseforge_data_received_bytes_total"
 	NameDropped       = "pulseforge_dropped_arrivals_total"
 	NameSchedulerLag  = "pulseforge_scheduler_lag_seconds"
+	NameJourneyDur    = "pulseforge_journey_duration_seconds"
+	NameChecks        = "pulseforge_checks_total"
+	NameRunInfo       = "pulseforge_run_info"
+	NameRunStart      = "pulseforge_run_start_timestamp_seconds"
 )
+
+// Names lists every metric family the registry exports, in exposition
+// order. Monitoring assets are checked against it.
+var Names = []string{
+	NameRequests, NameDuration, NameJourneys, NameJourneyDur, NameChecks,
+	NameVUs, NameInFlight, NameBytesSent, NameBytesReceived, NameDropped,
+	NameSchedulerLag, NameRunInfo, NameRunStart,
+}
+
+// Histograms names the families that are histograms (exported as _bucket,
+// _sum and _count series).
+var Histograms = map[string]bool{NameDuration: true, NameJourneyDur: true, NameSchedulerLag: true}
 
 // LocalWorker is the worker label of a standalone run.
 const LocalWorker = "local"
@@ -81,6 +128,26 @@ type Request struct {
 type reqKey struct{ scenario, step, status, errClass string }
 type stepKey struct{ scenario, step string }
 type journeyKey struct{ scenario, outcome string }
+type checkKey struct {
+	scenario, check string
+	pass            bool
+}
+
+// RunInfo describes the run for pulseforge_run_info and
+// pulseforge_run_start_timestamp_seconds.
+type RunInfo struct {
+	Plan    string // plan name
+	Version string // pulseforge version; empty uses BuildVersion
+	Start   time.Time
+}
+
+// BuildVersion is the module version Go recorded in the binary, or "dev".
+func BuildVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
 
 // Registry holds one process's live metrics for one run. All methods are
 // safe for concurrent use; the hot path is a sync.Map lookup plus atomics.
@@ -92,6 +159,13 @@ type Registry struct {
 	journeys sync.Map // journeyKey -> *atomic.Uint64
 	vus      sync.Map // scenario -> *atomic.Int64
 	dropped  sync.Map // scenario -> *atomic.Uint64
+	jdur     sync.Map // scenario -> *Histogram
+	checks   sync.Map // checkKey -> *atomic.Uint64
+
+	checkMu    sync.Mutex
+	checkNames map[string]bool // distinct check names, for MaxChecks
+
+	info atomic.Pointer[RunInfo]
 
 	inFlight atomic.Int64
 	sent     atomic.Uint64
@@ -104,7 +178,19 @@ func NewRegistry(run, worker string) *Registry {
 	if worker == "" {
 		worker = LocalWorker
 	}
-	return &Registry{run: run, worker: worker, lag: NewHistogram(LagBuckets)}
+	return &Registry{run: run, worker: worker, lag: NewHistogram(LagBuckets), checkNames: map[string]bool{}}
+}
+
+// SetRunInfo sets the plan name, version and start time exported as
+// pulseforge_run_info and pulseforge_run_start_timestamp_seconds.
+func (r *Registry) SetRunInfo(info RunInfo) {
+	if r == nil {
+		return
+	}
+	if info.Version == "" {
+		info.Version = BuildVersion()
+	}
+	r.info.Store(&info)
 }
 
 // Run is the run label.
@@ -149,8 +235,9 @@ func loadOr[K comparable, V any](m *sync.Map, k K, mk func() *V) *V {
 	return v.(*V)
 }
 
-func newU64() *atomic.Uint64 { return new(atomic.Uint64) }
-func newI64() *atomic.Int64  { return new(atomic.Int64) }
+func newU64() *atomic.Uint64     { return new(atomic.Uint64) }
+func newJourneyHist() *Histogram { return NewHistogram(JourneyBuckets) }
+func newI64() *atomic.Int64      { return new(atomic.Int64) }
 
 func (r *Registry) journeyCounter(scenario, outcome string) *atomic.Uint64 {
 	return loadOr(&r.journeys, journeyKey{scenario, outcome}, newU64)
@@ -195,6 +282,58 @@ func (r *Registry) Journey(scenario, outcome string) {
 		return
 	}
 	r.journeyCounter(scenario, outcome).Add(1)
+}
+
+// ObserveJourney records one journey's duration, from its intended start to
+// its end, in pulseforge_journey_duration_seconds.
+func (r *Registry) ObserveJourney(scenario string, nanos int64) {
+	if r == nil {
+		return
+	}
+	loadOr(&r.jdur, scenario, newJourneyHist).Observe(nanos)
+}
+
+// DeclareChecks pre-creates a scenario's check counters at zero, for both
+// results, so rate() sees the first failure and dashboards list every check
+// from the start.
+func (r *Registry) DeclareChecks(scenario string, checks ...string) {
+	if r == nil {
+		return
+	}
+	for _, c := range checks {
+		c = r.checkName(c)
+		loadOr(&r.checks, checkKey{scenario, c, true}, newU64)
+		loadOr(&r.checks, checkKey{scenario, c, false}, newU64)
+	}
+}
+
+// Check counts one soft check outcome.
+func (r *Registry) Check(scenario, check string, pass bool) {
+	if r == nil {
+		return
+	}
+	k := checkKey{scenario, check, pass}
+	if v, ok := r.checks.Load(k); ok {
+		v.(*atomic.Uint64).Add(1)
+		return
+	}
+	k.check = r.checkName(check)
+	loadOr(&r.checks, k, newU64).Add(1)
+}
+
+// checkName admits a new check name, or maps it to OverflowCheck once
+// MaxChecks distinct names are in use.
+func (r *Registry) checkName(name string) string {
+	r.checkMu.Lock()
+	defer r.checkMu.Unlock()
+	if r.checkNames[name] {
+		return name
+	}
+	if len(r.checkNames) >= MaxChecks {
+		return OverflowCheck
+	}
+	r.checkNames[name] = true
+	return name
 }
 
 // AddVUs moves the active virtual-user gauge of a scenario.
@@ -368,6 +507,27 @@ func (r *Registry) Gather() []Family {
 	sortSamples(jr.Samples)
 	fams = append(fams, jr)
 
+	jd := Family{Name: NameJourneyDur, Type: "histogram", Help: "Journey (iteration) duration from its intended start to its end, in seconds, for completed and failed journeys."}
+	r.jdur.Range(func(k, v any) bool {
+		jd.Hists = append(jd.Hists, HistSample{Labels: base(Label{"scenario", k.(string)}), HistSnapshot: v.(*Histogram).Snapshot()})
+		return true
+	})
+	sort.Slice(jd.Hists, func(i, j int) bool { return labelsLess(jd.Hists[i].Labels, jd.Hists[j].Labels) })
+	fams = append(fams, jd)
+
+	ck := Family{Name: NameChecks, Type: "counter", Help: "Soft check outcomes by scenario, check name and result (pass or fail)."}
+	r.checks.Range(func(k, v any) bool {
+		key := k.(checkKey)
+		res := CheckFail
+		if key.pass {
+			res = CheckPass
+		}
+		ck.Samples = append(ck.Samples, Sample{Labels: base(Label{"scenario", key.scenario}, Label{"check", key.check}, Label{"result", res}), Value: float64(v.(*atomic.Uint64).Load())})
+		return true
+	})
+	sortSamples(ck.Samples)
+	fams = append(fams, ck)
+
 	vu := Family{Name: NameVUs, Type: "gauge", Help: "Virtual users (journeys) executing now, by scenario."}
 	r.vus.Range(func(k, v any) bool {
 		vu.Samples = append(vu.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(v.(*atomic.Int64).Load())})
@@ -392,6 +552,17 @@ func (r *Registry) Gather() []Family {
 
 	fams = append(fams, Family{Name: NameSchedulerLag, Type: "histogram", Help: "How late the scheduler dispatched each open-loop arrival, in seconds.",
 		Hists: []HistSample{{Labels: base(), HistSnapshot: r.lag.Snapshot()}}})
+
+	info := RunInfo{Version: BuildVersion()}
+	if p := r.info.Load(); p != nil {
+		info = *p
+	}
+	fams = append(fams, Family{Name: NameRunInfo, Type: "gauge", Help: "Always 1; labels name the run's plan and the pulseforge version.",
+		Samples: []Sample{{Labels: base(Label{"plan", info.Plan}, Label{"version", info.Version}), Value: 1}}})
+	if !info.Start.IsZero() {
+		fams = append(fams, Family{Name: NameRunStart, Type: "gauge", Help: "When the run started, in seconds since the Unix epoch.",
+			Samples: []Sample{{Labels: base(), Value: float64(info.Start.UnixNano()) / 1e9}}})
+	}
 	return fams
 }
 

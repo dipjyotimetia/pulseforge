@@ -293,10 +293,7 @@ func (st *execLoop) run(op *adapterv0.Operation, opCtx context.Context, opCancel
 	defer st.wg.Done()
 	dispatched := st.mono()
 	out, err := st.h.Execute(opCtx, op)
-	completed := st.mono()
-	if completed < dispatched {
-		completed = dispatched
-	}
+	completed := max(st.mono(), dispatched)
 	outcome := materialize(op, dispatched, completed, out, err)
 
 	st.mu.Lock()

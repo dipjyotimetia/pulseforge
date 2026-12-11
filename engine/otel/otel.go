@@ -15,6 +15,7 @@ package otel
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -342,9 +343,7 @@ func (p *Pipeline) Collect(ctx context.Context) (metricdata.ResourceMetrics, err
 // already carry one and ctx holds a valid span.
 func Inject(trace map[string]string, ctx context.Context) map[string]string {
 	out := make(map[string]string, len(trace)+1)
-	for k, v := range trace {
-		out[k] = v
-	}
+	maps.Copy(out, trace)
 	if _, ok := out["traceparent"]; ok {
 		return out
 	}

@@ -58,7 +58,7 @@ func ParseContainerResources(s string) (ContainerResources, error) {
 	if strings.TrimSpace(s) == "" {
 		return r, nil
 	}
-	for _, kv := range strings.Split(s, ",") {
+	for kv := range strings.SplitSeq(s, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
 		v = strings.TrimSpace(v)
 		if !ok || !quantityRE.MatchString(v) {
@@ -104,7 +104,7 @@ func ParseKeyValues(s string) (map[string]string, error) {
 		return nil, nil
 	}
 	out := map[string]string{}
-	for _, kv := range strings.Split(s, ",") {
+	for kv := range strings.SplitSeq(s, ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
 		if !ok || strings.TrimSpace(k) == "" {
 			return nil, fmt.Errorf("provisioner: %q: want key=value", kv)

@@ -37,7 +37,10 @@ func writeRun(t *testing.T) string {
 	total := iev.NewLatencyHistogram()
 	var ivs []*evidencev0.IntervalSnapshot
 	for i := 0; i < 3; i++ {
-		c := map[string]uint64{"ops.total": 100, "ops.failed": uint64(i), "ops.status.200": 100 - uint64(i), step + ".total": 100, step: 100}
+		c := map[string]uint64{"ops.total": 100, "ops.failed": uint64(i), "ops.status.200": 100 - uint64(i), step + ".total": 100, step: 100,
+			"journeys.browse.completed": 99, "journeys.browse.failed": 1, "bytes.sent": 10_000, "bytes.received": 250_000,
+			"in_flight": 4 + uint64(i), "vus": 10, "active.browse": 4 + uint64(i), "checks.status ok.total": 100, "checks.status ok.pass": 100 - uint64(i),
+			"checks.total": 100, "checks.pass": 100 - uint64(i)}
 		if i > 0 {
 			c["ops.status.503"] = uint64(i)
 			c["ops.failed.http_status"] = uint64(i)
@@ -71,7 +74,7 @@ func writeRun(t *testing.T) string {
 		WorkerIDs:     []string{"local"},
 		Counters:      totals,
 		Intervals:     ivs,
-		Histograms:    map[string]*hdr.Histogram{step: total, "scheduler_lag_nano": hist(100_000, 2_500_000)},
+		Histograms:    map[string]*hdr.Histogram{step: total, "scheduler_lag_nano": hist(100_000, 2_500_000), "journey_nano:browse": hist(10_000_000, 20_000_000, 90_000_000)},
 		Journeys:      &evidencev0.JourneyOutcomes{JourneysStarted: 300, JourneysCompleted: 297, JourneysFailed: 3},
 		Validity: []evidencev0.ValidityRecord{
 			{Signal: "p99_scheduler_lag", Observed: 2_725_887, Limit: 2_000_000, Comparison: "lte", Passed: false},
@@ -101,22 +104,33 @@ func render(t *testing.T, dir string) string {
 func TestHTMLReportSingleRun(t *testing.T) {
 	out := render(t, writeRun(t))
 	for _, want := range []string{
-		`<table id="steps">`,            // per-step table
-		`<b>list</b>`,                   // the step row
-		`id="throughput-svg"`,           // over-time charts, drawn server-side
-		`id="latency-svg"`,              //
-		`id="status-svg"`,               //
-		`id="step-0-svg"`,               // per-step latency chart
-		`INVALID`,                       // the verdict banner
-		`2.73 ms`,                       // scheduler lag shown in ms, not ns
-		`≤ 2 ms`,                        //
-		`≤ 250 ms`,                      // objective limit in ms
-		`6.66%`,                         // error rate as a percentage
-		`≤ 5%`,                          //
-		`browse / list, from 5s`,        // a windowed threshold, readable
-		`<td class="code bad">503</td>`, // status code table
-		`http_status`,                   // error classes
-		`Apdex`,
+		`<table id="steps"`,        // per-step table
+		`<b class="mono">list</b>`, // the step row
+		`id="throughput-svg"`,      // over-time charts, drawn server-side
+		`id="latency-svg"`,         //
+		`id="status-svg"`,          //
+		`id="errors-svg"`,          //
+		`id="journeys-svg"`,        //
+		`id="bytes-svg"`,           //
+		`id="conc-svg"`,            // load vs response
+		`id="lag-svg"`,             // correctness
+		`id="step-0-svg"`,          // per-step small multiple
+		`id="dist-all-spectrum"`,   // percentile spectrum
+		`id="dist-0-hist"`,         // per-step histogram
+		`<table id="scenarios"`,    //
+		`INVALID`,                  // the verdict banner
+		`Scheduler lag p99 was 2.73 ms, limit ≤ 2 ms`, // the reason, in words
+		`browse / list error rate was 6.66%, limit ≤ 5%`,
+		`journeys failed`,        // failed journeys are a reason too
+		`≤ 250 ms`,               // objective limit in ms
+		`browse / list, from 5s`, // a windowed threshold, readable
+		`http_status`,            // error classes
+		`APDEX`,
+		`status ok`,       // checks
+		`Data received`,   // bytes
+		`Peak in flight`,  // gauges
+		`Not trustworthy`, // correctness verdict
+		`p99 ≤ 250 ms`,    // objective drawn on the step chart
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q", want)
@@ -128,17 +142,49 @@ func TestHTMLReportSingleRun(t *testing.T) {
 	if strings.Contains(out, "2725887") || strings.Contains(out, "123600895") {
 		t.Error("report shows raw nanoseconds")
 	}
-	// Self-contained: no scripts, no external resources.
-	if strings.Contains(out, "<script") || regexp.MustCompile(`(src|href)="https?://|@import|url\(`).MatchString(out) {
-		t.Error("report is not self-contained")
+	if n := strings.Count(out, "<svg"); n < 10 {
+		t.Errorf("want at least 10 charts, got %d", n)
 	}
-	if n := strings.Count(out, "<svg"); n < 4 {
-		t.Errorf("want at least 4 charts, got %d", n)
+}
+
+// The page is one self-contained file: a strict CSP, no external URL,
+// and themes for light, dark and print.
+func TestHTMLSelfContained(t *testing.T) {
+	out := render(t, writeRun(t))
+	if !strings.Contains(out, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">`) {
+		t.Error("report lacks the CSP meta tag")
+	}
+	if m := regexp.MustCompile(`https?://[^\s"'<]*`).FindString(out); m != "" {
+		t.Errorf("report references an external URL: %s", m)
+	}
+	if regexp.MustCompile(`(src|href)="[^#"]|@import|url\((?:[^#)])`).MatchString(out) {
+		t.Error("report loads an external resource")
+	}
+	for _, want := range []string{`@media (prefers-color-scheme: dark)`, `:root[data-theme="dark"]`, `@media print`, `id="theme-toggle"`, `<script type="application/json" id="pf-data">`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q", want)
+		}
+	}
+	// The chart data parses as JSON.
+	m := regexp.MustCompile(`(?s)<script type="application/json" id="pf-data">(.*?)</script>`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatal("no chart data")
+	}
+	var data struct {
+		XS     []float64                  `json:"xs"`
+		Charts map[string]json.RawMessage `json:"charts"`
+	}
+	if err := json.Unmarshal([]byte(m[1]), &data); err != nil {
+		t.Fatalf("chart data: %v", err)
+	}
+	if len(data.XS) != 3 || data.Charts["throughput-svg"] == nil {
+		t.Errorf("chart data: %d xs, charts %v", len(data.XS), len(data.Charts))
 	}
 }
 
 func stripTags(s string) string {
 	s = regexp.MustCompile(`(?s)<style>.*?</style>`).ReplaceAllString(s, "")
+	s = regexp.MustCompile(`(?s)<script.*?</script>`).ReplaceAllString(s, "")
 	s = regexp.MustCompile(`(?s)<[^>]*>`).ReplaceAllString(s, " ")
 	return s
 }
@@ -165,7 +211,7 @@ func TestHTMLReportFleetDir(t *testing.T) {
 	write("summary.json", map[string]any{"schema_version": "evidence/v0", "exit_code": 1, "objective_fail": true,
 		"validity":   []map[string]any{{"signal": "worker_failover", "observed": 0, "limit": 0, "comparison": "lte", "passed": true}},
 		"objectives": []map[string]any{{"metric_key": step, "statistic": "p95", "observed": 3.2e8, "limit": 2.5e8, "comparison": "lte"}}})
-	write("fleet.json", map[string]any{"workers": []string{"w-1", "w-2"}, "failovers": 0,
+	write("fleet.json", map[string]any{"workers": []string{"w-1", "w-2"}, "failovers": 1,
 		"clock":      map[string]any{"w-1": map[string]any{"measured": true, "offset_nano": 1_500_000, "rtt_nano": 400_000}},
 		"per_worker": map[string]any{"w-1": map[string]any{"uploaded": true, "requests": 600, "errors": 4, "p99_nano": 310_000_000}, "w-2": map[string]any{"uploaded": true, "requests": 400, "errors": 6}}})
 	msg, err := iev.ToProto(step, hist(200_000_000, 320_000_000))
@@ -184,16 +230,35 @@ func TestHTMLReportFleetDir(t *testing.T) {
 		t.Fatalf("verdict %+v, want exit 1 objective failure", rep)
 	}
 	out := render(t, filepath.Join(root, "run-7"))
-	for _, want := range []string{`<table id="workers">`, `w-1`, `&#43;1.5 ms`, `310 ms`, `≤ 250 ms`, `FAIL`, `run-7`} {
+	for _, want := range []string{`<table id="workers"`, `w-1`, `&#43;1.5 ms`, `310 ms`, `≤ 250 ms`, `FAIL`, `run-7`,
+		`browse / list p95 was 320 ms, limit ≤ 250 ms.`, `1 worker failed over`, `class="segbar"`, `60%`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("fleet report lacks %q", want)
 		}
 	}
 }
 
+// Per-worker throughput over time comes from the merged intervals'
+// worker:<id>:ops.total counters.
+func TestWorkerChart(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	ev := &Evidence{Fleet: true, Start: start, Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{},
+		Workers: []Worker{{ID: "a", Uploaded: true}, {ID: "b", Uploaded: true}}}
+	for i := 0; i < 4; i++ {
+		ev.Intervals = append(ev.Intervals, Interval{Start: start.Add(time.Duration(i) * time.Second), End: start.Add(time.Duration(i+1) * time.Second),
+			Counters: map[string]uint64{"worker:a:ops.total": 10, "worker:b:ops.total": uint64(5 * i)}, Histograms: map[string]*hdr.Histogram{}})
+	}
+	tl := newTimeline(ev, MaxPoints)
+	cs := newChartSet(tl)
+	c := workerChart(ev, tl, cs)
+	if !strings.Contains(string(c.SVG), `id="worker-rps-svg"`) || len(cs.data["worker-rps-svg"].Series) != 2 {
+		t.Fatalf("worker chart: %s", c.SVG)
+	}
+}
+
 func TestFormatHasNoScientificNotation(t *testing.T) {
 	for _, v := range []float64{1e-9, 3.2e8, 2.725887e6, 1e15, 0.5} {
-		for _, s := range []string{fmtMs(v), fmtNum(v), fmtPct(v), fmtRate(v), niceTick(v)} {
+		for _, s := range []string{fmtMs(v), fmtNum(v), fmtPct(v), fmtRate(v), niceTick(v), compact(v), fmtBytes(v)} {
 			if strings.ContainsAny(s, "eE") {
 				t.Errorf("%v formats as %q", v, s)
 			}

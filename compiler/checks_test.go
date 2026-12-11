@@ -42,7 +42,9 @@ func TestChecksLowerToSoftAsserts(t *testing.T) {
 	if strings.Join(kinds, "|") != strings.Join(want, "|") {
 		t.Fatalf("assert kinds %q, want %q", kinds, want)
 	}
-	if len(plan.Metrics) != 2 || plan.Metrics[0].Measure != "checks" || plan.Metrics[0].Step != "" || plan.Metrics[1].Step != "named" {
+	// The two check metrics come first; the op step's own latency metric,
+	// added for every op step, comes after them.
+	if len(plan.Metrics) != 3 || plan.Metrics[2].Step != "get" || plan.Metrics[2].Measure != "latency_nano" || plan.Metrics[0].Measure != "checks" || plan.Metrics[0].Step != "" || plan.Metrics[1].Step != "named" {
 		t.Fatalf("metrics %v", plan.Metrics)
 	}
 	if plan.Thresholds[0].MetricId != 0 || plan.Thresholds[1].MetricId != 1 || plan.Thresholds[0].Limit != 0.99 {

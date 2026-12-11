@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -128,10 +129,7 @@ func HAR(text string, opts HAROptions) (string, error) {
 		}
 		if at, err := time.Parse(time.RFC3339Nano, e.StartedDateTime); err == nil {
 			if opts.KeepPauses && !prev.IsZero() && len(sc.Requests) > 0 {
-				gap := at.Sub(prev).Round(time.Millisecond)
-				if gap > 10*time.Second {
-					gap = 10 * time.Second
-				}
+				gap := min(at.Sub(prev).Round(time.Millisecond), 10*time.Second)
 				if gap > 0 {
 					sc.Requests[len(sc.Requests)-1].After = gap
 				}
@@ -284,8 +282,8 @@ func correlate(reqs []Request, entries []harEntry) []string {
 // findIssuer looks for tok in the recorded responses, latest first: a JSON
 // body field, a response header, or text in the body.
 func findIssuer(tok string, entries []harEntry) (Capture, int, bool) {
-	for j := len(entries) - 1; j >= 0; j-- {
-		resp := entries[j].Response
+	for j, entry := range slices.Backward(entries) {
+		resp := entry.Response
 		for _, h := range resp.Headers {
 			if h.Value == tok && !strings.EqualFold(h.Name, "set-cookie") {
 				return Capture{Type: "header", Rule: h.Name}, j, true

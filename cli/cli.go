@@ -305,7 +305,7 @@ func newRun(debug bool) *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
 			if !quiet && !debug {
-				writeHuman(cmd.ErrOrStderr(), summary)
+				printRunSummary(cmd.ErrOrStderr(), summary.BundleDir, summary, apdexT)
 			}
 			if htmlPath != "" {
 				if err := writeHTMLReport(summary.BundleDir, htmlPath, apdexT); err != nil {
@@ -350,12 +350,17 @@ func newRun(debug bool) *cobra.Command {
 }
 
 func newReport() *cobra.Command {
-	var htmlPath string
+	var htmlPath, title string
 	var apdexT time.Duration
+	var text bool
 	cmd := &cobra.Command{
 		Use:   "report <bundle>",
 		Short: "Regenerate the JSON summary (and an HTML report) from an evidence bundle or a fleet run directory",
-		Args:  cobra.ExactArgs(1),
+		Long: `Print a run's verdict as JSON, and optionally write the HTML report
+(--html) or print the readable end-of-run summary (--text, on stderr).
+<bundle> is a single-run evidence directory, a fleet merged/ directory,
+or the fleet run directory above it.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// A fleet run directory reads its merged/ evidence.
 			rep, err := report.LoadVerdict(args[0])
@@ -367,8 +372,18 @@ func newReport() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
+			if text {
+				errOut := cmd.ErrOrStderr()
+				color := false
+				if f, ok := errOut.(*os.File); ok {
+					color = isTerminal(f)
+				}
+				if err := report.WriteTextDir(args[0], errOut, report.TextOptions{Color: color, ApdexT: apdexT}); err != nil {
+					return &ExitError{Code: 3, Err: err}
+				}
+			}
 			if htmlPath != "" {
-				if err := writeHTMLReport(args[0], htmlPath, apdexT); err != nil {
+				if err := writeHTMLReportOpts(args[0], htmlPath, report.Options{ApdexT: apdexT, Title: title}); err != nil {
 					return &ExitError{Code: 3, Err: err}
 				}
 			}
@@ -379,14 +394,21 @@ func newReport() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report")
+	cmd.Flags().StringVar(&title, "title", "", "HTML report page title (default: plan name and run id)")
+	cmd.Flags().BoolVar(&text, "text", false, "also print the readable run summary to stderr")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
 	return cmd
 }
 
 // writeHTMLReport renders the evidence in dir as a self-contained HTML file.
 func writeHTMLReport(dir, path string, apdexT time.Duration) error {
+	return writeHTMLReportOpts(dir, path, report.Options{ApdexT: apdexT})
+}
+
+func writeHTMLReportOpts(dir, path string, opts report.Options) error {
+	opts.Version = version()
 	var buf bytes.Buffer
-	if err := report.WriteHTML(dir, &buf, report.Options{ApdexT: apdexT}); err != nil {
+	if err := report.WriteHTML(dir, &buf, opts); err != nil {
 		return fmt.Errorf("html report: %w", err)
 	}
 	return os.WriteFile(path, buf.Bytes(), 0o644)

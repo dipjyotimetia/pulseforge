@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 type junitSuites struct {
@@ -101,6 +102,16 @@ func JUnit(s *Summary) ([]byte, error) {
 	verdictCase := junitCase{Name: "verdict", Classname: "pulseforge.run", Time: num(s.DurationS)}
 	if s.ExitCode != 0 {
 		verdictCase.Failure = &junitFailure{Type: s.Verdict, Message: fmt.Sprintf("run %s: %s (exit %d)", s.Run, s.Verdict, s.ExitCode)}
+		// The reasons say why, failed journeys included, which no
+		// threshold or validity case covers.
+		var why []string
+		for _, r := range s.Reasons {
+			why = append(why, string(r.Severity)+": "+r.Message)
+		}
+		if len(why) > 0 {
+			verdictCase.Failure.Message += ": " + s.Reasons[0].Message
+			verdictCase.Failure.Text = strings.Join(why, "\n")
+		}
 	}
 	add(verdictCase)
 	doc := junitSuites{Name: "pulseforge", Tests: suite.Tests, Failures: suite.Failures, Time: suite.Time, Suites: []junitSuite{suite}}

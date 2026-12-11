@@ -47,6 +47,7 @@ func (f *observeFlags) register(cmd *cobra.Command, lingerDefault time.Duration,
 // (unless --otel-traces=false).
 func (f *observeFlags) observe(otelEndpoint string) (run.Observe, error) {
 	o := run.Observe{
+		Version:       version(),
 		MetricsLinger: f.linger,
 		OTELInterval:  f.otelInterval,
 		Tracing:       otelEndpoint != "" && f.otelTraces,

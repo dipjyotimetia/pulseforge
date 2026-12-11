@@ -222,10 +222,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 	if cap == nil {
 		cap = []byte(`{}`)
 	}
-	done := mono()
-	if done < dispatched {
-		done = dispatched
-	}
+	done := max(mono(), dispatched)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""

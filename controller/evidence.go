@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	runsummary "github.com/dipjyotimetia/pulseforge/engine/summary"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +18,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	runsummary "github.com/dipjyotimetia/pulseforge/engine/summary"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 	"google.golang.org/protobuf/proto"
@@ -317,9 +317,12 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 			report.ObjectiveFail = false
 		}
 	}
-	m.merged = merged
-	m.mergedHists = hists
-	m.mergedJourneys = journeys
+	// The merged results become visible (Report, MergedCounters, ...) only
+	// once the merged evidence is on disk: a Finish that fails to write it
+	// leaves the phase unchanged and must not leave a verdict behind.
+	// mergedSpan is set up front because the bundle writer reads it, and
+	// put back if the write fails.
+	prevSpan := m.mergedSpan
 	if !m.startAt.IsZero() {
 		end := time.Now()
 		if hard := m.startAt.Add(m.hardEnd); end.After(hard) {
@@ -329,7 +332,20 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 			m.mergedSpan = end.Sub(m.startAt)
 		}
 	}
+	if err := m.writeMergedLocked(ids, merged, hists, journeys, report, missing, clocks); err != nil {
+		m.mergedSpan = prevSpan
+		return err
+	}
+	m.merged = merged
+	m.mergedHists = hists
+	m.mergedJourneys = journeys
 	m.report = &report
+	return nil
+}
+
+// writeMergedLocked writes the merged evidence directory, when the manager
+// has an evidence directory and an open run. The caller holds m.mu.
+func (m *Manager) writeMergedLocked(ids []string, merged map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, report verdict.Report, missing int, clocks map[string]WorkerClock) error {
 	if m.dir == "" || m.runID == "" {
 		return nil
 	}

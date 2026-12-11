@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"io"
+	"maps"
 	"os/exec"
 	"strings"
 	"sync"
@@ -153,9 +154,7 @@ func copyStrings(in map[string]string) map[string]string {
 		return nil
 	}
 	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
+	maps.Copy(out, in)
 	return out
 }
 
@@ -712,9 +711,7 @@ func (a *adapter) replay(client adapterv0.AdapterClient) error {
 	a.mu.Lock()
 	prep := a.prepared
 	sessions := make(map[string]map[string]string, len(a.sessions))
-	for k, v := range a.sessions {
-		sessions[k] = v
-	}
+	maps.Copy(sessions, a.sessions)
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), replayTimeout)
 	defer cancel()

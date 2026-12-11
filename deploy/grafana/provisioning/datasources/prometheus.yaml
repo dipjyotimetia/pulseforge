@@ -1,0 +1,17 @@
+# Grafana data source provisioning for the PulseForge dashboard.
+# Mount at /etc/grafana/provisioning/datasources/. Point url at your
+# Prometheus (or Mimir, Thanos, VictoriaMetrics); the demo stack in
+# docker-compose.yaml runs one at http://prometheus:9090.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    jsonData:
+      # Match the scrape interval so $__rate_interval spans four scrapes.
+      timeInterval: 5s
+      httpMethod: POST

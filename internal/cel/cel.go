@@ -398,7 +398,7 @@ func (sizeCost) EstimateCallCost(_, overload string, _ *checker.AstNode, args []
 	outMin, _ := outSize(overload, in.Min)
 	outMax, _ := outSize(overload, in.Max)
 	est := &checker.CallEstimate{
-		CostEstimate: checker.CostEstimate{Min: callCost(in.Min, outMin), Max: callCost(in.Max, outMax)},
+		Min: callCost(in.Min, outMin), Max: callCost(in.Max, outMax),
 	}
 	if overload != "seeded_random_int_int_int" {
 		// The encoders' minima are exact for known input, but decoders and

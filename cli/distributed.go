@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -180,27 +181,13 @@ state or controller failover.`,
 			if err := mgr.Open(op, plan); err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			runID := plan.GetHeader().GetName()
-			if runID == "" {
-				runID = "run"
-			}
+			runID := controller.PlanRunID(plan)
 			fmt.Fprintf(cmd.OutOrStdout(), "listening %s run %s (dashboard and /metrics on the same address)\n", lis.Addr(), runID)
 			errCh := make(chan error, 1)
 			go func() { errCh <- mgr.Serve(lis) }()
 			tickCtx, tickStop := context.WithCancel(cmd.Context())
 			defer tickStop()
-			go func() {
-				t := time.NewTicker(time.Second)
-				defer t.Stop()
-				for {
-					select {
-					case <-tickCtx.Done():
-						return
-					case now := <-t.C:
-						_ = mgr.Tick(now)
-					}
-				}
-			}()
+			go tickManager(tickCtx, mgr, managerTickEvery)
 			var runErr error
 			var endPhase controller.Phase
 			if auto {
@@ -216,7 +203,7 @@ state or controller failover.`,
 			mgr.Stop()
 			_ = lis.Close()
 			err = <-errCh
-			if err != nil && !strings.Contains(err.Error(), "closed") && !strings.Contains(err.Error(), "stopped") {
+			if err != nil && !serverClosed(err) {
 				return err
 			}
 			if runErr != nil {
@@ -899,6 +886,31 @@ name cannot join this one.`,
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "token lifetime (join: default 24h; others: 0 never expires)")
 	cmd.Flags().StringVar(&nonce, "nonce", "", "join: the run's nonce (default: a new random one, printed on stderr)")
 	return cmd
+}
+
+// managerTickEvery is how often the CLI drives Manager.Tick, which expires
+// leases and moves a run past its hard end to finalizing.
+const managerTickEvery = time.Second
+
+// tickManager calls mgr.Tick every interval until ctx ends.
+func tickManager(ctx context.Context, mgr *controller.Manager, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			_ = mgr.Tick(now)
+		}
+	}
+}
+
+// serverClosed reports whether err from Manager.Serve only says that the
+// listener or server was shut down on purpose (Stop, or the listener
+// closed first), which is how every controller run ends.
+func serverClosed(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, http.ErrServerClosed)
 }
 
 // isLoopback reports whether a listen address only accepts local clients.

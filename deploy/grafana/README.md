@@ -1,0 +1,83 @@
+# PulseForge Grafana dashboard
+
+`pulseforge-dashboard.json` (uid `pulseforge-run`) shows a PulseForge run
+from its Prometheus metrics, live while it runs and afterwards. It needs
+Grafana 11 or later and any Prometheus-compatible data source (Prometheus,
+Mimir, Thanos, VictoriaMetrics).
+
+![Run overview](../../docs/images/grafana-overview.png)
+
+![Latency: percentiles against the SLO, bucket heatmap, per-step p95 and p99, Apdex, latency against load](../../docs/images/grafana-latency.png)
+
+![Distributed fleet: per-worker throughput, p99, load share, in flight and error ratio](../../docs/images/grafana-fleet.png)
+
+![Generator health: scheduler lag against the 2 ms gate, dropped arrivals, bytes and concurrency](../../docs/images/grafana-generator-health.png)
+
+## Try it
+
+```sh
+docker compose -f deploy/grafana/docker-compose.yaml up -d
+pulseforge demo-server --listen 127.0.0.1:8080 &
+pulseforge run plan.yaml --metrics-listen :9464 --metrics-linger 15s
+open http://localhost:3000/d/pulseforge-run
+```
+
+The stack runs Prometheus 3 (port 9090, scraping `host.docker.internal:9464`
+to `:9468` every 5s, with the alert rules from
+`deploy/prometheus/pulseforge-rules.yaml` loaded) and Grafana (port 3000,
+anonymous viewer access, `admin`/`admin` to edit). Runs that Prometheus
+cannot scrape can push instead:
+`--prom-remote-write http://localhost:9090/api/v1/write`.
+
+A distributed run on one machine: start the controller (off port 9090,
+which Prometheus uses) and give each worker its own metrics port.
+(`pulseforge local` does not pass `--metrics-listen` to its worker
+processes.)
+
+```sh
+export PULSEFORGE_SECRET=$(openssl rand -hex 32)
+pulseforge controller plan.yaml --workers 3 --auto --listen 127.0.0.1:7070 &
+for i in 1 2 3; do
+  pulseforge worker plan.yaml --controller 127.0.0.1:7070 --subject worker-$i \
+    --metrics-listen :946$((i + 4)) &
+done
+```
+
+## Into an existing Grafana
+
+- `provisioning/datasources/prometheus.yaml`: a Prometheus data source. Set
+  `url`, and keep `timeInterval` equal to your scrape interval.
+- `provisioning/dashboards/pulseforge.yaml`: a file provider that loads every
+  dashboard in `/var/lib/grafana/dashboards/pulseforge` into a `PulseForge`
+  folder. Put `pulseforge-dashboard.json` there.
+
+Or import the JSON by hand (Dashboards > New > Import) and pick the data
+source.
+
+## What it shows
+
+| Row | Panels |
+| --- | --- |
+| Run overview | PASS/FAIL against the `slo_p95` and `slo_error` objectives, throughput, error rate, p95, p99, Apdex, active VUs, failed journeys, checks passed, data rate, dropped arrivals, scheduler lag p99, workers, plan and version |
+| Throughput & errors | requests/s by step, errors/s by class and status, error ratio against the SLO, responses by status |
+| Latency | p50/p90/p95/p99 against the SLO, a heatmap of the latency buckets, p95 and p99 by step, Apdex over time, latency against load |
+| Journeys & checks | journey duration percentiles, outcomes per second, check pass rate per check, VUs by scenario, check failures |
+| Distributed fleet | requests/s, p99, load share, in flight and error ratio per worker |
+| Generator health | scheduler lag p99 against the 2 ms validity gate, its distribution, dropped arrivals, bytes sent and received, in flight and VUs |
+| Per-step breakdown | a table of requests, RPS, error %, mean, p50, p95 and p99 per step over the time range |
+
+Overview stats and the table cover the selected time range (`$__range`);
+graphs use `$__rate_interval`. Percentiles merge every worker's buckets
+before `histogram_quantile`, so they are fleet percentiles, not averages of
+per-worker percentiles. They are estimates within one bucket; the exact
+values are in the evidence bundle, `summary.json` and the HTML report.
+
+Variables: `run` (latest first), `scenario`, `step`, `worker`, `apdex_t` and
+`apdex_f` (Apdex satisfied and frustrated thresholds; bucket bounds, since
+Apdex is computed from the buckets), `slo_p95` (ms) and `slo_error` (%).
+Each run's start is an annotation, from
+`pulseforge_run_start_timestamp_seconds`.
+
+The metrics are described in [docs/observability.md](../../docs/observability.md).
+`deploy/deploy_test.go` checks that every query uses metrics and labels that
+`engine/export` exports.

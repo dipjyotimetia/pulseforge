@@ -2,6 +2,8 @@ package compiler
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,10 +78,8 @@ func (b *builder) checkAdapterKind(adapter, kind string, at *yNode, field string
 	if !ok {
 		return
 	}
-	for _, k := range kinds {
-		if k == kind {
-			return
-		}
+	if slices.Contains(kinds, kind) {
+		return
 	}
 	b.diagf(at, "PF009", field+".kind", "adapter %s has no kind %q (want %s)", adapter, kind, strings.Join(kinds, ", "))
 }
@@ -170,9 +170,7 @@ func (b *builder) setAdapterOptions(name string, opts map[string]string) {
 	if capb.Options == nil {
 		capb.Options = map[string]string{}
 	}
-	for k, v := range opts {
-		capb.Options[k] = v
-	}
+	maps.Copy(capb.Options, opts)
 }
 
 func (b *builder) tlsOptions(n *yNode, field, adapter string, opts map[string]string) {

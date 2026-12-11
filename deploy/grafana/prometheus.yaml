@@ -1,0 +1,24 @@
+# Prometheus configuration for the demo stack (docker-compose.yaml): scrapes
+# a PulseForge run on the Docker host every 5s and loads the PulseForge
+# recording and alerting rules.
+#
+#   pulseforge run plan.yaml --metrics-listen :9464 --metrics-linger 15s
+#
+# Distributed runs on one host: give each worker its own port
+# (pulseforge worker --metrics-listen :9465, :9466, ...).
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+rule_files:
+  - /etc/prometheus/rules/pulseforge-rules.yaml
+scrape_configs:
+  - job_name: pulseforge
+    # Keep the run and worker labels pulseforge sets on every series.
+    honor_labels: true
+    static_configs:
+      - targets:
+          - host.docker.internal:9464
+          - host.docker.internal:9465
+          - host.docker.internal:9466
+          - host.docker.internal:9467
+          - host.docker.internal:9468

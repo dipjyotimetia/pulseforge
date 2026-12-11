@@ -89,43 +89,14 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if !bytes.Equal(req.GetPlanContentDigest(), m.digest) {
 		return nil, status.Error(codes.FailedPrecondition, "plan digest mismatch")
 	}
-	// The first worker to register sets the fleet's engine build and data
-	// digest; a worker that differs would merge results from another
-	// build or other input files into the same verdict. Workers that send
-	// neither (older builds) are not checked.
-	if v := req.GetEngineVersion(); v != "" {
-		if m.fleetVersion == "" {
-			m.fleetVersion = v
-		} else if v != m.fleetVersion {
-			return nil, status.Error(codes.FailedPrecondition, fmt.Sprintf("engine version %q differs from the fleet's %q", v, m.fleetVersion))
-		}
-	}
-	if d := req.GetDataDigest(); len(d) > 0 {
-		if m.fleetData == nil {
-			m.fleetData = append([]byte(nil), d...)
-		} else if !bytes.Equal(d, m.fleetData) {
-			return nil, status.Error(codes.FailedPrecondition, "data files differ from the fleet's (data digest mismatch)")
-		}
+	if err := m.checkFleetIdentityLocked(req); err != nil {
+		return nil, err
 	}
 	workerID := req.GetWorkerInstanceId()
 	join := id.Role == RoleJoin
 	if join {
-		// A join token is scoped to one run, expires, carries the run's
-		// nonce, and names no worker: the instance id names the worker,
-		// and the worker gets its own token. An unscoped join token (from
-		// an older release) never expires and is refused.
-		if id.Run != m.runID || id.Expiry.IsZero() {
-			return nil, status.Error(codes.PermissionDenied, errUnauthorized.Error())
-		}
-		if m.joinNonce != "" && subtle.ConstantTimeCompare([]byte(id.Subject), []byte(m.joinNonce)) != 1 {
-			return nil, status.Error(codes.PermissionDenied, errUnauthorized.Error())
-		}
-		if len(m.slots) == 0 {
-			// The expected worker count is what caps join registrations.
-			return nil, status.Error(codes.FailedPrecondition, "join tokens need an expected worker count (controller --workers N)")
-		}
-		if workerID == "" {
-			return nil, status.Error(codes.InvalidArgument, "join registration needs a worker instance id")
+		if err := m.checkJoinLocked(id, workerID); err != nil {
+			return nil, err
 		}
 	}
 	if workerID == "" {
@@ -233,6 +204,49 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
 		},
 	}, nil
+}
+
+// checkFleetIdentityLocked holds every worker to the engine build and data
+// digest the first worker to register reported; a worker that differs
+// would merge results from another build or other input files into the
+// same verdict. Workers that send neither (older builds) are not checked.
+func (m *Manager) checkFleetIdentityLocked(req *workerv0.RegisterRequest) error {
+	if v := req.GetEngineVersion(); v != "" {
+		if m.fleetVersion == "" {
+			m.fleetVersion = v
+		} else if v != m.fleetVersion {
+			return status.Error(codes.FailedPrecondition, fmt.Sprintf("engine version %q differs from the fleet's %q", v, m.fleetVersion))
+		}
+	}
+	if d := req.GetDataDigest(); len(d) > 0 {
+		if m.fleetData == nil {
+			m.fleetData = append([]byte(nil), d...)
+		} else if !bytes.Equal(d, m.fleetData) {
+			return status.Error(codes.FailedPrecondition, "data files differ from the fleet's (data digest mismatch)")
+		}
+	}
+	return nil
+}
+
+// checkJoinLocked validates a join-token registration. A join token is
+// scoped to one run, expires, carries the run's nonce, and names no worker:
+// the instance id names the worker, and the worker gets its own token. An
+// unscoped join token (from an older release) never expires and is refused.
+func (m *Manager) checkJoinLocked(id Identity, workerID string) error {
+	if id.Run != m.runID || id.Expiry.IsZero() {
+		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+	}
+	if m.joinNonce != "" && subtle.ConstantTimeCompare([]byte(id.Subject), []byte(m.joinNonce)) != 1 {
+		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+	}
+	if len(m.slots) == 0 {
+		// The expected worker count is what caps join registrations.
+		return status.Error(codes.FailedPrecondition, "join tokens need an expected worker count (controller --workers N)")
+	}
+	if workerID == "" {
+		return status.Error(codes.InvalidArgument, "join registration needs a worker instance id")
+	}
+	return nil
 }
 
 // Session answers heartbeats and forwards queued scenario commands.

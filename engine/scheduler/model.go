@@ -3,6 +3,7 @@ package scheduler
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -142,12 +143,7 @@ func scenarioExcluded(cfg Config, index uint32) bool {
 	if len(cfg.OnlyScenarios) == 0 {
 		return false
 	}
-	for _, id := range cfg.OnlyScenarios {
-		if id == index {
-			return false
-		}
-	}
-	return true
+	return !slices.Contains(cfg.OnlyScenarios, index)
 }
 
 func parsePolicy(s string) (policy, error) {
@@ -290,11 +286,11 @@ func ExpectedArrivals(plan *planv0.Plan, window time.Duration, only []uint32) (t
 // Weight multiplies constant, Poisson, and ramp rates.
 func splitWeight(s string) (string, float64, error) {
 	const mark = ",weight="
-	i := strings.Index(s, mark)
-	if i < 0 {
+	before, after, ok := strings.Cut(s, mark)
+	if !ok {
 		return s, 1, nil
 	}
-	rest := s[i+len(mark):]
+	rest := after
 	if rest == "" || strings.Contains(rest, ",") {
 		return "", 0, fmt.Errorf("scheduler: unknown workload model %q", s)
 	}
@@ -302,7 +298,7 @@ func splitWeight(s string) (string, float64, error) {
 	if err != nil || !(w > 0) || math.IsNaN(w) || math.IsInf(w, 0) {
 		return "", 0, fmt.Errorf("scheduler: invalid weight in %q", s)
 	}
-	return s[:i], w, nil
+	return before, w, nil
 }
 
 func parsePerSecond(body, prefix string) (float64, error) {
@@ -350,20 +346,14 @@ func gapFromRate(rate float64) (int64, error) {
 		return 0, fmt.Errorf("scheduler: non-positive rate")
 	}
 	if rate == math.Trunc(rate) && rate <= float64(math.MaxInt64) {
-		g := int64(1_000_000_000) / int64(rate)
-		if g < 1 {
-			g = 1
-		}
+		g := max(int64(1_000_000_000)/int64(rate), 1)
 		return g, nil
 	}
 	ns := 1e9 / rate
 	if ns >= float64(math.MaxInt64) {
 		return math.MaxInt64, nil
 	}
-	g := int64(ns)
-	if g < 1 {
-		g = 1
-	}
+	g := max(int64(ns), 1)
 	return g, nil
 }
 

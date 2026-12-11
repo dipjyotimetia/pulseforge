@@ -38,10 +38,7 @@ func applyDeadline(ctx context.Context, deadlineMono int64, grace time.Duration,
 		}
 		return context.WithDeadline(ctx, time.Unix(0, deadlineMono).Add(grace))
 	}
-	remain := time.Duration(deadlineMono-clock.Mono()) + grace
-	if remain < 0 {
-		remain = 0
-	}
+	remain := max(time.Duration(deadlineMono-clock.Mono())+grace, 0)
 	return context.WithTimeout(ctx, remain)
 }
 

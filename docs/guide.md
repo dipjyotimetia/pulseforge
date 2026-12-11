@@ -60,6 +60,13 @@ pulseforge validate checkout.yaml
 pulseforge run checkout.yaml --out evidence --html report.html
 ```
 
+Every op step is measured: reports, `summary.json` and Prometheus show
+latency, rate and errors for each step without a `metrics:` entry. List a
+step under `metrics:` to set a threshold on it or to measure something other
+than `latency_nano` (`service_nano`, `ttfb_nano`). An unnamed op step is
+reported as `L<line>_<kind>`, such as `L31_post`; name steps to get readable
+reports.
+
 Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops
 scheduling at `hardEnd`; see [Concurrency](#concurrency) for what happens to
 journeys still in flight.

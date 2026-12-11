@@ -25,6 +25,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/report/reasons"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 	"google.golang.org/protobuf/proto"
@@ -50,6 +51,49 @@ type Summary struct {
 	ErrorClasses  map[string]uint64       `json:"error_classes"`
 	Thresholds    []verdict.ObjectiveJSON `json:"thresholds"`
 	Validity      []verdict.ValidityJSON  `json:"validity"`
+
+	// Fields added within summary/v1; readers of older files see them
+	// empty.
+
+	// Reasons explains the verdict, most severe first: each failed
+	// validity signal and objective, failed journeys with the top failing
+	// step, interrupted journeys and failovers (warnings).
+	Reasons []reasons.Reason `json:"reasons"`
+	// Scenarios are per-scenario journey outcomes and journey duration.
+	Scenarios map[string]Scenario `json:"scenarios,omitempty"`
+	// Checks are soft checks by name.
+	Checks []Check `json:"checks,omitempty"`
+	// Data is bytes sent and received, when the adapters report them.
+	Data *Data `json:"data,omitempty"`
+}
+
+// Scenario is one scenario's journeys. Duration runs from a journey's
+// intended start to its end, for completed and failed journeys.
+type Scenario struct {
+	Started     uint64  `json:"started"`
+	Completed   uint64  `json:"completed"`
+	Failed      uint64  `json:"failed"`
+	Interrupted uint64  `json:"interrupted"`
+	FailureRate float64 `json:"failure_rate"`
+	RatePerS    float64 `json:"rate_per_s"`
+	Duration    *Metric `json:"duration,omitempty"`
+}
+
+// Check is one soft check's pass count.
+type Check struct {
+	Name     string  `json:"name"`
+	Total    uint64  `json:"total"`
+	Passed   uint64  `json:"passed"`
+	Failed   uint64  `json:"failed"`
+	PassRate float64 `json:"pass_rate"`
+}
+
+// Data is the run's transfer volume.
+type Data struct {
+	BytesSent     uint64  `json:"bytes_sent"`
+	BytesReceived uint64  `json:"bytes_received"`
+	SentPerS      float64 `json:"sent_per_s"`
+	ReceivedPerS  float64 `json:"received_per_s"`
 }
 
 // Metric is one latency series' digest. Times are milliseconds.
@@ -92,6 +136,12 @@ type Input struct {
 	Digests    map[string]Metric
 	Objectives []evidencev0.ObjectiveRecord
 	Validity   []evidencev0.ValidityRecord
+	// Journeys are run totals when known (run.json); otherwise they come
+	// from the journeys.<scenario>.* counters.
+	JourneysStarted, JourneysFailed, JourneysInterrupted uint64
+	// Failovers and MissingWorkers describe a fleet run.
+	Failovers      int
+	MissingWorkers []string
 }
 
 // Build computes a summary from in-memory run results.
@@ -143,7 +193,103 @@ func Build(in Input) *Summary {
 		}
 		s.Metrics[k] = m
 	}
+	s.Reasons = reasons.Compute(reasons.Input{
+		ExitCode: in.ExitCode, Validity: in.Validity, Objectives: in.Objectives, Counters: in.Counters,
+		JourneysStarted: in.JourneysStarted, JourneysFailed: in.JourneysFailed, JourneysInterrupted: in.JourneysInterrupted,
+		Failovers: in.Failovers, MissingWorkers: in.MissingWorkers,
+	})
+	if s.Reasons == nil {
+		s.Reasons = []reasons.Reason{}
+	}
+	s.Scenarios = scenarios(in.Counters, in.Histograms, secs)
+	s.Checks = checks(in.Counters)
+	if sent, recv := in.Counters["bytes.sent"], in.Counters["bytes.received"]; sent+recv > 0 {
+		s.Data = &Data{BytesSent: sent, BytesReceived: recv}
+		if secs > 0 {
+			s.Data.SentPerS = round(float64(sent)/secs, 1)
+			s.Data.ReceivedPerS = round(float64(recv)/secs, 1)
+		}
+	}
 	return s
+}
+
+// scenarios reads journeys.<scenario>.<outcome> counters and the
+// journey_nano:<scenario> histograms.
+func scenarios(c map[string]uint64, hists map[string]*hdr.Histogram, secs float64) map[string]Scenario {
+	out := map[string]Scenario{}
+	for k, v := range c {
+		rest, ok := strings.CutPrefix(k, "journeys.")
+		if !ok {
+			continue
+		}
+		i := strings.LastIndex(rest, ".")
+		if i <= 0 {
+			continue
+		}
+		name, outcome := rest[:i], rest[i+1:]
+		sc := out[name]
+		switch outcome {
+		case "completed":
+			sc.Completed = v
+		case "failed":
+			sc.Failed = v
+		case "interrupted":
+			sc.Interrupted = v
+		default:
+			continue
+		}
+		out[name] = sc
+	}
+	for k, h := range hists {
+		name, ok := strings.CutPrefix(k, "journey_nano:")
+		if !ok || h == nil || h.TotalCount() == 0 {
+			continue
+		}
+		sc := out[name]
+		d := digest(h)
+		sc.Duration = &d
+		out[name] = sc
+	}
+	for name, sc := range out {
+		sc.Started = sc.Completed + sc.Failed + sc.Interrupted
+		if sc.Started > 0 {
+			sc.FailureRate = round(float64(sc.Failed)/float64(sc.Started), 6)
+		}
+		if secs > 0 {
+			sc.RatePerS = round(float64(sc.Completed+sc.Failed)/secs, 3)
+		}
+		if sc.Duration != nil && secs > 0 {
+			sc.Duration.RatePerS = sc.RatePerS
+		}
+		out[name] = sc
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// checks reads checks.<name>.total and .pass counters.
+func checks(c map[string]uint64) []Check {
+	var out []Check
+	for k, total := range c {
+		rest, ok := strings.CutPrefix(k, "checks.")
+		if !ok {
+			continue
+		}
+		name, ok := strings.CutSuffix(rest, ".total")
+		if !ok || name == "" {
+			continue
+		}
+		pass := min(c["checks."+name+".pass"], total)
+		ch := Check{Name: name, Total: total, Passed: pass, Failed: total - pass}
+		if total > 0 {
+			ch.PassRate = round(float64(pass)/float64(total), 6)
+		}
+		out = append(out, ch)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 func digest(h *hdr.Histogram) Metric {
@@ -216,6 +362,9 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 			Start    int64  `json:"start_unix_nano"`
 			End      int64  `json:"end_unix_nano"`
 			ExitCode *int   `json:"exit_code"`
+			Started  uint64 `json:"journeys_started"`
+			Failed   uint64 `json:"journeys_failed"`
+			Intr     uint64 `json:"journeys_interrupted"`
 		}
 		if err := json.Unmarshal(raw, &info); err != nil {
 			return nil, fmt.Errorf("run.json: %w", err)
@@ -230,6 +379,7 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		if info.ExitCode != nil {
 			in.ExitCode, exitKnown = *info.ExitCode, true
 		}
+		in.JourneysStarted, in.JourneysFailed, in.JourneysInterrupted = info.Started, info.Failed, info.Intr
 	}
 
 	// Counters: counters.pb (bundle) or counters.json (merged).
@@ -290,14 +440,33 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 			in.Run = filepath.Base(dir)
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "fleet.json")); err == nil && in.Duration == 0 {
+	if raw, err := os.ReadFile(filepath.Join(dir, "fleet.json")); err == nil {
 		var fl struct {
-			Start int64 `json:"start_unix_nano"`
-			End   int64 `json:"end_unix_nano"`
+			Start     int64    `json:"start_unix_nano"`
+			End       int64    `json:"end_unix_nano"`
+			Failovers int      `json:"failovers"`
+			Workers   []string `json:"workers"`
+			PerWorker map[string]struct {
+				Uploaded bool `json:"uploaded"`
+				Evicted  bool `json:"evicted"`
+			} `json:"per_worker"`
 		}
-		if json.Unmarshal(raw, &fl) == nil && fl.End > fl.Start && fl.Start > 0 {
-			in.StartedAt = time.Unix(0, fl.Start)
-			in.Duration = time.Duration(fl.End - fl.Start)
+		if json.Unmarshal(raw, &fl) == nil {
+			if in.Duration == 0 && fl.End > fl.Start && fl.Start > 0 {
+				in.StartedAt = time.Unix(0, fl.Start)
+				in.Duration = time.Duration(fl.End - fl.Start)
+			}
+			in.Failovers = fl.Failovers
+			ids := make([]string, 0, len(fl.PerWorker))
+			for id := range fl.PerWorker {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			for _, id := range ids {
+				if p := fl.PerWorker[id]; !p.Uploaded && !p.Evicted {
+					in.MissingWorkers = append(in.MissingWorkers, id)
+				}
+			}
 		}
 	}
 

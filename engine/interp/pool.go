@@ -78,10 +78,7 @@ func (p *Pool) Put(s *Session) {
 	s.detach()
 	p.mu.Lock()
 	if len(p.free) == cap(p.free) {
-		ncap := cap(p.free) * 2
-		if ncap < 1 {
-			ncap = 1
-		}
+		ncap := max(cap(p.free)*2, 1)
 		next := make([]*Session, len(p.free), ncap)
 		copy(next, p.free)
 		p.free = next

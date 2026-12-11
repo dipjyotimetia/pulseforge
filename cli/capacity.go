@@ -150,8 +150,7 @@ func checkOutDir(dir string, force bool) error {
 		return nil
 	}
 	if err != nil {
-		var pe *os.PathError
-		if errors.As(err, &pe) {
+		if _, ok := errors.AsType[*os.PathError](err); ok {
 			if fi, serr := os.Stat(dir); serr == nil && !fi.IsDir() {
 				return &ExitError{Code: 3, Err: fmt.Errorf("--out %s exists and is not a directory", dir)}
 			}

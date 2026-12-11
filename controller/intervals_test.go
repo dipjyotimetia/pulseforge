@@ -225,7 +225,7 @@ func TestFinishWritesMergedTimeSeries(t *testing.T) {
 		if err := report.WriteHTML(d, &html, report.Options{}); err != nil {
 			t.Fatalf("report on %s: %v", d, err)
 		}
-		if !strings.Contains(html.String(), `id="throughput-svg"`) || !strings.Contains(html.String(), `<table id="workers">`) {
+		if !strings.Contains(html.String(), `id="throughput-svg"`) || !strings.Contains(html.String(), `id="workers"`) {
 			t.Fatalf("fleet report from %s lacks the time series or worker table", d)
 		}
 	}

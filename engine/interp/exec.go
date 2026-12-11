@@ -58,10 +58,7 @@ func Execute(ctx context.Context, req Request) (Result, error) {
 	}
 	pool := req.Pool
 	if pool == nil {
-		slots := int(req.Plan.Scenarios[req.Scenario].VariableSlotCount)
-		if slots < 8 {
-			slots = 8
-		}
+		slots := max(int(req.Plan.Scenarios[req.Scenario].VariableSlotCount), 8)
 		pool = NewPool(1, slots, limit)
 	}
 	sess := pool.Get()

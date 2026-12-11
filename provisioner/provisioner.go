@@ -155,10 +155,7 @@ func Calibrate(plan *planv0.Plan, workers int) (Resources, error) {
 	if plan == nil {
 		return Resources{}, errors.New("provisioner: nil plan")
 	}
-	replicas := workers
-	if replicas < 1 {
-		replicas = 1
-	}
+	replicas := max(workers, 1)
 	var sum int64
 	for _, sc := range plan.GetScenarios() {
 		if sc == nil {

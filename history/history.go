@@ -185,7 +185,6 @@ func mannWhitney(candidate, baseline []float64) (u, p float64, ranked bool) {
 	if len(candidate) == 0 || len(baseline) == 0 {
 		return 0, 0, false
 	}
-	ranked = true
 	for _, c := range candidate {
 		for _, b := range baseline {
 			switch {
