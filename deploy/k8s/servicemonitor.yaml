@@ -1,0 +1,46 @@
+# Prometheus Operator scrape config for PulseForge.
+#
+# Workers serve /metrics on the container port named "metrics" for the
+# length of a run (worker --metrics-listen; `pulseforge provision` sets it).
+# The ServiceMonitor scrapes any Service labelled
+# app.kubernetes.io/name=pulseforge with a port named "metrics", such as the
+# headless Service below. The release label must match your Prometheus's
+# serviceMonitorSelector. Runs are short, so the interval is short too.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pulseforge-worker-metrics
+  labels:
+    app.kubernetes.io/name: pulseforge
+    app.kubernetes.io/component: worker
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: pulseforge
+    app.kubernetes.io/component: worker
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: pulseforge
+  labels:
+    app.kubernetes.io/name: pulseforge
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pulseforge
+  namespaceSelector:
+    any: true
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 5s
+      scrapeTimeout: 4s
+      # Keep the run's own labels (run, scenario, step, worker) over the
+      # target labels Prometheus would add.
+      honorLabels: true

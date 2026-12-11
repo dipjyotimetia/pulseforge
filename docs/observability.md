@@ -1,0 +1,218 @@
+# Observability
+
+What a pulseforge run exposes while it runs and leaves behind when it ends:
+the Prometheus endpoint, Prometheus remote-write, OTLP metrics and traces,
+`summary.json`, JUnit, the per-request output and run history.
+
+The evidence bundle (`counters.pb`, `histograms/`, `intervals/NNN.pb`) stays
+the source of truth for the verdict and for over-time charts. Everything here
+is derived from the same measurements.
+
+## Prometheus metrics
+
+`pulseforge run --metrics-listen 127.0.0.1:9464` (and `pulseforge worker
+--metrics-listen :9464`) serves `GET /metrics` in the Prometheus text format
+(version 0.0.4). It is unauthenticated, like most exporters; bind it to
+loopback or a private interface.
+
+Every series carries `run` (the run id) and `worker` (the worker id in a
+distributed run, `local` for a standalone run).
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `pulseforge_requests_total` | counter | `scenario`, `step`, `status`, `error_class` | Operations sent. `status` is the protocol status (`200`, `503`, a gRPC code) or `ok`/`error` when the protocol has none. `error_class` is empty for a successful op, otherwise the adapter's class (`http_status`, `timeout`, `transport`, ...). |
+| `pulseforge_request_duration_seconds` | histogram | `scenario`, `step` | Intended-to-completed latency (coordinated-omission corrected: measured from when the request was due, not when it was sent). Buckets: 1ms, 2.5ms, 5ms, 7.5ms, 10ms, 25ms, 50ms, 75ms, 100ms, 250ms, 500ms, 750ms, 1s, 2.5s, 5s, 7.5s, 10s, 30s, 60s, +Inf. Ops that never completed (a transport error before a response) are counted in `requests_total` but have no duration. |
+| `pulseforge_journeys_total` | counter | `scenario`, `outcome` | Journeys by outcome: `completed`, `failed`, `interrupted` (cut off by the hard end), `missed` (due inside the window but never started), `paused` (skipped while the run was paused). All five are exported from the start, at 0. |
+| `pulseforge_vus` | gauge | `scenario` | Journeys (virtual users) executing now. |
+| `pulseforge_in_flight` | gauge | | Operations sent and awaiting a response. |
+| `pulseforge_data_sent_bytes_total` | counter | | Request bytes: request line, headers and body. |
+| `pulseforge_data_received_bytes_total` | counter | | Response bytes: status line, headers and body. |
+| `pulseforge_dropped_arrivals_total` | counter | `scenario` | Arrivals due inside the window that were never started (queue full, `inFlight` ceiling, run cancelled). |
+| `pulseforge_scheduler_lag_seconds` | histogram | | How late the scheduler dispatched each open-loop arrival. Buckets from 50us to 10s. |
+
+`step` is the step name of the plan metric bound to the step; a step without
+a metric is `step_<index>` (its index in the compiled plan). `scenario` is the
+scenario name taken from the plan's metrics; a scenario without one is
+`scenario_<index>`.
+
+Byte counts are application-level and come from the adapter. The built-in
+HTTP adapter reports them; TLS and HTTP/2 framing are not included. Other
+adapters (gRPC, WebSocket, pub/sub, Temporal) report 0 for now.
+
+`pulseforge_journeys_total` has a `worker` label as well, beyond the minimal
+label set, so series from different workers never collide under
+remote-write.
+
+Example queries:
+
+```promql
+# Request rate by step
+sum by (scenario, step) (rate(pulseforge_requests_total[1m]))
+# Error ratio
+sum(rate(pulseforge_requests_total{error_class!=""}[1m])) / sum(rate(pulseforge_requests_total[1m]))
+# p95 latency per step, across workers
+histogram_quantile(0.95, sum by (le, scenario, step) (rate(pulseforge_request_duration_seconds_bucket[1m])))
+```
+
+Classic-bucket percentiles are estimates within one bucket. The exact values
+are in the evidence bundle and `summary.json`.
+
+### Endpoint lifetime
+
+The endpoint comes up before the first arrival. `--metrics-linger DURATION`
+keeps it serving after the run ends, so the last scrape sees final values.
+The process waits for the linger (Ctrl-C ends the wait). The default is `0`
+for `run` and `15s` for `worker`. A worker uploads its evidence first and then
+lingers.
+
+### Breaking change
+
+Earlier versions exported every engine counter as `pulseforge_<name>_total`
+(with doubled suffixes such as `..._total_total`) and latency as the
+`pulseforge_latency_seconds` summary. Those series are gone; use the metrics
+above. The full counter table is still in the evidence bundle and
+`summary.json`.
+
+## Prometheus remote-write
+
+```
+pulseforge run plan.yaml \
+  --prom-remote-write https://prometheus.example/api/v1/write \
+  --prom-remote-write-header "Authorization=Bearer $TOKEN" \
+  --prom-remote-write-header "X-Scope-OrgID=load-tests"
+```
+
+Remote-write 1.0 (snappy-compressed protobuf `WriteRequest`,
+`X-Prometheus-Remote-Write-Version: 0.1.0`). It pushes the series above every
+`--prom-remote-write-interval` (default 5s) and makes one last push with the
+final values when the run ends. Histograms are sent as `_bucket{le=...}`,
+`_sum` and `_count` series. A failed push is reported once on stderr, and the
+count of failed pushes is printed at the end. A failed push never fails the
+run. `worker` accepts the same flags.
+
+## OpenTelemetry (OTLP)
+
+`--otel-endpoint host:port` (with `--otel-insecure` for plain HTTP) sends
+OTLP/HTTP metrics and traces.
+
+Metrics are pushed every `--otel-interval` (default 5s) while the run is in
+progress:
+
+| Instrument | Kind | Attributes |
+| --- | --- | --- |
+| `pulseforge.requests` | counter | `scenario`, `step`, `status`, `error_class` |
+| `pulseforge.request.duration` | histogram, unit `s`, the bucket bounds of the Prometheus histogram | `scenario`, `step` |
+| `pulseforge.journeys` | counter | `scenario`, `outcome` |
+| `pulseforge.latency` | histogram, unit `ns`, same bounds in nanoseconds | `series` (plan metric series) |
+| `pulseforge.ops` | counter | `name` (engine counter, pushed as deltas each interval) |
+
+Traces are on by default when an endpoint is set (`--otel-traces=false` turns
+them off). Each journey is a span named `journey` with
+`pulseforge.scenario`, `pulseforge.scenario.index`, `pulseforge.journey.index`,
+`pulseforge.run` and `pulseforge.worker`. Each adapter request is a child
+client span, named after the method and URL path template, with
+`pulseforge.step`, `pulseforge.kind`, `http.request.method`, `url.template`
+(variables shown as `{var}`) and `pulseforge.status`, plus
+`pulseforge.error_class` and an error status when the request failed. HTTP
+requests carry the W3C `traceparent` (and `tracestate`) of their request span,
+so the target's traces join the load test's. A `traceparent` header the
+scenario sets itself is kept. With tracing off, no spans are created and no
+`traceparent` is sent.
+
+## summary.json
+
+Every run writes `summary.json` (schema `summary/v1`) into its evidence
+directory. It is derived from the bundle's files, so it is not listed in
+`manifest.json`.
+
+```json
+{
+  "schema_version": "summary/v1",
+  "run": "run-1765000000",
+  "verdict": "PASS",
+  "exit_code": 0,
+  "started_at": "2026-12-11T10:00:00.123Z",
+  "duration_s": 60.002,
+  "metrics": {
+    "browse.get.latency_nano": {
+      "count": 1200, "errors": 3, "rate_per_s": 20,
+      "min_ms": 1.2, "mean_ms": 8.4, "p50_ms": 7.1, "p90_ms": 12.9,
+      "p95_ms": 15.3, "p99_ms": 31.0, "p999_ms": 48.2, "max_ms": 52.0
+    }
+  },
+  "counters": {"ops.total": 1200, "...": 0},
+  "status_codes": {"200": 1197, "503": 3},
+  "error_classes": {"http_status": 3},
+  "thresholds": [{"threshold_id": 0, "metric_key": "browse.get.latency_nano", "statistic": "p99", "observed": 31000000, "limit": 250000000, "comparison": "lte", "passed": true}],
+  "validity": [{"signal": "missed_arrival_rate", "observed": 0, "limit": 0.001, "comparison": "lte", "passed": true}]
+}
+```
+
+`verdict` is `PASS`, `FAIL`, `INVALID` or `ERROR` (exit codes 0 to 3).
+`metrics` has one entry per latency series in the bundle, including windowed
+threshold series and `scheduler_lag_nano`. `count` is the metric's op count,
+`errors` its failed ops, and `rate_per_s` is count divided by the run
+duration. Every field is always present: `passed: false` and
+`threshold_id: 0` are written, not omitted. The JSON verdict that `run` and
+`report` print on stdout does the same.
+
+For tooling, `engine/summary` provides `FromEvidenceDir(dir)` and
+`Write(dir, s)`. `FromEvidenceDir` reads a single-run bundle or a merged
+fleet directory (`counters.json`, `histograms/` or `latency.json`, and the
+verdict records from `validity.json`/`objectives.json` or an existing
+`summary.json`). A directory with no verdict records is reported as `INVALID`.
+
+## JUnit
+
+`pulseforge run plan.yaml --junit results.xml` writes one test suite:
+
+- one testcase per threshold (`classname="pulseforge.thresholds"`, named
+  `<metric> <statistic> <comparison> <limit>`), failed when the threshold failed;
+- one testcase per validity signal (`classname="pulseforge.validity"`), failed
+  when the signal made the run invalid;
+- a `verdict` testcase (`classname="pulseforge.run"`) that fails unless the
+  run passed, so failed journeys and tool errors also fail the CI step.
+
+## Per-request output
+
+`--out-requests requests.csv` (or `.jsonl`) writes one row per request:
+
+| Column | Meaning |
+| --- | --- |
+| `ts` | Completion time, RFC 3339 UTC |
+| `scenario`, `step` | As in the metric labels |
+| `vu` | The journey's index, unique per scenario across shards (the arrival index for open-loop scenarios); all requests of one journey share it |
+| `status`, `error_class` | As in the metric labels |
+| `latency_ms` | Intended-to-completed latency; empty (CSV) or `null` (JSONL) for a request with no completion |
+| `bytes_sent`, `bytes_recv` | As in the byte counters |
+| `worker` | Worker id, or `local` |
+
+`--sample-rate 0.1` keeps a random 10% of requests. Rows are written by a
+background writer behind a 65,536-row buffer and the request path never
+waits for it. If the writer falls behind, rows are dropped and counted: the
+run prints a warning and the bundle's `requests_out.dropped` counter holds
+the number.
+
+## Worker heartbeats
+
+In a distributed run each worker's heartbeat reports `in_flight_ops` (the
+`pulseforge_in_flight` gauge) and `cpu_utilization`. `cpu_utilization` is the
+process CPU time since the previous heartbeat, from getrusage, divided by
+wall time and core count (0 to 1). It is 0 on platforms without getrusage
+(Windows).
+
+## History
+
+`run --history DIR` appends the run to `DIR/history.jsonl`: run id, start
+time, plan name, verdict and exit code, counters, and for each latency metric
+its p50, p95 and p99, count, errors and rate. The record's `P99Nanos` is the
+worst p99 across metrics. `pulseforge history list DIR` prints each run with
+its metrics in readable units:
+
+```
+2026-12-11 10:00:00Z  PASS     run-1765000000  checkout  requests=1200 errors=3
+    browse.get.latency_nano          p50=7.1ms p95=15.3ms p99=31.0ms  20.0/s  n=1200 errors=3
+```
+
+A directory that does not exist is an error (exit 3). An existing directory
+with no history prints `empty`.

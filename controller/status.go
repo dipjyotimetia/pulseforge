@@ -61,6 +61,7 @@ func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 			ClockMeasured:   w.clockMeasured,
 			ClockOffsetNano: int64(w.clockOffset),
 			ClockRttNano:    int64(w.clockRTT),
+			Progress:        w.progress,
 		}
 		if !w.lastHeartbeat.IsZero() {
 			ws.LastHeartbeatUnixNano = w.lastHeartbeat.UnixNano()
@@ -77,6 +78,7 @@ func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 		}
 		st.Workers = append(st.Workers, ws)
 	}
+	st.Fleet = m.fleetProgressLocked(now)
 	if m.report != nil {
 		st.VerdictReady = true
 		st.ExitCode = int32(m.report.ExitCode)

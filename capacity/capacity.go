@@ -2,16 +2,16 @@
 package capacity
 
 import (
-	"strconv"
-
 	"context"
 	"fmt"
-	"google.golang.org/protobuf/proto"
 	"math"
+	"strconv"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"google.golang.org/protobuf/proto"
 )
 
 // Probe reports whether an offered rate met the objective.
@@ -82,16 +82,53 @@ func resultOf(orig, low, high float64, steps []Step) Result {
 // HardEnd is window. The probe is ok when Execute returns a nil error and
 // exit code 0.
 func ExecuteProbe(plan *planv0.Plan, base run.Config, window time.Duration) Probe {
+	return ExecuteProbeWith(plan, base, window, ProbeOptions{AutoHighLoad: true})
+}
+
+// ProbeRun is one probe's run through run.Execute.
+type ProbeRun struct {
+	Index   int
+	Rate    float64
+	Summary run.Summary
+	Err     error
+}
+
+// ProbeOptions adjusts ExecuteProbeWith.
+type ProbeOptions struct {
+	// OutDir names the evidence directory of probe i; nil keeps
+	// base.OutDir for every probe.
+	OutDir func(i int, rate float64) string
+	// Observe, when set, sees every probe's run.
+	Observe func(ProbeRun)
+	// AutoHighLoad allows a probe past the 10000-arrival guard without
+	// base.AllowHighLoad. Callers that take the user's consent leave it off.
+	AutoHighLoad bool
+}
+
+// Arrivals is how many arrivals a probe at rate schedules over window.
+func Arrivals(rate float64, window time.Duration) uint64 { return arrivals(rate, window) }
+
+// ExecuteProbeWith is ExecuteProbe with per-probe evidence directories and
+// an observer.
+func ExecuteProbeWith(plan *planv0.Plan, base run.Config, window time.Duration, opt ProbeOptions) Probe {
+	i := 0
 	return func(ctx context.Context, rate float64) (bool, string) {
 		cfg := base
 		cfg.Plan = atRate(plan, rate)
 		n := arrivals(rate, window)
 		cfg.MaxArrivals = n
 		cfg.HardEnd = window
-		if n > 10000 {
+		if n > 10000 && opt.AutoHighLoad {
 			cfg.AllowHighLoad = true
 		}
+		if opt.OutDir != nil {
+			cfg.OutDir = opt.OutDir(i, rate)
+		}
 		sum, err := run.Execute(ctx, cfg)
+		if opt.Observe != nil {
+			opt.Observe(ProbeRun{Index: i, Rate: rate, Summary: sum, Err: err})
+		}
+		i++
 		if err == nil && sum.ExitCode == 0 {
 			return true, ""
 		}
@@ -123,6 +160,14 @@ func atRate(plan *planv0.Plan, rate float64) *planv0.Plan {
 	model := "constant:" + strconv.FormatFloat(rate, 'f', -1, 64) + "/s"
 	for _, sc := range out.GetScenarios() {
 		sc.WorkloadModel = model
+	}
+	// The copy is a different plan: stamp its own digest, so its evidence
+	// does not claim the original's.
+	if sum, err := canonical.Digest(out); err == nil {
+		if out.Header == nil {
+			out.Header = &planv0.Header{}
+		}
+		out.Header.ContentDigest = append([]byte(nil), sum[:]...)
 	}
 	return out
 }

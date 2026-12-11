@@ -42,6 +42,56 @@ func (q *frameQueue) push(f *workerv0.SessionFrame) bool {
 	return true
 }
 
+// pushForce appends a frame whatever the depth bound. Only Abort and
+// StopWorker use it, after dropCommands, so the queue stays small.
+func (q *frameQueue) pushForce(f *workerv0.SessionFrame) {
+	q.mu.Lock()
+	q.frames = append(q.frames, f)
+	q.mu.Unlock()
+	q.signal()
+}
+
+// dropCommands removes every queued scenario command (Start, Pause,
+// Resume, Abort). Stop frames stay.
+func (q *frameQueue) dropCommands() {
+	q.mu.Lock()
+	kept := q.frames[:0]
+	for _, f := range q.frames {
+		if f.GetScenarioCommand() == nil {
+			kept = append(kept, f)
+		}
+	}
+	for i := len(kept); i < len(q.frames); i++ {
+		q.frames[i] = nil
+	}
+	q.frames = kept
+	q.mu.Unlock()
+}
+
+// pushState queues a Pause or Resume in place of any Pause or Resume still
+// queued: only the latest run state matters. It reports false when the
+// queue is still full.
+func (q *frameQueue) pushState(f *workerv0.SessionFrame) bool {
+	q.mu.Lock()
+	kept := q.frames[:0]
+	for _, old := range q.frames {
+		if !isStateCommand(old) {
+			kept = append(kept, old)
+		}
+	}
+	for i := len(kept); i < len(q.frames); i++ {
+		q.frames[i] = nil
+	}
+	q.frames = kept
+	q.mu.Unlock()
+	return q.push(f)
+}
+
+func isStateCommand(f *workerv0.SessionFrame) bool {
+	cmd := f.GetScenarioCommand()
+	return cmd != nil && (cmd.GetPause() != nil || cmd.GetResume() != nil)
+}
+
 // pushFront puts frames back at the head in their order. It ignores the
 // depth bound: these frames were already admitted once.
 func (q *frameQueue) pushFront(fs ...*workerv0.SessionFrame) {

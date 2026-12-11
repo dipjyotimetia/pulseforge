@@ -37,13 +37,17 @@ type Report struct {
 	ObjectiveFail bool
 }
 
-// DefaultGates are the TIMING.md starting limits. Rates are fractions of scheduled.
+// DefaultGates are the TIMING.md starting limits. Rates are fractions of
+// scheduled, except interrupted_journey_rate, which is a fraction of the
+// journeys started: a run whose journeys were mostly cut off by the hard end
+// (a target that never answers) measured nothing and cannot pass.
 func DefaultGates() map[string]Gate {
 	return map[string]Gate{
 		"missed_arrival_rate":                {Comparison: "lte", Limit: 0.001},
 		"p99_scheduler_lag":                  {Comparison: "lte", Limit: 2_000_000},
 		"in_flight_ceiling_hit":              {Comparison: "lte", Limit: 0},
 		"adapter_backpressure_time_fraction": {Comparison: "lte", Limit: 0.01},
+		"interrupted_journey_rate":           {Comparison: "lte", Limit: 0.05},
 	}
 }
 
@@ -63,7 +67,7 @@ func Evaluate(in Input) Report {
 		g := in.Gates[sig]
 		observed := gateObserved(sig, in)
 		cmp := normalizeComparison(g.Comparison)
-		passed := compare(cmp, observed, g.Limit)
+		passed := compare(cmp, observed, g.Limit) || smallSampleAllowance(sig, cmp, g.Limit, in)
 		if !passed {
 			invalid = true
 		}
@@ -170,7 +174,9 @@ func Evaluate(in Input) Report {
 // Percentiles, min, max and mean read the metric's histogram (nanoseconds
 // for time measures). count is operations measured, errors is failed
 // operations and error_rate is errors over all operations of the step.
-var Statistics = []string{"count", "errors", "error_rate", "min", "max", "mean", "p50", "p75", "p90", "p95", "p99", "p999"}
+//
+// rate is the pass fraction of soft checks (metric measure "checks").
+var Statistics = []string{"count", "errors", "error_rate", "rate", "min", "max", "mean", "p50", "p75", "p90", "p95", "p99", "p999"}
 
 // KnownStatistic reports whether stat is in Statistics.
 func KnownStatistic(stat string) bool {
@@ -213,6 +219,12 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 	case "count":
 		return float64(in.Counters[series]), true, false
 	case "errors":
+		// Like error_rate and the latency statistics: a step that ran no
+		// operation has no error count to judge, so the threshold fails
+		// rather than passing on "0 errors".
+		if in.Counters[series+".total"] == 0 {
+			return 0, true, true
+		}
 		return float64(in.Counters[series+".errors"]), true, false
 	case "error_rate":
 		total := in.Counters[series+".total"]
@@ -220,6 +232,12 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 			return 0, true, true
 		}
 		return float64(in.Counters[series+".errors"]) / float64(total), true, false
+	case "rate":
+		total := in.Counters[series+".total"]
+		if total == 0 {
+			return 0, true, true
+		}
+		return float64(in.Counters[series+".pass"]) / float64(total), true, false
 	}
 	if !KnownStatistic(stat) {
 		return 0, false, false
@@ -243,7 +261,7 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 // signal would read an absent counter as zero and always pass.
 func KnownSignal(sig string) bool {
 	switch sig {
-	case "missed_arrival_rate", "p99_scheduler_lag", "adapter_backpressure_time_fraction":
+	case "missed_arrival_rate", "p99_scheduler_lag", "adapter_backpressure_time_fraction", "interrupted_journey_rate":
 		return true
 	}
 	for _, c := range gateCounters {
@@ -262,30 +280,80 @@ func KnownSignal(sig string) bool {
 // gateCounters are counters a validity gate may name.
 var gateCounters = []string{
 	"in_flight_ceiling_hit", "credit_starvation", "socket_errors", "missed", "missed_arrival",
-	"dropped", "paused", "interrupted", "arrivals.truncated", "ops.failed", "ops.errors",
+	"dropped", "paused", "interrupted", "started", "arrivals.truncated", "ops.failed", "ops.errors",
 	"scheduled", "dispatched", "completed",
 }
 
 var gateCounterPrefixes = []string{"missed_arrival.", "ops.failed.", "ops.status."}
 
-// MinLagSamples is the sample count below which p99 is just the largest
-// sample. Under it the lag gate judges the second-largest sample, so one
-// cold-start outlier cannot invalidate a short or light run.
+// MinLagSamples is the sample count from which the p99 scheduler lag is a
+// real 99th percentile. Below it the nearest-rank p99 is the largest sample,
+// so one descheduling blip on a light or short run would decide the gate.
 const MinLagSamples = 100
 
-func lagObserved(h *hdr.Histogram) float64 {
+// MinInterruptedJourneys is how many journeys may be cut off at the hard end
+// before interrupted_journey_rate is judged: one journey caught by the cut
+// is an edge effect, not evidence that the target stopped answering.
+const MinInterruptedJourneys = 1
+
+// SchedulerLagP99 is the p99 scheduler lag the gate reports: the
+// histogram's 99th percentile, the same value a summary shows for the
+// scheduler_lag_nano series. Zero for an empty histogram.
+func SchedulerLagP99(h *hdr.Histogram) float64 {
 	if h == nil || h.TotalCount() == 0 {
 		return 0
 	}
-	n := h.TotalCount()
-	if n >= MinLagSamples {
-		return float64(h.ValueAtPercentile(99))
+	return float64(h.ValueAtPercentile(99))
+}
+
+// countAbove is how many recorded values exceed limit.
+func countAbove(h *hdr.Histogram, limit float64) int64 {
+	if h == nil {
+		return 0
 	}
-	if n == 1 {
-		return float64(h.Max())
+	var n int64
+	for _, b := range h.Distribution() {
+		if float64(b.From) > limit {
+			n += b.Count
+		}
 	}
-	// The highest value at or below rank n-1.
-	return float64(h.ValueAtPercentile(100 * float64(n-1) / float64(n)))
+	return n
+}
+
+// smallSampleAllowance passes an "lte" gate whose statistic is not yet
+// meaningful at the sample size. The observed value is still the one
+// reported, so summary and gate agree; only the pass rule is relaxed:
+//
+//   - p99_scheduler_lag with fewer than MinLagSamples samples passes when
+//     at most one sample is over the limit. Two or more is systematic lag
+//     and fails, so short runs are still guarded.
+//   - interrupted_journey_rate passes while no more than
+//     MinInterruptedJourneys journeys were interrupted.
+func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
+	if cmp != "lte" {
+		return false
+	}
+	switch sig {
+	case "p99_scheduler_lag":
+		h := in.Histograms["scheduler_lag_nano"]
+		if h == nil || h.TotalCount() >= MinLagSamples {
+			return false
+		}
+		return countAbove(h, limit) <= 1
+	case "interrupted_journey_rate":
+		return in.Counters["interrupted"] <= MinInterruptedJourneys
+	}
+	return false
+}
+
+// journeysStarted is the interrupted_journey_rate denominator: the
+// "started" counter, or for bundles that predate it the journeys that
+// ended one way or another.
+func journeysStarted(c map[string]uint64) uint64 {
+	if n := c["started"]; n > 0 {
+		return n
+	}
+	return c["completed"] + c["interrupted"] + c["ops.errors"]
 }
 
 func gateObserved(sig string, in Input) float64 {
@@ -301,7 +369,13 @@ func gateObserved(sig string, in Input) float64 {
 		if in.Histograms != nil {
 			h = in.Histograms["scheduler_lag_nano"]
 		}
-		return lagObserved(h)
+		return SchedulerLagP99(h)
+	case "interrupted_journey_rate":
+		started := journeysStarted(in.Counters)
+		if started == 0 {
+			return 0
+		}
+		return float64(in.Counters["interrupted"]) / float64(started)
 	case "adapter_backpressure_time_fraction":
 		sched := in.Counters["scheduled"]
 		if sched == 0 {
@@ -323,6 +397,13 @@ func metricKey(plan *planv0.Plan, id uint32) (string, bool) {
 	m := plan.Metrics[id]
 	if m == nil {
 		return "", false
+	}
+	if m.GetMeasure() == "checks" {
+		// Soft checks: "checks" for all of them, "checks.<name>" for one.
+		if m.GetStep() == "" {
+			return "checks", true
+		}
+		return "checks." + m.GetStep(), true
 	}
 	return m.GetScenario() + "." + m.GetStep() + "." + m.GetMeasure(), true
 }
@@ -358,31 +439,66 @@ func compare(op string, observed, limit float64) bool {
 }
 
 type summaryDoc struct {
-	SchemaVersion string                       `json:"schema_version"`
-	ExitCode      int                          `json:"exit_code"`
-	Invalid       bool                         `json:"invalid"`
-	ObjectiveFail bool                         `json:"objective_fail"`
-	Validity      []evidencev0.ValidityRecord  `json:"validity"`
-	Objectives    []evidencev0.ObjectiveRecord `json:"objectives"`
+	SchemaVersion string          `json:"schema_version"`
+	ExitCode      int             `json:"exit_code"`
+	Invalid       bool            `json:"invalid"`
+	ObjectiveFail bool            `json:"objective_fail"`
+	Validity      []ValidityJSON  `json:"validity"`
+	Objectives    []ObjectiveJSON `json:"objectives"`
+}
+
+// ValidityJSON is a validity record with every field always present: the
+// generated proto struct tags omit false and zero (passed, observed), which
+// CI parsers then read as missing.
+type ValidityJSON struct {
+	Signal     string  `json:"signal"`
+	Observed   float64 `json:"observed"`
+	Limit      float64 `json:"limit"`
+	Comparison string  `json:"comparison"`
+	Passed     bool    `json:"passed"`
+}
+
+// ObjectiveJSON is an objective record with every field always present
+// (threshold_id 0 and passed false included).
+type ObjectiveJSON struct {
+	ThresholdID uint32  `json:"threshold_id"`
+	MetricKey   string  `json:"metric_key"`
+	Statistic   string  `json:"statistic"`
+	Observed    float64 `json:"observed"`
+	Limit       float64 `json:"limit"`
+	Comparison  string  `json:"comparison"`
+	Passed      bool    `json:"passed"`
+}
+
+// ValidityRecords converts records for JSON output; never nil.
+func ValidityRecords(in []evidencev0.ValidityRecord) []ValidityJSON {
+	out := make([]ValidityJSON, 0, len(in))
+	for i := range in {
+		v := &in[i]
+		out = append(out, ValidityJSON{Signal: v.GetSignal(), Observed: v.GetObserved(), Limit: v.GetLimit(), Comparison: v.GetComparison(), Passed: v.GetPassed()})
+	}
+	return out
+}
+
+// ObjectiveRecords converts records for JSON output; never nil.
+func ObjectiveRecords(in []evidencev0.ObjectiveRecord) []ObjectiveJSON {
+	out := make([]ObjectiveJSON, 0, len(in))
+	for i := range in {
+		o := &in[i]
+		out = append(out, ObjectiveJSON{ThresholdID: o.GetThresholdId(), MetricKey: o.GetMetricKey(), Statistic: o.GetStatistic(), Observed: o.GetObserved(), Limit: o.GetLimit(), Comparison: o.GetComparison(), Passed: o.GetPassed()})
+	}
+	return out
 }
 
 // SummaryJSON is a byte-stable evidence/v0 summary for CI parsers.
 func (r Report) SummaryJSON() ([]byte, error) {
-	validity := r.Validity
-	if validity == nil {
-		validity = []evidencev0.ValidityRecord{}
-	}
-	objectives := r.Objectives
-	if objectives == nil {
-		objectives = []evidencev0.ObjectiveRecord{}
-	}
 	doc := summaryDoc{
 		SchemaVersion: "evidence/v0",
 		ExitCode:      r.ExitCode,
 		Invalid:       r.Invalid,
 		ObjectiveFail: r.ObjectiveFail,
-		Validity:      validity,
-		Objectives:    objectives,
+		Validity:      ValidityRecords(r.Validity),
+		Objectives:    ObjectiveRecords(r.Objectives),
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

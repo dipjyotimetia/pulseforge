@@ -1,13 +1,26 @@
-// Package otel exports recorder counters and session spans through OpenTelemetry.
-// An empty endpoint keeps export inside the process so tests never dial a collector.
+// Package otel exports run metrics and request spans through OpenTelemetry.
+//
+// Metrics: per-op counters and a latency histogram are recorded as each op
+// completes and pushed by a periodic reader every Config.Interval (5s by
+// default), so a collector sees the run while it is in progress, not only at
+// the end. An empty endpoint keeps export inside the process so tests never
+// dial a collector.
+//
+// Traces: with Config.Tracing set, each journey is a span and each adapter
+// request is a child span; the request span's W3C traceparent is what the
+// adapters send to the target. With tracing off no spans are created and no
+// traceparent is sent.
 package otel
 
 import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
+	"github.com/dipjyotimetia/pulseforge/engine/export"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/metric"
@@ -17,15 +30,28 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	oteltrace "go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 const instrumentation = "pulseforge"
+
+// DefaultInterval is the OTLP metric export interval.
+const DefaultInterval = 5 * time.Second
 
 // Config selects the service name and an optional OTLP HTTP endpoint.
 type Config struct {
 	ServiceName string
 	Endpoint    string
 	Insecure    bool
+	// Interval is the OTLP metric push interval. Zero means 5s.
+	Interval time.Duration
+	// Tracing creates journey and request spans and propagates traceparent.
+	Tracing bool
+	// SpanExporter, when set, receives spans in addition to (or, without an
+	// endpoint, instead of) the OTLP exporter. Tests use an in-memory one.
+	SpanExporter sdktrace.SpanExporter
+	// Attributes are added to every span and data point's resource.
+	Attributes []attribute.KeyValue
 }
 
 // Pipeline holds the meter, tracer, and in-process reader for one run.
@@ -34,12 +60,26 @@ type Pipeline struct {
 	provider *sdkmetric.MeterProvider
 	tracerP  *sdktrace.TracerProvider
 	tracer   oteltrace.Tracer
+	tracing  bool
 	ops      metric.Int64Counter
 	latency  metric.Int64Histogram
+	requests metric.Int64Counter
+	duration metric.Float64Histogram
+	journeys metric.Int64Counter
 
 	mu   sync.Mutex
 	prev map[string]uint64
 	stop bool
+}
+
+// LatencyBoundsNanos are the pulseforge.latency bucket bounds, the same
+// ms-scale ladder as the Prometheus request-duration histogram.
+func LatencyBoundsNanos() []float64 {
+	out := make([]float64, len(export.DurationBuckets))
+	for i, s := range export.DurationBuckets {
+		out[i] = s * 1e9
+	}
+	return out
 }
 
 // NewPipeline builds a meter and tracer. Endpoint empty installs only the manual reader.
@@ -51,9 +91,12 @@ func NewPipeline(ctx context.Context, cfg Config) (*Pipeline, error) {
 	if name == "" {
 		name = instrumentation
 	}
-	res, err := resource.New(ctx,
-		resource.WithAttributes(semconv.ServiceName(name)),
-	)
+	interval := cfg.Interval
+	if interval <= 0 {
+		interval = DefaultInterval
+	}
+	attrs := append([]attribute.KeyValue{semconv.ServiceName(name)}, cfg.Attributes...)
+	res, err := resource.New(ctx, resource.WithAttributes(attrs...))
 	if err != nil {
 		return nil, fmt.Errorf("otel resource: %w", err)
 	}
@@ -62,38 +105,29 @@ func NewPipeline(ctx context.Context, cfg Config) (*Pipeline, error) {
 		sdkmetric.WithResource(res),
 		sdkmetric.WithReader(reader),
 	}
-	var metricExp *otlpmetrichttp.Exporter
 	if cfg.Endpoint != "" {
 		var eopts []otlpmetrichttp.Option
 		eopts = append(eopts, otlpmetrichttp.WithEndpoint(cfg.Endpoint))
 		if cfg.Insecure {
 			eopts = append(eopts, otlpmetrichttp.WithInsecure())
 		}
-		metricExp, err = otlpmetrichttp.New(ctx, eopts...)
+		metricExp, err := otlpmetrichttp.New(ctx, eopts...)
 		if err != nil {
 			return nil, fmt.Errorf("otel metric exporter: %w", err)
 		}
-		mopts = append(mopts, sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExp)))
+		mopts = append(mopts, sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExp, sdkmetric.WithInterval(interval))))
 	}
 	provider := sdkmetric.NewMeterProvider(mopts...)
-	meter := provider.Meter(instrumentation)
-	ops, err := meter.Int64Counter("pulseforge.ops")
-	if err != nil {
-		_ = provider.Shutdown(ctx)
-		return nil, err
-	}
-	latency, err := meter.Int64Histogram("pulseforge.latency",
-		metric.WithUnit("ns"),
-		metric.WithExplicitBucketBoundaries(
-			1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000,
-			1_000_000_000, 10_000_000_000, 60_000_000_000,
-		),
-	)
-	if err != nil {
+	p := &Pipeline{reader: reader, provider: provider, prev: map[string]uint64{}, tracing: cfg.Tracing}
+	if err := p.instruments(provider.Meter(instrumentation)); err != nil {
 		_ = provider.Shutdown(ctx)
 		return nil, err
 	}
 
+	if !cfg.Tracing {
+		p.tracer = noop.NewTracerProvider().Tracer(instrumentation)
+		return p, nil
+	}
 	topts := []sdktrace.TracerProviderOption{sdktrace.WithResource(res)}
 	if cfg.Endpoint != "" {
 		var eopts []otlptracehttp.Option
@@ -108,17 +142,47 @@ func NewPipeline(ctx context.Context, cfg Config) (*Pipeline, error) {
 		}
 		topts = append(topts, sdktrace.WithBatcher(exp))
 	}
-	tp := sdktrace.NewTracerProvider(topts...)
-	return &Pipeline{
-		reader:   reader,
-		provider: provider,
-		tracerP:  tp,
-		tracer:   tp.Tracer(instrumentation),
-		ops:      ops,
-		latency:  latency,
-		prev:     map[string]uint64{},
-	}, nil
+	if cfg.SpanExporter != nil {
+		topts = append(topts, sdktrace.WithSyncer(cfg.SpanExporter))
+	}
+	p.tracerP = sdktrace.NewTracerProvider(topts...)
+	p.tracer = p.tracerP.Tracer(instrumentation)
+	return p, nil
 }
+
+func (p *Pipeline) instruments(meter metric.Meter) error {
+	var err error
+	if p.ops, err = meter.Int64Counter("pulseforge.ops",
+		metric.WithDescription("Run counters (engine counter table), by name.")); err != nil {
+		return err
+	}
+	if p.latency, err = meter.Int64Histogram("pulseforge.latency",
+		metric.WithDescription("Plan metric series values in nanoseconds."),
+		metric.WithUnit("ns"),
+		metric.WithExplicitBucketBoundaries(LatencyBoundsNanos()...),
+	); err != nil {
+		return err
+	}
+	if p.requests, err = meter.Int64Counter("pulseforge.requests",
+		metric.WithDescription("Operations sent, by scenario, step, status and error class.")); err != nil {
+		return err
+	}
+	if p.duration, err = meter.Float64Histogram("pulseforge.request.duration",
+		metric.WithDescription("Intended-to-completed operation latency."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(export.DurationBuckets...),
+	); err != nil {
+		return err
+	}
+	if p.journeys, err = meter.Int64Counter("pulseforge.journeys",
+		metric.WithDescription("Journeys by scenario and outcome.")); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Tracing reports whether spans are created and traceparent propagated.
+func (p *Pipeline) Tracing() bool { return p != nil && p.tracing }
 
 // Shutdown flushes providers. A second call is a no-op.
 func (p *Pipeline) Shutdown(ctx context.Context) error {
@@ -148,6 +212,7 @@ func (p *Pipeline) Shutdown(ctx context.Context) error {
 }
 
 // RecordCounters exports the delta of each counter since the previous call.
+// The run calls it every export interval and once at the end.
 func (p *Pipeline) RecordCounters(ctx context.Context, values map[string]uint64) {
 	if p == nil || p.ops == nil {
 		return
@@ -173,7 +238,7 @@ func (p *Pipeline) RecordCounters(ctx context.Context, values map[string]uint64)
 	}
 }
 
-// RecordLatency records one latency sample in nanoseconds.
+// RecordLatency records one plan-metric sample in nanoseconds.
 func (p *Pipeline) RecordLatency(ctx context.Context, series string, nanos int64) {
 	if p == nil || p.latency == nil {
 		return
@@ -187,16 +252,75 @@ func (p *Pipeline) RecordLatency(ctx context.Context, series string, nanos int64
 	p.latency.Record(ctx, nanos, metric.WithAttributes(attribute.String("series", series)))
 }
 
-// StartSession starts a span named name. The returned function ends the span.
-func (p *Pipeline) StartSession(ctx context.Context, name string) (context.Context, func()) {
+// RecordOp counts one operation and, when latencyNanos >= 0, records its
+// latency in seconds.
+func (p *Pipeline) RecordOp(ctx context.Context, scenario, step, status, errClass string, latencyNanos int64) {
+	if p == nil || p.requests == nil {
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if p == nil || p.tracer == nil {
+	set := attribute.NewSet(
+		attribute.String("scenario", scenario),
+		attribute.String("step", step),
+		attribute.String("status", status),
+		attribute.String("error_class", errClass),
+	)
+	p.requests.Add(ctx, 1, metric.WithAttributeSet(set))
+	if latencyNanos >= 0 {
+		p.duration.Record(ctx, float64(latencyNanos)/1e9, metric.WithAttributes(
+			attribute.String("scenario", scenario), attribute.String("step", step)))
+	}
+}
+
+// RecordJourney counts one journey outcome.
+func (p *Pipeline) RecordJourney(ctx context.Context, scenario, outcome string) {
+	if p == nil || p.journeys == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p.journeys.Add(ctx, 1, metric.WithAttributes(attribute.String("scenario", scenario), attribute.String("outcome", outcome)))
+}
+
+// StartSession starts a journey span named name. The returned function
+// ends the span. With tracing off it returns ctx unchanged.
+func (p *Pipeline) StartSession(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p == nil || !p.tracing || p.tracer == nil {
 		return ctx, func() {}
 	}
-	ctx, span := p.tracer.Start(ctx, name)
+	ctx, span := p.tracer.Start(ctx, name, oteltrace.WithSpanKind(oteltrace.SpanKindInternal), oteltrace.WithAttributes(attrs...))
 	return ctx, func() { span.End() }
+}
+
+// RequestEnd finishes a request span with the op's status.
+type RequestEnd func(status, errClass string, ok bool)
+
+// StartRequest starts a client span for one adapter request, a child of
+// the journey span in ctx. With tracing off it returns ctx unchanged.
+func (p *Pipeline) StartRequest(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, RequestEnd) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p == nil || !p.tracing || p.tracer == nil {
+		return ctx, func(string, string, bool) {}
+	}
+	ctx, span := p.tracer.Start(ctx, name, oteltrace.WithSpanKind(oteltrace.SpanKindClient), oteltrace.WithAttributes(attrs...))
+	return ctx, func(status, errClass string, ok bool) {
+		span.SetAttributes(attribute.String("pulseforge.status", status))
+		if errClass != "" {
+			span.SetAttributes(attribute.String("pulseforge.error_class", errClass))
+		}
+		if !ok {
+			span.SetStatus(codes.Error, errClass)
+		}
+		span.End()
+	}
 }
 
 // Collect reads metrics from the in-process reader.
@@ -229,5 +353,10 @@ func Inject(trace map[string]string, ctx context.Context) map[string]string {
 		return out
 	}
 	out["traceparent"] = fmt.Sprintf("00-%s-%s-%02x", sc.TraceID().String(), sc.SpanID().String(), byte(sc.TraceFlags()))
+	if ts := sc.TraceState().String(); ts != "" {
+		if _, ok := out["tracestate"]; !ok {
+			out["tracestate"] = ts
+		}
+	}
 	return out
 }

@@ -32,19 +32,22 @@ See [docs/architecture.md](docs/architecture.md) for components, state machines,
 ```bash
 go install github.com/dipjyotimetia/pulseforge/cmd/pulseforge@latest
 # or: docker run --rm ghcr.io/dipjyotimetia/pulseforge:latest version
-pulseforge init demo && cd demo
+pulseforge demo-server &          # a local target on 127.0.0.1:8088
+pulseforge init demo && cd demo   # or: pulseforge init demo --target https://your.service/health
 pulseforge run scenario.yaml --html report.html
 # the same test spread over 4 worker processes, with one merged verdict
 pulseforge local scenario.yaml --processes 4
 ```
 
-The [user guide](docs/guide.md) covers load models (constant, Poisson, staged ramps, closed-loop users), secrets, verdicts and exit codes, and distributed runs: on one machine or a few with `pulseforge local`, or on Kubernetes.
+The [user guide](docs/guide.md) covers load models (constant, Poisson, staged ramps, closed-loop users), journey flow (captures, loops, forks, data sources, soft checks), secrets, verdicts and exit codes, capacity search (`pulseforge capacity`), importing from JMeter, k6, Vegeta, HAR, Postman and OpenAPI (`pulseforge import`), and distributed runs: on one machine or a few with `pulseforge local`, or on Kubernetes.
 
 ## Documentation
 
 | Area | Location |
 | --- | --- |
 | User guide | [docs/guide.md](docs/guide.md) |
+| Reports, dashboards, Grafana | [docs/reporting.md](docs/reporting.md) |
+| Metrics, remote-write, OTLP | [docs/observability.md](docs/observability.md) |
 | Architecture | [docs/architecture.md](docs/architecture.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
 | Milestone specs | [docs/specs/](docs/specs/) (start with [SPEC-01](docs/specs/SPEC-01.md)) |

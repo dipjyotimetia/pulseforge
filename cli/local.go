@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -35,6 +38,10 @@ func newLocal() *cobra.Command {
 	var maxArrivals uint64
 	var allowHigh, quiet bool
 	var registerTimeout, finishGrace time.Duration
+	var leaseTTL, joinTTL, duration time.Duration
+	var tlsCert, tlsKey, tlsClientCA string
+	var gates, allows []string
+	var htmlPath, histDir, outDir string
 	cmd := &cobra.Command{
 		Use:   "local <scenario...>",
 		Short: "Run a distributed test from one command: a controller and N worker processes",
@@ -46,13 +53,25 @@ code (0 pass, 1 objective fail, 2 invalid, 3 tool error).
 Worker processes spread the load over CPU cores and give each its own
 connection pools and garbage collector, as Locust's --processes does. A
 worker that dies mid-run makes the verdict invalid, as in any fleet run.
+Worker processes run in their own process group and are stopped when
+` + "`local`" + ` exits or is killed. SIGINT or SIGTERM stops the load, merges what
+the workers measured and exits 2 (an interrupted run is invalid); a second
+signal quits at once.
+
+--gate, --allow, --duration, --html, --history and --out work as in ` + "`run`" + `,
+on the merged evidence. --max-arrivals 0 schedules what the profile needs,
+as in ` + "`run`" + `.
 
 --remote adds worker slots for other machines. The controller then listens
 on --listen (pick a reachable address), and prints the command each remote
-machine runs; that command carries a join token good for this run only.
+machine runs; that command carries a join token good for this run only and
+for --join-ttl. Without --tls-cert and --tls-key that traffic is plaintext.
 Remote machines need the same scenario and data files and the same
 PulseForge version: the controller refuses a worker whose build or data
-files differ.`,
+files differ.
+
+The dashboard is served on the controller address; paste the viewer token
+printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if processes < 0 || remote < 0 || processes+remote < 1 {
@@ -61,6 +80,26 @@ files differ.`,
 			if maxArrivals > run.SafetyCap && !allowHigh {
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)}
 			}
+			if err := checkLeaseTTL(leaseTTL); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
+			}
+			if joinTTL <= 0 {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: --join-ttl must be positive")}
+			}
+			if duration < 0 {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: --duration must not be negative")}
+			}
+			parsedGates, err := parseGates(gates)
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			var tlsCfg *tls.Config
+			if tlsCert != "" || tlsKey != "" || tlsClientCA != "" {
+				tlsCfg, err = controller.ServerTLS(tlsCert, tlsKey, tlsClientCA)
+				if err != nil {
+					return &ExitError{Code: 3, Err: err}
+				}
+			}
 			plan, diags, err := compiler.Compile(args, compiler.Options{})
 			for _, d := range diags {
 				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
@@ -68,37 +107,77 @@ files differ.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			if listen == "" {
-				listen = "127.0.0.1:0"
-				if remote > 0 {
-					listen = "0.0.0.0:9090"
-				}
-			}
+			applyDuration(plan, duration)
 			secret, err := randomSecret()
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			lis, err := net.Listen("tcp", listen)
+			nonce, err := controller.NewJoinNonce()
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
+			}
+			errOut := cmd.ErrOrStderr()
+
+			// Worker processes on this machine always dial a loopback
+			// listener in plaintext; it is not reachable from elsewhere.
+			// Remote workers and the dashboard use the public listener,
+			// served with TLS when it is configured.
+			loopLis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			var pubLis net.Listener
+			if listen == "" && remote > 0 {
+				listen = "0.0.0.0:9090"
+			}
+			if listen != "" {
+				pubLis, err = net.Listen("tcp", listen)
+				if err != nil {
+					_ = loopLis.Close()
+					return &ExitError{Code: 3, Err: err}
+				}
+				if tlsCfg == nil && !isLoopback(listen) {
+					warnPlaintext(errOut, "pulseforge local", pubLis.Addr().String())
+				}
+			} else if tlsCfg != nil {
+				_ = loopLis.Close()
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: --tls-cert applies to the --listen address (or --remote); without either the controller is loopback only")}
 			}
 			mgr := controller.New(controller.Options{
 				Dir:             evidenceDir,
 				Secret:          secret,
 				ExpectedWorkers: processes + remote,
 				MaxArrivals:     maxArrivals,
+				LeaseTTL:        leaseTTL,
+				TLS:             tlsCfg,
+				JoinNonce:       nonce,
+				Gates:           parsedGates,
 			})
 			op := controller.Identity{Role: controller.RoleOperator, Subject: "local"}
 			if err := mgr.Open(op, plan); err != nil {
-				_ = lis.Close()
+				_ = loopLis.Close()
+				if pubLis != nil {
+					_ = pubLis.Close()
+				}
 				return &ExitError{Code: 3, Err: err}
 			}
 			runID := controller.PlanRunID(plan)
+			loopSrv := loopbackServer(mgr.Handler())
+			loopErr := make(chan error, 1)
+			go func() { loopErr <- loopSrv.Serve(loopLis) }()
 			errCh := make(chan error, 1)
-			go func() { errCh <- mgr.Serve(lis) }()
+			if pubLis != nil {
+				go func() { errCh <- mgr.Serve(pubLis) }()
+			} else {
+				errCh <- nil
+			}
 			defer func() {
+				_ = loopSrv.Close()
+				<-loopErr
 				mgr.Stop()
-				_ = lis.Close()
+				if pubLis != nil {
+					_ = pubLis.Close()
+				}
 				<-errCh
 			}()
 
@@ -117,25 +196,39 @@ files differ.`,
 				}
 			}()
 
-			addr := lis.Addr().String()
-			local := addr
-			if host, port, err := net.SplitHostPort(addr); err == nil && (host == "0.0.0.0" || host == "::") {
-				local = net.JoinHostPort("127.0.0.1", port)
+			local := loopLis.Addr().String()
+			dash, scheme := local, "http"
+			if pubLis != nil {
+				dash = pubLis.Addr().String()
+				if host, port, err := net.SplitHostPort(dash); err == nil && (host == "0.0.0.0" || host == "::") {
+					dash = net.JoinHostPort("127.0.0.1", port)
+				}
+				if tlsCfg != nil {
+					scheme = "https"
+				}
 			}
-			errOut := cmd.ErrOrStderr()
+			hard := time.Duration(plan.GetHeader().GetHardEndUnixNano())
+			if hard < time.Second {
+				hard = 30 * time.Second
+			}
+			viewer := controller.IssueScopedToken(secret, controller.RoleViewer, "local", runID, time.Now().Add(registerTimeout+hard+finishGrace+time.Hour))
 			fmt.Fprintf(errOut, "pulseforge local: run %s, %d worker process(es)", runID, processes)
 			if remote > 0 {
 				fmt.Fprintf(errOut, " and %d remote slot(s)", remote)
 			}
-			fmt.Fprintf(errOut, "; dashboard at http://%s/\n", local)
+			fmt.Fprintf(errOut, "\ndashboard %s://%s/ (paste this viewer token, good for this run only: %s)\n", scheme, dash, viewer)
 			if remote > 0 {
-				join := controller.IssueToken(secret, controller.RoleJoin, runID)
+				join := controller.IssueJoinToken(secret, runID, nonce, time.Now().Add(joinTTL))
 				target := advertise
 				if target == "" {
-					target = addr
+					target = pubLis.Addr().String()
 				}
-				fmt.Fprintf(errOut, "on each remote machine, from a directory with the same scenario files, run:\n  pulseforge worker --controller %s --token %s --subject <unique name> %s\n",
-					target, join, strings.Join(relArgs(args), " "))
+				extra := workerPassThrough(duration, allows, allowHigh, executors)
+				if tlsCfg != nil {
+					extra = append(extra, "--tls-ca", "<CA that signed --tls-cert>")
+				}
+				fmt.Fprintf(errOut, "on each remote machine, from a directory with the same scenario files, run (the token expires in %s):\n  pulseforge worker --controller %s --token %s --subject <unique name> %s%s\n",
+					joinTTL, target, join, strings.Join(extra, " "), strings.Join(relArgs(args), " "))
 			}
 
 			// Workers are this binary in worker mode, each with its own
@@ -147,20 +240,22 @@ files differ.`,
 			var wg sync.WaitGroup
 			failed := make(chan error, processes)
 			procs := make([]*workerProc, 0, processes)
+			defer func() {
+				stopProcs(procs)
+				wg.Wait()
+			}()
 			for i := 0; i < processes; i++ {
 				name := fmt.Sprintf("local-%d", i+1)
 				wargs := []string{"worker", "--controller", local}
-				if executors > 0 {
-					wargs = append(wargs, "--executors", strconv.Itoa(executors))
-				}
+				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, executors)...)
 				wargs = append(wargs, args...)
 				c := exec.Command(exe, wargs...)
+				c.SysProcAttr = workerSysProcAttr()
 				c.Env = append(scrubEnv(os.Environ()), tokenEnv+"="+controller.IssueToken(secret, controller.RoleWorker, name))
 				stdout, _ := c.StdoutPipe()
 				stderr, _ := c.StderrPipe()
 				if err := c.Start(); err != nil {
 					cancel()
-					stopProcs(procs)
 					return &ExitError{Code: 3, Err: fmt.Errorf("local: start worker %s: %w", name, err)}
 				}
 				wp := &workerProc{cmd: c, done: make(chan struct{})}
@@ -179,10 +274,6 @@ files differ.`,
 					}
 				}()
 			}
-			defer func() {
-				stopProcs(procs)
-				wg.Wait()
-			}()
 
 			// A worker process that dies leaves a slot nobody else will take
 			// on this machine, so stop waiting for it instead of sitting out
@@ -200,6 +291,11 @@ files differ.`,
 				for {
 					select {
 					case err := <-failed:
+						if cmd.Context().Err() != nil {
+							// Interrupted: workers stopping is expected.
+							lost.Add(1)
+							continue
+						}
 						fmt.Fprintf(errOut, "pulseforge local: %v\n", err)
 						ph, _ := mgr.Phase(runID, op)
 						switch ph {
@@ -217,7 +313,7 @@ files differ.`,
 					}
 				}
 			}()
-			runErr := runAuto(autoCtx, cmd, mgr, op, runID, registerTimeout, finishGrace, func() int { return int(lost.Load()) })
+			runErr := runAuto(autoCtx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, func() int { return int(lost.Load()) })
 			if runErr != nil {
 				errMu.Lock()
 				werr := workerErr
@@ -227,49 +323,83 @@ files differ.`,
 				}
 				return runErr
 			}
-			rep, ok := mgr.Report()
+			sum, ok := fleetSummary(mgr, runID)
 			if !ok {
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: the run ended without a verdict")}
 			}
-			started, completed, failedJ, interrupted, span := mgr.MergedJourneys()
 			if !quiet {
-				writeHuman(cmd.OutOrStdout(), run.Summary{
-					ExitCode:    rep.ExitCode,
-					Report:      rep,
-					Dispatched:  started,
-					Completed:   completed,
-					Failed:      failedJ,
-					Interrupted: interrupted,
-					Counters:    mgr.MergedCounters(),
-					Histograms:  mgr.MergedHistograms(),
-					Duration:    span,
-					RunID:       runID,
-				})
+				writeHuman(cmd.OutOrStdout(), sum)
 			}
-			fmt.Fprintf(errOut, "merged evidence: %s\n", filepath.Join(evidenceDir, runID, "merged"))
-			if rep.ExitCode != 0 {
-				return &ExitError{Code: rep.ExitCode}
+			fmt.Fprintf(errOut, "merged evidence: %s\n", mgr.MergedDir())
+			if err := fleetOutputs(errOut, mgr, plan, sum, outDir, htmlPath, histDir); err != nil {
+				fmt.Fprintf(errOut, "local: %v\n", err)
+				if sum.ExitCode == 0 {
+					return &ExitError{Code: 3, Err: err}
+				}
+			}
+			if sum.ExitCode != 0 {
+				return &ExitError{Code: sum.ExitCode}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().IntVar(&processes, "processes", 0, "worker processes on this machine (default: one per CPU core, up to 8, when --remote is 0)")
 	cmd.Flags().IntVar(&remote, "remote", 0, "extra worker slots for other machines to join")
-	cmd.Flags().StringVar(&listen, "listen", "", "controller listen address (default 127.0.0.1 on a free port; 0.0.0.0:9090 with --remote)")
+	cmd.Flags().StringVar(&listen, "listen", "", "controller address for the dashboard and remote workers (default: loopback only; 0.0.0.0:9090 with --remote)")
 	cmd.Flags().StringVar(&advertise, "advertise", "", "address remote workers dial, when it differs from --listen")
 	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence")
+	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys each worker may run at once (0 sizes from the scenarios' inFlight ceilings)")
-	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "per-scenario arrival budget for the whole fleet (0 keeps the 10000 default)")
-	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 10000")
+	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals (or --max-arrivals above it)")
+	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .pulseforge/allow next to the scenario is read too")
+	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
+	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
+	cmd.Flags().StringVar(&histDir, "history", "", "append this run's summary to DIR/history.jsonl")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not echo worker output or print the summary")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 2*time.Minute, "how long to wait for every worker to register")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", time.Minute, "how long after the hard end to wait for uploads")
+	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat (0 is 3 heartbeats, at least 5s)")
+	cmd.Flags().DurationVar(&joinTTL, "join-ttl", controller.DefaultJoinTTL, "how long the printed remote join token stays good")
+	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve the --listen address with TLS using this PEM certificate")
+	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
+	cmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require remote worker certificates signed by this PEM CA (mutual TLS)")
 	cmd.PreRun = func(cmd *cobra.Command, _ []string) {
 		if !cmd.Flags().Changed("processes") && remote == 0 {
 			processes = defaultProcesses()
 		}
 	}
 	return cmd
+}
+
+// workerPassThrough is the worker flags that must match `local`'s own:
+// the hard end is part of the plan digest, and the allowlist and load cap
+// are checked on each worker.
+func workerPassThrough(duration time.Duration, allows []string, allowHigh bool, executors int) []string {
+	var out []string
+	if duration > 0 {
+		out = append(out, "--duration", duration.String())
+	}
+	for _, a := range allows {
+		out = append(out, "--allow", a)
+	}
+	if allowHigh {
+		out = append(out, "--allow-high-load")
+	}
+	if executors > 0 {
+		out = append(out, "--executors", strconv.Itoa(executors))
+	}
+	return out
+}
+
+// loopbackServer serves h in plaintext HTTP/1.1 and h2c, as the controller
+// does without TLS, for the worker processes on this machine.
+func loopbackServer(h http.Handler) *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, Protocols: protocols}
 }
 
 func defaultProcesses() int {
@@ -351,12 +481,16 @@ func (w *workerProc) exited() bool {
 	}
 }
 
-// stopProcs asks every worker process still running to stop, then kills
-// any that has not exited after a grace period.
+// stopProcs asks every worker process still running to stop (SIGTERM to
+// its process group), then kills the groups of any that have not exited
+// after a grace period. Each worker runs in its own process group, so this
+// also reaches anything a worker started.
 func stopProcs(procs []*workerProc) {
 	for _, w := range procs {
 		if !w.exited() {
-			_ = w.cmd.Process.Signal(os.Interrupt)
+			if err := signalGroup(w.cmd.Process, syscall.SIGTERM); err != nil {
+				_ = w.cmd.Process.Signal(os.Interrupt)
+			}
 		}
 	}
 	timer := time.NewTimer(5 * time.Second)
@@ -367,6 +501,7 @@ func stopProcs(procs []*workerProc) {
 		case <-timer.C:
 			for _, k := range procs {
 				if !k.exited() {
+					_ = signalGroup(k.cmd.Process, syscall.SIGKILL)
 					_ = k.cmd.Process.Kill()
 				}
 			}

@@ -17,19 +17,44 @@ var metadataAddrs = []net.IP{
 	net.ParseIP("100.100.100.200"),
 }
 
-// nat64 is the well-known NAT64 prefix 64:ff9b::/96. An address inside it
-// reaches the IPv4 address in its last four bytes.
-var nat64 = &net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
+// IPv6 ranges that carry an IPv4 address a packet can end up at.
+var (
+	// nat64 is the well-known NAT64 prefix 64:ff9b::/96 (RFC 6052).
+	nat64 = mustCIDR("64:ff9b::/96")
+	// nat64Local is the local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215).
+	nat64Local = mustCIDR("64:ff9b:1::/48")
+	// sixToFour is 2002::/16 (RFC 3056): bytes 2..5 are the IPv4 address.
+	sixToFour = mustCIDR("2002::/16")
+	// teredo is 2001::/32 (RFC 4380): bytes 12..15 are the client's IPv4
+	// address with every bit flipped.
+	teredo = mustCIDR("2001::/32")
+	// v4Compat is the deprecated IPv4-compatible range ::a.b.c.d (::/96).
+	v4Compat = mustCIDR("::/96")
+)
+
+func mustCIDR(s string) *net.IPNet {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		panic(err)
+	}
+	return n
+}
 
 // IsMetadata reports whether ip is a cloud metadata address, including
-// 169.254.169.254 and its NAT64 and IPv4-mapped forms.
+// 169.254.169.254 and the IPv6 forms that embed it.
 func IsMetadata(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if v4 := embeddedV4(ip); v4 != nil {
-		ip = v4
+	for _, v4 := range embeddedV4s(ip) {
+		if isMetadataExact(v4) {
+			return true
+		}
 	}
+	return isMetadataExact(ip)
+}
+
+func isMetadataExact(ip net.IP) bool {
 	if ip.Equal(net.IPv4(169, 254, 169, 254)) {
 		return true
 	}
@@ -41,26 +66,55 @@ func IsMetadata(ip net.IP) bool {
 	return false
 }
 
-// embeddedV4 returns the IPv4 address an IPv4-mapped or NAT64 address
-// carries, or nil.
-func embeddedV4(ip net.IP) net.IP {
+// embeddedV4s returns every IPv4 address ip may lead to: an IPv4 address
+// itself, an IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d)
+// address, NAT64 (64:ff9b::/96 and the local-use 64:ff9b:1::/48, whose
+// address sits in the /48 or /96 position depending on the operator's
+// prefix length), 6to4 (2002::/16) and Teredo (2001::/32).
+func embeddedV4s(ip net.IP) []net.IP {
 	if v4 := ip.To4(); v4 != nil {
-		return v4
+		return []net.IP{v4}
 	}
-	if len(ip) == net.IPv6len && nat64.Contains(ip) {
-		return net.IPv4(ip[12], ip[13], ip[14], ip[15]).To4()
+	if len(ip) != net.IPv6len {
+		return nil
 	}
-	return nil
+	v4 := func(a, b, c, d byte) net.IP { return net.IPv4(a, b, c, d).To4() }
+	var out []net.IP
+	switch {
+	case v4Compat.Contains(ip):
+		// :: and ::1 are the unspecified and loopback addresses, not
+		// IPv4-compatible ones; Check handles them as IPv6.
+		if !ip.Equal(net.IPv6unspecified) && !ip.Equal(net.IPv6loopback) {
+			out = append(out, v4(ip[12], ip[13], ip[14], ip[15]))
+		}
+	case nat64.Contains(ip):
+		out = append(out, v4(ip[12], ip[13], ip[14], ip[15]))
+	case nat64Local.Contains(ip):
+		out = append(out, v4(ip[6], ip[7], ip[9], ip[10]), v4(ip[12], ip[13], ip[14], ip[15]))
+	case sixToFour.Contains(ip):
+		out = append(out, v4(ip[2], ip[3], ip[4], ip[5]))
+	case teredo.Contains(ip):
+		out = append(out, v4(ip[4], ip[5], ip[6], ip[7]), v4(^ip[12], ^ip[13], ^ip[14], ^ip[15]))
+	}
+	return out
 }
 
 // Check reports an error for an address a load generator must not reach:
 // link-local (including 169.254.169.254, the cloud metadata service),
-// unspecified, multicast, and the AWS IPv6 metadata address.
+// unspecified, multicast, and the AWS IPv6 metadata address. An IPv6
+// address that embeds an IPv4 address (IPv4-mapped or -compatible, NAT64,
+// 6to4, Teredo) is refused when the embedded address would be.
 func Check(ip net.IP) error {
-	if ip != nil {
-		if v4 := embeddedV4(ip); v4 != nil && !ip.Equal(v4) {
+	if ip != nil && ip.To4() == nil {
+		// 0.0.0.0 is what an unused embedding position reads as (the
+		// two NAT64 local-use layouts overlap), so only the addresses
+		// that lead somewhere count here.
+		for _, v4 := range embeddedV4s(ip) {
+			if v4.IsUnspecified() {
+				continue
+			}
 			if err := Check(v4); err != nil {
-				return err
+				return fmt.Errorf("%w (embedded in %s)", err, ip)
 			}
 		}
 	}

@@ -318,7 +318,7 @@ scenarios:
 metrics:
   - {scenario: ping, step: get, measure: latency_nano}
 thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 5000000000}
+  - {metric: 0, statistic: p99, comparison: lte, limit: 5s}
 hooks:
   setup: ["setup:ready"]
   teardown: ["teardown:done"]

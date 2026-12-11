@@ -32,6 +32,25 @@ message RunStatus {
   // Set once the fleet verdict exists.
   bool verdict_ready = 9;
   int32 exit_code = 10;
+  // Live load across the workers' latest heartbeats.
+  FleetProgress fleet = 11;
+}
+
+// FleetProgress sums the workers' latest ProgressUpdate. p95 cannot be
+// merged from per-worker percentiles, so p95_max_nano is the slowest
+// worker's last-window p95: an upper bound on the fleet's.
+message FleetProgress {
+  uint64 requests = 1;
+  uint64 errors = 2;
+  double requests_per_second = 3;
+  double errors_per_second = 4;
+  int64 p95_max_nano = 5;
+  uint32 in_flight = 6;
+  uint32 vus = 7;
+  uint64 missed = 8;
+  // Workers whose heartbeat carried a ProgressUpdate.
+  uint32 reporting_workers = 9;
+  int64 updated_unix_nano = 10;
 }
 
 message WorkerStatus {
@@ -53,6 +72,8 @@ message WorkerStatus {
   int64 clock_offset_nano = 13;
   int64 clock_rtt_nano = 14;
   bool clock_measured = 15;
+  // The worker's latest live progress, from its heartbeat.
+  ProgressUpdate progress = 16;
 }
 
 message RegisterRequest {
@@ -125,6 +146,8 @@ message WorkerHeartbeat {
   int64 clock_rtt_nano = 6;
   // True once clock_offset_nano holds a measurement.
   bool clock_measured = 7;
+  // Live load while the worker runs; absent before its run starts.
+  ProgressUpdate progress = 8;
 }
 
 message HeartbeatAck {
@@ -202,8 +225,20 @@ message WorkerStopped {
 
 message ProgressUpdate {
   uint64 scheduled_ops = 1;
+  // Operations sent so far, and those that failed.
   uint64 completed_ops = 2;
   uint64 errors = 3;
+  // Arrivals the worker could not send on time.
+  uint64 missed = 4;
+  // Journeys running now, and closed-loop users active now.
+  uint32 in_flight = 5;
+  uint32 vus = 6;
+  // Operations and failures in the last window (about a second), the
+  // window's length, and the p95 latency of its operations.
+  uint64 window_ops = 7;
+  uint64 window_errors = 8;
+  int64 window_nano = 9;
+  int64 window_p95_nano = 10;
 }
 
 message UploadEvidenceRequest {

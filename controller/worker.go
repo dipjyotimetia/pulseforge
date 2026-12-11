@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	mrand "math/rand/v2"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
 	"github.com/dipjyotimetia/pulseforge/engine/data"
+	"github.com/dipjyotimetia/pulseforge/engine/export"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 )
@@ -100,6 +102,9 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 
 	subject := "worker"
 	if role, sub, _, ok := splitToken(token); ok && sub != "" && role != RoleJoin {
+		// A token with an expiry carries subject|run|expiry; the worker
+		// id is the subject alone.
+		sub, _, _ = strings.Cut(sub, scopeSep)
 		subject = sub
 	}
 	if inst, _ := ctx.Value(instanceCtxKey{}).(string); inst != "" {
@@ -153,6 +158,8 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		ctl:        ctl,
 		done:       make(chan struct{}),
 		clockReady: make(chan struct{}),
+		live:       export.NewRegistry(planRunID(plan), reg.GetWorkerId()),
+		cpu:        export.NewCPUSampler(),
 	}
 	sess.setLease(reg.GetLeaseExpiryUnixNano())
 	sessCtx, sessCancel := context.WithCancel(ctx)
@@ -254,6 +261,12 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		Pause:         ctl.paused.Load,
 		RunID:         planRunID(plan),
 	}
+	// The run feeds the session's registry, so heartbeats report its
+	// in-flight ops and /metrics carries this worker's id.
+	cfg.Observe.Registry = sess.live
+	cfg.Observe.WorkerID = reg.GetWorkerId()
+	// Live load rides on the heartbeat for the controller's dashboard.
+	cfg.OnProgress = sess.noteProgress
 	if tune != nil {
 		tune(&cfg)
 	}
@@ -297,6 +310,14 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			reason = up.GetRejectionReason()
 		}
 		return fmt.Errorf("controller: evidence rejected: %s", reason)
+	}
+	// /metrics keeps serving through --metrics-linger so a scraper gets
+	// the shard's final values; the evidence is already uploaded.
+	if summary.MetricsDone != nil {
+		select {
+		case <-summary.MetricsDone:
+		case <-ctx.Done():
+		}
 	}
 	return nil
 }
@@ -391,6 +412,17 @@ type workerSession struct {
 	// clockReady closes on the first clock sample.
 	clockOnce  sync.Once
 	clockReady chan struct{}
+	// live is the run's metric registry (in-flight ops for heartbeats);
+	// cpu measures process CPU between heartbeats.
+	live *export.Registry
+	cpu  *export.CPUSampler
+	// progress is the run's latest live progress, sent with heartbeats.
+	progress atomic.Pointer[workerv0.ProgressUpdate]
+}
+
+// noteProgress keeps the run's latest progress for the next heartbeat.
+func (s *workerSession) noteProgress(p run.Progress) {
+	s.progress.Store(progressUpdate(p))
 }
 
 func (s *workerSession) setLease(controllerUnixNano int64) {
@@ -600,11 +632,18 @@ func (s *workerSession) once(ctx context.Context) (delivered bool, err error) {
 
 func (s *workerSession) heartbeat() *workerv0.SessionFrame {
 	hb := &workerv0.WorkerHeartbeat{MonoNano: time.Now().UnixNano()}
+	if n := s.live.InFlight(); n > 0 {
+		hb.InFlightOps = uint32(min(n, math.MaxUint32))
+	}
+	// Process CPU since the previous heartbeat, as a fraction of all
+	// cores; 0 on platforms without getrusage.
+	hb.CpuUtilization = s.cpu.Utilization()
 	if off, rtt, ok := s.clock.best(); ok {
 		hb.ClockOffsetNano = int64(off)
 		hb.ClockRttNano = int64(rtt)
 		hb.ClockMeasured = true
 	}
+	hb.Progress = s.progress.Load()
 	return &workerv0.SessionFrame{Frame: &workerv0.SessionFrame_Heartbeat{Heartbeat: hb}}
 }
 

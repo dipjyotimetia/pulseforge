@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -20,11 +21,19 @@ import (
 )
 
 const (
-	defaultLeaseTTL  = 15 * time.Second
 	defaultHeartbeat = time.Second
-	defaultHardEnd   = 30 * time.Second
-	minHardEndNanos  = int64(time.Second)
-	inboxDepth       = 32
+	// defaultLeaseTTL is how long a worker's lease outlives its last
+	// heartbeat: DefaultLeaseTTL(defaultHeartbeat).
+	defaultLeaseTTL = 5 * time.Second
+	// minLeaseTTL is the floor on any lease TTL. Under it a GC pause or a
+	// short network blip would fail a healthy worker's slot over.
+	minLeaseTTL = 2 * time.Second
+	// defaultUploadConcurrency bounds how many evidence uploads the
+	// controller reads and stores at once.
+	defaultUploadConcurrency = 4
+	defaultHardEnd           = 30 * time.Second
+	minHardEndNanos          = int64(time.Second)
+	inboxDepth               = 32
 	// defaultStartLead is how far ahead of Start a multi-worker run schedules
 	// its common start instant, so every worker begins its arrival process
 	// together instead of whenever its StartScenario frame happens to arrive.
@@ -33,6 +42,32 @@ const (
 	// skewed controller clock cannot park a worker indefinitely.
 	maxStartWait = time.Minute
 )
+
+// DefaultLeaseTTL is the lease TTL for a heartbeat interval: three missed
+// heartbeats, and never under 5s, so one late heartbeat does not cost a
+// healthy worker its slot while a dead worker's slot fails over in seconds.
+func DefaultLeaseTTL(heartbeat time.Duration) time.Duration {
+	if heartbeat <= 0 {
+		heartbeat = defaultHeartbeat
+	}
+	ttl := 3 * heartbeat
+	if ttl < 5*time.Second {
+		ttl = 5 * time.Second
+	}
+	return ttl
+}
+
+// CheckLeaseTTL rejects a lease TTL a worker could not keep renewed: it
+// must be at least the floor (2s) and at least two heartbeat intervals.
+func CheckLeaseTTL(ttl, heartbeat time.Duration) error {
+	if heartbeat <= 0 {
+		heartbeat = defaultHeartbeat
+	}
+	if ttl < minLeaseTTL || ttl < 2*heartbeat {
+		return fmt.Errorf("controller: lease TTL %s is too short; it must be at least %s and two heartbeat intervals (%s)", ttl, minLeaseTTL, 2*heartbeat)
+	}
+	return nil
+}
 
 // Phase is the run lifecycle state.
 type Phase string
@@ -54,13 +89,30 @@ type Options struct {
 	Secret          string
 	Limits          Limits
 	ExpectedWorkers int
-	LeaseTTL        time.Duration
+	// LeaseTTL is how long a worker's lease lasts without a heartbeat.
+	// Zero uses DefaultLeaseTTL; a value under CheckLeaseTTL's bound is
+	// raised to it.
+	LeaseTTL time.Duration
+	// JoinNonce, when set, is the per-run nonce every join token must
+	// carry (see IssueJoinToken). Empty accepts any unexpired join token
+	// for this run.
+	JoinNonce string
+	// AllowPausedLoad lets a run that was paused pass. By default arrivals
+	// skipped while paused make the fleet verdict invalid
+	// (paused_arrival_rate), since the target saw less load than planned.
+	AllowPausedLoad bool
+	// MaxConcurrentUploads bounds evidence uploads read and stored at
+	// once. Zero uses 4.
+	MaxConcurrentUploads int
+	// Gates replaces the default validity gates of the fleet verdict
+	// (controller/local --gate). Nil uses verdict.DefaultGates.
+	Gates map[string]verdict.Gate
 	// StartLead delays the scheduled start sent with StartScenario. Zero uses
 	// 2s when more than one worker is expected and no delay otherwise. A
 	// negative value disables the delay.
 	StartLead time.Duration
 	// MaxArrivals is the per-scenario arrival budget for the fleet, sent to
-	// every worker with StartScenario. Zero keeps the workers' default cap.
+	// every worker with StartScenario. Zero lets each worker schedule what the profile needs.
 	MaxArrivals uint64
 	// TLS serves WorkerControl over TLS. Nil serves plaintext.
 	TLS *tls.Config
@@ -96,6 +148,13 @@ type Manager struct {
 	fleetVersion string
 	fleetData    []byte
 	maxSkew      time.Duration
+	joinNonce    string
+	allowPause   bool
+	gates        map[string]verdict.Gate
+	// interrupted is set by Interrupt: the fleet verdict is then invalid.
+	interrupted bool
+	// uploads is a semaphore on concurrent evidence uploads.
+	uploads chan struct{}
 	// stateVersion counts phase changes. Command frames and heartbeat acks
 	// carry it so a worker can tell new state from old.
 	stateVersion uint64
@@ -167,6 +226,8 @@ type workerState struct {
 	lastHeartbeat time.Time
 	inFlight      uint32
 	cpu           float64
+	// progress is the live load from the latest heartbeat that had one.
+	progress *workerv0.ProgressUpdate
 	// The worker's latest clock measurement: controller minus worker.
 	clockOffset   time.Duration
 	clockRTT      time.Duration
@@ -177,13 +238,39 @@ type delivery struct {
 	inbox *frameQueue
 	id    string
 	frame *workerv0.SessionFrame
+	mode  deliveryMode
 }
+
+// deliveryMode says how pushAll queues a frame.
+type deliveryMode int
+
+const (
+	// deliverStrict queues every strict frame or none, and fails on a
+	// full inbox.
+	deliverStrict deliveryMode = iota
+	// deliverState is a Pause or Resume: it replaces any Pause or Resume
+	// still queued (only the latest state matters, and every heartbeat
+	// ack repeats it), and a worker whose inbox is still full is skipped
+	// rather than failing the command for the fleet.
+	deliverState
+	// deliverUrgent is Abort and its StopWorker: queued scenario commands
+	// are dropped and the frame goes in whatever the inbox depth, so an
+	// abort can never fail because one worker stopped reading.
+	deliverUrgent
+)
 
 // New returns a manager in the created phase.
 func New(opts Options) *Manager {
 	ttl := opts.LeaseTTL
 	if ttl <= 0 {
-		ttl = defaultLeaseTTL
+		ttl = DefaultLeaseTTL(defaultHeartbeat)
+	}
+	if CheckLeaseTTL(ttl, defaultHeartbeat) != nil {
+		ttl = max(minLeaseTTL, 2*defaultHeartbeat)
+	}
+	upN := opts.MaxConcurrentUploads
+	if upN <= 0 {
+		upN = defaultUploadConcurrency
 	}
 	lead := opts.StartLead
 	switch {
@@ -193,23 +280,27 @@ func New(opts Options) *Manager {
 		lead = defaultStartLead
 	}
 	return &Manager{
-		dir:       opts.Dir,
-		secret:    opts.Secret,
-		limits:    opts.Limits,
-		expected:  opts.ExpectedWorkers,
-		leaseTTL:  ttl,
-		hbEvery:   defaultHeartbeat,
-		lead:      lead,
-		budget:    opts.MaxArrivals,
-		tlsCfg:    opts.TLS,
-		maxUp:     opts.MaxUploadBytes,
-		maxSkew:   opts.MaxClockSkew,
-		phase:     PhaseCreated,
-		workers:   make(map[string]*workerState),
-		bySubject: make(map[string]string),
-		leases:    make(map[string]*lease),
-		fence:     make(map[shardKey]uint64),
-		bundles:   make(map[string]storedEvidence),
+		dir:        opts.Dir,
+		secret:     opts.Secret,
+		limits:     opts.Limits,
+		expected:   opts.ExpectedWorkers,
+		leaseTTL:   ttl,
+		hbEvery:    defaultHeartbeat,
+		lead:       lead,
+		budget:     opts.MaxArrivals,
+		tlsCfg:     opts.TLS,
+		maxUp:      opts.MaxUploadBytes,
+		maxSkew:    opts.MaxClockSkew,
+		joinNonce:  opts.JoinNonce,
+		allowPause: opts.AllowPausedLoad,
+		gates:      opts.Gates,
+		uploads:    make(chan struct{}, upN),
+		phase:      PhaseCreated,
+		workers:    make(map[string]*workerState),
+		bySubject:  make(map[string]string),
+		leases:     make(map[string]*lease),
+		fence:      make(map[shardKey]uint64),
+		bundles:    make(map[string]storedEvidence),
 	}
 }
 
@@ -227,6 +318,9 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	}
 	if plan == nil {
 		return fmt.Errorf("controller: nil plan")
+	}
+	if err := CheckSecret(m.secret); err != nil {
+		return fmt.Errorf("controller: %w", err)
 	}
 	sum, err := canonical.Digest(plan)
 	if err != nil {
@@ -254,7 +348,13 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	}
 	var asg []Assignment
 	if m.expected > 1 {
-		asg, err = Assign(m.expected, nScen)
+		// Workers go to scenarios by expected load, so a 1000/s scenario
+		// next to a 1/s one is not left with half the fleet.
+		weights := scenarioWeights(plan, hard)
+		if len(weights) != nScen {
+			weights = make([]float64, nScen)
+		}
+		asg, err = AssignWeighted(m.expected, weights)
 		if err != nil {
 			return err
 		}
@@ -307,26 +407,28 @@ func (m *Manager) Start(id Identity, runID string) error {
 // Pause moves running to paused and queues PauseScenario.
 func (m *Manager) Pause(id Identity, runID string) error {
 	return m.mutate(id, ActionPause, runID, PhaseRunning, PhasePaused, func() []delivery {
-		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
+		return withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return pauseFrame()
-		})
+		}), deliverState)
 	}, nil)
 }
 
 // Resume moves paused to running and queues ResumeScenario.
 func (m *Manager) Resume(id Identity, runID string) error {
 	return m.mutate(id, ActionResume, runID, PhasePaused, PhaseRunning, func() []delivery {
-		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
+		return withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return scenarioFrame(&workerv0.ScenarioCommand{
 				Command: &workerv0.ScenarioCommand_Resume{
 					Resume: &workerv0.ResumeScenario{},
 				},
 			})
-		})
+		}), deliverState)
 	}, nil)
 }
 
 // Abort moves the run to aborted and queues AbortScenario plus StopWorker.
+// It never fails on a full inbox: queued commands are dropped for it, and
+// every heartbeat ack after it carries Stop as well.
 func (m *Manager) Abort(id Identity, runID string) error {
 	return m.mutate(id, ActionAbort, runID, "", PhaseAborted, func() []delivery {
 		var out []delivery
@@ -334,15 +436,61 @@ func (m *Manager) Abort(id Identity, runID string) error {
 			if w.evicted {
 				continue
 			}
-			out = append(out, delivery{inbox: w.inbox, id: w.id, frame: scenarioFrame(&workerv0.ScenarioCommand{
+			out = append(out, delivery{inbox: w.inbox, id: w.id, mode: deliverUrgent, frame: scenarioFrame(&workerv0.ScenarioCommand{
 				Command: &workerv0.ScenarioCommand_Abort{
 					Abort: &workerv0.AbortScenario{Reason: "abort"},
 				},
 			})})
-			out = append(out, delivery{inbox: w.inbox, id: w.id, frame: stopFrame("abort")})
+			out = append(out, delivery{inbox: w.inbox, id: w.id, mode: deliverUrgent, frame: stopFrame("abort")})
 		}
 		return out
 	}, nil)
+}
+
+// Interrupt cuts a running or paused run short (the operator's SIGINT or
+// SIGTERM): every worker gets AbortScenario, which stops its load and
+// makes it upload what it has, and the run moves to finalizing so that
+// FinishPartial can merge those uploads. The fleet verdict is then invalid
+// (run_interrupted), whatever the evidence shows.
+func (m *Manager) Interrupt(id Identity, runID string) error {
+	if err := Authorize(id, ActionAbort); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.gateLocked(runID); err != nil {
+		return err
+	}
+	if m.phase != PhaseRunning && m.phase != PhasePaused && m.phase != PhaseFinalizing {
+		return transitionError(m.phase, PhaseFinalizing)
+	}
+	m.interrupted = true
+	if m.phase != PhaseFinalizing {
+		if err := m.transitionLocked(PhaseFinalizing); err != nil {
+			return err
+		}
+	}
+	var frames []delivery
+	for _, w := range m.workers {
+		if w.evicted {
+			continue
+		}
+		f := scenarioFrame(&workerv0.ScenarioCommand{
+			StateVersion: m.stateVersion,
+			Command: &workerv0.ScenarioCommand_Abort{
+				Abort: &workerv0.AbortScenario{Reason: "interrupted"},
+			},
+		})
+		frames = append(frames, delivery{inbox: w.inbox, id: w.id, mode: deliverUrgent, frame: f})
+	}
+	return pushAll(frames)
+}
+
+func withMode(ds []delivery, mode deliveryMode) []delivery {
+	for i := range ds {
+		ds[i].mode = mode
+	}
+	return ds
 }
 
 // Finish merges uploaded worker evidence, moves running, paused, or finalizing
@@ -378,9 +526,9 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 		m.mu.Unlock()
 		return err
 	}
-	frames := m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
+	frames := withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 		return stopFrame("finish")
-	})
+	}), deliverUrgent)
 	if m.phase != PhaseFinalizing {
 		if err := m.transitionLocked(PhaseFinalizing); err != nil {
 			m.mu.Unlock()
@@ -398,6 +546,17 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 // Fail moves the run to failed when that transition is legal.
 func (m *Manager) Fail(id Identity, runID string) error {
 	return m.mutate(id, ActionFail, runID, "", PhaseFailed, nil, nil)
+}
+
+// MergedDir is where Finish writes the merged evidence, or "" when the
+// manager has no evidence directory or the run is not open.
+func (m *Manager) MergedDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dir == "" || m.runID == "" {
+		return ""
+	}
+	return filepath.Join(m.dir, m.runID, "merged")
 }
 
 // MergedCounters is the counter map written by the last successful Finish.
@@ -583,9 +742,17 @@ func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck)
 
 func (m *Manager) collectLocked(build func(*workerState) *workerv0.SessionFrame) []delivery {
 	out := make([]delivery, 0, len(m.workers))
+	now := time.Now()
 	for _, w := range m.workers {
 		if w.evicted {
 			// Its slot belongs to a replacement, and nothing drains its inbox.
+			continue
+		}
+		if m.leaseDeadLocked(w.id, now) {
+			// A worker whose lease lapsed reads nothing; a frame for it
+			// would only fill its inbox. If it comes back it registers
+			// again, and Register and every heartbeat ack give it the
+			// current state.
 			continue
 		}
 		out = append(out, delivery{inbox: w.inbox, id: w.id, frame: build(w)})
@@ -593,23 +760,39 @@ func (m *Manager) collectLocked(build func(*workerState) *workerv0.SessionFrame)
 	return out
 }
 
-// pushAll queues every frame or none: it checks each inbox has room for
-// all of its frames before queueing any.
+// pushAll queues every strict frame or none: it checks each inbox has room
+// for all of its strict frames before queueing any. State frames replace
+// queued state frames and are skipped for an inbox that is still full;
+// urgent frames always go in (see deliveryMode).
 func pushAll(frames []delivery) error {
 	need := map[*frameQueue]int{}
 	for _, d := range frames {
 		if d.inbox == nil || d.frame == nil {
 			return fmt.Errorf("controller: worker %s has no inbox", d.id)
 		}
-		need[d.inbox]++
-	}
-	for _, d := range frames {
-		if !d.inbox.room(need[d.inbox]) {
-			return fmt.Errorf("controller: worker %s inbox full", d.id)
+		if d.mode == deliverStrict {
+			need[d.inbox]++
 		}
 	}
 	for _, d := range frames {
-		d.inbox.push(d.frame)
+		if d.mode == deliverStrict && !d.inbox.room(need[d.inbox]) {
+			return fmt.Errorf("controller: worker %s inbox full", d.id)
+		}
+	}
+	urgent := map[*frameQueue]bool{}
+	for _, d := range frames {
+		switch d.mode {
+		case deliverUrgent:
+			if !urgent[d.inbox] {
+				urgent[d.inbox] = true
+				d.inbox.dropCommands()
+			}
+			d.inbox.pushForce(d.frame)
+		case deliverState:
+			d.inbox.pushState(d.frame)
+		default:
+			d.inbox.push(d.frame)
+		}
 	}
 	return nil
 }

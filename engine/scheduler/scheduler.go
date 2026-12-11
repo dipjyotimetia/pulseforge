@@ -96,6 +96,16 @@ type Config struct {
 	// skipped with CausePaused instead of being fired late in a burst.
 	// The end bound does not move: a pause spends run time.
 	Paused func() bool
+	// OnMiss, when set, receives every miss on the timing thread as it
+	// happens, and Run keeps none: a long overloaded run would otherwise
+	// hold one Miss per dropped arrival until the end. Run then returns a
+	// nil slice.
+	OnMiss func(Miss)
+	// OnCeilingWait, when set, is called once for each arrival that had to
+	// wait for its scenario's in-flight ceiling under the Queue policy
+	// before it was dispatched. The arrival is sent late, not dropped, so
+	// it is not a miss, but the run did not hold the designed rate.
+	OnCeilingWait func(Arrival)
 }
 
 // Accounting is the admission tally. Missed counts causes that occurred.
@@ -106,6 +116,9 @@ type Accounting struct {
 	Duplicate    uint64
 	MissingIndex uint64
 	Abort        bool
+	// CeilingHits counts arrivals that met the in-flight ceiling, whatever
+	// the policy did with them.
+	CeilingHits uint64
 }
 
 // Account applies overload policy to the plan. It runs in O(arrivals) time
@@ -159,6 +172,9 @@ func run(ctx context.Context, plan *planv0.Plan, cfg Config, stall func(executor
 	d.live = true
 	d.clock = clock
 	d.on = onDispatch
+	if cfg.OnMiss != nil {
+		d.keepMiss = false
+	}
 	if err := d.loop(ctx, clock); err != nil {
 		return d.misses, err
 	}
@@ -205,6 +221,7 @@ type driver struct {
 	missN        [7]uint64
 	abort        bool
 	ceilingHit   bool
+	ceilingHits  uint64
 	keepMiss     bool
 	keepDispatch bool
 	dispatches   []Dispatch
@@ -394,13 +411,19 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 		local /= uint64(d.cfg.ShardCount)
 	}
 	ex := int(local % uint64(d.cfg.ExecutorCount))
+	waitedOnCeiling := false
 	for {
 		queueFull, ceiling := d.blocked(ex, arr.Scenario)
 		if !queueFull && !ceiling {
 			break
 		}
-		if ceiling {
+		if ceiling && !waitedOnCeiling {
 			d.ceilingHit = true
+			d.ceilingHits++
+			waitedOnCeiling = true
+			if d.gens[arr.Scenario].pol == polQueue && d.live && d.cfg.OnCeilingWait != nil {
+				d.cfg.OnCeilingWait(arr)
+			}
 		}
 		switch d.gens[arr.Scenario].pol {
 		case polDrop:
@@ -505,6 +528,9 @@ func (d *driver) release(ex int, scenario uint32) {
 
 func (d *driver) miss(arr Arrival, cause Cause) {
 	d.missN[causeIndex(cause)]++
+	if d.cfg.OnMiss != nil {
+		d.cfg.OnMiss(Miss{Arrival: arr, Cause: cause})
+	}
 	if d.keepMiss {
 		d.misses = append(d.misses, Miss{Arrival: arr, Cause: cause})
 	}
@@ -558,5 +584,6 @@ func (d *driver) accounting() Accounting {
 		Duplicate:    d.seq.duplicate,
 		MissingIndex: d.seq.missing,
 		Abort:        d.abort,
+		CeilingHits:  d.ceilingHits,
 	}
 }

@@ -34,7 +34,7 @@ scenarios:
 metrics:
   - {scenario: browse, step: fetch, measure: latency_nano}
 thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 200}
+  - {metric: 0, statistic: p99, comparison: lte, limit: 200ns}
 dataSources:
   - {location: data/users.csv, format: csv, selection: sequential, partition: shard}
 secrets: ["secret://env/API_TOKEN"]

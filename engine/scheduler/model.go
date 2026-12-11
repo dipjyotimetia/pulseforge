@@ -164,6 +164,10 @@ func parsePolicy(s string) (policy, error) {
 }
 
 func parseWorkload(raw string) (model, error) {
+	raw, _, _, gerr := splitGraceful(raw)
+	if gerr != nil {
+		return model{}, gerr
+	}
 	if _, ok, err := ParseVUs(raw); ok {
 		if err != nil {
 			return model{}, err
@@ -217,6 +221,9 @@ func parseWorkload(raw string) (model, error) {
 		}
 		return model{kind: modelStages, prof: p.scaled(weight)}, nil
 	case strings.HasPrefix(body, "closed:"):
+		// closed:N is a fixed batch of N arrivals, all intended at the
+		// start (or spaced by Config.Think): a burst at t=0, not a closed
+		// loop. Closed-loop users are vus:N. compiler.Warnings flags it.
 		n, err := strconv.ParseUint(strings.TrimPrefix(body, "closed:"), 10, 64)
 		if err != nil {
 			return model{}, fmt.Errorf("scheduler: unknown workload model %q", raw)
@@ -559,10 +566,21 @@ type seqTracker struct {
 	stride    uint64
 	duplicate uint64
 	missing   uint64
+	// skipping is set for a late joiner (SkipBeforeMono): the generator
+	// silently skips the indexes already due, and since intended times
+	// never decrease with the index they are a prefix. The first index a
+	// scenario produces then starts its sequence instead of counting the
+	// skipped prefix as missing.
+	skipping bool
+	seen     []bool
 }
 
 func newSeqTracker(n int, cfg Config) *seqTracker {
 	tr := &seqTracker{next: make([]uint64, n), stride: 1}
+	if cfg.SkipBeforeMono > 0 {
+		tr.skipping = true
+		tr.seen = make([]bool, n)
+	}
 	var start uint64
 	if cfg.ShardCount > 1 {
 		tr.stride = uint64(cfg.ShardCount)
@@ -579,6 +597,12 @@ func (t *seqTracker) observe(scenario uint32, index uint64) {
 		return
 	}
 	next := t.next[scenario]
+	if t.skipping && !t.seen[scenario] {
+		t.seen[scenario] = true
+		if index > next && (index-next)%t.stride == 0 {
+			next = index
+		}
+	}
 	if index == next {
 		t.next[scenario] = next + t.stride
 		return

@@ -29,6 +29,30 @@ type Set struct {
 	shardCount uint32
 	sources    []source
 	closed     bool
+	warnings   []string
+}
+
+// Partitions lists the partition rules a data source may use:
+//
+//	shard (or empty)  rows are dealt round-robin across shards, so each
+//	                  shard sees a disjoint 1/N of the file
+//	unique            rows are deduplicated on their first column and
+//	                  split across shards by its hash
+//	none, shared      every shard sees every row (a shared lookup table)
+var Partitions = []string{"shard", "unique", "none", "shared"}
+
+// sharedPartition reports whether a partition rule gives every shard all rows.
+func sharedPartition(rule string) bool {
+	return rule == "none" || rule == "shared"
+}
+
+// Warnings are load-time findings that do not stop the run, such as a
+// partitioned source with fewer rows than shards (some shards get none).
+func (s *Set) Warnings() []string {
+	if s == nil {
+		return nil
+	}
+	return append([]string(nil), s.warnings...)
 }
 
 type source struct {
@@ -39,6 +63,7 @@ type source struct {
 	path      string
 	rows      []map[string]string
 	columns   []string // column names in file order
+	total     int      // rows in the file, before shard filtering
 	cursor    int
 	rng       *rand.Rand
 }
@@ -66,6 +91,13 @@ func Load(plan *planv0.Plan, baseDir string, shardID, shardCount uint32, seed ui
 		if err != nil {
 			return nil, err
 		}
+		if shardCount > 1 && !sharedPartition(src.partition) && src.format != "generator" {
+			if total := src.total; total < int(shardCount) {
+				s.warnings = append(s.warnings, fmt.Sprintf(
+					"data source %d (%s) has %d rows for %d shards, so some shards get no rows; use partition: none to give every shard every row",
+					i, src.location, total, shardCount))
+			}
+		}
 		s.sources = append(s.sources, src)
 	}
 	return s, nil
@@ -88,6 +120,15 @@ func newSource(ds *planv0.DataSource, baseDir string, shardID, shardCount uint32
 	default:
 		return source{}, fmt.Errorf("data: unknown format %q", format)
 	}
+	switch rule := strings.TrimSpace(ds.GetPartitionRule()); rule {
+	case "", "shard", "unique":
+	case "none", "shared":
+		if mode == "unique" {
+			return source{}, fmt.Errorf("data: selection unique cannot use partition %q: every shard would send every row", rule)
+		}
+	default:
+		return source{}, fmt.Errorf("data: unknown partition %q (want shard, unique, none or shared)", rule)
+	}
 	src := source{
 		format:    format,
 		mode:      mode,
@@ -102,10 +143,12 @@ func newSource(ds *planv0.DataSource, baseDir string, shardID, shardCount uint32
 			src.path = filepath.Join(baseDir, ds.GetLocation())
 		}
 	}
-	rows, cols, err := src.read(shardID, shardCount)
+	all, firsts, cols, err := src.parseAll()
 	if err != nil {
 		return source{}, err
 	}
+	src.total = len(all)
+	rows := filterRows(all, firsts, src.mode, src.partition, shardID, shardCount)
 	src.rows = rows
 	src.columns = cols
 	return src, nil
@@ -302,7 +345,7 @@ func filterRows(rows []map[string]string, firsts []string, mode, partition strin
 			}
 			seen[first] = struct{}{}
 		}
-		if !onShard(unique, shardID, shardCount, i, first) {
+		if !sharedPartition(partition) && !onShard(unique, shardID, shardCount, i, first) {
 			continue
 		}
 		out = append(out, rows[i])

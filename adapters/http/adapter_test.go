@@ -87,7 +87,9 @@ func TestKindsPhasesAndSynthetic(t *testing.T) {
 	if sawSynthetic != "1" {
 		t.Fatalf("synthetic header %q", sawSynthetic)
 	}
-	if sawKey != "idem-1" {
+	// idempotency_key turns on a fresh key per request (A6), never one
+	// shared key for the whole run.
+	if len(sawKey) != 36 || strings.Count(sawKey, "-") != 4 {
 		t.Fatalf("idempotency key %q", sawKey)
 	}
 
@@ -260,9 +262,10 @@ func TestBodyLimit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A body over max_body is a capture limit, not a failure (H10).
 	out := mustExec(t, a, "", "get", map[string]any{"url": srv.URL})
-	if out.GetStatus() != adapterv0.Status_ERROR || out.GetErrorClass() != "body_limit" {
-		t.Fatalf("status %s class %s", out.GetStatus(), out.GetErrorClass())
+	if out.GetStatus() != adapterv0.Status_OK || out.GetNativeCode() != 200 {
+		t.Fatalf("status %s class %s code %d", out.GetStatus(), out.GetErrorClass(), out.GetNativeCode())
 	}
 }
 

@@ -362,7 +362,7 @@ func TestRunControlOrdersFramesAndAcks(t *testing.T) {
 // Workers that register while Start runs each get exactly one StartScenario.
 func TestStartRacesRegister(t *testing.T) {
 	for round := 0; round < 20; round++ {
-		m := New(Options{Secret: testSecret, Dir: t.TempDir()})
+		m := New(Options{Secret: testSecret, Dir: t.TempDir(), ExpectedWorkers: 6, StartLead: -1})
 		op := operator()
 		plan := testPlan("demo", int64(time.Minute), 1)
 		if err := m.Open(op, plan); err != nil {

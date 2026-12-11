@@ -18,18 +18,18 @@ import (
 // token for that instance; it cannot do anything else.
 func TestJoinTokenRegistersAndMintsWorkerToken(t *testing.T) {
 	op := operator()
-	m := New(Options{Secret: testSecret, Dir: t.TempDir()})
+	m := New(Options{Secret: testSecret, Dir: t.TempDir(), ExpectedWorkers: 2})
 	plan := testPlan("demo", int64(time.Minute), 1)
 	if err := m.Open(op, plan); err != nil {
 		t.Fatal(err)
 	}
 	sum, _ := canonical.Digest(plan)
-	join := incomingAuth(IssueToken(testSecret, RoleJoin, "demo"))
+	join := incomingAuth(IssueJoinToken(testSecret, "demo", "nonce-0", time.Now().Add(time.Hour)))
 
 	if _, err := m.Register(join, &workerv0.RegisterRequest{RunId: "demo", PlanContentDigest: sum[:]}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("join without instance id: %v", err)
 	}
-	other := incomingAuth(IssueToken(testSecret, RoleJoin, "other-run"))
+	other := incomingAuth(IssueJoinToken(testSecret, "other-run", "nonce-0", time.Now().Add(time.Hour)))
 	if _, err := m.Register(other, &workerv0.RegisterRequest{RunId: "demo", WorkerInstanceId: "pod-a", PlanContentDigest: sum[:]}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("join token for another run: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestJoinTokenRegistersAndMintsWorkerToken(t *testing.T) {
 // session and upload on the token the controller minted.
 func TestRunWorkerWithJoinToken(t *testing.T) {
 	op := operator()
-	m := New(Options{Secret: testSecret, Dir: t.TempDir()})
+	m := New(Options{Secret: testSecret, Dir: t.TempDir(), ExpectedWorkers: 1, JoinNonce: "nonce-x"})
 	plan := testPlan("demo", int64(time.Minute), 1)
 	if err := m.Open(op, plan); err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestRunWorkerWithJoinToken(t *testing.T) {
 		return lis.DialContext(ctx)
 	})
 	ctx = WithInstanceID(ctx, "pod-x")
-	if err := RunWorker(ctx, "passthrough:///bufnet", plan, IssueToken(testSecret, RoleJoin, "demo"), nil, 0, 1, exec); err != nil {
+	if err := RunWorker(ctx, "passthrough:///bufnet", plan, IssueJoinToken(testSecret, "demo", "nonce-x", time.Now().Add(time.Hour)), nil, 0, 1, exec); err != nil {
 		t.Fatal(err)
 	}
 	// A nil error means the upload was accepted. The join token cannot

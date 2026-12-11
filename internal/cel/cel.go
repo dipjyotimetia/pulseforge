@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/checker"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
 )
@@ -48,11 +49,11 @@ func (e *Env) program(expr string, budget uint64) (cel.Program, error) {
 	if p, ok := e.progs.Load(key); ok {
 		return p.(cel.Program), nil
 	}
-	ast, err := e.Compile(expr)
+	ast, err := e.CompileWithBudget(expr, budget)
 	if err != nil {
 		return nil, err
 	}
-	prg, err := e.inner.Program(ast, cel.CostLimit(budget))
+	prg, err := e.inner.Program(ast, cel.CostTracking(sizeCost{}), cel.CostLimit(budget))
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +103,9 @@ func NewEnv() (*Env, error) {
 					if !ok {
 						return types.ValOrErr(v, "base64_encode: string required")
 					}
+					if base64.StdEncoding.EncodedLen(len(s)) > MaxBuiltinOutputBytes {
+						return outputTooLarge("base64_encode")
+					}
 					return types.String(base64.StdEncoding.EncodeToString([]byte(s)))
 				})),
 		),
@@ -111,6 +115,9 @@ func NewEnv() (*Env, error) {
 					s, ok := v.(types.String)
 					if !ok {
 						return types.ValOrErr(v, "base64_decode: string required")
+					}
+					if base64.StdEncoding.DecodedLen(len(s)) > MaxBuiltinOutputBytes {
+						return outputTooLarge("base64_decode")
 					}
 					b, err := base64.StdEncoding.DecodeString(string(s))
 					if err != nil {
@@ -126,6 +133,9 @@ func NewEnv() (*Env, error) {
 					if !ok {
 						return types.ValOrErr(v, "hex_encode: string required")
 					}
+					if hex.EncodedLen(len(s)) > MaxBuiltinOutputBytes {
+						return outputTooLarge("hex_encode")
+					}
 					return types.String(hex.EncodeToString([]byte(s)))
 				})),
 		),
@@ -135,6 +145,9 @@ func NewEnv() (*Env, error) {
 					s, ok := v.(types.String)
 					if !ok {
 						return types.ValOrErr(v, "hex_decode: string required")
+					}
+					if hex.DecodedLen(len(s)) > MaxBuiltinOutputBytes {
+						return outputTooLarge("hex_decode")
 					}
 					b, err := hex.DecodeString(string(s))
 					if err != nil {
@@ -151,8 +164,17 @@ func NewEnv() (*Env, error) {
 					if !ok1 || !ok2 {
 						return types.ValOrErr(ts, "format_time_unix_nano: int timestamp and string layout required")
 					}
+					// A Go layout expands each token by at most 2x
+					// ("1" -> "12"), so bound the layout before formatting.
+					if 2*len(lay) > MaxBuiltinOutputBytes {
+						return outputTooLarge("format_time_unix_nano")
+					}
 					t := time.Unix(0, int64(n)).UTC()
-					return types.String(t.Format(string(lay)))
+					out := t.Format(string(lay))
+					if len(out) > MaxBuiltinOutputBytes {
+						return outputTooLarge("format_time_unix_nano")
+					}
+					return types.String(out)
 				})),
 		),
 		cel.Function("uuid_from_seed",
@@ -229,11 +251,29 @@ func unitFromBits(u uint64) float64 {
 	return f
 }
 
-// Compile type-checks expr in the environment.
+// Compile type-checks expr in the environment and rejects it when its
+// statically estimated cost already exceeds DefaultStepBudget.
 func (e *Env) Compile(expr string) (*cel.Ast, error) {
+	return e.CompileWithBudget(expr, DefaultStepBudget)
+}
+
+// CompileWithBudget type-checks expr and rejects it when the minimum
+// estimated evaluation cost exceeds budget. The minimum is used because
+// inputs of unknown size (slots) have no useful upper bound at compile time;
+// an expression whose cost is known from constants alone (for example
+// nested hex_encode of a literal) is rejected here, and everything else is
+// bounded at run time by the same size-aware cost model.
+func (e *Env) CompileWithBudget(expr string, budget uint64) (*cel.Ast, error) {
 	ast, issues := e.inner.Compile(expr)
 	if issues != nil && issues.Err() != nil {
 		return nil, issues.Err()
+	}
+	est, err := e.inner.EstimateCost(ast, sizeCost{})
+	if err != nil {
+		return nil, fmt.Errorf("cost estimate: %w", err)
+	}
+	if est.Min > budget {
+		return nil, fmt.Errorf("expression cost limit exceeded: estimated cost %d exceeds budget %d", est.Min, budget)
 	}
 	return ast, nil
 }
@@ -270,4 +310,123 @@ func RandomUUID() (string, error) {
 	hexStr := hex.EncodeToString(b[:])
 	return strings.ToLower(fmt.Sprintf("%s-%s-%s-%s-%s",
 		hexStr[0:8], hexStr[8:12], hexStr[12:16], hexStr[16:20], hexStr[20:32])), nil
+}
+
+// MaxBuiltinOutputBytes caps the string any PulseForge builtin may return.
+// The cost budget is size-aware, but a single call still materialises its
+// result before it is charged, so the cap bounds memory per call.
+const MaxBuiltinOutputBytes = 1 << 20
+
+func outputTooLarge(fn string) ref.Val {
+	return types.NewErr("%s: output exceeds %d bytes", fn, MaxBuiltinOutputBytes)
+}
+
+// sizeCost charges PulseForge builtins by the bytes they read and write,
+// at the same per-byte rate CEL uses for string traversal. It is both the
+// static estimator (compile time) and the runtime tracker, so the two agree.
+type sizeCost struct{}
+
+const byteCostFactor = 0.1 // common.StringTraversalCostFactor
+
+func callCost(in, out uint64) uint64 {
+	return 1 + uint64(math.Ceil(float64(sat(in, out))*byteCostFactor))
+}
+
+func sat(a, b uint64) uint64 {
+	if a+b < a {
+		return math.MaxUint64
+	}
+	return a + b
+}
+
+// outSize returns the result size bounds for a builtin given its input
+// size, clamped to MaxBuiltinOutputBytes for growing functions. ok is false
+// for functions this estimator does not price.
+func outSize(overload string, in uint64) (uint64, bool) {
+	clamp := func(v uint64) uint64 {
+		if v > MaxBuiltinOutputBytes {
+			return MaxBuiltinOutputBytes
+		}
+		return v
+	}
+	mul := func(a, b uint64) uint64 {
+		if a != 0 && a*b/b != a {
+			return math.MaxUint64
+		}
+		return a * b
+	}
+	switch overload {
+	case "sha256_string", "hmac_sha256_string_string":
+		return 64, true
+	case "uuid_from_seed_int_int_int":
+		return 36, true
+	case "seeded_random_int_int_int":
+		return 0, true
+	case "hex_encode_string":
+		return clamp(mul(in, 2)), true
+	case "hex_decode_string":
+		return in / 2, true
+	case "base64_encode_string":
+		return clamp(mul(in/3+min(in%3, 1), 4)), true
+	case "base64_decode_string":
+		return in / 4 * 3, true
+	case "format_time_unix_nano_int_string":
+		return clamp(mul(in, 2)), true
+	}
+	return 0, false
+}
+
+// EstimateSize implements checker.CostEstimator; variable sizes are unknown.
+func (sizeCost) EstimateSize(checker.AstNode) *checker.SizeEstimate { return nil }
+
+// EstimateCallCost implements checker.CostEstimator.
+func (sizeCost) EstimateCallCost(_, overload string, _ *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+	if _, ok := outSize(overload, 0); !ok {
+		return nil
+	}
+	var in checker.SizeEstimate
+	for _, a := range args {
+		if a.Type() == nil || (a.Type().String() != "string" && a.Type().String() != "bytes") {
+			continue
+		}
+		if sz := a.ComputedSize(); sz != nil {
+			in = in.Add(*sz)
+		} else {
+			in = in.Add(checker.SizeEstimate{Min: 0, Max: math.MaxUint64})
+		}
+	}
+	outMin, _ := outSize(overload, in.Min)
+	outMax, _ := outSize(overload, in.Max)
+	est := &checker.CallEstimate{
+		CostEstimate: checker.CostEstimate{Min: callCost(in.Min, outMin), Max: callCost(in.Max, outMax)},
+	}
+	if overload != "seeded_random_int_int_int" {
+		// The encoders' minima are exact for known input, but decoders and
+		// format_time may shrink; give them a zero lower bound.
+		lo := outMin
+		switch overload {
+		case "hex_decode_string", "base64_decode_string", "format_time_unix_nano_int_string":
+			lo = 0
+		}
+		est.ResultSize = &checker.SizeEstimate{Min: lo, Max: outMax}
+	}
+	return est
+}
+
+// CallCost implements interpreter.ActualCostEstimator.
+func (sizeCost) CallCost(_, overload string, args []ref.Val, result ref.Val) *uint64 {
+	if _, ok := outSize(overload, 0); !ok {
+		return nil
+	}
+	var in, out uint64
+	for _, a := range args {
+		if s, ok := a.(types.String); ok {
+			in = sat(in, uint64(len(s)))
+		}
+	}
+	if s, ok := result.(types.String); ok {
+		out = uint64(len(s))
+	}
+	c := callCost(in, out)
+	return &c
 }

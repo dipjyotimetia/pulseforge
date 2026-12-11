@@ -111,6 +111,17 @@ func renderDocs(t *testing.T, in RenderInput) []doc {
 	return docs
 }
 
+func findDoc(t *testing.T, docs []doc, kind, name string) doc {
+	t.Helper()
+	for _, d := range docs {
+		if d.Kind == kind && d.Metadata.Name == name {
+			return d
+		}
+	}
+	t.Fatalf("no %s %s in %d docs", kind, name, len(docs))
+	return doc{}
+}
+
 func TestRender(t *testing.T) {
 	plan := &planv0.Plan{
 		Header:    &planv0.Header{HardEndUnixNano: int64(time.Minute)},
@@ -124,13 +135,14 @@ func TestRender(t *testing.T) {
 		t.Fatal("expected missing scenario error")
 	}
 	docs := renderDocs(t, RenderInput{
-		Image:     "ghcr.io/example/pulseforge:1",
-		RunID:     "run-1",
-		Workers:   2,
-		Plan:      plan,
-		Scenarios: files,
+		Image:             "ghcr.io/example/pulseforge:1",
+		RunID:             "run-1",
+		Workers:           2,
+		Plan:              plan,
+		Scenarios:         files,
+		InsecurePlaintext: true,
 	})
-	wantKinds := []string{"ConfigMap", "Service", "Job", "Job", "PodDisruptionBudget"}
+	wantKinds := []string{"ConfigMap", "Service", "Job", "Job", "PodDisruptionBudget", "NetworkPolicy", "NetworkPolicy"}
 	if len(docs) != len(wantKinds) {
 		t.Fatalf("docs %d", len(docs))
 	}
@@ -190,7 +202,7 @@ func TestRender(t *testing.T) {
 	if worker.Spec.PodFailurePolicy == nil || len(worker.Spec.Template.Spec.TopologySpreadConstraints) != 1 {
 		t.Fatalf("worker job %+v", worker.Spec)
 	}
-	if w.Args[0] != "worker" || w.Args[2] != "pulseforge-run-1-controller.pulseforge.svc:9090" {
+	if w.Args[0] != "worker" || w.Args[2] != "pulseforge-run-1-controller.pulseforge.svc:9090" || w.Args[3] != "--metrics-listen" || w.Args[4] != ":9464" {
 		t.Fatalf("worker args %v", w.Args)
 	}
 	var subject, join bool
@@ -198,7 +210,7 @@ func TestRender(t *testing.T) {
 		switch {
 		case e.Name == "PULSEFORGE_SUBJECT" && e.ValueFrom != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.name":
 			subject = true
-		case e.Name == "PULSEFORGE_TOKEN" && e.ValueFrom != nil && e.ValueFrom.SecretKeyRef.Name == "pulseforge-join" && e.ValueFrom.SecretKeyRef.Key == "token":
+		case e.Name == "PULSEFORGE_TOKEN" && e.ValueFrom != nil && e.ValueFrom.SecretKeyRef.Name == "pulseforge-run-1-join" && e.ValueFrom.SecretKeyRef.Key == "token":
 			join = true
 		case e.Name == "PULSEFORGE_SECRET":
 			t.Fatal("worker pods must not hold the auth secret")
@@ -220,14 +232,15 @@ func TestRenderCorrelatorAndClaim(t *testing.T) {
 		EvidenceClaim: "evidence-pvc",
 		Correlator:    true,
 	})
-	if len(docs) != 7 || docs[5].Kind != "Service" || docs[6].Kind != "Deployment" || docs[6].Spec.Template.Metadata.Labels.Component != "correlator" {
-		t.Fatalf("correlator %+v", docs)
+	corrSvc, corr := findDoc(t, docs, "Service", "pulseforge-r-correlator"), findDoc(t, docs, "Job", "pulseforge-r-correlator")
+	if corrSvc.Spec.Selector.Component != "correlator" || corr.Spec.Template.Metadata.Labels.Component != "correlator" {
+		t.Fatalf("correlator %+v", corr)
 	}
-	if env := docs[6].Spec.Template.Spec.Containers[0].Env; len(env) != 1 || env[0].Name != "PULSEFORGE_CORRELATOR_TOKEN" {
+	if env := corr.Spec.Template.Spec.Containers[0].Env; len(env) != 1 || env[0].Name != "PULSEFORGE_CORRELATOR_TOKEN" {
 		t.Fatalf("correlator must require a token: %+v", env)
 	}
 	vols := docs[2].Spec.Template.Spec.Volumes
-	if len(vols) != 3 || vols[1].PersistentVolumeClaim == nil || vols[1].PersistentVolumeClaim.ClaimName != "evidence-pvc" {
+	if len(vols) != 4 || vols[1].PersistentVolumeClaim == nil || vols[1].PersistentVolumeClaim.ClaimName != "evidence-pvc" {
 		t.Fatalf("volumes %+v", vols)
 	}
 	if docs[2].Spec.Template.Spec.Containers[0].Env[0].ValueFrom.SecretKeyRef.Name != "custom" {
@@ -368,9 +381,10 @@ func TestRenderJoinSecret(t *testing.T) {
 		Scenarios:      []ScenarioFile{{Name: "s.yaml", Content: []byte("x: 1\n")}},
 		JoinSecretName: "my-join",
 	}
-	docs := renderDocs(t, in)
-	if len(docs) != 5 {
-		t.Fatalf("no join token must render no Secret: %d docs", len(docs))
+	for _, d := range renderDocs(t, in) {
+		if d.Kind == "Secret" && d.Metadata.Name == "my-join" {
+			t.Fatal("no join token must render no join Secret")
+		}
 	}
 	in.JoinToken = "join:r:abc"
 	out, err := Render(in)

@@ -325,8 +325,11 @@ type Capability struct {
 	MinContractVersion string                 `protobuf:"bytes,2,opt,name=min_contract_version,json=minContractVersion,proto3" json:"min_contract_version,omitempty"`
 	OperationKinds     []string               `protobuf:"bytes,3,rep,name=operation_kinds,json=operationKinds,proto3" json:"operation_kinds,omitempty"`
 	ImageDigest        string                 `protobuf:"bytes,4,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// options are adapter settings from the scenario (http2, default_timeout,
+	// tls.ca_file, ...). The host passes them to the adapter's Prepare.
+	Options       map[string]string `protobuf:"bytes,5,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Capability) Reset() {
@@ -385,6 +388,13 @@ func (x *Capability) GetImageDigest() string {
 		return x.ImageDigest
 	}
 	return ""
+}
+
+func (x *Capability) GetOptions() map[string]string {
+	if x != nil {
+		return x.Options
+	}
+	return nil
 }
 
 type Scenario struct {
@@ -1218,13 +1228,17 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12%\n" +
 	"\x0econtent_digest\x18\x03 \x01(\fR\rcontentDigest\x12\x12\n" +
 	"\x04seed\x18\x04 \x01(\x04R\x04seed\x12+\n" +
-	"\x12hard_end_unix_nano\x18\x05 \x01(\x03R\x0fhardEndUnixNano\"\xa4\x01\n" +
+	"\x12hard_end_unix_nano\x18\x05 \x01(\x03R\x0fhardEndUnixNano\"\xa7\x02\n" +
 	"\n" +
 	"Capability\x12\x18\n" +
 	"\aadapter\x18\x01 \x01(\tR\aadapter\x120\n" +
 	"\x14min_contract_version\x18\x02 \x01(\tR\x12minContractVersion\x12'\n" +
 	"\x0foperation_kinds\x18\x03 \x03(\tR\x0eoperationKinds\x12!\n" +
-	"\fimage_digest\x18\x04 \x01(\tR\vimageDigest\"\xed\x01\n" +
+	"\fimage_digest\x18\x04 \x01(\tR\vimageDigest\x12E\n" +
+	"\aoptions\x18\x05 \x03(\v2+.pulseforge.plan.v0.Capability.OptionsEntryR\aoptions\x1a:\n" +
+	"\fOptionsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xed\x01\n" +
 	"\bScenario\x12\x1d\n" +
 	"\n" +
 	"entry_step\x18\x01 \x01(\rR\tentryStep\x12%\n" +
@@ -1339,7 +1353,7 @@ func file_contracts_plan_v0_plan_proto_rawDescGZIP() []byte {
 }
 
 var file_contracts_plan_v0_plan_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_contracts_plan_v0_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_contracts_plan_v0_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_contracts_plan_v0_plan_proto_goTypes = []any{
 	(Opcode)(0),             // 0: pulseforge.plan.v0.Opcode
 	(*Plan)(nil),            // 1: pulseforge.plan.v0.Plan
@@ -1355,6 +1369,7 @@ var file_contracts_plan_v0_plan_proto_goTypes = []any{
 	(*DataSource)(nil),      // 11: pulseforge.plan.v0.DataSource
 	(*Threshold)(nil),       // 12: pulseforge.plan.v0.Threshold
 	(*SourceMapEntry)(nil),  // 13: pulseforge.plan.v0.SourceMapEntry
+	nil,                     // 14: pulseforge.plan.v0.Capability.OptionsEntry
 }
 var file_contracts_plan_v0_plan_proto_depIdxs = []int32{
 	2,  // 0: pulseforge.plan.v0.Plan.header:type_name -> pulseforge.plan.v0.Header
@@ -1368,13 +1383,14 @@ var file_contracts_plan_v0_plan_proto_depIdxs = []int32{
 	11, // 8: pulseforge.plan.v0.Plan.data_sources:type_name -> pulseforge.plan.v0.DataSource
 	12, // 9: pulseforge.plan.v0.Plan.thresholds:type_name -> pulseforge.plan.v0.Threshold
 	13, // 10: pulseforge.plan.v0.Plan.source_map:type_name -> pulseforge.plan.v0.SourceMapEntry
-	0,  // 11: pulseforge.plan.v0.Step.opcode:type_name -> pulseforge.plan.v0.Opcode
-	7,  // 12: pulseforge.plan.v0.Template.segments:type_name -> pulseforge.plan.v0.TemplateSegment
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	14, // 11: pulseforge.plan.v0.Capability.options:type_name -> pulseforge.plan.v0.Capability.OptionsEntry
+	0,  // 12: pulseforge.plan.v0.Step.opcode:type_name -> pulseforge.plan.v0.Opcode
+	7,  // 13: pulseforge.plan.v0.Template.segments:type_name -> pulseforge.plan.v0.TemplateSegment
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_contracts_plan_v0_plan_proto_init() }
@@ -1393,7 +1409,7 @@ func file_contracts_plan_v0_plan_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_contracts_plan_v0_plan_proto_rawDesc), len(file_contracts_plan_v0_plan_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

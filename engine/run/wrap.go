@@ -28,6 +28,8 @@ type markingPort struct {
 	runID  string
 	nonce  string
 	seq    atomic.Uint64
+	// obs counts in-flight ops and opens request spans (observe.go).
+	obs *observer
 }
 
 func newNonce() string {
@@ -107,15 +109,21 @@ func (m *markingPort) CloseSession(ctx context.Context, key string) error {
 }
 
 func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
+	ctx, done := m.obs.request(ctx, req.Kind)
 	req.Trace = pfotel.Inject(req.Trace, ctx)
 	req.Payload = decorate(req.Payload, m.key())
-	return m.pick(req.Kind).Execute(ctx, req)
+	out, err := m.pick(req.Kind).Execute(ctx, req)
+	done(out, err)
+	return out, err
 }
 
 func (m *markingPort) Stream(ctx context.Context, op planv0.Opcode, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
+	ctx, done := m.obs.request(ctx, req.Kind)
 	req.Trace = pfotel.Inject(req.Trace, ctx)
 	req.Payload = decorate(req.Payload, m.key())
-	return m.pick(req.Kind).Stream(ctx, op, req)
+	out, err := m.pick(req.Kind).Stream(ctx, op, req)
+	done(out, err)
+	return out, err
 }
 
 func (m *markingPort) Teardown(ctx context.Context) error {

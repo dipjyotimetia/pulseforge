@@ -13,6 +13,20 @@ model, reading the verdict, and running distributed. For internals see
 
 `pulseforge version` prints the build.
 
+## Try it locally
+
+`pulseforge demo-server` starts the reference target on
+`127.0.0.1:8088` (`--listen` picks another address, `--grpc ADDR` adds a gRPC
+echo service). `pulseforge init DIR` writes a starter `scenario.yaml` and
+`.pulseforge/allow` aimed at it; `--target URL` aims them at your own
+service instead. Files that already exist are kept, and init says so.
+
+```bash
+pulseforge demo-server &
+pulseforge init demo && cd demo
+pulseforge run scenario.yaml --html report.html
+```
+
 ## A first scenario
 
 ```yaml
@@ -36,7 +50,8 @@ scenarios:
 metrics:
   - {scenario: browse, step: list, measure: latency_nano}
 thresholds:
-  # metric is the index into metrics; limits are in nanoseconds.
+  # metric is the index into metrics. Latency limits need a unit (250ms, 2s):
+  # a bare number is refused. count/errors take numbers, rates 0.01 or 1%.
   - {metric: 0, statistic: p99, comparison: lte, limit: 250ms, window: "10s.."}
 ```
 
@@ -45,11 +60,17 @@ pulseforge validate checkout.yaml
 pulseforge run checkout.yaml --out evidence --html report.html
 ```
 
-Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops at
-`hardEnd`.
+Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops
+scheduling at `hardEnd`; see [Concurrency](#concurrency) for what happens to
+journeys still in flight.
+
+Every threshold needs a `limit`. A threshold on a step that ran no operation
+fails (`errors`, `error_rate` and the latency statistics alike) rather than
+passing on nothing.
 
 ### Requests with headers and bodies
 
+<!-- fragment -->
 ```yaml
       - name: add_to_cart
         op: http
@@ -77,6 +98,7 @@ Declare secrets once and use them in URLs, headers and bodies with
 plan or the evidence, and a secret that cannot be read stops the run with
 exit 3 before any request is sent.
 
+<!-- fragment -->
 ```yaml
 secrets:
   - secret://env/API_TOKEN        # from the environment
@@ -88,20 +110,202 @@ secrets:
 
 In a distributed run each worker reads its own environment or secrets
 directory, so on Kubernetes mount the Secret into the worker pods.
+`secret://env/` refuses names starting with `PULSEFORGE_` (any case): those
+hold PulseForge's own credentials, such as the worker join token.
+
+## Journey flow, data and checks
+
+A journey runs its steps top to bottom. Each step has exactly one verb, plus
+an optional `name` that other steps can target and that labels the step in
+the failure breakdown. Expressions are [CEL](https://cel.dev) over the
+session slots, written `slot0`, `slot1` and so on.
+
+```yaml
+name: flow
+seed: 1
+hardEnd: 30s
+allowHosts: [api.example.test]
+dataSources:
+  - {location: "range:1-1000", format: generator, selection: sequential}
+scenarios:
+  - name: shop
+    workload: constant:5/s
+    slots: 3
+    steps:
+      - name: login
+        op: http
+        kind: post
+        url: https://api.example.test/login
+        body: '{"user": "u{{0}}"}'
+        expectStatus: [200]
+        captures:
+          - {type: json_pointer, rule: /token, slot: 1}
+        checks:
+          - 'slot1 != ""'
+          - {name: has_token, expr: 'size(slot1) > 10'}
+      - set: {slot: 2, value: "0"}
+      - name: browse
+        loop:
+          count: 3
+          steps:
+            - name: item
+              op: http
+              kind: get
+              url: https://api.example.test/items/{{0}}
+              headers: {Authorization: "Bearer {{1}}"}
+              onError: continue
+            - pause: 1s-3s
+      - jumpIf: {expr: 'slot0 == "1"', target: done}
+      - fork: {entry: audit}
+      - name: cart
+        check: 'slot1 != ""'
+      - join: true
+      - name: done
+        assert: 'slot1 != ""'
+      - end: true
+      - name: audit
+        op: http
+        kind: get
+        url: https://api.example.test/audit
+      - end: true
+thresholds:
+  - {metric: checks, statistic: rate, comparison: gte, limit: 99%}
+  - {metric: checks.has_token, statistic: rate, comparison: gte, limit: 0.95}
+```
+
+| Step | What it does |
+| --- | --- |
+| `op` | Sends a request (`http`, `grpc`, ...). `kind`, `url`, `headers`, `body`, `timeout`, `expectStatus`, `onError: continue`, `captures`, `checks`. |
+| `set` | `{slot: N, value: "text"}` or `{slot: N, expr: "cel"}`. |
+| `assert` | A CEL expression; false fails the journey (named steps show in the failure breakdown). |
+| `check` | A soft assertion: counted, never fails the journey. `checks:` on an `op` step adds checks after the request. |
+| `jump` / `jumpIf` | Go to the named step, always or when `expr` is true. |
+| `loop` | Run `steps` `count` times. |
+| `fork` / `join` | Start a branch at the named `entry` step (it runs to its own `end`); `join: true` waits for the branches (`policy: abort` cancels them instead). |
+| `pause` | Wait a duration (`500ms`) or a uniformly drawn time in a range (`1s-3s`). |
+| `end` | Finish the journey. |
+
+**Captures** copy part of a response into a slot: `json_pointer` (`/token`),
+`header` (`X-Request-Id`), `regex` (first group) or `body`. A capture that
+does not match fails the journey as `capture_missing`.
+
+**Data sources** fill slots before the journey starts: the columns of every
+source, in order, take slots 0, 1, 2 and so on. `csv` needs a header row;
+`jsonl` uses the keys of the first line; `generator` with `range:A-B` yields
+one column (`n`). `selection` is `cycle` (default), `sequential`, `unique`
+(each row once; the run ends as `data_exhausted` when they run out) or
+`random`; `partition` (`shard`, `unique`, `none`, `shared`) controls how
+distributed workers split the rows.
+
+<!-- fragment -->
+```yaml
+dataSources:
+  - {location: users.csv, format: csv, selection: unique}
+includes: [common/hosts.yaml]   # merged into this file; paths stay inside the scenario root
+hooks:
+  setup: ["./seed-db.sh"]
+```
+
+`hooks` are stored in the plan but `pulseforge run` does not execute them;
+it prints a warning so a skipped setup step is never silent.
+
+**Checks** are reported as `checks 98.5% (985/1000)` with one line per check
+in the run summary. Use the `checks` metric (all checks) or `checks.<name>`
+(one named check) in thresholds, with `statistic: rate` (pass fraction) or
+`count`. A run whose `checks` threshold is not met exits 1.
 
 ## Other protocols
 
 | Op | Kinds | Backend |
 | --- | --- | --- |
-| `http` | get, post, put, patch, delete, request | HTTP/1.1 and HTTP/2 |
-| `grpc` | unary | gRPC unary calls |
-| `grpcstream` | bidi | gRPC bidirectional streams |
-| `websocket` | websocket | WebSocket |
-| `kafka` (sidecar) | produce, consume | Kafka (`adapters/kafka`) |
-| `pubsub` | publish, pull | In memory; Google Cloud Pub/Sub when `PULSEFORGE_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `PULSEFORGE_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
-| `temporal` | start_workflow, signal, query | In memory; a real cluster's HTTP API when `PULSEFORGE_TEMPORAL_HTTP` is set (with `PULSEFORGE_TEMPORAL_NAMESPACE`, `PULSEFORGE_TEMPORAL_TASK_QUEUE`, `PULSEFORGE_TEMPORAL_API_KEY`) |
+| `http` | get, post, put, patch, delete, request | HTTP/1.1, and HTTP/2 over TLS by default |
+| `grpc` | unary | gRPC unary calls: raw bytes (`body`, `message_b64`) or protobuf JSON (`json`) |
+| `grpcstream` | bidi | gRPC streams: `mode: bidi` (default), `server` (read until the server ends) or `client` |
+| `websocket` | websocket, ws_connect, ws_send, ws_receive, ws_close | WebSocket: one-shot, or a connection kept for the journey |
+| `kafka` | produce, consume | Kafka, run in-process. Brokers from `adapters.kafka.brokers` or `PULSEFORGE_KAFKA_BROKERS` |
+| `pubsub` | publish, pull | Google Cloud Pub/Sub when `PULSEFORGE_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `PULSEFORGE_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
+| `temporal` | start_workflow, signal, query | A real cluster's HTTP API when `PULSEFORGE_TEMPORAL_HTTP` is set (with `PULSEFORGE_TEMPORAL_NAMESPACE`, `PULSEFORGE_TEMPORAL_TASK_QUEUE`, `PULSEFORGE_TEMPORAL_API_KEY`) |
 
-The Pub/Sub and Temporal hosts must be in `allowHosts` like any target.
+The Pub/Sub, Temporal and Kafka hosts must be in `allowHosts` like any
+target. A plan that uses Kafka, Pub/Sub or Temporal without a real service
+configured stops with exit 3 before any load; with `--lab` it uses an
+in-memory stand-in instead and prints a warning.
+
+Fields beyond `url`, `headers` and `body` go in `payload`. String values
+are templates like `url`:
+
+<!-- fragment -->
+```yaml
+      - {op: kafka, kind: produce, payload: {topic: orders, key: "{{0}}", value: '{"sku":"{{1}}"}'}}
+      - {op: kafka, kind: consume, payload: {topic: orders, group: checker, count: 1, match: "{{1}}"}, timeout: 5s}
+      - {op: grpc, kind: unary, url: '{"target":"api:443","method":"/shop.Cart/Add","json":{"sku":"x"}}'}
+```
+
+`consume` captures the first record's `topic`, `partition`, `offset`, `key`
+and `value`, plus `messages` and `count`. A gRPC `json` request needs the
+method's schema: from `adapters.grpc.protoset` (a `FileDescriptorSet` from
+`buf build -o x.binpb` or `protoc --include_imports --descriptor_set_out`)
+or, by default, the server's reflection service. The response is then in
+the `json` capture (`/json/<field>`); `message_b64` keeps the raw bytes.
+
+WebSocket sessions keep one connection per journey (or per `conn` name)
+until `ws_close` or the end of the journey:
+
+<!-- fragment -->
+```yaml
+      - {op: websocket, kind: ws_connect, url: 'wss://chat.example.com/ws', headers: {Authorization: "Bearer {{0}}"}, payload: {subprotocols: [chat.v2]}}
+      - {op: websocket, kind: ws_send, body: '{"type":"join"}'}
+      - {op: websocket, kind: ws_receive, payload: {match: '"joined"'}, timeout: 5s}
+      - {op: websocket, kind: ws_close}
+```
+
+`ws_receive` waits for `count` messages (default 1) that contain `match`
+(any message without it). `ws_connect` reports the handshake time as its
+`handshake` phase; `ws_receive` reports the time since the last send as
+`rtt`. `ws_send` takes `binary: true` or `message_b64` for binary frames;
+binary messages are captured base64-encoded with `body_encoding: base64`.
+
+### Adapter options and TLS
+
+The `adapters` block sets per-protocol options. Each protocol takes a `tls`
+block (for `http`, `grpc`, `grpcstream`, `websocket`, `kafka`), and
+`tls.hosts.<host>` overrides it for one host:
+
+<!-- fragment -->
+```yaml
+adapters:
+  http:
+    http2: true              # default; false keeps HTTP/1.1 over TLS
+    proxy: http://proxy.internal:3128
+    defaultTimeout: 30s      # for steps without a timeout (default 60s)
+    maxBody: 10485760        # bytes kept for captures (default 1 MiB)
+    maxConnsPerHost: 200
+    tls:
+      caFile: certs/ca.pem   # relative to the scenario file
+      certFile: certs/client.pem   # mutual TLS
+      keyFile: certs/client-key.pem
+      minVersion: "1.3"      # default 1.2
+      hosts:
+        legacy.example.com: {serverName: legacy.internal, insecureSkipVerify: true}
+  grpc:
+    connsPerTarget: 8
+    defaultTimeout: 5s
+    protoset: protos/api.binpb
+    tls: {caFile: certs/ca.pem}   # or tls: true for system roots
+  grpcstream: {defaultTimeout: 30s, tls: true}
+  websocket: {defaultTimeout: 30s, maxMessage: 4194304}
+  kafka:
+    brokers: [kafka-1:9093, kafka-2:9093]
+    tls: {caFile: certs/kafka-ca.pem}
+    sasl: {mechanism: SCRAM-SHA-512, username: loadtest, password: secret://env/KAFKA_PASSWORD}
+```
+
+A response body over `maxBody` is not an error: the op keeps its status,
+the capture holds the first `maxBody` bytes with `truncated: true`, and up
+to 64 MiB more is read and discarded so the connection is reused (a longer
+body closes it). A non-UTF-8 body is captured base64-encoded with
+`body_encoding: base64`. A `Host` header sets the request's Host (virtual
+hosts).
 
 ## Load models
 
@@ -111,15 +315,16 @@ The Pub/Sub and Temporal hosts must be in `allowHosts` like any target.
 | `poisson:N/s` | Open loop, random (seeded) gaps | Realistic independent users |
 | `ramp:A-B/s` | Open loop, rate moves from A to B across the arrival budget | |
 | `stages:` | Open loop, rate follows a piecewise-linear curve over time | k6 ramping-arrival-rate |
-| `vus:N[,think=DUR][,rampUp=DUR]` | Closed loop: N users repeat the journey, optionally started evenly over `rampUp` | Locust users, JMeter thread groups with ramp-up, k6 constant-vus |
+| `vus:N[,think=DUR][,rampUp=DUR]` | Closed loop: N users repeat the journey, optionally started evenly over `rampUp`; `think` may be a range such as `1s-3s` | Locust users, JMeter thread groups with ramp-up, k6 constant-vus |
 | `users:` with `stages` | Closed loop: the user count follows a piecewise-linear target | k6 ramping-vus, Locust load shapes |
-| `closed:N` | N arrivals at once (or spaced by the think time) | k6 shared-iterations |
+| `closed:N` | A fixed batch: all N arrivals are due at t=0 (a burst), none after. Not a closed loop; `run` warns. For N repeating users use `users: {count: N}` | k6 shared-iterations |
 
 Any open-loop workload takes `,weight=W` to scale its rate.
 
 Staged profile: ramp from 0 to 200/s over 2 minutes, hold for 10 minutes,
 ramp down over 1 minute.
 
+<!-- fragment -->
 ```yaml
 scenarios:
   - name: peak
@@ -139,6 +344,7 @@ Closed-loop users with a ramp: a fixed count started over a ramp-up, or a
 user target that follows stages. Users above a falling target finish their
 current iteration and stop.
 
+<!-- fragment -->
 ```yaml
 scenarios:
   - name: shoppers
@@ -155,6 +361,11 @@ scenarios:
     steps: [...]
 ```
 
+Think time and pauses may be ranges: `think: 1s-3s` on users, or a step
+`pause: 1s-3s`, waits a uniformly drawn time in the range (Locust's
+`between(1, 3)`). The draws are seeded by the plan's `seed`, so a rerun
+waits the same way.
+
 Open-loop arrivals are scheduled whether or not earlier ones finished, so a
 slow target shows up as latency and missed arrivals instead of quietly
 lowering the load (no coordinated omission). Closed-loop users measure what N
@@ -165,15 +376,49 @@ missed-arrival or scheduler-lag gates.
 
 Journeys run on an executor pool sized from the scenarios' `inFlight`
 ceilings (256 for a scenario without one, at most 4096). Override it with
-`run --executors N`. A journey still running at the hard end is counted as
-`interrupted`, not failed.
+`run --executors N`.
+
+At `hardEnd` no new arrival or user iteration starts. Journeys in flight
+(and arrivals already handed to the executor queue) get a **graceful stop**,
+30s by default, to finish; the run ends as soon as nothing is left. Set it
+per scenario with `gracefulStop: 10s` (the run uses the largest) or for the
+run with `run --graceful-stop 10s` (`0s` cancels at once). When it expires,
+journeys still running are counted as `interrupted` and queued arrivals that
+never started as missed (`missed_arrival.hard_end`). In a distributed run the
+controller's hard end is an absolute safety deadline and the graceful stop
+never extends past it.
+
+An op step without a `timeout` gets a default of 60s, so a target that
+never answers fails the op as `timeout` instead of holding the journey.
+
+Under `overload: Queue`, an arrival that has to wait for the `inFlight`
+ceiling is sent late and counted in `in_flight_ceiling_hit` (a validity
+gate), as a drop at the ceiling is under `Drop`.
+
+### Data partitioning
+
+A data source's `partition` decides what each shard of a distributed run
+sees: `shard` (the default) deals rows round-robin so shards get disjoint
+rows, `unique` splits by the first column's hash after removing duplicates,
+and `none` (or `shared`) gives every shard every row. A partitioned source
+with fewer rows than shards is loaded with a warning, since some shards get
+no rows. `selection: unique` cannot be combined with `partition: none`.
 
 ### Live metrics
 
 `run --metrics-listen 127.0.0.1:9464` (and `worker --metrics-listen`) serves
-Prometheus metrics for the length of the run: every counter as
-`pulseforge_<name>_total` and each latency series as the
-`pulseforge_latency_seconds` summary (p50 to p99.9).
+Prometheus metrics during the run: `pulseforge_requests_total` by scenario,
+step, status and error class, the `pulseforge_request_duration_seconds`
+histogram, journeys by outcome, VUs, in-flight ops, bytes sent and received,
+dropped arrivals and scheduler lag. `--metrics-linger 30s` keeps the endpoint
+up after the run so the last scrape sees final values (default 0 for `run`,
+15s for `worker`). `--prom-remote-write URL` pushes the same series every 5s
+and once at the end. Every run also writes `summary.json` into its evidence
+directory; `--junit FILE` writes thresholds and validity signals as JUnit, and
+`--out-requests FILE.csv|.jsonl` writes one row per request. The metric names
+changed in this release (the old `pulseforge_<counter>_total` and
+`pulseforge_latency_seconds` series are gone). Details:
+[observability.md](observability.md).
 
 ### Arrival cap
 
@@ -191,12 +436,64 @@ summary, so a short run never passes for a full one.
 | --- | --- |
 | 0 | Valid run, every objective passed |
 | 1 | Valid run, an objective (threshold) failed or journeys failed |
-| 2 | Invalid run: the generator could not keep its promises (missed arrivals over 0.1%, p99 scheduler lag over 2 ms, a worker lost, and so on) |
+| 2 | Invalid run: the generator could not keep its promises (missed arrivals over 0.1%, p99 scheduler lag over 2 ms, more than 5% of journeys interrupted at the hard end, a worker lost, and so on) |
 | 3 | Tool or configuration error |
+
+Scheduler lag is measured from an arrival's intended time to when the
+scheduler hands it to the executor queue; the wait for a free executor is a
+separate series, `queue_wait_nano`. With fewer than 100 lag samples the
+p99 is just the largest one, so the lag gate then tolerates a single sample
+over the limit (two or more still fail); the reported value is always the
+true p99. `interrupted_journey_rate` (interrupted over started journeys,
+limit 5%) ignores a single interrupted journey, and makes a run against a
+target that never answers invalid instead of passing.
 
 The evidence directory holds the plan, counters, HDR histograms per metric,
 `validity.json`, `objectives.json` and `summary.json`. `pulseforge report
-<dir>` recomputes the summary from it.
+<dir>` recomputes the summary from it, and `report <dir> --html out.html`
+writes a self-contained HTML report (charts over time, per-step latency
+table, status codes, thresholds; `--apdex-t` sets the APDEX threshold,
+default 500ms). It works on a single-run directory and on a distributed
+run's `<evidence-dir>/<run>` (or its `merged/`) directory.
+
+While a run executes, stderr shows a progress line: elapsed / total,
+requests per second and p95 over the last window, errors so far, journeys
+in flight and missed arrivals. It refreshes in place on a terminal and
+prints every 5 seconds otherwise; `--quiet` turns it off.
+
+### Failures and checks in the summary
+
+The summary splits failed journeys by reason and step, for example:
+
+```text
+failures     assert=3, data_exhausted=1
+               assert at done (scenario.yaml:42): 3
+checks       98.5% (985/1000)
+  ok   has_token 100.0% (500/500)
+  FAIL slot1 != "" 97.0% (485/500)
+```
+
+Reasons are `assert`, `capture_missing`, `op_failed`, `await_timeout`,
+`expr_error`, `data_exhausted` and a few engine-level ones; the evidence
+counters are `journey.failed.<reason>[@<step>]` and `checks.*`. `op errors`
+counts failed requests, including ones a step allowed with
+`onError: continue`.
+
+### Run options
+
+| Flag | Effect |
+| --- | --- |
+| `--duration 2m` | Override the plan's `hardEnd`. |
+| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`); the others keep their defaults. |
+| `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `pulseforge history list DIR` prints them. |
+| `--out DIR` | Evidence directory. A directory that is not empty is refused unless `--force`, so earlier evidence is never mixed in. |
+| `--http-debug[=N]` | Print the first N (default 10) HTTP exchanges to stderr, with secrets, credential headers, query parameters and JSON or form fields redacted and bodies cut at 2 KiB. |
+
+`run`, `validate`, `plan` and `capacity` also accept a compiled `plan.pb`
+(from `pulseforge compile`); its digest is checked before it runs, and it
+cannot be combined with YAML files. When the target host is missing from
+`allowHosts` and stdin is not a terminal, the run stops with
+`targets not allowlisted: HOST (use --allow HOST or add it to allowHosts)`.
 
 ## Distributed runs
 
@@ -226,8 +523,19 @@ Remote machines need the same scenario and data files and the same
 PulseForge build; the controller refuses a worker whose build or data
 digest differs from the rest of the fleet. A worker process that dies after
 the start leaves the others to finish, and the verdict is invalid (exit 2).
-The plain-text control traffic of `local` suits a trusted network; for
-anything else, use the controller and worker commands below with TLS.
+Local worker processes talk to the controller over loopback only. With
+`--remote` (or `--listen` on a non-loopback address) the controller is
+reachable from the network: pass `--tls-cert`/`--tls-key` (and
+`--tls-client-ca` for mutual TLS), or `local` prints a loud plaintext
+warning. The printed join token expires after `--join-ttl` (24h). `local`
+also prints a viewer token to paste into the dashboard.
+
+`local` takes `run`'s `--duration`, `--gate`, `--allow`, `--html`,
+`--history` and `--out` (a copy of the merged evidence); `--max-arrivals 0`
+schedules what the profile needs, as in `run`. Ctrl-C or SIGTERM stops the
+load, merges what the workers measured and exits 2 (an interrupted run is
+invalid); a second signal quits at once. Worker processes run in their own
+process group and die with `local`, even if it is killed outright (Linux).
 
 ### Controller and workers
 
@@ -253,6 +561,17 @@ every heartbeat acknowledgement repeats the run state (started, paused,
 stopped), so a command lost with the old connection still takes effect
 within a heartbeat.
 
+A worker's lease lasts `--lease-ttl` after its last heartbeat (default:
+three heartbeats, at least 5s); then its slot fails over and the verdict is
+invalid. `--workers` must be at least 1. Pausing skips arrivals, so a run
+that was paused is invalid (`paused_arrival_rate`) unless the controller
+runs with `--allow-pause`. SIGINT/SIGTERM stops the load, merges the
+uploads and exits 2; interactive input that ends while the run is live
+aborts it. `--gate`, `--html` and `--out` apply to the merged evidence. The
+auth secret must be at least 32 bytes. Controller state is in memory only:
+a controller restart loses the run (there is no persisted state or
+controller failover).
+
 Heartbeats also measure each worker's clock against the controller's, NTP
 style. Workers shift the scheduled start and hard end onto their own clock,
 so shards line up even when host clocks disagree. The offsets show in the
@@ -264,9 +583,16 @@ On Kubernetes, render Jobs instead:
 
 ```bash
 kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
-pulseforge provision checkout.yaml --image ghcr.io/dipjyotimetia/pulseforge:latest \
-  --workers 4 --namespace load --tls-secret pulseforge-tls --mint-join-token | kubectl apply -f -
+pulseforge provision checkout.yaml --image ghcr.io/dipjyotimetia/pulseforge@sha256:<digest> \
+  --workers 4 --namespace load --mint-join-token --out run.yaml
+kubectl apply --server-side -f run.yaml
 ```
+
+Use `kubectl apply --server-side`: client-side apply copies each object into
+an annotation capped at 256 KiB, so a larger scenario ConfigMap fails
+(`provision` warns above 256 KiB). `provision` also warns when the image is
+not pinned by digest. Warnings and the cleanup command go to stderr and into
+the manifest's comment header.
 
 Only the controller pod holds the secret. Worker pods hold a join token,
 which can do nothing but register workers of this one run; each pod
@@ -275,20 +601,81 @@ registers under its pod name and gets a worker token of its own back.
 of them, create it yourself and leave the flag off:
 
 ```bash
-kubectl create secret generic pulseforge-join \
+kubectl create secret generic pulseforge-<run id>-join \
   --from-literal=token=$(pulseforge token --role join --subject <run id>)
 ```
 
+Join tokens expire (`--ttl`, default 24h) and carry a per-run nonce that
+`pulseforge token` prints on stderr; give it to the controller as
+`--join-nonce` (or `PULSEFORGE_JOIN_NONCE`) so a token minted for an
+earlier run of the same name cannot join. `--mint-join-token` does this for
+you. Registrations stop at the expected worker count; a replacement gets a
+slot only after a holder's lease is lost. `pulseforge token --ttl` also
+gives viewer, operator and worker tokens an expiry.
+
 The run id is the scenario's `name:` field. Object names carry it
 (`pulseforge-<run id>-controller`, `-worker`, `-scenarios`), so several runs
-can share a namespace; with `--tls-secret` the certificate must name
-`pulseforge-<run id>-controller.<namespace>.svc`. Workers mount only `ca.crt`
-from that Secret. Pods run as the image's nonroot user under the
-"restricted" Pod Security Standard with a read-only root filesystem, a
-PodDisruptionBudget holds off node drains while the run is live, worker pods
-lost to a disruption are replaced without using their crash budget, and
-finished Jobs are cleaned up after an hour (workers) or a day (controller;
-copy its evidence before then, or use `--evidence-claim`).
+can share a namespace.
+
+Security defaults:
+
+- **TLS.** `provision` generates a throwaway CA and a certificate for
+  `pulseforge-<run id>-controller.<namespace>.svc` into the Secret
+  `pulseforge-<run id>-tls` (the CA key is discarded). The manifest then
+  holds a private key, so `--out` writes it owner-only; render a fresh one
+  per run. Bring your own with `--tls-secret` (cert-manager layout:
+  `tls.crt`, `tls.key`, `ca.crt`). `--insecure-plaintext` keeps the old h2c
+  transport and prints a loud warning. Workers mount only `ca.crt`.
+- **NetworkPolicy.** The controller and correlator admit only this run's
+  worker pods. Workers admit nothing, except metrics scrapers named with
+  `--metrics-namespace monitoring` and/or `--metrics-pod-labels
+  app.kubernetes.io/name=prometheus` (which may also scrape the controller).
+  `--correlator-allow-namespace <ns>` lets the system under test deliver to
+  the correlator. Egress is not restricted. `kubectl port-forward` to the
+  dashboard still works.
+- **Pods** run as the image's nonroot user under the "restricted" Pod
+  Security Standard with a read-only root filesystem and no service-account
+  token.
+- **Resources.** Every container has requests and limits. Workers get the
+  calibrated request and twice that as the limit; the controller's memory
+  grows with `--workers` (it merges every worker's evidence). Override with
+  `--worker-resources requests.cpu=2,limits.memory=4Gi` and
+  `--controller-resources ...`.
+- **Placement and identity.** `--node-selector pool=load`, `--tolerations
+  dedicated=load:NoSchedule` (repeatable) and `--priority-class` apply to
+  every pod. `--service-account` sets the worker pods' service account for
+  IRSA, GKE or Azure Workload Identity (the token is not automounted; the
+  identity webhooks project their own).
+- **Health and metrics.** The controller has TCP readiness and liveness
+  probes on its port. Workers serve Prometheus metrics on port 9464 (port
+  name `metrics`, label `app.kubernetes.io/name=pulseforge`).
+  `--service-monitor` adds a headless worker metrics Service and a
+  Prometheus Operator ServiceMonitor for workers and controller.
+
+Lifetime and cleanup: a PodDisruptionBudget holds off node drains for the
+controller and worker pods (both Jobs with a deadline, so a drain is never
+blocked for longer than the run). Worker pods lost to a disruption are
+replaced without using their crash budget. The correlator is a Job that is
+stopped at the run's deadline (it then shows `DeadlineExceeded`, which is
+expected). Finished Jobs are removed after an hour (workers, correlator) or
+a day (controller). Static YAML cannot point an ownerReference at a Job, so
+every object carries `pulseforge/run-id=<run id>`; delete a run with:
+
+```bash
+kubectl delete -n load job,service,configmap,secret,poddisruptionbudget,networkpolicy -l pulseforge/run-id=<run id>
+```
+
+(`provision` prints the exact command, including any claim or ServiceMonitor
+it rendered.)
+
+Evidence: the controller writes evidence to an emptyDir, which is gone the
+moment the controller container exits. So by default the controller lingers
+for `--linger 10m` after the verdict (its dashboard and `/metrics` stay up;
+the Job completes, with the verdict code, when the linger ends or the pod
+gets SIGTERM). To keep evidence beyond the pod, render a per-run claim with
+`--evidence-size 1Gi` or name an existing one with `--evidence-claim`, and
+read it from a helper pod that mounts the claim. The image is distroless
+(no `tar`), so `kubectl cp` from the controller container does not work.
 
 The scenario files ship in a ConfigMap together with the files they
 include and their csv and jsonl data sources, laid out as they are on disk,
@@ -309,16 +696,53 @@ The controller Job exits with the fleet verdict code. A worker that dies
 mid-run is replaced, but the run is judged invalid (exit 2), because part of
 the load was not offered as planned.
 
+## Capacity search
+
+`pulseforge capacity scenario.yaml --low 10 --high 400 --rounds 6 --window 20s`
+finds the knee: the highest constant arrival rate at which the scenario still
+passes its thresholds. Each probe runs every scenario at the probed rate for
+`--window`, writes its evidence to `--out/probe-NN-RATE`, and halves the
+interval. It prints one line per probe and then `knee  A/s passes; B/s
+fails`. Exit 0 when a rate passed, 1 when none did, 2 when a probe was
+invalid (the generator could not offer the rate, so the result says nothing
+about the target), 3 on a configuration error. `--allow`, `--lab`, `--gate`,
+`--force` and `--allow-high-load` work as in `run`.
+
+## Building plans in Go
+
+`sdk/plan.NewPlan` builds the same plan as the YAML, with the same digest:
+
+```go
+p := plan.NewPlan("checkout").HardEnd(30 * time.Second).AllowHosts("api.example.test")
+s := p.Scenario("browse").Workload("constant:20/s").Slots(1)
+s.HTTP("login", "POST", "https://api.example.test/login").
+	Header("Content-Type", "application/json").
+	Body(`{"user":"demo"}`).
+	ExpectStatus(200).
+	CaptureJSON("/token", 0).
+	Check("has_token", `slot0 != ""`)
+s.HTTP("items", "GET", "https://api.example.test/items").Header("Authorization", "Bearer {{0}}")
+p.Threshold("browse", "items", "p99", "lte", "250ms").ChecksThreshold("", "gte", "99%")
+built, err := p.Build()
+```
+
+`Build` returns a `*planv0.Plan` ready for `run.Execute`, or every
+diagnostic the compiler found; `YAML()` shows the equivalent scenario file.
+See `ExampleNewPlan` in `sdk/plan` for a complete run.
+
 ## Coming from other tools
 
 `pulseforge import <format> <file>` writes a scenario to stdout:
 
 | Format | Input | Notes |
 | --- | --- | --- |
-| `jmeter` | JMeter `.jmx` | Thread groups become `vus` scenarios (with their ramp-up) and the scheduler duration as the hard end; HTTP samplers keep defaults, header managers in scope, query/form arguments or raw bodies; timers become pauses or think time. Assertions, extractors, `${...}` variables and other unmapped elements are listed as comments. |
-| `har` | Browser HAR capture | Replays document and API calls with methods, headers and bodies. `--include-assets` keeps images, CSS, fonts and scripts; `--keep-pauses` replays recorded gaps. Cookies and pseudo-headers are dropped. |
-| `k6` | k6 script | `http.get/post/put/patch/del` calls, plus the `vus`, `duration` and `stages` options (stages become a ramping user target). |
-| `vegeta` | Vegeta targets | `METHOD url` lines. |
+| `jmeter` | JMeter `.jmx` | Thread groups become `vus` scenarios (with their ramp-up) and the scheduler duration as the hard end. HTTP samplers keep defaults, header managers in scope, query/form arguments or raw bodies. User Defined Variables and `${__P(name,default)}` resolve to their values; CSV Data Set Config becomes a `csv` data source bound to slots; regex and JSON extractors become captures; response-code and duration assertions become `expectStatus` and checks; Loop Controllers become `loop` steps; constant timers become pauses and uniform/Gaussian random timers pause ranges. Other controllers are flattened with a note. |
+| `har` | Browser HAR capture | Replays document and API calls with methods, headers and bodies, and the recorded status as `expectStatus`. Tokens that a later request sends back (bearer tokens, CSRF values) are captured from the response that issued them. WebSocket entries are listed as notes. `--include-assets` keeps images, CSS, fonts and scripts; `--keep-pauses` replays recorded gaps. Cookies and pseudo-headers are dropped. |
+| `k6` | k6 script | `http.get/post/put/patch/del/head/options/request` calls with template literals, string concatenation, `const` values, params objects (headers, `tags.name`) and `JSON.stringify` bodies; `res.json('a.b')` and `res.headers[...]` become captures; the `vus`, `duration` and `stages` options. Anything it cannot evaluate is listed as a note. |
+| `vegeta` | Vegeta targets | `METHOD url` lines, the header lines under them, and `@file` bodies (read relative to the targets file). |
+| `postman` | Postman collection v2.1 (or v2.0) | Requests in order, folders flattened, with headers, bodies and collection variables substituted. Variables a test script sets from the response (`pm.environment.set("token", jsonData.token)` or a response header) become captures, `pm.response.to.have.status(N)` an `expectStatus`, and bearer, basic and API-key auth become headers. Other script code is listed as a note. |
+| `openapi` (or `oas`, `swagger`) | OpenAPI 3 (JSON or YAML) | One step per operation against the first server URL, with path, query and header parameters from their examples or defaults, a body from the example (or built from the schema), and the first 2xx response as `expectStatus`. Security requirements and values without an example are listed as notes. |
 
 Review imported files before running them: recorded auth headers are copied
-as-is.
+as-is. The importer lists anything it could not map as comments at the top
+of the file.

@@ -1,4 +1,7 @@
-package main
+// Package refsrv is the reference target behind the refserver command and
+// `pulseforge demo-server`: an HTTP echo with scripted latency, a control
+// API and a gRPC echo, with a ground-truth log of service times (SPEC-06).
+package refsrv
 
 import (
 	"context"
@@ -161,28 +164,35 @@ func (s *Server) handleHTTPEcho(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Start listens and serves HTTP and gRPC until ctx is canceled.
+// Start listens and serves HTTP, and gRPC when GRPCAddr is set, until ctx
+// is canceled. HTTPAddr and GRPCAddr are updated to the bound addresses.
 func (s *Server) Start(ctx context.Context) error {
-	s.httpSrv = &http.Server{Addr: s.HTTPAddr, Handler: s.routes()}
-	ln, err := net.Listen("tcp", s.GRPCAddr)
-	if err != nil {
-		return err
-	}
-	s.grpcLis = ln
-
+	s.httpSrv = &http.Server{Addr: s.HTTPAddr, Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
 	httpLn, err := net.Listen("tcp", s.HTTPAddr)
 	if err != nil {
 		return err
 	}
+	// Report the bound address, so ":0" can be used.
+	s.HTTPAddr = httpLn.Addr().String()
+	if s.GRPCAddr != "" {
+		ln, err := net.Listen("tcp", s.GRPCAddr)
+		if err != nil {
+			_ = httpLn.Close()
+			return err
+		}
+		s.grpcLis = ln
+		s.GRPCAddr = ln.Addr().String()
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			_ = s.serveGRPC(s.grpcLis)
+		}()
+	}
 
-	s.wg.Add(2)
+	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		_ = s.httpSrv.Serve(httpLn)
-	}()
-	go func() {
-		defer s.wg.Done()
-		_ = s.serveGRPC(s.grpcLis)
 	}()
 
 	go func() {
@@ -212,7 +222,7 @@ func (s *Server) Close() error {
 	return s.truth.close()
 }
 
-// BaseURL returns the HTTP base URL (for tests).
+// BaseURL returns the HTTP base URL.
 func (s *Server) BaseURL() string {
 	return "http://" + s.HTTPAddr
 }

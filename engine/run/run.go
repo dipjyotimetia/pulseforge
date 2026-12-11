@@ -129,17 +129,38 @@ type Config struct {
 	Pause func() bool
 	// HardEndUnix is the absolute wall deadline. Zero derives it from HardEnd.
 	HardEndUnix int64
+	// GracefulStop is how long journeys still in flight when the schedule
+	// ends (HardEnd) may run on before they are cancelled and counted as
+	// interrupted. Zero takes the largest gracefulStop the active
+	// scenarios set, else DefaultGracefulStop; negative disables it. An
+	// absolute deadline (HardEndUnix, or an absolute plan hard end) is a
+	// safety bound the graceful window never extends past.
+	GracefulStop time.Duration
+	// OpTimeout bounds every op step that sets no timeout of its own. Zero
+	// selects interp.DefaultOpTimeout (60s); negative leaves them unbounded.
+	OpTimeout time.Duration
 	// OTELEndpoint is an OTLP HTTP host:port. Empty keeps metrics in-process.
 	OTELEndpoint string
 	OTELInsecure bool
+	// HTTPDebug, when set, receives the first HTTPDebugN HTTP exchanges,
+	// secrets redacted (httpdebug.go).
+	HTTPDebug  io.Writer
+	HTTPDebugN int
 	// MetricsListen serves live Prometheus metrics at http://<addr>/metrics
-	// for the length of the run. Empty disables it.
+	// for the length of the run (plus Observe.MetricsLinger). Empty disables it.
 	MetricsListen string
+	// Observe configures live metrics, remote-write, tracing and the raw
+	// per-request output (observe.go).
+	Observe Observe
 	// Correlator is the process-wide mailbox. Nil selects a new engine.
 	Correlator *correlator.Engine
 	// Hook runs a plan hook command. Nil records the command and succeeds.
 	// Commands are not executed as a shell.
 	Hook func(ctx context.Context, command string) error
+	// NoProgress suppresses the live progress line on Status (--quiet).
+	NoProgress bool
+	// OnProgress, when set, receives a live Progress about once a second.
+	OnProgress func(Progress)
 }
 
 // Summary is the verdict plus enough debug detail to point at a source line.
@@ -162,6 +183,11 @@ type Summary struct {
 	Duration time.Duration
 	RunID    string
 	Trace    []interp.StepTrace
+	// StartedAt is when collection began.
+	StartedAt time.Time
+	// MetricsDone closes once /metrics has stopped serving (after
+	// Observe.MetricsLinger). It is closed already when nothing serves.
+	MetricsDone <-chan struct{}
 }
 
 // Execute runs the plan to a hard end and writes an evidence bundle.
@@ -182,8 +208,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		cfg.OutDir = "evidence"
 	}
 	hard := cfg.HardEnd
-	if hard <= 0 && cfg.Plan.GetHeader().GetHardEndUnixNano() > 0 {
-		hard = time.Duration(cfg.Plan.GetHeader().GetHardEndUnixNano())
+	if raw := cfg.Plan.GetHeader().GetHardEndUnixNano(); hard <= 0 && raw > 0 {
+		// The plan's hard end is either a duration or an absolute Unix
+		// deadline; an absolute one sizes the budget by the time left.
+		if raw >= unixDeadlineFloor {
+			hard = time.Until(time.Unix(0, raw))
+		} else {
+			hard = time.Duration(raw)
+		}
 	}
 	if hard <= 0 {
 		hard = defaultHardEnd
@@ -195,6 +227,16 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if cfg.HardEndUnix > 0 {
 		if remain := time.Until(time.Unix(0, cfg.HardEndUnix)); remain < window {
 			window = remain
+		}
+		// A distributed worker's arrival indexes count from the run's
+		// scheduled start, and a late joiner skips the ones already due
+		// (see skipBefore below). Those skipped indexes use up the budget
+		// too, so size it over the whole scheduled window, not over what
+		// is left, or a failover replacement sends almost nothing.
+		if cfg.StartUnixNano > 0 && cfg.HardEndUnix > cfg.StartUnixNano {
+			if full := time.Duration(cfg.HardEndUnix - cfg.StartUnixNano); full > window {
+				window = full
+			}
 		}
 	}
 	expectTotal, expectPer, err := scheduler.ExpectedArrivals(cfg.Plan, window, cfg.Scenarios)
@@ -257,8 +299,24 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		hard = time.Millisecond
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, hard)
+	// parent is the caller's context: when it ends before the hard end
+	// (SIGINT/SIGTERM, or a distributed abort) the run is cut short and
+	// judged invalid, but its evidence is still written.
+	parent := ctx
+	// The schedule ends at hard; journeys still in flight then get the
+	// graceful stop to finish before ctx (the hard cancellation) ends.
+	// With an absolute deadline the graceful window cannot pass it.
+	grace := gracefulStop(cfg)
+	absoluteEnd := cfg.HardEndUnix > 0 || cfg.Plan.GetHeader().GetHardEndUnixNano() >= unixDeadlineFloor
+	if absoluteEnd {
+		grace = 0
+	}
+	ctx, cancel := context.WithTimeout(ctx, hard+grace)
 	defer cancel()
+	// schedCtx ends with the schedule: no new arrival or closed-loop
+	// iteration starts after it.
+	schedCtx, schedCancel := context.WithTimeout(ctx, hard)
+	defer schedCancel()
 
 	hooks := hooksFrom(cfg.Plan, cfg.Hook)
 	if err := hooks.SetupAll(ctx); err != nil {
@@ -269,6 +327,11 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	tables, err := data.Load(cfg.Plan, cfg.BaseDir, cfg.ShardID, cfg.ShardCount, cfg.Plan.GetHeader().GetSeed())
 	if err != nil {
 		return Summary{ExitCode: 3}, err
+	}
+	if cfg.Status != nil {
+		for _, w := range tables.Warnings() {
+			fmt.Fprintf(cfg.Status, "warning: %s\n", w)
+		}
 	}
 	defer tables.Close()
 
@@ -283,16 +346,12 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		// designed load was never scheduled, so the bundle shows it.
 		rec.Add("arrivals.truncated", truncated)
 	}
-	if cfg.MetricsListen != "" {
-		addr, merr := serveMetrics(ctx, cfg.MetricsListen, cfg.RunID, rec)
-		if merr != nil {
-			return Summary{ExitCode: 3}, merr
-		}
-		if cfg.Status != nil {
-			fmt.Fprintf(cfg.Status, "metrics: http://%s/metrics\n", addr)
-		}
-	}
 	clock := port.NewSystem()
+	obs, err := newObserver(cfg, clock)
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	defer obs.abort()
 	h := host.New(host.Options{
 		// Each executor can have an op in flight per adapter, and forks add
 		// more: the credit window must not be the run's concurrency limit.
@@ -301,12 +360,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		OnCreditStarve: func() { rec.NoteCreditStarvation() },
 	})
 	httpAd := httpadapter.New()
+	setHTTPDebug(httpAd, cfg, secrets)
 	httpAd.SetClock(clock)
 	h.Register("http", httpAd)
 	h.Register("grpc", grpcadapter.New())
 	h.Register("grpcstream", grpcstream.New())
 	h.Register("websocket", ws.New())
-	ps, tc, err := realBackends(allow)
+	kinds := planKinds(cfg.Plan)
+	ps, tc, err := realBackends(allow, kinds, cfg.Lab, cfg.Status)
 	if err != nil {
 		return Summary{ExitCode: 3}, err
 	}
@@ -355,6 +416,19 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		// Keep an idle connection per executor so connections are reused.
 		"max_idle_per_host": strconv.Itoa(max(cfg.Executors, 32)),
 	}
+	extraPrep := map[string]map[string]string{}
+	var kafkaPort port.AdapterPort
+	if usesAny(kinds, "produce", "consume") {
+		// Kafka runs in this process behind the adapter contract; without
+		// it produce would fall through to the HTTP adapter.
+		kp, kprep, stopKafka, kerr := startKafka(ctx, cfg, h, allow, cfg.Status)
+		if kerr != nil {
+			return Summary{ExitCode: 3}, kerr
+		}
+		defer stopKafka()
+		kafkaPort = kp
+		extraPrep["kafka"] = kprep
+	}
 	wrapped := &markingPort{
 		inner: adapterPort,
 		grpc:  grpcPort,
@@ -363,6 +437,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		byKind: map[string]port.AdapterPort{
 			"bidi":           streamPort,
 			"websocket":      wsPort,
+			"ws_connect":     wsPort,
+			"ws_send":        wsPort,
+			"ws_receive":     wsPort,
+			"ws_close":       wsPort,
 			"publish":        pubsubPort,
 			"pull":           pubsubPort,
 			"start_workflow": temporalPort,
@@ -371,7 +449,21 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			"step":           driverPort,
 		},
 	}
-	if err := wrapped.Prepare(ctx, nil, prep); err != nil {
+	if kafkaPort != nil {
+		wrapped.byKind["produce"] = kafkaPort
+		wrapped.byKind["consume"] = kafkaPort
+	}
+	// A journey's WebSocket connections end with the journey.
+	var closeJourney func(key string)
+	if kinds["ws_connect"] {
+		closeJourney = func(key string) { _ = wsPort.CloseSession(context.Background(), key) }
+	}
+	// Each adapter gets the run's settings plus the plan's adapters.<name>
+	// options (TLS, HTTP/2, timeouts, limits, brokers).
+	if err := prepareAdapters(ctx, cfg, map[string]port.AdapterPort{
+		"http": adapterPort, "grpc": grpcPort, "grpcstream": streamPort, "websocket": wsPort,
+		"pubsub": pubsubPort, "temporal": temporalPort, "driver": driverPort, "kafka": kafkaPort,
+	}, prep, extraPrep); err != nil {
 		return Summary{ExitCode: 3}, err
 	}
 
@@ -379,11 +471,15 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		ServiceName: "pulseforge",
 		Endpoint:    cfg.OTELEndpoint,
 		Insecure:    cfg.OTELInsecure,
+		Interval:    cfg.Observe.OTELInterval,
+		Tracing:     cfg.Observe.Tracing,
 	})
 	if err != nil {
 		return Summary{ExitCode: 3}, err
 	}
 	defer func() { _ = pipe.Shutdown(context.Background()) }()
+	obs.attach(pipe, rec)
+	wrapped.obs = obs
 
 	engine := cfg.Correlator
 	if engine == nil {
@@ -411,7 +507,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	// arrivals behind it while other executors sit idle. The scheduler still
 	// bounds admission per lane (QueueCap) and per scenario (in-flight
 	// ceiling), so the queue never holds more than Executors*QueueCap.
-	jobs := make(chan scheduler.Dispatch, cfg.Executors*queueCap)
+	jobs := make(chan queuedArrival, cfg.Executors*queueCap)
 	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
 	now := clock.Mono()
 	start := now
@@ -444,8 +540,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	// a full hard end from here would plan arrivals past the deadline that
 	// are then never offered or counted.
 	endMono := now + int64(hard)
-	if deadlineMono > 0 && deadlineMono < endMono {
-		endMono = deadlineMono
+	if d, ok := schedCtx.Deadline(); ok {
+		if schedMono := now + int64(time.Until(d)); schedMono < endMono {
+			endMono = schedMono
+		}
 	}
 	cutAt := func() int64 {
 		if c := cutMono.Load(); c != 0 {
@@ -462,7 +560,11 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	// runJourney runs one session of scenario. openLoop journeys come from
 	// the arrival scheduler and feed the scheduler-lag series; closed-loop
 	// (vus) iterations start when the user is ready, so they have no lag.
+	live := newLiveWindow()
 	runJourney := func(scenario uint32, index uint64, intended int64, openLoop bool) {
+		live.inFlight.Add(1)
+		defer live.inFlight.Add(-1)
+		defer obs.journeyStart(scenario)()
 		if cfg.Hold != nil {
 			cfg.Hold(ctx)
 		}
@@ -473,13 +575,19 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			// run with the data it was written for. Count it as failed
 			// rather than send requests with empty values.
 			started.Add(1)
+			rec.Add("started", 1)
 			failed.Add(1)
 			rec.Add("ops.errors", 1)
 			rec.Add("data_exhausted", 1)
+			rec.Add(FailureCounter("data_exhausted", ""), 1)
+			obs.journey(ctx, scenario, journeyOutcome(false, false))
 			return
 		}
-		sctx, endSpan := pipe.StartSession(ctx, "session")
+		sctx, endSpan := pipe.StartSession(ctx, "journey", obs.journeyAttrs(scenario, index)...)
 		defer endSpan()
+		if closeJourney != nil {
+			defer closeJourney(fmt.Sprintf("%s-%d-%d", cfg.RunID, scenario, index))
+		}
 		res, err := interp.Execute(sctx, interp.Request{
 			Plan:         cfg.Plan,
 			Scenario:     scenario,
@@ -495,8 +603,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			IntendedMono: intended,
 			Pool:         pool,
 			Secrets:      secrets,
+			OpTimeout:    cfg.OpTimeout,
 		})
 		started.Add(1)
+		rec.Add("started", 1)
 		ok := err == nil && res.Status == interp.StatusCompleted
 		for _, op := range res.Ops {
 			if !op.OK && !op.Tolerated {
@@ -529,28 +639,35 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		default:
 			failed.Add(1)
 			rec.Add("ops.errors", 1)
+			recordFailure(rec, cfg.Plan, res, err)
 		}
+		obs.journey(ctx, scenario, journeyOutcome(ok, interrupted))
+		recordChecks(rec, res.Checks)
 		for _, op := range res.Ops {
+			obs.op(sctx, scenario, int64(index), op, interrupted)
 			// Per-op counters: requests sent, failures by class and by
 			// protocol status. An op cut off by the hard end is not
 			// counted as a failure of the target.
 			if !(interrupted && !op.OK) {
-				rec.Add("ops.total", 1)
-				if !op.OK {
-					rec.Add("ops.failed", 1)
-					rec.Add("ops.failed."+op.ErrorClass, 1)
-				}
-				if op.NativeCode != 0 {
-					rec.Add("ops.status."+itoa(uint64(op.NativeCode)), 1)
-				}
-				for _, m := range keys.forOp(op.MetricID) {
-					m.count(rec, m.key, op.OK)
-					for _, w := range m.windows {
-						if w.win.Contains(time.Duration(op.Intended - start)) {
-							m.count(rec, w.series, op.OK)
+				// One lock round trip per op, with prebuilt keys.
+				rec.Update(func(tx record.Tx) {
+					tx.Add("ops.total", 1)
+					if !op.OK {
+						tx.Add("ops.failed", 1)
+						tx.Add(failedKey(op.ErrorClass), 1)
+					}
+					if op.NativeCode != 0 {
+						tx.Add(statusKey(op.NativeCode), 1)
+					}
+					for _, m := range keys.forOp(op.MetricID) {
+						m.count(tx, m.keys, op.OK)
+						for _, w := range m.windows {
+							if w.win.Contains(time.Duration(op.Intended - start)) {
+								m.count(tx, w.keys, op.OK)
+							}
 						}
 					}
-				}
+				})
 			}
 			if op.Intended <= 0 || op.Completed < op.Intended {
 				continue
@@ -558,28 +675,33 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			if interrupted && !op.OK {
 				continue
 			}
-			for _, m := range keys.forOp(op.MetricID) {
-				v, ok := m.value(op)
-				if !ok {
-					continue
-				}
-				m.observe(rec, m.key, v)
-				for _, w := range m.windows {
-					if w.win.Contains(time.Duration(op.Intended - start)) {
-						m.observe(rec, w.series, v)
+			live.observe(op.Completed-op.Intended, op.OK)
+			ms := keys.forOp(op.MetricID)
+			if len(ms) > 0 {
+				rec.Update(func(tx record.Tx) {
+					for _, m := range ms {
+						v, ok := m.value(op)
+						if !ok {
+							continue
+						}
+						m.observe(tx, m.key, v)
+						for _, w := range m.windows {
+							if w.win.Contains(time.Duration(op.Intended - start)) {
+								m.observe(tx, w.series, v)
+							}
+						}
 					}
-				}
-				pipe.RecordLatency(sctx, m.key, v)
+				})
 			}
-			// Scheduler lag belongs to the op the scheduler
-			// dispatched, not to later steps of the journey.
-			if openLoop && op.FirstOfJourney && op.Dispatched > 0 {
-				delta := op.Dispatched - op.Intended
-				if delta < 0 {
-					delta = 0
+			for _, m := range ms {
+				if v, ok := m.value(op); ok {
+					pipe.RecordLatency(sctx, m.key, v)
 				}
-				rec.NoteLag(delta)
 			}
+			// Scheduler lag is taken where the scheduler hands the
+			// arrival over (see the dispatch callback), not here: the
+			// op's dispatch time also holds the executor queue wait,
+			// hooks, data and rendering.
 		}
 		if cfg.Debug && len(res.Trace) > 0 {
 			mu.Lock()
@@ -591,11 +713,23 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.Executors; i++ {
 		wg.Add(1)
-		go func(ch <-chan scheduler.Dispatch) {
+		go func(ch <-chan queuedArrival) {
 			defer wg.Done()
-			for d := range ch {
+			for q := range ch {
 				func() {
+					d := q.d
 					defer d.Done()
+					if ctx.Err() != nil {
+						// Still queued at the hard end: it was due but
+						// never started, so it is missed, not a journey.
+						rec.Update(func(tx record.Tx) {
+							tx.Add("missed", 1)
+							tx.NoteMiss("hard_end")
+						})
+						missN.Add(1)
+						return
+					}
+					rec.Observe(queueWaitSeries, max(clock.Mono()-q.sent, 0))
 					runJourney(d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono, true)
 				}()
 			}
@@ -629,15 +763,32 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 				// The user's number across shards; the ramp starts users in
 				// this order.
 				global := int(user*shards + uint64(cfg.ShardID))
-				for iter := uint64(0); ctx.Err() == nil; {
+				// activeVU tracks whether this user counts toward the live
+				// VU gauge: it is inside the target, not waiting for it.
+				activeVU := false
+				setActive := func(on bool) {
+					if on != activeVU {
+						activeVU = on
+						if on {
+							live.vus.Add(1)
+						} else {
+							live.vus.Add(-1)
+						}
+					}
+				}
+				defer setActive(false)
+				// Users stop starting iterations when the schedule ends; an
+				// iteration in flight then has the graceful stop to finish.
+				for iter := uint64(0); schedCtx.Err() == nil; {
 					if cfg.Pause != nil && cfg.Pause() {
-						if clock.Sleep(ctx, 10*time.Millisecond) != nil {
+						if clock.Sleep(schedCtx, 10*time.Millisecond) != nil {
 							return
 						}
 						continue
 					}
 					elapsed := time.Duration(clock.Mono() - start)
 					if !(float64(global) < vus.Target(elapsed)) {
+						setActive(false)
 						next, ok := vus.NextActive(global, elapsed)
 						if !ok {
 							return
@@ -645,11 +796,12 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 						// Wake at least every second so a pause or the end
 						// of the run is noticed while waiting.
 						wait := min(max(next-elapsed, time.Millisecond), time.Second)
-						if clock.Sleep(ctx, wait) != nil {
+						if clock.Sleep(schedCtx, wait) != nil {
 							return
 						}
 						continue
 					}
+					setActive(true)
 					// Unique per scenario across users and shards.
 					index := (iter*stride+user)*shards + uint64(cfg.ShardID)
 					iter++
@@ -660,7 +812,9 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 						// unbounded stream of them.
 						return
 					}
-					if vus.Think > 0 && clock.Sleep(ctx, vus.Think) != nil {
+					// think may be a range: a seeded uniform draw per
+					// user and iteration.
+					if th := vus.ThinkFor(cfg.Plan.GetHeader().GetSeed(), scenario, uint64(global), iter); th > 0 && clock.Sleep(schedCtx, th) != nil {
 						return
 					}
 				}
@@ -668,13 +822,45 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		}
 	}
 
+	// The live progress line and OnProgress: requests and errors so far,
+	// rate and p95 over the last window, in-flight journeys, active users
+	// and missed arrivals.
+	var con *console
+	if !cfg.NoProgress {
+		con = newConsole(cfg.Status, wallStart)
+	}
+	lastTick := wallStart
+	progress := func(now time.Time, final bool) {
+		c := rec.Counters()
+		p := Progress{
+			Elapsed:  min(now.Sub(wallStart), hard),
+			Total:    hard,
+			Requests: c["ops.total"],
+			Errors:   c["ops.failed"],
+			Missed:   missN.Load(),
+			InFlight: live.inFlight.Load(),
+			VUs:      live.vus.Load(),
+		}
+		if cfg.OnProgress != nil {
+			q := p
+			q.WindowRequests, q.WindowErrors, q.WindowP95 = live.take(winTick)
+			q.Window = now.Sub(lastTick)
+			lastTick = now
+			cfg.OnProgress(q)
+		}
+		if con != nil && (final || con.due(now)) {
+			p.WindowRequests, p.WindowErrors, p.WindowP95 = live.take(winPrint)
+			p.Window = now.Sub(con.last)
+			con.print(now, p, final)
+		}
+	}
 	stopStatus := make(chan struct{})
 	statusDone := make(chan struct{})
 	// Interval snapshots give the bundle a time series: counters and
 	// latency per interval, not only run totals.
 	every := cfg.Interval
 	if every <= 0 {
-		every = defaultInterval
+		every = IntervalFor(hard)
 	}
 	var intervals []*evidencev0.IntervalSnapshot
 	lastSnap := time.Now().UnixNano()
@@ -689,7 +875,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			case <-stopStatus:
 				return
 			case <-t.C:
-				writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
+				progress(time.Now(), false)
 			case <-snap.C:
 				now := time.Now().UnixNano()
 				intervals = append(intervals, rec.Snapshot(lastSnap, now))
@@ -698,53 +884,13 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		}
 	}()
 
-	misses, err := scheduler.Run(ctx, cfg.Plan, scheduler.Config{
-		Seed:           cfg.Plan.GetHeader().GetSeed(),
-		ShardID:        cfg.ShardID,
-		ShardCount:     cfg.ShardCount,
-		ExecutorCount:  cfg.Executors,
-		QueueCap:       queueCap,
-		MaxArrivals:    maxArrivals,
-		StartMono:      start,
-		SkipBeforeMono: skipBefore,
-		EndMono:        endMono,
-		OnlyScenarios:  cfg.Scenarios,
-		Paused:         cfg.Pause,
-	}, clock, func(d scheduler.Dispatch) {
-		select {
-		case jobs <- d:
-			rec.Add("scheduled", 1)
-			rec.Add("dispatched", 1)
-		case <-ctx.Done():
-			d.Done()
-			rec.Add("scheduled", 1)
-			rec.Add("missed", 1)
-			missN.Add(1)
-			rec.NoteMiss("cancelled")
-		default:
-			// The executor queue is full: the arrival is dropped. A drop is
-			// a missed arrival for the open-loop gate; "dropped" keeps the
-			// breakdown.
-			d.Done()
-			rec.Add("scheduled", 1)
-			rec.Add("dropped", 1)
-			rec.Add("missed", 1)
-			missN.Add(1)
-			rec.NoteMiss("queue_full")
-		}
-	})
-	if errors.Is(err, scheduler.ErrAborted) {
-		aborted.Store(true)
-		cancel()
-		err = nil
-	}
-	close(jobs)
-	wg.Wait()
-	vuWG.Wait()
-	close(stopStatus)
-	<-statusDone
-
-	for _, m := range misses {
+	// noteMiss counts one scheduler miss as it happens (on the timing
+	// thread), so the run never holds a list of every dropped arrival and
+	// the interval snapshots see misses when they occur.
+	var missCount int
+	noteMiss := func(m scheduler.Miss) {
+		missCount++
+		obs.miss(context.Background(), m)
 		switch m.Cause {
 		case scheduler.CausePaused:
 			// Never offered: kept out of scheduled and missed so a pause
@@ -772,15 +918,80 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			rec.NoteMiss(string(m.Cause))
 		}
 	}
+	_, err = scheduler.Run(ctx, cfg.Plan, scheduler.Config{
+		Seed:           cfg.Plan.GetHeader().GetSeed(),
+		ShardID:        cfg.ShardID,
+		ShardCount:     cfg.ShardCount,
+		ExecutorCount:  cfg.Executors,
+		QueueCap:       queueCap,
+		MaxArrivals:    maxArrivals,
+		StartMono:      start,
+		SkipBeforeMono: skipBefore,
+		EndMono:        endMono,
+		OnlyScenarios:  cfg.Scenarios,
+		Paused:         cfg.Pause,
+		OnMiss:         noteMiss,
+		OnCeilingWait: func(scheduler.Arrival) {
+			// Queue policy: the arrival waits for the in-flight ceiling
+			// and goes out late. Not a miss, but the designed rate was
+			// not held, which the in_flight_ceiling_hit gate judges.
+			rec.Add("in_flight_ceiling_hit", 1)
+		},
+	}, clock, func(d scheduler.Dispatch) {
+		// Scheduler lag is the generator's: from the arrival's intended
+		// time to its hand-over to the executor queue. The wait for an
+		// executor is its own series (queue_wait_nano).
+		sent := clock.Mono()
+		lag := max(sent-d.Arrival.IntendedMono, 0)
+		select {
+		case jobs <- queuedArrival{d: d, sent: sent}:
+			rec.Update(func(tx record.Tx) {
+				tx.Add("scheduled", 1)
+				tx.Add("dispatched", 1)
+				tx.NoteLag(lag)
+			})
+			obs.lag(lag)
+		case <-ctx.Done():
+			d.Done()
+			rec.Add("scheduled", 1)
+			rec.Add("missed", 1)
+			missN.Add(1)
+			rec.NoteMiss("cancelled")
+			obs.dropped(context.Background(), d.Arrival.Scenario)
+		default:
+			// The executor queue is full: the arrival is dropped. A drop is
+			// a missed arrival for the open-loop gate; "dropped" keeps the
+			// breakdown.
+			d.Done()
+			rec.Add("scheduled", 1)
+			rec.Add("dropped", 1)
+			rec.Add("missed", 1)
+			missN.Add(1)
+			rec.NoteMiss("queue_full")
+			obs.dropped(context.Background(), d.Arrival.Scenario)
+		}
+	})
+	if errors.Is(err, scheduler.ErrAborted) {
+		aborted.Store(true)
+		cancel()
+		err = nil
+	}
+	close(jobs)
+	wg.Wait()
+	vuWG.Wait()
+	close(stopStatus)
+	<-statusDone
+
 	rec.SampleCPU()
+	metricsDone := obs.finish(context.Background(), rec)
 	mu.Lock()
 	traceCopy := append([]interp.StepTrace(nil), traces...)
 	mu.Unlock()
 	// Latency samples went to OTel as they were observed; only the
 	// counters are pushed at the end.
 	pipe.RecordCounters(ctx, rec.Counters())
-	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
-	if err != nil && started.Load() == 0 && !aborted.Load() {
+	progress(time.Now(), true)
+	if err != nil && started.Load() == 0 && !aborted.Load() && parent.Err() == nil {
 		return Summary{ExitCode: 3}, err
 	}
 
@@ -808,6 +1019,20 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		report.ExitCode = 1
 		report.ObjectiveFail = true
 	}
+	if parent.Err() != nil {
+		// Interrupted (a signal, an operator abort): the plan's load was
+		// not all sent, so the run cannot pass.
+		report.Invalid = true
+		report.ExitCode = 2
+		report.ObjectiveFail = false
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal:     "run_interrupted",
+			Observed:   1,
+			Limit:      0,
+			Comparison: "eq",
+			Passed:     false,
+		})
+	}
 
 	journeys := &evidencev0.JourneyOutcomes{
 		JourneysStarted:     started.Load(),
@@ -832,6 +1057,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		RunInfo: map[string]any{
 			"exit_code":            report.ExitCode,
 			"hard_end_unix_nano":   hardEndUnix,
+			"graceful_stop_nano":   int64(grace),
 			"journeys_started":     started.Load(),
 			"journeys_completed":   doneN.Load(),
 			"journeys_failed":      failed.Load(),
@@ -851,6 +1077,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}); werr != nil {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, werr
 	}
+	writeSummaryJSON(cfg.OutDir, cfg.Status)
 	return Summary{
 		RunID:       cfg.RunID,
 		Histograms:  rec.Histograms(),
@@ -860,11 +1087,13 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		Report:      report,
 		BundleDir:   cfg.OutDir,
 		Dispatched:  started.Load(),
-		Misses:      len(misses),
+		Misses:      missCount,
 		Failed:      failed.Load(),
 		Interrupted: interruptedN.Load(),
 		Completed:   doneN.Load(),
 		Trace:       traceCopy,
+		StartedAt:   wallStart,
+		MetricsDone: metricsDone,
 	}, nil
 }
 
@@ -939,7 +1168,7 @@ func resolveAllow(cfg Config, allow map[string]struct{}) error {
 		return nil
 	}
 	if cfg.Prompt == nil {
-		return fmt.Errorf("run: targets not allowlisted: %s", strings.Join(missing, ", "))
+		return fmt.Errorf("run: targets not allowlisted: %s (use --allow HOST or add it to allowHosts)", strings.Join(missing, ", "))
 	}
 	var still []string
 	for _, host := range missing {
@@ -959,7 +1188,7 @@ func resolveAllow(cfg Config, allow map[string]struct{}) error {
 		}
 	}
 	if len(still) > 0 {
-		return fmt.Errorf("run: targets not allowlisted: %s", strings.Join(still, ", "))
+		return fmt.Errorf("run: targets not allowlisted: %s (use --allow HOST or add it to allowHosts)", strings.Join(still, ", "))
 	}
 	return nil
 }
@@ -975,17 +1204,6 @@ func appendAllow(path, host string) error {
 	defer f.Close()
 	_, err = fmt.Fprintf(f, "%s\n", host)
 	return err
-}
-
-// schedulerLagSeries is the recorder's scheduler-lag histogram.
-const schedulerLagSeries = "scheduler_lag_nano"
-
-func writeStatus(w io.Writer, started, done, failed uint64, misses int, p99 int64) {
-	if w == nil {
-		return
-	}
-	fmt.Fprintf(w, "arrivals %d completed %d failed %d missed %d p99_sched_lag_ns %d\n",
-		started, done, failed, misses, p99)
 }
 
 // rowSlots fills the first slots from one row of every data source: the
@@ -1033,13 +1251,25 @@ type metricRouter struct {
 // windows its thresholds read.
 type metricSeries struct {
 	key     string
+	keys    countKeys
 	measure string
 	windows []windowSeries
 }
 
 type windowSeries struct {
 	series string
+	keys   countKeys
 	win    verdict.Window
+}
+
+// countKeys are a series' prebuilt counter names, so the hot path does not
+// build strings per op.
+type countKeys struct {
+	total, errors string
+}
+
+func countKeysFor(series string) countKeys {
+	return countKeys{total: series + ".total", errors: series + ".errors"}
 }
 
 // value is what the metric measures for one op, in nanoseconds.
@@ -1060,16 +1290,16 @@ func (m *metricSeries) value(op interp.OpSample) (int64, bool) {
 	}
 }
 
-func (m *metricSeries) observe(rec *record.Recorder, series string, v int64) {
-	rec.Add(series, 1)
-	rec.Observe(series, v)
+func (m *metricSeries) observe(tx record.Tx, series string, v int64) {
+	tx.Add(series, 1)
+	tx.Observe(series, v)
 }
 
 // count tallies every op of the metric's step, so error_rate can be judged.
-func (m *metricSeries) count(rec *record.Recorder, series string, ok bool) {
-	rec.Add(series+".total", 1)
+func (m *metricSeries) count(tx record.Tx, keys countKeys, ok bool) {
+	tx.Add(keys.total, 1)
 	if !ok {
-		rec.Add(series+".errors", 1)
+		tx.Add(keys.errors, 1)
 	}
 }
 
@@ -1078,10 +1308,11 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 	metrics := plan.GetMetrics()
 	series := make([]*metricSeries, len(metrics))
 	for i, m := range metrics {
-		if m == nil {
+		if m == nil || m.GetMeasure() == CheckMeasure {
+			// Check metrics are fed by recordChecks, not by ops.
 			continue
 		}
-		series[i] = &metricSeries{key: metricKey(m), measure: m.GetMeasure()}
+		series[i] = &metricSeries{key: metricKey(m), keys: countKeysFor(metricKey(m)), measure: m.GetMeasure()}
 		r.all = append(r.all, series[i])
 	}
 	for _, th := range plan.GetThresholds() {
@@ -1100,7 +1331,7 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 			dup = dup || have.series == name
 		}
 		if !dup {
-			ms.windows = append(ms.windows, windowSeries{series: name, win: w})
+			ms.windows = append(ms.windows, windowSeries{series: name, keys: countKeysFor(name), win: w})
 		}
 	}
 	bound := false
@@ -1267,12 +1498,16 @@ func LoadSummary(dir string) (verdict.Report, error) {
 
 // realBackends picks the Pub/Sub and Temporal backends. With
 // PULSEFORGE_PUBSUB_PROJECT or PULSEFORGE_TEMPORAL_HTTP set the adapters talk
-// to the real service, whose host must be allowlisted like any target;
-// otherwise they use their in-memory stand-ins.
-func realBackends(allow map[string]struct{}) (*pubsub.Adapter, *temporal.Adapter, error) {
+// to the real service, whose host must be allowlisted like any target. A
+// plan that uses one without it set fails, unless the run is a lab run,
+// which uses the in-memory stand-in and says so.
+func realBackends(allow map[string]struct{}, kinds map[string]bool, lab bool, warn io.Writer) (*pubsub.Adapter, *temporal.Adapter, error) {
 	ps := pubsub.New()
 	gcp, err := pubsub.FromEnv()
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireRealBackend("pubsub", pubsub.EnvProject, usesAny(kinds, "publish", "pull"), gcp != nil, lab, warn); err != nil {
 		return nil, nil, err
 	}
 	if gcp != nil {
@@ -1283,6 +1518,9 @@ func realBackends(allow map[string]struct{}) (*pubsub.Adapter, *temporal.Adapter
 	}
 	tc, err := temporal.FromEnv()
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireRealBackend("temporal", temporal.EnvHTTP, usesAny(kinds, "start_workflow", "signal", "query"), tc != nil, lab, warn); err != nil {
 		return nil, nil, err
 	}
 	if tc == nil {

@@ -20,6 +20,21 @@ type Counters struct {
 	Rejected   uint64
 	// Dropped counts deliveries refused because the queue was full.
 	Dropped uint64
+	// Stale counts queued deliveries nobody awaited within the TTL; they
+	// were evicted unmatched.
+	Stale uint64
+}
+
+// DefaultTTL is how long a delivery for a key nobody is awaiting stays
+// queued. A late Await within it still matches; after it the payload is
+// evicted and counted as Stale, so unmatched deliveries cannot pile up for
+// the life of a long run.
+const DefaultTTL = 5 * time.Minute
+
+// queuedPayload is one undelivered payload and when it arrived.
+type queuedPayload struct {
+	p  []byte
+	at time.Time
 }
 
 // DefaultMaxQueuedBytes caps the payload bytes held for keys nobody is
@@ -30,12 +45,77 @@ const DefaultMaxQueuedBytes = 256 << 20
 // Engine is the process-wide FIFO mailbox from correlation keys to waiters.
 type Engine struct {
 	mu      sync.Mutex
-	queues  map[string][][]byte
+	queues  map[string][]queuedPayload
 	waiters map[string][]chan []byte
 	stats   Counters
 	// queued is the bytes held in queues; limit caps it (0 is the default).
 	queued int64
 	limit  int64
+	// ttl bounds how long an unawaited delivery is kept (0 is the
+	// default); lastSweep is when expired entries were last evicted.
+	ttl       time.Duration
+	lastSweep time.Time
+	now       func() time.Time
+}
+
+// SetTTL sets how long a delivery nobody awaits stays queued. Zero or less
+// restores [DefaultTTL].
+func (e *Engine) SetTTL(d time.Duration) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.ttl = d
+	e.mu.Unlock()
+}
+
+func (e *Engine) ttlLocked() time.Duration {
+	if e.ttl <= 0 {
+		return DefaultTTL
+	}
+	return e.ttl
+}
+
+func (e *Engine) clock() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
+// sweepLocked evicts every expired queued payload. It runs at most every
+// quarter TTL, so its cost is spread thin over deliveries.
+func (e *Engine) sweepLocked(now time.Time) {
+	ttl := e.ttlLocked()
+	if !e.lastSweep.IsZero() && now.Sub(e.lastSweep) < ttl/4 {
+		return
+	}
+	e.lastSweep = now
+	for key := range e.queues {
+		e.expireLocked(key, now)
+	}
+}
+
+// expireLocked drops key's queued payloads older than the TTL. Payloads are
+// queued in arrival order, so the expired ones are a prefix.
+func (e *Engine) expireLocked(key string, now time.Time) {
+	q := e.queues[key]
+	ttl := e.ttlLocked()
+	i := 0
+	for i < len(q) && now.Sub(q[i].at) > ttl {
+		e.queued -= cost(q[i].p)
+		e.stats.Stale++
+		q[i] = queuedPayload{}
+		i++
+	}
+	if i == 0 {
+		return
+	}
+	if i == len(q) {
+		delete(e.queues, key)
+		return
+	}
+	e.queues[key] = q[i:]
 }
 
 // cost is what one queued payload counts against the cap: its bytes plus a
@@ -57,7 +137,7 @@ func (e *Engine) SetMaxQueuedBytes(n int64) {
 // New returns an empty engine.
 func New() *Engine {
 	return &Engine{
-		queues:  make(map[string][][]byte),
+		queues:  make(map[string][]queuedPayload),
 		waiters: make(map[string][]chan []byte),
 	}
 }
@@ -111,6 +191,8 @@ func (e *Engine) Deliver(key string, payload []byte) bool {
 	if limit <= 0 {
 		limit = DefaultMaxQueuedBytes
 	}
+	now := e.clock()
+	e.sweepLocked(now)
 	if e.queued+cost(cp) > limit {
 		e.stats.Delivered--
 		e.stats.Dropped++
@@ -118,7 +200,7 @@ func (e *Engine) Deliver(key string, payload []byte) bool {
 		return false
 	}
 	e.queued += cost(cp)
-	e.queues[key] = append(e.queues[key], cp)
+	e.queues[key] = append(e.queues[key], queuedPayload{p: cp, at: now})
 	e.mu.Unlock()
 	return true
 }
@@ -212,12 +294,13 @@ func (e *Engine) finishWait(key string, ch chan []byte, claimedTimeout bool, ctx
 }
 
 func (e *Engine) pop(key string) ([]byte, bool) {
+	e.expireLocked(key, e.clock())
 	q := e.queues[key]
 	if len(q) == 0 {
 		return nil, false
 	}
-	p := q[0]
-	q[0] = nil
+	p := q[0].p
+	q[0] = queuedPayload{}
 	e.queued -= cost(p)
 	if len(q) == 1 {
 		delete(e.queues, key)

@@ -8,6 +8,7 @@ import (
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 )
 
@@ -79,6 +80,12 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	s.pool = pool
 	s.sessionKey = req.SessionKey
 	s.secrets = req.Secrets
+	s.opTimeout = req.OpTimeout
+	if s.opTimeout == 0 {
+		s.opTimeout = DefaultOpTimeout
+	} else if s.opTimeout < 0 {
+		s.opTimeout = 0
+	}
 	s.seed = req.Seed
 	s.shard = req.Shard
 	s.arrival = req.ArrivalIndex
@@ -113,6 +120,7 @@ func (s *Session) dispatch(pc uint32) (Result, error) {
 			return s.fail(0, detailRange)
 		}
 		s.steps++
+		s.failPC = pc
 		if s.debug {
 			s.pushTrace(pc, step)
 		}
@@ -156,6 +164,11 @@ func (s *Session) dispatch(pc uint32) (Result, error) {
 			}
 			pc++
 		case planv0.Opcode_ASSERT:
+			if name, soft := strings.CutPrefix(step.Kind, CheckKindPrefix); soft {
+				s.check(name, step)
+				pc++
+				continue
+			}
 			class := step.FailureClass
 			if class == 0 {
 				class = 1
@@ -218,6 +231,12 @@ func (s *Session) dispatch(pc uint32) (Result, error) {
 			d := time.Duration(0)
 			if step.TimeoutNano > 0 {
 				d = time.Duration(step.TimeoutNano)
+			}
+			if hi, ok := PauseRangeMax(step.Kind); ok {
+				if hi < d {
+					return s.fail(0, detailRange)
+				}
+				d = UniformDuration(d, hi, uint64(s.seed), uint64(s.shard), uint64(s.arrival), uint64(pc), uint64(s.steps))
 			}
 			if s.clock == nil {
 				return s.fail(0, detailRange)
@@ -329,9 +348,17 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		res, err := s.fail(0, detailCapture)
 		return res, err, true
 	}
+	// A step without its own timeout gets the session default, so a
+	// target that never answers times the op out rather than holding the
+	// journey (and its executor) until the run is cut. Stream steps keep
+	// their own semantics: a stream may legitimately stay open.
+	timeout := step.TimeoutNano
+	if timeout <= 0 && !stream && s.opTimeout > 0 {
+		timeout = int64(s.opTimeout)
+	}
 	var deadline int64
-	if step.TimeoutNano > 0 && s.clock != nil {
-		deadline = s.clock.Mono() + step.TimeoutNano
+	if timeout > 0 && s.clock != nil {
+		deadline = s.clock.Mono() + timeout
 	}
 	// The first op of a journey is due at the scheduler's intended arrival.
 	// Later ops are due when the journey reaches them: the steps run one
@@ -363,14 +390,20 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		return res, err, true
 	}
 	callCtx := s.ctx
-	if step.TimeoutNano > 0 {
+	if timeout > 0 {
 		parent := s.ctx
 		if parent == nil {
 			parent = context.Background()
 		}
 		var cancel context.CancelFunc
-		callCtx, cancel = context.WithTimeout(parent, time.Duration(step.TimeoutNano))
+		callCtx, cancel = context.WithTimeout(parent, time.Duration(timeout))
 		defer cancel()
+	}
+	// opmeta carries the step to the run's adapter wrapper (request spans)
+	// and collects the bytes the adapter reports for this op.
+	meta := &opmeta.Op{Step: step}
+	if callCtx != nil {
+		callCtx = opmeta.With(callCtx, meta)
 	}
 	if stream {
 		out, err = s.adapter.Stream(callCtx, step.Opcode, req)
@@ -404,7 +437,9 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		ErrorClass:     errorClass(out),
 		NativeCode:     out.NativeCode,
 		MetricID:       step.MetricId,
+		PlanStep:       step,
 	})
+	s.samples[len(s.samples)-1].BytesSent, s.samples[len(s.samples)-1].BytesRecv = meta.Bytes()
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
 		return res, ferr, true
@@ -420,7 +455,7 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 			c := s.plan.Captures[id]
 			val, ok := applyCapture(c, out.CapturesJson)
 			if !ok {
-				res, ferr := s.fail(0, detailBind)
+				res, ferr := s.fail(0, detailCaptureMissing)
 				return res, ferr, true
 			}
 			if len(val) > s.limit {
@@ -474,6 +509,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.pool = pool
 	child.sessionKey = s.sessionKey
 	child.secrets = s.secrets
+	child.opTimeout = s.opTimeout
 	child.seed = s.seed
 	child.shard = s.shard
 	child.arrival = s.arrival
@@ -551,6 +587,7 @@ func (s *Session) waitForks() (aborted bool, failed bool, class uint32, saved ui
 		if f.sess != nil {
 			// Keep the branch's measurements before its session is recycled.
 			s.samples = append(s.samples, f.sess.samples...)
+			s.checks = append(s.checks, f.sess.checks...)
 			if s.pool != nil {
 				s.pool.Put(f.sess)
 			}
@@ -607,6 +644,18 @@ func (s *Session) noteDetail(detail string) {
 	}
 }
 
+// check evaluates a soft check: a false result, or an expression that
+// cannot be evaluated, is recorded as a failed check and the journey goes on.
+func (s *Session) check(name string, step *planv0.Step) {
+	pass := false
+	if idx, ok := exprIndex(step.ExprId, s.plan); ok {
+		if val, _, err := s.eval(idx); err == nil {
+			pass = truthy(val)
+		}
+	}
+	s.checks = append(s.checks, CheckSample{Name: name, Pass: pass})
+}
+
 func (s *Session) fail(class uint32, detail string) (Result, error) {
 	s.noteDetail(detail)
 	return s.finish(StatusFailed, class)
@@ -628,6 +677,13 @@ func (s *Session) build(status Status, class uint32) Result {
 	res := Result{Status: status, FailureClass: class, Steps: s.steps}
 	if len(s.samples) > 0 {
 		res.Ops = append([]OpSample(nil), s.samples...)
+	}
+	if status == StatusFailed {
+		res.Reason = s.detail
+		res.FailPC = s.failPC
+	}
+	if len(s.checks) > 0 {
+		res.Checks = append([]CheckSample(nil), s.checks...)
 	}
 	if !s.debug {
 		return res

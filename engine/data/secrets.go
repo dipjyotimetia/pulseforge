@@ -61,11 +61,24 @@ func (EnvResolver) Resolve(ctx context.Context, uri string) (string, error) {
 	if !validEnvName(name) {
 		return "", fmt.Errorf("env resolver: invalid name %q", name)
 	}
+	if reservedEnvName(name) {
+		return "", fmt.Errorf("env resolver: %s is reserved for PulseForge itself and cannot be read by a plan", name)
+	}
 	v, ok := os.LookupEnv(name)
 	if !ok {
 		return "", fmt.Errorf("env resolver: %s is unset", name)
 	}
 	return v, nil
+}
+
+// reservedEnvPrefix covers PulseForge's own credentials (join and controller
+// tokens, adapter keys). A plan, which may come from an untrusted author,
+// must not be able to read them via secret://env and send them to a target.
+// The match is case-insensitive because Windows environment names are.
+const reservedEnvPrefix = "PULSEFORGE_"
+
+func reservedEnvName(name string) bool {
+	return len(name) >= len(reservedEnvPrefix) && strings.EqualFold(name[:len(reservedEnvPrefix)], reservedEnvPrefix)
 }
 
 func validEnvName(name string) bool {

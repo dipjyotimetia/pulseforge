@@ -2,6 +2,7 @@ package controller
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -79,6 +80,40 @@ func IssueToken(secret, role, subject string) string {
 // subject, so neither can be changed without the secret.
 func IssueScopedToken(secret, role, subject, run string, expiry time.Time) string {
 	return IssueToken(secret, role, subject+scopeSep+run+scopeSep+fmt.Sprint(expiry.Unix()))
+}
+
+// MinSecretBytes is the shortest auth secret the controller accepts. Every
+// token is an HMAC keyed by it, so a short secret is a guessable one.
+const MinSecretBytes = 32
+
+// DefaultJoinTTL is how long a join token stays good when no TTL is given.
+const DefaultJoinTTL = 24 * time.Hour
+
+// CheckSecret rejects an auth secret too short to key token MACs safely.
+// The error never includes the secret.
+func CheckSecret(secret string) error {
+	if len(secret) < MinSecretBytes {
+		return fmt.Errorf("auth secret is %d bytes; it must be at least %d (for example: openssl rand -hex 32)", len(secret), MinSecretBytes)
+	}
+	return nil
+}
+
+// NewJoinNonce returns a random per-run nonce for IssueJoinToken.
+func NewJoinNonce() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("join nonce: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// IssueJoinToken returns a join token good only for run, only until expiry,
+// and only at a controller started with the same nonce (Options.JoinNonce).
+// The nonce is the token's subject; run and expiry are signed with it, so a
+// token minted for an earlier run of the same name, or one that has expired,
+// is refused.
+func IssueJoinToken(secret, run, nonce string, expiry time.Time) string {
+	return IssueScopedToken(secret, RoleJoin, nonce, run, expiry)
 }
 
 // scopeSep separates a scoped token's subject, run and expiry. Worker ids
