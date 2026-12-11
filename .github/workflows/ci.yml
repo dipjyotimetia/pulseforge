@@ -104,7 +104,7 @@ jobs:
           go-version: "1.27.5"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-12); the toolchain input picks the Rust version
         with:
-          toolchain: "1.88.0"
+          toolchain: "1.100.1"
       - name: make gate
         run: make gate
 

@@ -1,7 +1,7 @@
 use crate::httpclient;
 use crate::unixecho;
 use hdrhistogram::Histogram;
-use rand::{rngs::StdRng, Rng, SeedableRng};
+use rand::{rngs::StdRng, RngExt, SeedableRng};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -102,12 +102,12 @@ pub fn run(cfg: Config) -> Report {
     }
     let start = Instant::now();
     let end = start + cfg.duration;
-    let mut rng = StdRng::from_entropy();
+    let mut rng = StdRng::from_rng(&mut rand::rng());
     let mut next = start;
 
     while Instant::now() < end {
         if cfg.arrival == "poisson" {
-            let u: f64 = rng.gen::<f64>().max(1e-12);
+            let u: f64 = rng.random::<f64>().max(1e-12);
             let interval = Duration::from_secs_f64(-u.ln() / cfg.rate.max(1.0));
             next += interval;
         } else {

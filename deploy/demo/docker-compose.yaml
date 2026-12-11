@@ -14,6 +14,12 @@
 #   docker compose -f deploy/demo/docker-compose.yaml cp loadgen:/home/nonroot/report.html .
 name: pulseforge-demo
 
+# Third-party images are pinned by tag and multi-arch index digest, so a
+# re-pushed tag cannot change the stack; refresh both together with
+#   docker buildx imagetools inspect IMAGE:TAG --format '{{json .Manifest.Digest}}'
+# Prometheus comes from quay.io (its official mirror), away from Docker
+# Hub's anonymous pull rate limit.
+
 x-pulseforge-image: &pulseforge
   image: pulseforge:local
   build:
@@ -39,7 +45,7 @@ services:
 
   # A one-node Kafka in KRaft mode for the kafka adapter.
   kafka:
-    image: apache/kafka:4.1.1
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -60,7 +66,7 @@ services:
 
   # Creates the topics the scenario produces to, once the broker answers.
   kafka-init:
-    image: apache/kafka:4.1.1
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     depends_on: [kafka]
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -109,7 +115,7 @@ services:
     restart: "no"
 
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: quay.io/prometheus/prometheus:v3.17.0@sha256:6f3b8b7ead4fb2d146b89503b5d244ee51dfa58316badee0fabbbca78c141438
     command:
       - --config.file=/etc/prometheus/prometheus.yaml
       - --storage.tsdb.retention.time=7d
@@ -124,15 +130,18 @@ services:
       - ../prometheus/pulseforge-rules.yaml:/etc/prometheus/rules/pulseforge-rules.yaml:ro
     restart: unless-stopped
 
+  # Held at 2.20: Jaeger 2.21 and later no longer serve the /api/services
+  # and /api/traces endpoints that Grafana's Jaeger data source (13.4) reads,
+  # so exemplar links and the data source health check would fail.
   jaeger:
-    image: jaegertracing/jaeger:2.12.0
+    image: jaegertracing/jaeger:2.20.0@sha256:46a886260e04002d8f45e213fc39063fa11a50446048fdaa64786fc0840cb9f8
     ports:
       - "16686:16686" # UI
       - "4318:4318"   # OTLP HTTP, for runs on the host (--otel-endpoint localhost:4318 --otel-insecure)
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     depends_on: [prometheus, jaeger]
     ports:
       - "3000:3000"

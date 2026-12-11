@@ -2,7 +2,7 @@
 
 Equivalent throwaway scheduler to `prototypes/go` (open-loop arrivals, HTTP keep-alive, bounded in-flight drop, per-worker HDR, deadline cancel, unix sidecar).
 
-Requires Rust **1.88** (`rust-toolchain.toml`).
+Requires Rust **1.100** (`rust-toolchain.toml`).
 
 ## Build
 
