@@ -12,6 +12,7 @@ import (
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -208,8 +209,13 @@ func (a *Adapter) connFor(target string) (*grpc.ClientConn, error) {
 	if c, ok := a.conns[target]; ok {
 		return c, nil
 	}
+	guard := &netguard.Dialer{}
 	c, err := grpc.NewClient(target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		// Vet what the target resolves to, not just its name.
+		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+			return guard.DialContext(ctx, "tcp", addr)
+		}),
 		grpc.WithDefaultCallOptions(grpc.CallContentSubtype(codecName)),
 	)
 	if err != nil {

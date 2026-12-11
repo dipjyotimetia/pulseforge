@@ -186,9 +186,15 @@ func simpleDoc(reqs []httpReq, workload string, hard time.Duration) Doc {
 var plainScalar = regexp.MustCompile(`^[A-Za-z0-9_./][A-Za-z0-9_./:?=&%+~@-]*$`)
 
 // yamlScalar leaves plain-safe text bare and double-quotes the rest (a JSON
-// string is a valid YAML double-quoted scalar).
+// string is a valid YAML double-quoted scalar). Text must start with a
+// letter, '/' or '_' to stay bare: YAML reads 0x1F, 0o17, .inf and .nan as
+// numbers, which ParseFloat does not all recognise.
 func yamlScalar(s string) string {
 	plain := plainScalar.MatchString(s) && !strings.HasSuffix(s, ":")
+	if plain {
+		c := s[0]
+		plain = c == '/' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	}
 	switch strings.ToLower(s) {
 	case "true", "false", "yes", "no", "on", "off", "null", "y", "n", "~":
 		plain = false

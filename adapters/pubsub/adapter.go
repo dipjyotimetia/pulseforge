@@ -166,10 +166,15 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		}
 		return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: payload.Body}), "", ""), nil
 	default:
-		body, _, err := b.Pull(ctx, payload.Topic, payload.Group)
+		body, ok, err := b.Pull(ctx, payload.Topic, payload.Group)
 		if err != nil {
 			st, class, msg := classify(ctx, err)
 			return finish(op, dispatched, st, nil, class, msg), nil
+		}
+		if !ok {
+			// Nothing was there to consume. Reporting OK with an empty body
+			// would count it as a delivered message and overstate throughput.
+			return finish(op, dispatched, adapterv0.Status_ERROR, nil, "empty", "no message available"), nil
 		}
 		return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body}), "", ""), nil
 	}

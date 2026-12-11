@@ -1,10 +1,16 @@
 package importer
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dipjyotimetia/pulseforge/compiler"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 )
 
 func read(t *testing.T, path string) string {
@@ -122,6 +128,68 @@ func TestK6OptionsMapping(t *testing.T) {
 	y, err := K6("export const options = { stages: [{ duration: '20s', target: 4 }, { duration: '10s', target: 0 }] };\nexport default function () { http.get('https://api.test/x'); }")
 	if err != nil {
 		t.Fatal(err)
+	}
+	mustValidate(t, y)
+}
+
+// Recorded values that YAML would read as numbers, or that look like
+// template substitutions, come back through the compiler as the same text.
+func TestTrickyValuesRoundTrip(t *testing.T) {
+	values := []string{"0x1F", "0o17", ".inf", ".NaN", "123", "1e3", "-", "*ref", "&anchor", "#hash", "a: b", "yes", "~",
+		`{"query":"{{ user }}"}`, "{{", "tail }}", "line1\nline2", "tab\there"}
+	var reqs []Request
+	for i, v := range values {
+		reqs = append(reqs, Request{Method: "POST", URL: "https://api.test/x?q=" + strconv.Itoa(i), Headers: [][2]string{{"X-Val", v}}, Body: v})
+	}
+	y := Doc{Name: "tricky", Scenarios: []Scenario{{Name: "s", Requests: reqs}}}.YAML()
+	mustValidate(t, y)
+	path := filepath.Join(t.TempDir(), "t.yaml")
+	if err := os.WriteFile(path, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := compiler.Compile([]string{path}, compiler.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rendered []string
+	for _, tpl := range plan.GetTemplates() {
+		var sb strings.Builder
+		for _, sg := range tpl.GetSegments() {
+			if _, isLit := sg.GetPart().(*planv0.TemplateSegment_Literal); !isLit {
+				t.Fatalf("recorded text became a substitution: %+v", sg)
+			}
+			sb.Write(sg.GetLiteral())
+		}
+		rendered = append(rendered, sb.String())
+	}
+	all := strings.Join(rendered, "\n")
+	for _, v := range values {
+		want, _ := json.Marshal(v)
+		if !strings.Contains(all, string(want)) {
+			t.Errorf("value %q not carried through; templates:\n%s", v, all)
+		}
+	}
+}
+
+// A JMeter name with carriage returns cannot inject YAML keys through the
+// notes written as comments.
+func TestJMeterNamesCannotInjectKeys(t *testing.T) {
+	src := `<?xml version="1.0"?><jmeterTestPlan><hashTree><TestPlan testname="p"/><hashTree>
+<ThreadGroup testname="tg&#13;includes: [x.yaml]&#13;x"><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.ramp_time">soon</stringProp></ThreadGroup><hashTree>
+<HTTPSamplerProxy testname="get"><stringProp name="HTTPSampler.domain">api.test</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">/x</stringProp><stringProp name="HTTPSampler.method">GET</stringProp></HTTPSamplerProxy><hashTree/>
+<FooElement testname="evil&#13;hardEnd: 999h"/><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>`
+	y, err := JMeter(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(y, "\n") {
+		if strings.HasPrefix(line, "includes:") || strings.HasPrefix(line, "hardEnd: 999h") {
+			t.Fatalf("injected key %q in\n%s", line, y)
+		}
+	}
+	if strings.ContainsAny(y, "\r  ") {
+		t.Fatalf("line break kept:\n%q", y)
 	}
 	mustValidate(t, y)
 }

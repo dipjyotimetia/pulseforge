@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // HTTPClient talks to a real Temporal cluster through the frontend's HTTP
@@ -222,6 +223,7 @@ func (c *HTTPClient) post(ctx context.Context, path string, body, out any) error
 		if msg == "" {
 			msg = strings.TrimSpace(string(respBody))
 		}
+		msg = truncate(msg, maxErrorText)
 		return &apiError{Status: res.StatusCode, Message: msg}
 	}
 	if out == nil || len(respBody) == 0 {
@@ -250,4 +252,19 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// maxErrorText bounds the server text kept in an error: a failing op's
+// message is recorded per op, and an HTML error page can be megabytes.
+const maxErrorText = 512
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	// Cut on a rune boundary.
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }
