@@ -10,7 +10,21 @@ permissions:
   contents: read
 
 jobs:
+  # Nothing is published from a tag whose tests or conformance fail.
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+      - name: make test-race
+        run: make test-race
+      - name: make conformance
+        run: make conformance
+
   binaries:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -30,6 +44,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   image:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
