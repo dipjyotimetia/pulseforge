@@ -408,6 +408,31 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
 		return res, ferr, true
 	}
+	// An op step's captures fill their slots from this outcome, the same
+	// way a bind step does, so a login step can capture its token.
+	if out.Status == adapterv0.Status_OK && len(step.CaptureIds) > 0 && s.plan != nil {
+		for _, id := range step.CaptureIds {
+			if int(id) >= len(s.plan.Captures) || s.plan.Captures[id] == nil {
+				res, ferr := s.fail(0, detailBind)
+				return res, ferr, true
+			}
+			c := s.plan.Captures[id]
+			val, ok := applyCapture(c, out.CapturesJson)
+			if !ok {
+				res, ferr := s.fail(0, detailBind)
+				return res, ferr, true
+			}
+			if len(val) > s.limit {
+				res, ferr := s.fail(0, detailCapture)
+				return res, ferr, true
+			}
+			if int(c.TargetSlot) >= len(s.slots) {
+				res, ferr := s.fail(0, detailRange)
+				return res, ferr, true
+			}
+			s.slots[c.TargetSlot] = val
+		}
+	}
 	return Result{}, nil, false
 }
 

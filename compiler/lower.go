@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -477,6 +478,27 @@ func (b *builder) addStep(st *planv0.Step, n *yNode, field, name string) int {
 	return len(b.emitted) - 1
 }
 
+// checkCapture validates a capture's type and rule.
+func (b *builder) checkCapture(ruleType, rule string, at *yNode, field string) bool {
+	switch ruleType {
+	case "json_pointer", "jsonpointer":
+		if rule != "" && rule[0] != '/' {
+			b.diagf(at, "PF009", field+".rule", "json_pointer rule must start with / (such as /token or /body/data/id)")
+			return false
+		}
+	case "header", "body":
+	case "regex":
+		if _, err := regexp.Compile(rule); err != nil {
+			b.diagf(at, "PF009", field+".rule", "invalid regex: %v", err)
+			return false
+		}
+	default:
+		b.diagf(at, "PF009", field+".type", "unknown capture type %q (want json_pointer, header, body or regex)", ruleType)
+		return false
+	}
+	return true
+}
+
 func (b *builder) addCapture(ruleType, rule string, slot uint32) uint32 {
 	id := uint32(len(b.plan.Captures))
 	b.plan.Captures = append(b.plan.Captures, &planv0.Capture{
@@ -722,6 +744,9 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 					continue
 				}
 				b.checkSlot(slot, slots, sn, cf+".slot")
+				if !b.checkCapture(ts, rs, item, cf) {
+					continue
+				}
 				st.CaptureIds = append(st.CaptureIds, b.addCapture(ts, rs, slot))
 			}
 		}
@@ -994,6 +1019,9 @@ func (b *builder) emitBind(n *yNode, field, name string, slots uint32) {
 		return
 	}
 	b.checkSlot(slot, slots, sn, field+".slot")
+	if !b.checkCapture(ts, rs, n, field) {
+		return
+	}
 	id := b.addCapture(ts, rs, slot)
 	b.addStep(&planv0.Step{Opcode: planv0.Opcode_BIND, CaptureIds: []uint32{id}}, n, field, name)
 }
@@ -1328,8 +1356,32 @@ func (b *builder) buildDataSources(doc *yNode) {
 			!b.takeString(item, "partition", field, &ds.PartitionRule) {
 			continue
 		}
+		if !oneOf(ds.Format, dataFormats...) {
+			b.diagf(item.get("format"), "PF009", field+".format", "unknown format %q (want %s)", ds.Format, strings.Join(dataFormats, ", "))
+			continue
+		}
+		if ds.SelectionMode != "" && !oneOf(ds.SelectionMode, dataModes...) {
+			b.diagf(item.get("selection"), "PF009", field+".selection", "unknown selection %q (want %s)", ds.SelectionMode, strings.Join(dataModes, ", "))
+			continue
+		}
 		b.plan.DataSources = append(b.plan.DataSources, ds)
 	}
+}
+
+// dataFormats and dataModes mirror engine/data's Formats and Modes; the
+// compiler keeps its own copy so it does not import the data loader.
+var (
+	dataFormats = []string{"csv", "jsonl", "generator"}
+	dataModes   = []string{"cycle", "sequential", "unique", "random"}
+)
+
+func oneOf(v string, set ...string) bool {
+	for _, s := range set {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *builder) buildSecrets(doc *yNode) {

@@ -2,7 +2,11 @@ package interp
 
 import (
 	"encoding/json"
+	"regexp"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -91,15 +95,77 @@ func applyCapture(c *planv0.Capture, raw []byte) (string, bool) {
 	}
 	switch c.RuleType {
 	case "json_pointer", "jsonpointer":
-		return jsonPointer(raw, c.Rule)
+		return capturePointer(raw, c.Rule)
 	case "header":
 		return headerValue(raw, c.Rule)
 	case "body":
 		return bodyValue(raw)
+	case "regex":
+		return regexValue(raw, c.Rule)
 	default:
 		return "", false
 	}
 }
+
+// capturePointer resolves a JSON pointer against an outcome. Adapters wrap
+// responses in an envelope ({"status", "headers", "body"}) whose body is a
+// string, so "/status" and "/headers/X" address the envelope, "/body/a/b"
+// addresses field a.b of a JSON body, and any other pointer that the
+// envelope does not hold is tried against the JSON body: "/token" finds the
+// token in {"token": "..."}.
+func capturePointer(raw []byte, pointer string) (string, bool) {
+	if v, ok := jsonPointer(raw, pointer); ok {
+		return v, true
+	}
+	body, ok := bodyValue(raw)
+	if !ok {
+		return "", false
+	}
+	if rest, under := strings.CutPrefix(pointer, "/body"); under && (rest == "" || rest[0] == '/') {
+		if rest == "" {
+			return body, true
+		}
+		pointer = rest
+	}
+	return jsonPointer([]byte(body), pointer)
+}
+
+// maxRegexCache bounds the compiled capture patterns kept per process.
+const maxRegexCache = 1024
+
+var regexCache sync.Map // string -> *regexp.Regexp
+
+// regexValue matches a regular expression against the response body and
+// returns its first capture group, or the whole match without one.
+func regexValue(raw []byte, rule string) (string, bool) {
+	var re *regexp.Regexp
+	if v, ok := regexCache.Load(rule); ok {
+		re = v.(*regexp.Regexp)
+	} else {
+		r, err := regexp.Compile(rule)
+		if err != nil {
+			return "", false
+		}
+		re = r
+		if regexCount.Add(1) <= maxRegexCache {
+			regexCache.Store(rule, r)
+		}
+	}
+	body, ok := bodyValue(raw)
+	if !ok {
+		return "", false
+	}
+	m := re.FindStringSubmatch(body)
+	if m == nil {
+		return "", false
+	}
+	if len(m) > 1 {
+		return m[1], true
+	}
+	return m[0], true
+}
+
+var regexCount atomic.Int64
 
 func jsonPointer(doc []byte, pointer string) (string, bool) {
 	var cur any

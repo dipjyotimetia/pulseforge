@@ -425,7 +425,17 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			cfg.Hold(ctx)
 		}
 		_ = hooks.SessionAll(ctx)
-		slots := rowSlots(tables)
+		slots, derr := rowSlots(tables)
+		if derr != nil {
+			// A sequential or unique source ran out: the journey cannot
+			// run with the data it was written for. Count it as failed
+			// rather than send requests with empty values.
+			started.Add(1)
+			failed.Add(1)
+			rec.Add("ops.errors", 1)
+			rec.Add("data_exhausted", 1)
+			return
+		}
 		sctx, endSpan := pipe.StartSession(ctx, "session")
 		defer endSpan()
 		res, err := interp.Execute(sctx, interp.Request{
@@ -902,24 +912,31 @@ func writeStatus(w io.Writer, started, done, failed uint64, misses int, p99 int6
 		started, done, failed, misses, p99)
 }
 
-func rowSlots(set *data.Set) []string {
-	if set == nil {
-		return nil
+// rowSlots fills the first slots from one row of every data source: the
+// first source's columns in file order, then the second source's, and so on.
+// It fails when a sequential or unique source has no rows left.
+func rowSlots(set *data.Set) ([]string, error) {
+	if set == nil || set.Len() == 0 {
+		return nil, nil
 	}
-	row, err := set.Next(0)
-	if err != nil || len(row) == 0 {
-		return nil
+	var out []string
+	for i := 0; i < set.Len(); i++ {
+		row, err := set.Next(i)
+		if err != nil {
+			return nil, err
+		}
+		cols := set.Columns(i)
+		if len(cols) == 0 {
+			for k := range row {
+				cols = append(cols, k)
+			}
+			sort.Strings(cols)
+		}
+		for _, c := range cols {
+			out = append(out, row[c])
+		}
 	}
-	keys := make([]string, 0, len(row))
-	for k := range row {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]string, len(keys))
-	for i, k := range keys {
-		out[i] = row[k]
-	}
-	return out
+	return out, nil
 }
 
 // metricRouter maps an operation to the metric series it feeds.

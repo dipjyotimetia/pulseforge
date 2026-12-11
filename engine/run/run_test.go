@@ -74,8 +74,14 @@ func TestExecuteAgainstHTTP(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if !contains(paths, "/ping") {
-		t.Fatalf("paths %v", paths)
+	// A one-row CSV in cycle mode feeds every arrival the same row.
+	for _, p := range paths {
+		if p != "/ping" {
+			t.Fatalf("paths %v: every request must carry the row", paths)
+		}
+	}
+	if len(paths) == 0 {
+		t.Fatal("no requests")
 	}
 	for k, n := range keys {
 		if n > 1 {
@@ -317,5 +323,5 @@ hooks:
   setup: ["setup:ready"]
   teardown: ["teardown:done"]
 dataSources:
-  - {location: rows.csv, format: csv, selection: sequential, partition: shard}
+  - {location: rows.csv, format: csv, selection: cycle, partition: shard}
 `
