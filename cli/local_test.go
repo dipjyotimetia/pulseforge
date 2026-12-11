@@ -48,7 +48,11 @@ func TestLocalShardsAcrossWorkerProcesses(t *testing.T) {
 	}
 	evidence := filepath.Join(dir, "evidence")
 	t.Setenv("PULSEFORGE_SECRET", "must-not-reach-workers")
-	code := cli.Execute([]string{"local", "--processes", "3", "--quiet", "--evidence-dir", evidence, scenario})
+	// Each worker sends about 30 arrivals, so its p99 scheduler lag is its
+	// single slowest dispatch: one GC pause or a busy CI runner exceeds the
+	// default 2ms gate and makes the run INVALID. This test checks sharding,
+	// not generator timing, so the lag gate is set to 50ms.
+	code := cli.Execute([]string{"local", "--processes", "3", "--quiet", "--gate", "p99_scheduler_lag=lte:50000000", "--evidence-dir", evidence, scenario})
 	if code != 0 {
 		t.Fatalf("local exit %d", code)
 	}
