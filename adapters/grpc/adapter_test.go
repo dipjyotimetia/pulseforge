@@ -43,7 +43,8 @@ func TestUnaryRoundTripAndTrace(t *testing.T) {
 	const trace = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 	a := New()
 	ctx := context.Background()
-	if err := a.Prepare(ctx, map[string]string{"token": secret}, nil); err != nil {
+	// One pooled connection, so the second call reuses the warm one.
+	if err := a.Prepare(ctx, map[string]string{"token": secret}, map[string]string{"conns_per_target": "1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.OpenSession(ctx, "s1", nil); err != nil {
@@ -370,15 +371,15 @@ func assertClock(t *testing.T, out *adapterv0.Outcome) {
 func TestConnPoolKeysOnAuthority(t *testing.T) {
 	a := New()
 	defer func() { _ = a.Shutdown(context.Background()) }()
-	one, err := a.connFor("127.0.0.1:1", "unary", "a.example", false)
+	one, err := a.connFor("127.0.0.1:1", "unary", "a.example", false, policy{conns: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := a.connFor("127.0.0.1:1", "unary", "a.example", false)
+	again, err := a.connFor("127.0.0.1:1", "unary", "a.example", false, policy{conns: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := a.connFor("127.0.0.1:1", "unary", "b.example", false)
+	other, err := a.connFor("127.0.0.1:1", "unary", "b.example", false, policy{conns: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,5 +388,27 @@ func TestConnPoolKeysOnAuthority(t *testing.T) {
 	}
 	if one == other {
 		t.Fatal("different authorities shared a connection")
+	}
+}
+
+// Calls to one target are spread over the pool's connections in turn.
+func TestConnPoolRoundRobin(t *testing.T) {
+	a := New()
+	defer func() { _ = a.Shutdown(context.Background()) }()
+	seen := map[*pooledConn]int{}
+	for i := 0; i < 8; i++ {
+		pc, err := a.connFor("127.0.0.1:1", "plain", "", false, policy{conns: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen[pc]++
+	}
+	if len(seen) != 4 {
+		t.Fatalf("8 calls used %d connections, want 4", len(seen))
+	}
+	for _, n := range seen {
+		if n != 2 {
+			t.Fatalf("uneven spread %v", seen)
+		}
 	}
 }

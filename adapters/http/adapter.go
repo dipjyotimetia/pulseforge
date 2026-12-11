@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"io"
 	"net"
 	"net/http"
@@ -576,7 +577,7 @@ func (p policy) vet(host string, ip net.IP) error {
 }
 
 func isMetadata(ip net.IP) bool {
-	return ip.Equal(net.ParseIP("169.254.169.254"))
+	return netguard.IsMetadata(ip)
 }
 
 func methodFor(kind, payloadMethod string) (string, error) {
