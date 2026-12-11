@@ -46,6 +46,7 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	if err := bundle.Write(cfg.OutDir, r.bundleFiles(report, endUnix)); err != nil {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, err
 	}
+	r.partial.done()
 	writeSummaryJSON(cfg.OutDir, cfg.Status)
 	return Summary{
 		RunID:       cfg.RunID,

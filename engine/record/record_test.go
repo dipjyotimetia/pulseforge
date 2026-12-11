@@ -196,3 +196,56 @@ func TestSnapshotConcurrent(t *testing.T) {
 		t.Fatal("expected ops")
 	}
 }
+
+// A lane records under its own lock, and every read of the parent folds it
+// in: totals, run histograms, quantiles and the interval snapshot.
+func TestLaneFoldsIntoReads(t *testing.T) {
+	r := New()
+	l := r.Lane()
+	r.Add("ops", 2)
+	l.Add("ops", 3)
+	l.Add("lag_samples", 1)
+	r.Observe("lat", 10_000)
+	l.Observe("lat", 20_000)
+	l.Observe("lag", 5_000)
+	if c := r.Counters(); c["ops"] != 5 || c["lag_samples"] != 1 {
+		t.Fatalf("counters %v", c)
+	}
+	h := r.Histograms()
+	if h["lat"].TotalCount() != 2 || h["lag"].TotalCount() != 1 {
+		t.Fatalf("histograms lat %d lag %d", h["lat"].TotalCount(), h["lag"].TotalCount())
+	}
+	if r.histograms["lat"].TotalCount() != 1 {
+		t.Fatal("Histograms merged a lane into the recorder's own histogram")
+	}
+	if q := r.Quantiles(100)["lat"]; q.Count != 2 || q.Values[0] < 19_000 {
+		t.Fatalf("quantiles %+v", q)
+	}
+	snap := r.Snapshot(0, 1)
+	if v := snap.GetCounters().GetValues(); v["ops"] != 5 || v["lag_samples"] != 1 {
+		t.Fatalf("snapshot counters %v", v)
+	}
+	got := map[string]int64{}
+	for _, m := range snap.GetHistograms() {
+		hh, err := iev.Decompress(m.GetHdrCompressed())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[m.GetSeriesKey()] = hh.TotalCount()
+	}
+	if got["lat"] != 2 || got["lag"] != 1 {
+		t.Fatalf("snapshot histograms %v", got)
+	}
+	// The next interval starts empty on both.
+	l.Observe("lat", 30_000)
+	next := r.Snapshot(1, 2)
+	if v := next.GetCounters().GetValues(); v["ops"] != 0 {
+		t.Fatalf("second interval counters %v", v)
+	}
+	if len(next.GetHistograms()) != 1 {
+		t.Fatalf("second interval %d histograms", len(next.GetHistograms()))
+	}
+	if m := Merge(r); m.Counters()["ops"] != 5 || m.Histograms()["lat"].TotalCount() != 3 {
+		t.Fatalf("Merge lost the lane: ops %d lat %d", m.Counters()["ops"], m.Histograms()["lat"].TotalCount())
+	}
+}

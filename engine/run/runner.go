@@ -55,6 +55,10 @@ type runner struct {
 	tables  *data.Set
 	secrets map[string]string
 	rec     *record.Recorder
+	// sched is the scheduler timing thread's lane of rec: dispatch and
+	// miss counts and scheduler lag are recorded there, so the timing
+	// thread never waits behind the executors for the recorder's lock.
+	sched   *record.Recorder
 	clock   port.System
 	obs     *observer
 	pipe    *pfotel.Pipeline
@@ -87,6 +91,8 @@ type runner struct {
 	lastTick  time.Time
 	intervals []*evidencev0.IntervalSnapshot
 	lastSnap  int64
+	// partial streams interval snapshots to disk as they are cut.
+	partial *partialWriter
 
 	// closers run in reverse order when Execute returns.
 	closers []func()
@@ -181,6 +187,7 @@ func (r *runner) setup() error {
 	}
 
 	r.rec = record.New()
+	r.sched = r.rec.Lane()
 	if r.budget.truncated > 0 {
 		// An explicit budget below the profile: record how much of the
 		// designed load was never scheduled, so the bundle shows it.

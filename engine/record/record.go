@@ -40,6 +40,30 @@ type Recorder struct {
 	spare []*hdr.Histogram
 
 	cpuNanos uint64
+
+	// lanes are child recorders with locks of their own (see Lane). The
+	// read methods fold them in. Set before recording starts.
+	lanes []*Recorder
+}
+
+// Lane returns a child recorder with its own lock whose counts and
+// samples this recorder's reads (Counters, Histograms, Quantiles,
+// Percentile, snapshots, Merge) include. A goroutine that must not wait
+// behind the hot path, such as the scheduler's timing thread, records into
+// its own lane. Call it before recording starts.
+func (r *Recorder) Lane() *Recorder {
+	l := New()
+	r.mu.Lock()
+	r.lanes = append(r.lanes, l)
+	r.mu.Unlock()
+	return l
+}
+
+// laneList is the lanes, read under the lock.
+func (r *Recorder) laneList() []*Recorder {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lanes
 }
 
 // New returns an empty recorder.
@@ -127,7 +151,41 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 	hs := r.intervalHistograms
 	r.intervalCounters = map[string]uint64{}
 	r.intervalHistograms = make(map[string]*hdr.Histogram, len(hs))
+	lanes := r.lanes
 	r.mu.Unlock()
+
+	// A lane's interval is cut at the same moment and folded in. Its
+	// histograms are merged into this recorder's (which are reset after
+	// encoding) or adopted, then returned to the lane as spares.
+	type laneSpare struct {
+		lane *Recorder
+		h    *hdr.Histogram
+	}
+	var back []laneSpare
+	for _, l := range lanes {
+		l.mu.Lock()
+		lc, lh := l.intervalCounters, l.intervalHistograms
+		l.intervalCounters = map[string]uint64{}
+		l.intervalHistograms = make(map[string]*hdr.Histogram, len(lh))
+		l.mu.Unlock()
+		for k, v := range lc {
+			values[k] += v
+		}
+		for k, h := range lh {
+			if dst, ok := hs[k]; ok {
+				dst.Merge(h)
+				h.Reset()
+				back = append(back, laneSpare{l, h})
+			} else {
+				hs[k] = h
+			}
+		}
+	}
+	for _, b := range back {
+		b.lane.mu.Lock()
+		b.lane.spare = append(b.lane.spare, b.h)
+		b.lane.mu.Unlock()
+	}
 
 	maps.Copy(values, gauges)
 	keys := make([]string, 0, len(hs))
@@ -167,13 +225,11 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 // Percentile returns the value at percentile p (0-100) of a run-total
 // series, or 0 when the series is empty. It does not copy the histogram.
 func (r *Recorder) Percentile(series string, p float64) int64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	h := r.histograms[series]
-	if h == nil || h.TotalCount() == 0 {
+	q := r.Quantiles(p)[series]
+	if q.Count == 0 {
 		return 0
 	}
-	return h.ValueAtPercentile(p)
+	return q.Values[0]
 }
 
 // Counters returns a copy of the run-total counters.
@@ -183,6 +239,11 @@ func (r *Recorder) Counters() map[string]uint64 {
 	out := make(map[string]uint64, len(r.counters))
 	for k, v := range r.counters {
 		out[k] = v
+	}
+	for _, l := range r.lanes {
+		for k, v := range l.Counters() {
+			out[k] += v
+		}
 	}
 	return out
 }
@@ -199,13 +260,37 @@ func (r *Recorder) Gauges() map[string]float64 {
 }
 
 // Histograms returns the run-total HDR histograms. The map is a copy; the
-// histogram values are the recorder's own and must not be mutated.
+// histogram values may be the recorder's own and must not be mutated. A
+// series that a lane also recorded is a merged copy.
 func (r *Recorder) Histograms() map[string]*hdr.Histogram {
+	var laneHists []map[string]*hdr.Histogram
+	for _, l := range r.laneList() {
+		laneHists = append(laneHists, l.Histograms())
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[string]*hdr.Histogram, len(r.histograms))
 	for k, h := range r.histograms {
 		out[k] = h
+	}
+	// Only a series both sides recorded is copied, under the lock so the
+	// copy does not race the hot path.
+	cloned := map[string]bool{}
+	for _, lh := range laneHists {
+		for k, h := range lh {
+			dst, ok := out[k]
+			switch {
+			case !ok:
+				out[k] = h
+			case cloned[k]:
+				dst.Merge(h)
+			default:
+				c := dst.Clone()
+				c.Merge(h)
+				out[k] = c
+				cloned[k] = true
+			}
+		}
 	}
 	return out
 }
@@ -224,6 +309,9 @@ func Merge(parts ...*Recorder) *Recorder {
 }
 
 func absorb(dst, src *Recorder) {
+	for _, l := range src.laneList() {
+		absorb(dst, l)
+	}
 	src.mu.Lock()
 	defer src.mu.Unlock()
 	for k, v := range src.counters {
@@ -320,10 +408,37 @@ type SeriesQuantiles struct {
 // Quantiles reads every histogram under the lock, so it is safe while the
 // run is still observing.
 func (r *Recorder) Quantiles(percentiles ...float64) map[string]SeriesQuantiles {
+	// Read under the locks: a lane's series is merged into a copy taken
+	// under both, so nothing here races the hot path.
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make(map[string]SeriesQuantiles, len(r.histograms))
+	hists := make(map[string]*hdr.Histogram, len(r.histograms))
 	for k, h := range r.histograms {
+		hists[k] = h
+	}
+	lanes := r.lanes
+	if len(lanes) > 0 {
+		for k, h := range hists {
+			hists[k] = h.Clone()
+		}
+	}
+	r.mu.Unlock()
+	if len(lanes) == 0 {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+	}
+	for _, l := range lanes {
+		l.mu.Lock()
+		for k, h := range l.histograms {
+			if dst, ok := hists[k]; ok {
+				dst.Merge(h)
+			} else {
+				hists[k] = h.Clone()
+			}
+		}
+		l.mu.Unlock()
+	}
+	out := make(map[string]SeriesQuantiles, len(hists))
+	for k, h := range hists {
 		q := SeriesQuantiles{Count: h.TotalCount(), Values: make([]int64, len(percentiles))}
 		for i, p := range percentiles {
 			q.Values[i] = h.ValueAtPercentile(p)

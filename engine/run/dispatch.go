@@ -49,7 +49,7 @@ func (r *runner) execute(q queuedArrival) {
 // An overload abort cancels the run and is recorded, not returned.
 func (r *runner) schedule() error {
 	cfg := r.cfg
-	rec := r.rec
+	rec := r.sched
 	_, err := scheduler.Run(r.ctx, cfg.Plan, scheduler.Config{
 		Seed:           cfg.Plan.GetHeader().GetSeed(),
 		ShardID:        cfg.ShardID,
@@ -82,7 +82,7 @@ func (r *runner) schedule() error {
 // generator's: from the arrival's intended time to its hand-over. The wait
 // for an executor is its own series (queue_wait_nano).
 func (r *runner) dispatch(d scheduler.Dispatch) {
-	rec := r.rec
+	rec := r.sched
 	sent := r.clock.Mono()
 	lag := max(sent-d.Arrival.IntendedMono, 0)
 	select {
@@ -118,7 +118,7 @@ func (r *runner) dispatch(d scheduler.Dispatch) {
 // so the run never holds a list of every dropped arrival and the interval
 // snapshots see misses when they occur.
 func (r *runner) noteMiss(m scheduler.Miss) {
-	rec := r.rec
+	rec := r.sched
 	r.misses++
 	r.obs.miss(context.Background(), m)
 	for _, key := range missCounters(m.Cause) {

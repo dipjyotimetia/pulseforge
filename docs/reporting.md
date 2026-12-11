@@ -176,7 +176,11 @@ threshold (default 500ms; tolerating is 4x that), `--title` the page title,
 
 Interval length scales with the run, about 120 points (1s to 10s apart).
 Runs longer than four hours keep at most 1,440 intervals (a 24-hour run
-gets one a minute), so a soak run's evidence stays bounded.
+gets one a minute), so a soak run's evidence stays bounded. While a run is
+going, each interval is also written to `<out>.partial/intervals/NNN.pb` as
+it is cut, so a process that dies before the end still leaves its time
+series; the directory is removed once the evidence is written (an earlier
+unfinished run's is kept as `<out>.partial.prev`).
 Distributed runs merge every worker's intervals by time, after correcting
 each worker's clock offset.
 

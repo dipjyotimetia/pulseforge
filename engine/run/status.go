@@ -48,6 +48,7 @@ func (r *runner) startStatus() (stop func()) {
 		every = IntervalFor(r.hard)
 	}
 	r.lastSnap = time.Now().UnixNano()
+	r.partial = newPartialWriter(r.cfg.OutDir, r.cfg.Status)
 	quit := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -75,6 +76,8 @@ func (r *runner) startStatus() (stop func()) {
 
 // snapshot cuts the interval from the last snapshot to now.
 func (r *runner) snapshot(now int64) {
-	r.intervals = append(r.intervals, r.rec.SnapshotWith(r.lastSnap, now, r.sampleGauges()))
+	snap := r.rec.SnapshotWith(r.lastSnap, now, r.sampleGauges())
+	r.intervals = append(r.intervals, snap)
+	r.partial.add(snap)
 	r.lastSnap = now
 }
