@@ -1,0 +1,20 @@
+# Which steps of plans/shop.yaml each mock endpoint served, for
+# `pulseforge mock-server verify` (see README.md). Steps are
+# <scenario>.<step>.
+- {endpoint: http.login, steps: [shopper.login]}
+- {endpoint: http.products, steps: [shopper.products]}
+- {endpoint: http.product, steps: [shopper.product, catalog.product]}
+- {endpoint: http.cart, steps: [shopper.add_to_cart]}
+- {endpoint: http.checkout, steps: [shopper.checkout]}
+- {endpoint: ws.connect, steps: [chat.connect]}
+# ws_receive reports the time since the message was sent: one round trip.
+- {endpoint: ws.message, steps: [chat.joined, chat.ack]}
+- {endpoint: grpc.echo, steps: [grpc.echo]}
+# One bidi op sends three frames and times all three round trips.
+- {endpoint: grpc.talk, steps: [grpc.talk], perOp: 3, latency: false}
+- {endpoint: pubsub.publish, steps: [payments.publish]}
+# A pull op is the pull and its acknowledge: two HTTP calls.
+- {endpoint: pubsub.pull, steps: [payments.pull]}
+- {endpoint: temporal.start, steps: [fulfilment.start]}
+- {endpoint: temporal.signal, steps: [fulfilment.signal, fulfilment.complete]}
+- {endpoint: temporal.query, steps: [fulfilment.query]}

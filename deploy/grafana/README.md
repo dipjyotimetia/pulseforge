@@ -17,6 +17,11 @@ Mimir, Thanos, VictoriaMetrics).
 
 ## Try it
 
+For a full stack with realistic data (mock services under a mixed-protocol
+load test, plus Jaeger for the exemplars' traces), use
+[deploy/demo](../demo/README.md). This directory's stack watches runs you
+start on the host:
+
 ```sh
 docker compose -f deploy/grafana/docker-compose.yaml up -d
 pulseforge demo-server --listen 127.0.0.1:8080 &
@@ -31,10 +36,11 @@ anonymous viewer access, `admin`/`admin` to edit). Runs that Prometheus
 cannot scrape can push instead:
 `--prom-remote-write http://localhost:9090/api/v1/write`.
 
-A distributed run on one machine: start the controller (off port 9090,
-which Prometheus uses) and give each worker its own metrics port.
-(`pulseforge local` does not pass `--metrics-listen` to its worker
-processes.)
+A distributed run on one machine: `pulseforge local plan.yaml --processes 3
+--metrics-listen-base :9465` gives worker i the metrics port 9465+i (add
+`--otel-endpoint` for traces and exemplars). Or start the controller (off
+port 9090, which Prometheus uses) and the workers yourself, each with its
+own metrics port:
 
 ```sh
 export PULSEFORGE_SECRET=$(openssl rand -hex 32)

@@ -340,6 +340,8 @@ func (r *runner) startTelemetry() error {
 		Insecure:    cfg.OTELInsecure,
 		Interval:    cfg.Observe.OTELInterval,
 		Tracing:     cfg.Observe.Tracing,
+		// Only spans go out when metrics are not wanted over OTLP.
+		NoMetricExport: cfg.Observe.OTELNoMetrics,
 	})
 	if err != nil {
 		return err

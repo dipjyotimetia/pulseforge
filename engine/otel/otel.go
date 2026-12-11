@@ -49,6 +49,10 @@ type Config struct {
 	Insecure    bool
 	// Interval is the OTLP metric push interval. Zero means 5s.
 	Interval time.Duration
+	// NoMetricExport keeps metrics in-process and sends only spans to
+	// Endpoint: for a trace backend (Jaeger, Tempo) that takes no OTLP
+	// metrics while Prometheus scrapes /metrics.
+	NoMetricExport bool
 	// Tracing creates journey and request spans and propagates traceparent.
 	Tracing bool
 	// SpanExporter, when set, receives spans in addition to (or, without an
@@ -110,7 +114,7 @@ func NewPipeline(ctx context.Context, cfg Config) (*Pipeline, error) {
 		sdkmetric.WithResource(res),
 		sdkmetric.WithReader(reader),
 	}
-	if cfg.Endpoint != "" {
+	if cfg.Endpoint != "" && !cfg.NoMetricExport {
 		var eopts []otlpmetrichttp.Option
 		eopts = append(eopts, otlpmetrichttp.WithEndpoint(cfg.Endpoint))
 		if cfg.Insecure {

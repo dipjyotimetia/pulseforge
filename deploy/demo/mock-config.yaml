@@ -1,0 +1,20 @@
+# Behaviour of the demo's mock server (pulseforge mock-server --config).
+# Anything left out keeps its default: `pulseforge mock-server
+# --print-config` shows them all. Latency is the server's service time per
+# request: fixed, uniform (min..max) or lognormal (median and p99; a long
+# right tail like a real service). errorRate is the share of requests that
+# fail on purpose, with errorStatus for HTTP.
+seed: 42
+endpoints:
+  http.login:    {latency: {kind: lognormal, median: 25ms, p99: 80ms}}
+  http.products: {latency: {kind: lognormal, median: 12ms, p99: 45ms}}
+  http.product:  {latency: {kind: lognormal, median: 6ms, p99: 25ms}}
+  http.cart:     {latency: {kind: lognormal, median: 18ms, p99: 60ms}}
+  # Checkout is the slow, flaky one: 1% of orders get a 503.
+  http.checkout: {latency: {kind: lognormal, median: 60ms, p99: 220ms}, errorRate: 0.01, errorStatus: 503}
+  ws.message:    {latency: {kind: uniform, min: 3ms, max: 9ms}}
+  grpc.echo:     {latency: {kind: lognormal, median: 4ms, p99: 15ms}}
+  grpc.talk:     {latency: {kind: uniform, min: 1ms, max: 5ms}}
+  temporal.start: {latency: {kind: lognormal, median: 15ms, p99: 50ms}}
+subscriptions:
+  payments-sub: payments

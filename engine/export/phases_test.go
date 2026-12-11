@@ -176,7 +176,7 @@ func TestOpenMetricsExpositionWithExemplars(t *testing.T) {
 	r := fed()
 	tid := [16]byte{0xab, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0xcd}
 	at := time.Unix(1765000000, 250_000_000)
-	r.ObserveRequest(Request{Scenario: "browse", Step: "get", Status: "200", LatencyNanos: int64(4 * time.Millisecond), TraceID: tid})
+	r.ObserveRequest(Request{Scenario: "browse", Step: "get", Status: "200", LatencyNanos: int64(4200 * time.Microsecond), TraceID: tid})
 	// A later op in the same bucket replaces the exemplar; time.Now is used,
 	// so set one directly through the histogram for a fixed timestamp.
 	h, _ := r.duration.Load(stepKey{"browse", "get"})

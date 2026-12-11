@@ -172,6 +172,7 @@ func TestUnits(t *testing.T) {
 		{"stat count", StatisticUnit("count"), UnitCount},
 		{"stat errors", StatisticUnit("errors"), UnitCount},
 		{"stat error_rate", StatisticUnit("error_rate"), UnitFraction},
+		{"stat rate (checks)", StatisticUnit("rate"), UnitFraction},
 		{"stat percentile", StatisticUnit("p99"), UnitNanos},
 		{"stat mean", StatisticUnit("mean"), UnitNanos},
 		{"signal scheduler lag", SignalUnit("p99_scheduler_lag"), UnitNanos},

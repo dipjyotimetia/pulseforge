@@ -27,6 +27,15 @@ pulseforge init demo && cd demo
 pulseforge run scenario.yaml --html report.html
 ```
 
+For something closer to a real service, `pulseforge mock-server` serves a
+small shop over several protocols with configured latency and error rates:
+an HTTP API (login, products, cart, checkout), a WebSocket chat, gRPC unary
+and bidi echo, and the Pub/Sub REST and Temporal HTTP APIs. It records
+every request's service time (`/mock/stats`, `/metrics`), and
+`pulseforge mock-server verify` checks a run's `summary.json` against that
+record. [deploy/demo](../deploy/demo/README.md) runs it in Docker with a
+Kafka broker, a mixed-protocol scenario, Prometheus, Grafana and Jaeger.
+
 ## A first scenario
 
 ```yaml

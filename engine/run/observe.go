@@ -41,6 +41,8 @@ type Observe struct {
 	RemoteWrite *export.RemoteWriteConfig
 	// OTELInterval is the OTLP metric export interval; zero means 5s.
 	OTELInterval time.Duration
+	// OTELNoMetrics sends only spans to the OTLP endpoint.
+	OTELNoMetrics bool
 	// Tracing creates journey and request spans and sends W3C traceparent
 	// on requests.
 	Tracing bool
@@ -198,6 +200,14 @@ func (o *observer) journeyStart(scenario uint32) func() {
 	name := o.scenario(scenario)
 	o.reg.AddVUs(name, 1)
 	return func() { o.reg.AddVUs(name, -1) }
+}
+
+// userActive moves the closed-loop user gauge of a scenario by delta.
+func (o *observer) userActive(scenario uint32, delta int64) {
+	if o == nil {
+		return
+	}
+	o.reg.AddUsers(o.scenario(scenario), delta)
 }
 
 // journeyAttrs are the journey span's attributes.

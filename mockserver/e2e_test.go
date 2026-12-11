@@ -1,0 +1,149 @@
+package mockserver_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/dipjyotimetia/pulseforge/cli"
+	"github.com/dipjyotimetia/pulseforge/mockserver"
+)
+
+// TestRunMatchesServerTruth runs a real load test against the mock server
+// and checks the report against what the server recorded: every request
+// and error counted once, and every latency figure just above the
+// server's service time. It is the end-to-end check of the numbers
+// PulseForge reports.
+func TestRunMatchesServerTruth(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a 6s load test")
+	}
+	ms := func(n int) mockserver.Duration { return mockserver.Duration(time.Duration(n) * time.Millisecond) }
+	cfg := mockserver.Config{
+		Seed:   5,
+		Listen: mockserver.Listen{HTTP: "127.0.0.1:0", GRPC: "127.0.0.1:0", PubSub: "127.0.0.1:0", Temporal: "127.0.0.1:0"},
+		Endpoints: map[string]mockserver.Endpoint{
+			mockserver.EPLogin:         {Latency: mockserver.Latency{Kind: "fixed", Fixed: ms(20)}},
+			mockserver.EPProduct:       {Latency: mockserver.Latency{Kind: "uniform", Min: ms(2), Max: ms(8)}},
+			mockserver.EPCheckout:      {Latency: mockserver.Latency{Kind: "lognormal", Median: ms(15), P99: ms(60)}, ErrorRate: 0.1, ErrorStatus: 503},
+			mockserver.EPGRPCEcho:      {Latency: mockserver.Latency{Kind: "fixed", Fixed: ms(3)}},
+			mockserver.EPWSMessage:     {Latency: mockserver.Latency{Kind: "fixed", Fixed: ms(4)}},
+			mockserver.EPPubSubPublish: {Latency: mockserver.Latency{Kind: "fixed", Fixed: ms(2)}},
+			mockserver.EPTemporalStart: {Latency: mockserver.Latency{Kind: "fixed", Fixed: ms(6)}},
+		},
+		Subscriptions: map[string]string{"orders-sub": "orders"},
+	}
+	srv, err := mockserver.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	dir := t.TempDir()
+	plan := fmt.Sprintf(`name: truth
+seed: 1
+hardEnd: 6s
+allowHosts: ["127.0.0.1"]
+capabilities:
+  - adapter: http
+  - adapter: websocket
+  - adapter: grpc
+  - adapter: pubsub
+  - adapter: temporal
+dataSources:
+  - {location: "range:1-100000", format: generator, selection: sequential}
+scenarios:
+  - name: shop
+    workload: constant:20/s
+    slots: 2
+    steps:
+      - {name: login, op: http, kind: post, url: "http://%[1]s/api/login", body: '{"user":"u{{0}}"}', timeout: 2s,
+         captures: [{type: json_pointer, rule: /token, slot: 1}]}
+      - {name: product, op: http, kind: get, url: "http://%[1]s/api/products/{{0}}", timeout: 2s}
+      - {name: checkout, op: http, kind: post, url: "http://%[1]s/api/checkout", headers: {Authorization: "Bearer {{1}}"}, body: '{"cart_id":"c{{0}}"}', timeout: 2s, onError: continue}
+      - end: true
+  - name: rpc
+    workload: constant:20/s
+    slots: 1
+    steps:
+      - {name: echo, op: grpc, kind: unary, url: '{"target":"%[2]s","method":"/pulseforge.refserver.v0.Echo/Echo","body":"ping"}', timeout: 2s}
+      - end: true
+  - name: chat
+    workload: constant:5/s
+    slots: 1
+    steps:
+      - {name: connect, op: websocket, kind: ws_connect, url: "ws://%[1]s/ws/chat", timeout: 2s}
+      - {name: say, op: websocket, kind: ws_send, body: hello}
+      - {name: ack, op: websocket, kind: ws_receive, payload: {match: ack}, timeout: 2s}
+      - {name: bye, op: websocket, kind: ws_close}
+      - end: true
+  - name: events
+    workload: constant:10/s
+    slots: 1
+    steps:
+      - {name: publish, op: pubsub, kind: publish, payload: {topic: orders}, body: 'o{{0}}', timeout: 2s}
+      - {name: start, op: temporal, kind: start_workflow, payload: {workflow: W, id: "w{{0}}"}, timeout: 2s}
+      - end: true
+`, srv.HTTPAddr, srv.GRPCAddr)
+	path := filepath.Join(dir, "plan.yaml")
+	if err := os.WriteFile(path, []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PULSEFORGE_PUBSUB_PROJECT", "p")
+	t.Setenv("PUBSUB_EMULATOR_HOST", srv.PubSubAddr)
+	t.Setenv("PULSEFORGE_TEMPORAL_HTTP", "http://"+srv.TemporalAddr)
+	t.Setenv("PULSEFORGE_TEMPORAL_TASK_QUEUE", "q")
+	out := filepath.Join(dir, "evidence")
+	// Exit 1: checkout fails 10% of the time on purpose. The mock server
+	// shares this process, so on a busy machine the scheduler-lag gate can
+	// trip; latency is measured from the intended send time either way.
+	if code := cli.Execute([]string{"run", path, "--out", out, "--quiet", "--gate", "p99_scheduler_lag=off"}); code != 0 && code != 1 {
+		t.Fatalf("run exited %d", code)
+	}
+	f, err := os.Open(filepath.Join(out, "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sum, err := mockserver.ReadClientSummary(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps := []mockserver.Mapping{
+		{Endpoint: mockserver.EPLogin, Steps: []string{"shop.login"}},
+		{Endpoint: mockserver.EPProduct, Steps: []string{"shop.product"}},
+		{Endpoint: mockserver.EPCheckout, Steps: []string{"shop.checkout"}},
+		{Endpoint: mockserver.EPGRPCEcho, Steps: []string{"rpc.echo"}},
+		{Endpoint: mockserver.EPWSConnect, Steps: []string{"chat.connect"}},
+		{Endpoint: mockserver.EPWSMessage, Steps: []string{"chat.ack"}},
+		{Endpoint: mockserver.EPPubSubPublish, Steps: []string{"events.publish"}},
+		{Endpoint: mockserver.EPTemporalStart, Steps: []string{"events.start"}},
+	}
+	// Shared CI machines are noisy, and this runs beside the other
+	// packages' tests: the overhead bounds are looser than the demo's 5ms,
+	// most for the tail, which a few stalled requests decide. The count and
+	// error checks are exact, and the floor (UnderMS) is as tight as ever.
+	tol := mockserver.Tolerance{OverheadMS: 15, TailOverheadMS: 100, UnderMS: 0.25}
+	rows := mockserver.Compare(sum, srv.Stats().Snapshot(), maps, tol)
+	for _, r := range rows {
+		if !r.OK() {
+			t.Errorf("%s: %v", r.Endpoint, r.Problems)
+		}
+		if r.ServerCount == 0 {
+			t.Errorf("%s: no requests", r.Endpoint)
+		}
+	}
+	if co := sum.Metrics["shop.checkout.latency_nano"]; co.Errors == 0 {
+		t.Error("checkout reported no errors at a 10% error rate")
+	}
+	// The configured service time is a floor for what the client sees.
+	if l := sum.Metrics["shop.login.latency_nano"]; l.P50MS < 20 {
+		t.Errorf("login p50 %vms under the fixed 20ms service time", l.P50MS)
+	}
+}
