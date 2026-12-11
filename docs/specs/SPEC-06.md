@@ -9,7 +9,7 @@ Ground-truth latency source and tooling that proves generator accuracy vs compet
 
 ## Interfaces
 
-- `refserver/` binary — HTTP+gRPC control API; scripted latency (fixed, bimodal, heavy-tailed), stalls, resets, slow bodies, error rates
+- `refserver` binary (`cmd/refserver`) — HTTP+gRPC control API; scripted latency (fixed, bimodal, heavy-tailed), stalls, resets, slow bodies, error rates
 - `bench/accuracy` — compares generator percentiles to refserver ground truth
 - `bench/compare` — matched Vegeta/wrk2/Goose/k6 runs (black box)
 

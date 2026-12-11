@@ -57,7 +57,7 @@ connect has its `connect` time.
 | `driver` | none | step input | step output |
 | `echo` (Go sidecar) | none | payload | payload |
 
-Built-in adapters report bytes through `engine/opmeta.AddBytes`.
+Built-in adapters report bytes through `internal/engine/opmeta.AddBytes`.
 Out-of-process adapters (the `kafka` sidecar, `echo`) set
 `Outcome.bytes_sent` and `Outcome.bytes_received` instead. Bytes are
 application-level: TLS records, HTTP/2 and WebSocket framing and HPACK
@@ -65,7 +65,7 @@ compression are not counted.
 
 ## HTTP
 
-Measured with `net/http/httptrace` (`adapters/internal/httpobs`).
+Measured with `net/http/httptrace` (`internal/adapters/httpobs`).
 
 | Phase | From | To |
 | --- | --- | --- |
@@ -113,7 +113,7 @@ as before.
 ## gRPC (unary) and gRPC streams
 
 Measured with a `grpc.StatsHandler` installed on each pooled connection
-(`adapters/internal/grpcobs`). The handler keeps the time the connection's
+(`internal/adapters/grpcobs`). The handler keeps the time the connection's
 transport last came up; per call it records the stats events of the RPC
 started under the op's context. Reflection and other RPCs on the connection
 cost one context lookup and are not recorded.

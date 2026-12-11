@@ -50,7 +50,7 @@ Byte counts and phases are application-level and come from the adapter
 and which phases it reports is in
 [observability-adapters.md](observability-adapters.md). An out-of-process
 adapter reports them on its outcome (`phases_nano`, `bytes_sent`,
-`bytes_received`; see `adapter-sdk/go`).
+`bytes_received`; see `pkg/adaptersdk/`).
 
 The `phase` label is bounded like `step`: its values are the 7 canonical
 phase names plus at most 9 protocol-specific names per process; further
@@ -81,7 +81,7 @@ Classic-bucket percentiles are estimates within one bucket:
 these bounds the estimate is within 2.5% of the exact percentile on average
 for lognormal latencies from 1ms to 2s (21% at worst, for a very narrow
 spread that falls inside one bucket); the earlier 1-2.5-5-7.5-10 ladder was
-off by 19% on average and up to 106%. `engine/export`'s
+off by 19% on average and up to 106%. `internal/engine/export`'s
 `TestDurationBucketsQuantileError` holds the line. The cost is series: each
 step has 47 bucket series per worker instead of 20. The exact values are in
 the evidence bundle and `summary.json`.
@@ -99,7 +99,7 @@ dashboard and rules, which read the `_bucket` series.
 `deploy/grafana` has a Grafana dashboard built on these metrics, its
 provisioning files and a Docker Compose demo stack; see
 [deploy/grafana/README.md](../deploy/grafana/README.md).
-The tests in `deploy/` gather a fed `engine/export` registry and check every
+The tests in `deploy/` gather a fed `internal/engine/export` registry and check every
 dashboard and rule expression against it: each `pulseforge_*` series and
 label must be one the registry emits, `rate()` and `increase()` read only
 counters (or a histogram's `_bucket`, `_sum` and `_count`),
@@ -241,7 +241,7 @@ duration. Every field is always present: `passed: false` and
 `threshold_id: 0` are written, not omitted. The JSON verdict that `run` and
 `report` print on stdout does the same.
 
-For tooling, `engine/summary` provides `FromEvidenceDir(dir)` and
+For tooling, `internal/engine/summary` provides `FromEvidenceDir(dir)` and
 `Write(dir, s)`. `FromEvidenceDir` reads a single-run bundle or a merged
 fleet directory (`counters.json`, `histograms/` or `latency.json`, and the
 verdict records from `validity.json`/`objectives.json` or an existing

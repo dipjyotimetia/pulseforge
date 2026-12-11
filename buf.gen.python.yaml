@@ -3,9 +3,9 @@
 version: v2
 plugins:
   - remote: buf.build/protocolbuffers/python:v36.2
-    out: adapters/echo/python/gen
+    out: examples/echo-adapter/python/gen
   - remote: buf.build/grpc/python:v1.86.0
-    out: adapters/echo/python/gen
+    out: examples/echo-adapter/python/gen
 inputs:
   - directory: .
     paths:

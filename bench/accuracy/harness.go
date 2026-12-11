@@ -139,7 +139,7 @@ func StartRefserver(ctx context.Context) (baseURL string, cleanup func(), err er
 		os.RemoveAll(dir)
 		return "", nil, err
 	}
-	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./refserver")
+	build := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/refserver")
 	build.Dir = moduleRoot
 	if out, err := build.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)

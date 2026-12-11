@@ -1,0 +1,997 @@
+package controller
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"math"
+	mrand "math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
+	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/logging"
+)
+
+type dialCtxKey struct{}
+
+// DialFunc opens a connection for RunWorker. Tests use it with a bufconn listener.
+type DialFunc func(ctx context.Context, addr string) (net.Conn, error)
+
+// WithDialer returns a context RunWorker uses instead of a plain TCP dial.
+func WithDialer(ctx context.Context, dial DialFunc) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, dialCtxKey{}, dial)
+}
+
+type runOptsCtxKey struct{}
+
+type instanceCtxKey struct{}
+
+// WithInstanceID returns a context whose RunWorker registers as id instead of
+// the token's subject. A join token names no worker, so it needs one; a pod
+// name is a good choice because a replacement pod gets a new one.
+func WithInstanceID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, instanceCtxKey{}, id)
+}
+
+// WithRunOptions returns a context whose RunWorker applies tune to the
+// engine config after the controller's binding is filled in, for local
+// settings such as the executor pool or a metrics listener.
+func WithRunOptions(ctx context.Context, tune func(*run.Config)) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, runOptsCtxKey{}, tune)
+}
+
+type engineVersionCtxKey struct{}
+
+// WithEngineVersion returns a context whose RunWorker reports version at
+// Register, so the controller can refuse a fleet that mixes builds. The
+// CLI passes its release version.
+func WithEngineVersion(ctx context.Context, version string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, engineVersionCtxKey{}, version)
+}
+
+// ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
+type ExecFunc func(context.Context, run.Config) (run.Summary, error)
+
+// retryPolicy is how a worker retries a call that failed in transit: it
+// waits a jittered backoff that starts at first and doubles while it is
+// under growBelow, and gives up once giveUpAfter has passed.
+type retryPolicy struct {
+	giveUpAfter time.Duration
+	first       time.Duration
+	growBelow   time.Duration
+}
+
+// next is the backoff after b.
+func (p retryPolicy) next(b time.Duration) time.Duration {
+	if b < p.growBelow {
+		return 2 * b
+	}
+	return b
+}
+
+// workerRetries are RunWorker's retry policies.
+type workerRetries struct {
+	// register bounds how long a worker keeps retrying Register while
+	// the controller is not up yet (Unavailable) or every slot is held by
+	// a live worker (ResourceExhausted). A replacement worker waits here
+	// until the dead holder's lease lapses and its slot frees up.
+	register retryPolicy
+	// upload bounds how long a worker retries an evidence upload that
+	// failed in transit. The controller accepts the upload only while the
+	// lease is live, so retrying past it is pointless.
+	upload retryPolicy
+	// session bounds how long a worker keeps reopening a broken Session
+	// stream. The lease lapses after its TTL without heartbeats, and the
+	// controller then fails the slot over, so retrying far past that only
+	// delays the error.
+	session retryPolicy
+}
+
+func defaultWorkerRetries() workerRetries {
+	return workerRetries{
+		register: retryPolicy{giveUpAfter: 2 * time.Minute, first: 250 * time.Millisecond, growBelow: 5 * time.Second},
+		upload:   retryPolicy{giveUpAfter: time.Minute, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
+		session:  retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
+	}
+}
+
+// RunWorker dials addr, registers, heartbeats until StartScenario, runs exec,
+// and uploads a zip of the evidence directory.
+// It speaks ConnectRPC over HTTP/2 (h2c in plaintext, HTTP/2 over TLS with
+// WithClientTLS). addr is host:port or an http(s) URL.
+// A Session stream that breaks is reopened with the same worker id, so a
+// network blip does not cost the worker its Stop, Pause or Abort frames.
+// Shard id, shard count, and the scenario filter come from the register binding.
+// The shardID and shardCount arguments are ignored.
+// exec nil selects run.Execute. HardEnd is the plan deadline with no extra cap.
+// The logger in ctx (logging.NewContext) receives the worker's lifecycle
+// events with component=worker, run_id and worker_id; the token never
+// appears in them.
+func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, _, _ uint32, exec ExecFunc) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if plan == nil {
+		return fmt.Errorf("controller: nil plan")
+	}
+	if exec == nil {
+		exec = run.Execute
+	}
+	client, closeIdle := newWorkerClient(ctx, addr)
+	defer closeIdle()
+
+	subject := "worker"
+	if sub := TokenWorkerID(token); sub != "" {
+		// A token with an expiry carries subject|run|expiry; the worker
+		// id is the subject alone.
+		subject = sub
+	}
+	if inst, _ := ctx.Value(instanceCtxKey{}).(string); inst != "" {
+		subject = inst
+	}
+	baseLog := logging.FromContext(ctx).With(logging.KeyComponent, logging.ComponentWorker, logging.KeyRunID, planRunID(plan))
+	log := baseLog.With(logging.KeyWorkerID, subject)
+	ctx = logging.NewContext(ctx, log)
+	sum, err := canonical.Digest(plan)
+	if err != nil {
+		return fmt.Errorf("controller: plan digest: %w", err)
+	}
+	// The local options name the data directory; the data digest reads
+	// the same files the engine will.
+	var probe run.Config
+	tune, _ := ctx.Value(runOptsCtxKey{}).(func(*run.Config))
+	if tune != nil {
+		tune(&probe)
+	}
+	dataSum, err := data.Digest(plan, probe.BaseDir)
+	if err != nil {
+		return fmt.Errorf("controller: data digest: %w", err)
+	}
+	auth := http.Header{}
+	auth.Set("Authorization", "Bearer "+token)
+	retries := defaultWorkerRetries()
+	version, _ := ctx.Value(engineVersionCtxKey{}).(string)
+	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
+		slog.String("controller", redactURL(controllerURL(addr, ctx.Value(tlsCtxKey{}) != nil))))
+	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
+		RunId:             planRunID(plan),
+		WorkerInstanceId:  subject,
+		PlanContentDigest: append([]byte(nil), sum[:]...),
+		EngineVersion:     version,
+		DataDigest:        dataSum,
+		Resources:         resources,
+	})
+	if err != nil {
+		return fmt.Errorf("controller: register: %w", err)
+	}
+	sessHeader := auth.Clone()
+	if t := reg.GetSessionToken(); t != "" {
+		// Registered with a join token: the rest of the run uses the
+		// worker token the controller minted for this instance.
+		sessHeader.Set("Authorization", "Bearer "+t)
+	}
+	sessHeader.Set("Worker-Id", reg.GetWorkerId())
+
+	interval := time.Duration(reg.GetBinding().GetHeartbeatIntervalNano())
+	if interval <= 0 {
+		interval = defaultHeartbeat
+	}
+	if id := reg.GetWorkerId(); id != "" && id != subject {
+		log = baseLog.With(logging.KeyWorkerID, id)
+		ctx = logging.NewContext(ctx, log)
+	}
+	logging.Event(log, slog.LevelInfo, evWorkerRegistered, "registered with the controller",
+		scenariosAttr(reg.GetBinding().GetScenarioIndices()),
+		slog.Uint64("shard", uint64(reg.GetBinding().GetShardId())),
+		slog.Uint64("shard_count", uint64(reg.GetBinding().GetShardCount())),
+		slog.Uint64("fence", reg.GetFencingToken()),
+		logging.Millis("heartbeat_ms", interval),
+		slog.Time("lease_expiry", time.Unix(0, reg.GetLeaseExpiryUnixNano())),
+		slog.Bool("join", reg.GetSessionToken() != ""),
+	)
+	ctl := newRunControl()
+	ctl.log = log
+	sess := &workerSession{
+		log:        log,
+		client:     client,
+		header:     sessHeader,
+		interval:   interval,
+		retry:      retries.session,
+		ctl:        ctl,
+		done:       make(chan struct{}),
+		clockReady: make(chan struct{}),
+		live:       export.NewRegistry(planRunID(plan), reg.GetWorkerId()),
+		cpu:        export.NewCPUSampler(),
+	}
+	sess.setLease(reg.GetLeaseExpiryUnixNano())
+	sessCtx, sessCancel := context.WithCancel(ctx)
+	go sess.run(sessCtx)
+	defer func() {
+		sessCancel()
+		<-sess.done
+	}()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-sess.done:
+		return fmt.Errorf("controller: session: %w", sess.err)
+	case <-ctl.stopped:
+		return fmt.Errorf("controller: worker stopped before start")
+	case <-ctl.started:
+	}
+	start := ctl.startCommand()
+	logging.Event(log, slog.LevelInfo, evWorkerStart, "start received",
+		slog.Time("scheduled_start", time.Unix(0, start.GetScheduledStartUnixNano())),
+		slog.Time("hard_end", time.Unix(0, start.GetHardEndUnixNano())),
+		slog.Uint64("max_arrivals", start.GetMaxArrivals()),
+	)
+
+	outDir, err := os.MkdirTemp("", "pulseforge-worker-*")
+	if err != nil {
+		return fmt.Errorf("controller: temp dir: %w", err)
+	}
+	defer os.RemoveAll(outDir)
+	binding := reg.GetBinding()
+	shardID := binding.GetShardId()
+	shardCount := binding.GetShardCount()
+	if shardCount == 0 {
+		shardCount = 1
+	}
+	scenarios := append([]uint32(nil), binding.GetScenarioIndices()...)
+	hard := hardEndDuration(plan)
+	execCtx, execCancel := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	defer func() {
+		execCancel()
+		<-watchDone
+	}()
+	// leaseLost is set when this worker may no longer generate load: the
+	// session gave up, or the lease ran out without a renewal (a network
+	// partition). The controller fails the slot over at lease expiry, so
+	// a worker that kept going would double the load on the target.
+	var leaseLost atomic.Bool
+	go func() {
+		defer close(watchDone)
+		tick := time.NewTicker(leaseCheckEvery(interval))
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctl.stopped:
+				execCancel()
+				return
+			case <-sess.done:
+				leaseLost.Store(true)
+				execCancel()
+				return
+			case <-execCtx.Done():
+				return
+			case now := <-tick.C:
+				if sess.leaseExpired(now) {
+					leaseLost.Store(true)
+					execCancel()
+					return
+				}
+			}
+		}
+	}()
+	// The controller's instants are on its own clock. Shifting them by the
+	// measured offset lines the shards up even when host clocks disagree.
+	// The first acknowledgement carries the first sample; wait briefly for
+	// it rather than start on an unmeasured clock.
+	sess.waitClock(ctx, 3*interval)
+	offset := sess.clock.offset()
+	scheduled := toLocalClock(start.GetScheduledStartUnixNano(), offset)
+	// Every worker of a run gets the same scheduled start. Waiting for it lines
+	// up the shards' arrival processes, so the fleet-wide rate ramps together.
+	wait := startDelay(scheduled, time.Now())
+	logging.Event(log, slog.LevelInfo, evWorkerShardStart, "shard starting",
+		logging.Millis("start_wait_ms", wait),
+		logging.Millis("clock_offset_ms", offset),
+		slog.Uint64("shard", uint64(shardID)),
+		slog.Uint64("shard_count", uint64(shardCount)),
+	)
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctl.stopped:
+			timer.Stop()
+			return fmt.Errorf("controller: worker stopped before start")
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+	cfg := run.Config{
+		Plan:          plan,
+		ShardID:       shardID,
+		ShardCount:    shardCount,
+		VUShardID:     binding.GetVuShardId(),
+		VUShardCount:  binding.GetVuShardCount(),
+		Scenarios:     scenarios,
+		OutDir:        outDir,
+		MaxArrivals:   start.GetMaxArrivals(),
+		AllowHighLoad: start.GetMaxArrivals() > 0,
+		HardEnd:       hard,
+		HardEndUnix:   toLocalClock(start.GetHardEndUnixNano(), offset),
+		// A worker that starts late (a replacement after failover) picks
+		// the profile up where the fleet is now, instead of replaying it
+		// from the first stage.
+		StartUnixNano: scheduled,
+		Pause:         ctl.paused.Load,
+		RunID:         planRunID(plan),
+	}
+	// The run feeds the session's registry, so heartbeats report its
+	// in-flight ops and /metrics carries this worker's id.
+	cfg.Observe.Registry = sess.live
+	cfg.Observe.WorkerID = reg.GetWorkerId()
+	// Live load rides on the heartbeat for the controller's dashboard.
+	cfg.OnProgress = sess.noteProgress
+	if tune != nil {
+		tune(&cfg)
+	}
+	execStart := time.Now()
+	summary, err := exec(execCtx, cfg)
+	if leaseLost.Load() {
+		logging.Event(log, slog.LevelError, evWorkerLeaseLost, "lease lost during the run; load stopped and evidence not uploaded",
+			slog.String("reason", sessErr(sess).Error()))
+		return fmt.Errorf("controller: lease lost during the run; load stopped and evidence not uploaded: %w", sessErr(sess))
+	}
+	if err != nil {
+		return fmt.Errorf("controller: execute: %w", err)
+	}
+	logging.Event(log, slog.LevelInfo, evWorkerShardDone, "shard finished",
+		sinceMs("duration_ms", execStart),
+		slog.Int("exit_code", summary.ExitCode),
+	)
+	bundleDir := summary.BundleDir
+	if bundleDir == "" {
+		bundleDir = outDir
+	}
+	zipped, err := zipDir(bundleDir)
+	if err != nil {
+		return fmt.Errorf("controller: zip bundle: %w", err)
+	}
+	limit := int(binding.GetMaxUploadBytes())
+	if limit <= 0 {
+		limit = DefaultMaxUploadBytes
+	}
+	if len(zipped) > limit {
+		return fmt.Errorf("controller: evidence bundle is %d bytes, over the controller's %d byte upload limit", len(zipped), limit)
+	}
+	req := &workerv0.UploadEvidenceRequest{
+		RunId:        binding.GetRunId(),
+		WorkerId:     reg.GetWorkerId(),
+		FencingToken: reg.GetFencingToken(),
+		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{
+			BundleBytes: zipped,
+		},
+	}
+	upStart := time.Now()
+	up, err := uploadWithRetry(ctx, client, sessHeader, retries.upload, req, sess)
+	if err != nil {
+		return fmt.Errorf("controller: upload: %w", err)
+	}
+	if up == nil || !up.GetAccepted() {
+		reason := ""
+		if up != nil {
+			reason = up.GetRejectionReason()
+		}
+		logging.Event(log, slog.LevelError, evUploadRejected, "evidence upload rejected", slog.String("reason", reason))
+		return fmt.Errorf("controller: evidence rejected: %s", reason)
+	}
+	logging.Event(log, slog.LevelInfo, evUploadSent, "evidence uploaded",
+		slog.Int("bytes", len(zipped)),
+		sinceMs("duration_ms", upStart),
+	)
+	// /metrics keeps serving through --metrics-linger so a scraper gets
+	// the shard's final values; the evidence is already uploaded.
+	if summary.MetricsDone != nil {
+		select {
+		case <-summary.MetricsDone:
+		case <-ctx.Done():
+		}
+	}
+	return nil
+}
+
+// newWorkerClient builds the worker's ConnectRPC client. Session is a bidi
+// stream, which needs HTTP/2: prior-knowledge h2c in plaintext, or HTTP/2
+// negotiated over TLS. HTTP/2 pings find a dead connection so a broken
+// stream errors out and the session reconnects.
+func newWorkerClient(ctx context.Context, addr string) (workerv0connect.WorkerControlClient, func()) {
+	tlsCfg, _ := ctx.Value(tlsCtxKey{}).(*tls.Config)
+	tr := &http.Transport{
+		Proxy:               nil,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 10 * time.Second,
+			PingTimeout:     5 * time.Second,
+		},
+		Protocols: new(http.Protocols),
+	}
+	if tlsCfg != nil {
+		tr.TLSClientConfig = tlsCfg.Clone()
+		tr.Protocols.SetHTTP2(true)
+	} else {
+		tr.Protocols.SetUnencryptedHTTP2(true)
+	}
+	if dial, _ := ctx.Value(dialCtxKey{}).(DialFunc); dial != nil {
+		tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) { return dial(ctx, addr) }
+	} else {
+		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+		tr.DialContext = d.DialContext
+	}
+	httpClient := &http.Client{Transport: tr}
+	base := controllerURL(addr, tlsCfg != nil)
+	client := workerv0connect.NewWorkerControlClient(connect.NewClient(connecthttp.NewTransport(httpClient, base)))
+	return client, tr.CloseIdleConnections
+}
+
+// controllerURL turns the --controller address into a base URL. Bare
+// host:port gets http or https by whether TLS is on; gRPC-style
+// passthrough:/// and dns:/// prefixes are accepted for old configs.
+func controllerURL(addr string, tlsOn bool) string {
+	for _, p := range []string{"passthrough:///", "dns:///", "dns:"} {
+		addr = strings.TrimPrefix(addr, p)
+	}
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return strings.TrimSuffix(addr, "/")
+	}
+	if tlsOn {
+		return "https://" + addr
+	}
+	return "http://" + addr
+}
+
+// redactURL drops any user info from a controller URL before it is logged.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
+
+func withHeader(ctx context.Context, h http.Header) context.Context {
+	ctx, info := connect.NewClientContext(ctx)
+	for k, vs := range h {
+		for _, v := range vs {
+			info.RequestHeader().Add(k, v)
+		}
+	}
+	return ctx
+}
+
+// toLocalClock moves a controller wall-clock instant onto this host's
+// clock, given offset = controller minus worker. Zero stays zero.
+func toLocalClock(unixNano int64, offset time.Duration) int64 {
+	if unixNano <= 0 {
+		return unixNano
+	}
+	return unixNano - int64(offset)
+}
+
+// workerSession keeps a Session stream open for the life of the worker:
+// it heartbeats, folds acknowledgements into the clock estimate, applies
+// commands and acknowledged run state to ctl, and reopens the stream when
+// it breaks.
+// done closes when it gives up or ctx ends; err says why.
+type workerSession struct {
+	// log receives session events; nil logs nothing.
+	log      *slog.Logger
+	client   workerv0connect.WorkerControlClient
+	header   http.Header
+	interval time.Duration
+	// retry is how the session reopens a broken stream.
+	retry retryPolicy
+	ctl   *runControl
+	clock clockEstimator
+	done  chan struct{}
+	err   error
+	// reconnects counts streams opened after the first.
+	reconnects atomic.Int64
+	// leaseUnix is the lease expiry on the controller's clock, from the
+	// register response and then every acknowledgement.
+	leaseUnix atomic.Int64
+	// clockReady closes on the first clock sample.
+	clockOnce  sync.Once
+	clockReady chan struct{}
+	// live is the run's metric registry (in-flight ops for heartbeats);
+	// cpu measures process CPU between heartbeats.
+	live *export.Registry
+	cpu  *export.CPUSampler
+	// progress is the run's latest live progress, sent with heartbeats.
+	progress atomic.Pointer[workerv0.ProgressUpdate]
+}
+
+func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) }
+
+// noteProgress keeps the run's latest progress for the next heartbeat.
+func (s *workerSession) noteProgress(p run.Progress) {
+	s.progress.Store(progressUpdate(p))
+}
+
+func (s *workerSession) setLease(controllerUnixNano int64) {
+	if controllerUnixNano > 0 {
+		s.leaseUnix.Store(controllerUnixNano)
+	}
+}
+
+// leaseExpired reports whether the lease has run out on this host's clock.
+// The controller fails the slot over at that instant, so the worker must
+// not keep generating load past it.
+func (s *workerSession) leaseExpired(now time.Time) bool {
+	exp := s.leaseUnix.Load()
+	if exp <= 0 {
+		return false
+	}
+	return now.UnixNano() >= toLocalClock(exp, s.clock.offset())
+}
+
+// waitClock waits up to limit for the first clock sample.
+func (s *workerSession) waitClock(ctx context.Context, limit time.Duration) {
+	if _, _, ok := s.clock.best(); ok || s.clockReady == nil {
+		return
+	}
+	t := time.NewTimer(limit)
+	defer t.Stop()
+	select {
+	case <-s.clockReady:
+	case <-s.done:
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+func sessErr(s *workerSession) error {
+	select {
+	case <-s.done:
+		if s.err != nil {
+			return s.err
+		}
+	default:
+	}
+	return errors.New("lease expired without renewal")
+}
+
+// leaseCheckEvery is how often the worker compares its lease with the
+// clock: a quarter heartbeat, at least 50ms.
+func leaseCheckEvery(interval time.Duration) time.Duration {
+	return max(interval/4, 50*time.Millisecond)
+}
+
+// uploadWithRetry uploads req, retrying transient failures by policy for
+// as long as sess's lease outlives the wait.
+func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
+	deadline := time.Now().Add(policy.giveUpAfter)
+	backoff := policy.first
+	for {
+		up, err := client.UploadEvidence(withHeader(ctx, header), req)
+		if err == nil {
+			return up, nil
+		}
+		switch connect.CodeOf(err) {
+		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeUnknown, connect.CodeInternal:
+		default:
+			return nil, err
+		}
+		wait := jitter(backoff)
+		if time.Now().Add(wait).After(deadline) || (sess != nil && sess.leaseExpired(time.Now().Add(wait))) {
+			return nil, err
+		}
+		logging.Event(logging.FromContext(ctx), slog.LevelWarn, evUploadRetry, "evidence upload failed; retrying",
+			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+		backoff = policy.next(backoff)
+	}
+}
+
+// jitter spreads d over [d/2, d) so a fleet that lost the controller at the
+// same moment does not retry in lockstep.
+func jitter(d time.Duration) time.Duration {
+	if d <= 1 {
+		return d
+	}
+	half := d / 2
+	return half + time.Duration(mrand.Int64N(int64(half)))
+}
+
+func (s *workerSession) run(ctx context.Context) {
+	defer close(s.done)
+	backoff := s.retry.first
+	var downSince time.Time
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			s.reconnects.Add(1)
+		}
+		delivered, err := s.once(ctx)
+		if ctx.Err() != nil {
+			s.err = ctx.Err()
+			return
+		}
+		if permanentSessionError(err) {
+			logging.Event(s.logger(), slog.LevelError, evWorkerSessionEnded, "session refused by the controller; giving up",
+				slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()))
+			s.err = err
+			return
+		}
+		if delivered {
+			// The stream worked for a while; start the outage clock afresh.
+			downSince = time.Time{}
+			backoff = s.retry.first
+		}
+		if downSince.IsZero() {
+			downSince = time.Now()
+		}
+		if time.Since(downSince) > s.retry.giveUpAfter {
+			if err == nil {
+				err = io.EOF
+			}
+			logging.Event(s.logger(), slog.LevelError, evWorkerSessionEnded, "controller unreachable; giving up the session",
+				slog.String("reason", err.Error()), sinceMs("down_ms", downSince))
+			s.err = err
+			return
+		}
+		wait := jitter(backoff)
+		reason := "stream closed"
+		if err != nil {
+			reason = err.Error()
+		}
+		logging.Event(s.logger(), slog.LevelWarn, evSessionReconnect, "session broke; reconnecting",
+			slog.String("reason", reason), slog.Int("attempt", attempt+1), logging.Millis("backoff_ms", wait))
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			s.err = ctx.Err()
+			return
+		case <-timer.C:
+		}
+		backoff = s.retry.next(backoff)
+	}
+}
+
+// once runs one Session stream until it fails. delivered reports whether
+// the controller answered at least once, which marks the stream as healthy.
+func (s *workerSession) once(ctx context.Context) (delivered bool, err error) {
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := s.client.Session(withHeader(sctx, s.header))
+	if err != nil {
+		return false, err
+	}
+	// Cancelling the request context alone does not always wake a Receive
+	// blocked on an open HTTP/2 stream; closing the stream does.
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		<-sctx.Done()
+		_ = stream.Close()
+	}()
+	defer func() { cancel(); <-closed }()
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		ticker := time.NewTicker(s.interval)
+		defer ticker.Stop()
+		for {
+			if serr := stream.Send(s.heartbeat()); serr != nil {
+				// Receive sees the same broken stream and ends the session.
+				cancel()
+				return
+			}
+			select {
+			case <-sctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		<-hbDone
+	}()
+	for {
+		frame, rerr := stream.Receive()
+		if rerr != nil {
+			return delivered, rerr
+		}
+		if !delivered && s.reconnects.Load() > 0 {
+			logging.Event(s.logger(), slog.LevelInfo, evWorkerReconnected, "session reconnected", slog.Int64("reconnects", s.reconnects.Load()))
+		}
+		delivered = true
+		if ack := frame.GetHeartbeatAck(); ack != nil {
+			s.clock.observe(ack.GetMonoNano(), ack.GetControllerUnixNano(), time.Now().UnixNano())
+			s.setLease(ack.GetLeaseExpiryUnixNano())
+			if s.clockReady != nil {
+				if off, rtt, ok := s.clock.best(); ok {
+					s.clockOnce.Do(func() {
+						logging.Event(s.logger(), slog.LevelInfo, evClockOffset, "clock offset from the controller measured",
+							logging.Millis("offset_ms", off), logging.Millis("rtt_ms", rtt), logging.Millis("uncertainty_ms", rtt/2))
+						close(s.clockReady)
+					})
+				}
+			}
+			if l := s.logger(); l.Enabled(ctx, slog.LevelDebug) {
+				off, rtt, _ := s.clock.best()
+				logging.Event(l, slog.LevelDebug, evHeartbeatAck, "heartbeat acknowledged",
+					slog.Time("lease_expiry", time.Unix(0, ack.GetLeaseExpiryUnixNano())),
+					logging.Millis("clock_offset_ms", off), logging.Millis("clock_rtt_ms", rtt),
+					slog.Uint64("state_version", ack.GetStateVersion()))
+			}
+			s.ctl.applyAck(ack)
+			continue
+		}
+		s.ctl.applyFrame(frame)
+	}
+}
+
+func (s *workerSession) heartbeat() *workerv0.SessionFrame {
+	hb := &workerv0.WorkerHeartbeat{MonoNano: time.Now().UnixNano()}
+	if n := s.live.InFlight(); n > 0 {
+		hb.InFlightOps = uint32(min(n, math.MaxUint32))
+	}
+	// Process CPU since the previous heartbeat, as a fraction of all
+	// cores; 0 on platforms without getrusage.
+	hb.CpuUtilization = s.cpu.Utilization()
+	if off, rtt, ok := s.clock.best(); ok {
+		hb.ClockOffsetNano = int64(off)
+		hb.ClockRttNano = int64(rtt)
+		hb.ClockMeasured = true
+	}
+	hb.Progress = s.progress.Load()
+	return &workerv0.SessionFrame{Frame: &workerv0.SessionFrame_Heartbeat{Heartbeat: hb}}
+}
+
+// permanentSessionError reports errors a reconnect cannot fix: bad or
+// unauthorised credentials, a worker the controller does not know, or a
+// lease the controller refused to renew.
+func permanentSessionError(err error) bool {
+	if err == nil || errors.Is(err, io.EOF) {
+		return false
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated, connect.CodePermissionDenied,
+		connect.CodeFailedPrecondition, connect.CodeAborted, connect.CodeInvalidArgument:
+		return true
+	}
+	return false
+}
+
+// registerWithRetry registers req, retrying by policy while the controller
+// is unreachable or has no free slot yet.
+func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
+	deadline := time.Now().Add(policy.giveUpAfter)
+	backoff := policy.first
+	for {
+		reg, err := client.Register(withHeader(ctx, header), req)
+		if err == nil {
+			return reg, nil
+		}
+		code := connect.CodeOf(err)
+		// AlreadyExists: a join registration whose id a live lease still
+		// holds, such as a restarted container in the same pod. The old
+		// lease lapses within its TTL and the id frees up.
+		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted && code != connect.CodeAlreadyExists {
+			return nil, err
+		}
+		wait := jitter(backoff)
+		if time.Now().Add(wait).After(deadline) {
+			return nil, err
+		}
+		logging.Event(logging.FromContext(ctx), slog.LevelInfo, evRegisterRetry, "registration not accepted yet; retrying",
+			slog.String("code", code.String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		backoff = policy.next(backoff)
+	}
+}
+
+// startDelay is how long to wait for a scheduled start, capped at maxStartWait.
+// Zero or past instants start at once.
+func startDelay(scheduledUnixNano int64, now time.Time) time.Duration {
+	if scheduledUnixNano <= 0 {
+		return 0
+	}
+	d := time.Unix(0, scheduledUnixNano).Sub(now)
+	if d <= 0 {
+		return 0
+	}
+	if d > maxStartWait {
+		return maxStartWait
+	}
+	return d
+}
+
+func zipDir(dir string) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if dir != "" {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return err
+			}
+			w, err := zw.Create(filepath.ToSlash(rel))
+			if err != nil {
+				return err
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = io.Copy(w, f)
+			return err
+		})
+		if err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// runControl is the worker's view of the run state, fed by command frames
+// and by the state every heartbeat ack repeats. A version orders the two:
+// state older than what was already applied is ignored, so a stale ack
+// cannot undo a newer Pause or Resume. started and stopped close once.
+type runControl struct {
+	// log receives pause, resume and stop events; nil logs nothing.
+	log     *slog.Logger
+	mu      sync.Mutex
+	version uint64
+	start   *workerv0.StartScenario
+	paused  atomic.Bool
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func newRunControl() *runControl {
+	return &runControl{started: make(chan struct{}), stopped: make(chan struct{})}
+}
+
+// fresh records version v and reports whether state at v may be applied.
+// Version 0 comes from controllers that send none and always applies.
+func (c *runControl) freshLocked(v uint64) bool {
+	if v == 0 {
+		return true
+	}
+	if v < c.version {
+		return false
+	}
+	c.version = v
+	return true
+}
+
+func (c *runControl) applyFrame(f *workerv0.SessionFrame) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if st := f.GetStop(); st != nil {
+		c.stopLocked("stop: " + st.GetReason())
+		return
+	}
+	cmd := f.GetScenarioCommand()
+	if cmd == nil || !c.freshLocked(cmd.GetStateVersion()) {
+		return
+	}
+	switch {
+	case cmd.GetStart() != nil:
+		c.startLocked(cmd.GetStart())
+	case cmd.GetPause() != nil:
+		c.setPausedLocked(true)
+	case cmd.GetResume() != nil:
+		c.setPausedLocked(false)
+	case cmd.GetAbort() != nil:
+		c.stopLocked("abort: " + cmd.GetAbort().GetReason())
+	}
+}
+
+// setPausedLocked applies a pause state and logs a change.
+func (c *runControl) setPausedLocked(p bool) {
+	if c.paused.Swap(p) == p {
+		return
+	}
+	if p {
+		logging.Event(logging.OrDiscard(c.log), slog.LevelInfo, evWorkerPaused, "paused by the controller")
+	} else {
+		logging.Event(logging.OrDiscard(c.log), slog.LevelInfo, evWorkerResumed, "resumed by the controller")
+	}
+}
+
+func (c *runControl) applyAck(a *workerv0.HeartbeatAck) {
+	if a.GetStateVersion() == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.freshLocked(a.GetStateVersion()) {
+		return
+	}
+	if a.GetStop() {
+		c.stopLocked("stop")
+		return
+	}
+	if a.GetStart() != nil {
+		c.startLocked(a.GetStart())
+		c.setPausedLocked(a.GetPaused())
+	}
+}
+
+func (c *runControl) startLocked(s *workerv0.StartScenario) {
+	if c.start != nil {
+		return
+	}
+	c.start = s
+	close(c.started)
+}
+
+func (c *runControl) stopLocked(reason string) {
+	select {
+	case <-c.stopped:
+	default:
+		logging.Event(logging.OrDiscard(c.log), slog.LevelInfo, evWorkerStop, "stop received from the controller", slog.String("reason", reason))
+		close(c.stopped)
+	}
+}
+
+func (c *runControl) startCommand() *workerv0.StartScenario {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.start
+}

@@ -1,0 +1,302 @@
+// Package phases reads per-request timing phases from evidence histograms
+// for the HTML report, the terminal summary and summary.json.
+//
+// The engine records one histogram per phase for the whole run,
+//
+//	phase_nano:<phase>
+//
+// and one per phase for each op step,
+//
+//	phase_nano:<phase>:<scenario>.<step>
+//
+// in nanoseconds. ("<scenario>/<step>" is read too: the shared contract
+// first spelled it that way, but a bundle's histogram file name cannot hold
+// a '/'.) Canonical phases (blocked, dns, connect, tls, sending,
+// waiting, receiving) come first in that order, then protocol-specific
+// extras alphabetically. The histograms' lowest trackable value is 1us, so
+// a value in the 1us bucket or below (a reused connection's connect time,
+// say) is reported as 0.
+package phases
+
+import (
+	"sort"
+	"strings"
+
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+)
+
+// Prefix starts every phase histogram key.
+const Prefix = "phase_nano:"
+
+// Key is the evidence key of a run-wide phase histogram, or of one step's
+// when scenario or step is set.
+func Key(phase, scenario, step string) string {
+	if scenario == "" && step == "" {
+		return Prefix + phase
+	}
+	return Prefix + phase + ":" + scenario + "." + step
+}
+
+// Stat is one phase's distribution. Times are nanoseconds, 0 at or below
+// the histogram floor.
+type Stat struct {
+	Phase                        string
+	Count                        int64
+	Avg                          float64
+	Min, Med, P90, P95, P99, Max int64
+}
+
+// StepPhases is one op step's phases, in canonical order.
+type StepPhases struct {
+	Scenario, Step string
+	Phases         []Stat
+}
+
+// Label is "scenario / step", as the report names steps.
+func (s StepPhases) Label() string { return s.Scenario + " / " + s.Step }
+
+// Total is the sum of the step's phase means: about its mean latency.
+func (s StepPhases) Total() float64 { return Total(s.Phases) }
+
+// Get returns the named phase, if the step recorded it.
+func (s StepPhases) Get(phase string) (Stat, bool) { return Get(s.Phases, phase) }
+
+// Breakdown is every phase the evidence holds.
+type Breakdown struct {
+	// Names are the phases recorded anywhere, canonical first.
+	Names []string
+	// Run is each phase over every op of the run.
+	Run []Stat
+	// Steps are per-step phases, in the order Collect was given, then by
+	// scenario and step.
+	Steps []StepPhases
+}
+
+// Empty reports whether the evidence holds no phase histogram with samples.
+func (b Breakdown) Empty() bool { return len(b.Run) == 0 && len(b.Steps) == 0 }
+
+// Total is the sum of the phase means.
+func Total(stats []Stat) float64 {
+	var t float64
+	for _, s := range stats {
+		t += s.Avg
+	}
+	return t
+}
+
+// Get returns the named phase from stats.
+func Get(stats []Stat, phase string) (Stat, bool) {
+	for _, s := range stats {
+		if s.Phase == phase {
+			return s, true
+		}
+	}
+	return Stat{}, false
+}
+
+// Names resolves the "<scenario>.<step>" part of step keys, which is
+// ambiguous when a name holds a '.'. Steps are known (scenario, step)
+// pairs, such as the plan's metrics; Scenarios are known scenario names,
+// such as those of the journeys.<scenario>.* counters.
+type Names struct {
+	Steps     [][2]string
+	Scenarios []string
+}
+
+// resolver matches a step key's "<scenario>.<step>" (or "/") part.
+type resolver struct {
+	steps     map[string][2]string
+	scenarios []string // longest first
+}
+
+func newResolver(n Names) resolver {
+	r := resolver{steps: map[string][2]string{}}
+	for _, p := range n.Steps {
+		r.steps[p[0]+"."+p[1]] = p
+		r.steps[p[0]+"/"+p[1]] = p
+	}
+	r.scenarios = append(r.scenarios, n.Scenarios...)
+	sort.SliceStable(r.scenarios, func(i, j int) bool { return len(r.scenarios[i]) > len(r.scenarios[j]) })
+	return r
+}
+
+func (r resolver) split(ss string) (scenario, step string, ok bool) {
+	if p, ok := r.steps[ss]; ok {
+		return p[0], p[1], true
+	}
+	for _, sc := range r.scenarios {
+		if sc == "" {
+			continue
+		}
+		for _, sep := range []string{".", "/"} {
+			if st, ok := strings.CutPrefix(ss, sc+sep); ok && st != "" {
+				return sc, st, true
+			}
+		}
+	}
+	for _, sep := range []string{".", "/"} {
+		if sc, st, ok := strings.Cut(ss, sep); ok && sc != "" && st != "" {
+			return sc, st, true
+		}
+	}
+	return "", "", false
+}
+
+// ParseKey splits a phase histogram key. scenario and step are empty for a
+// run-wide key. A step key's "<scenario>.<step>" resolves against names
+// first, then splits at the first '.' (or '/').
+func ParseKey(k string, names Names) (phase, scenario, step string, ok bool) {
+	return parseKey(k, newResolver(names))
+}
+
+func parseKey(k string, r resolver) (phase, scenario, step string, ok bool) {
+	rest, ok := strings.CutPrefix(k, Prefix)
+	if !ok || rest == "" || strings.Contains(rest, "@") {
+		return "", "", "", false
+	}
+	phase, ss, hasStep := strings.Cut(rest, ":")
+	if phase == "" {
+		return "", "", "", false
+	}
+	if !hasStep {
+		return phase, "", "", true
+	}
+	scenario, step, ok = r.split(ss)
+	if !ok {
+		return "", "", "", false
+	}
+	return phase, scenario, step, true
+}
+
+// Sort orders phase names canonically: opmeta.Phases in order, then any
+// other name alphabetically.
+func Sort(names []string) {
+	rank := func(n string) int {
+		if i := opmeta.PhaseIndex(n); i >= 0 {
+			return i
+		}
+		return len(opmeta.Phases)
+	}
+	sort.SliceStable(names, func(i, j int) bool {
+		ri, rj := rank(names[i]), rank(names[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return names[i] < names[j]
+	})
+}
+
+// floored is v, or 0 when v falls in the histogram's lowest (1us) bucket.
+func floored(h *hdr.Histogram, v int64) int64 {
+	if v <= iev.LowestTrackableNano || h.ValuesAreEquivalent(v, iev.LowestTrackableNano) {
+		return 0
+	}
+	return v
+}
+
+// Of digests one phase histogram; ok is false when it has no samples.
+func Of(phase string, h *hdr.Histogram) (Stat, bool) {
+	if h == nil || h.TotalCount() == 0 {
+		return Stat{}, false
+	}
+	s := Stat{
+		Phase: phase,
+		Count: h.TotalCount(),
+		Min:   floored(h, h.Min()),
+		Med:   floored(h, h.ValueAtPercentile(50)),
+		P90:   floored(h, h.ValueAtPercentile(90)),
+		P95:   floored(h, h.ValueAtPercentile(95)),
+		P99:   floored(h, h.ValueAtPercentile(99)),
+		Max:   floored(h, h.Max()),
+	}
+	if m := h.Mean(); m > 0 && floored(h, int64(m)) > 0 {
+		s.Avg = m
+	}
+	return s, true
+}
+
+// Collect reads every phase histogram in hists. names resolve ambiguous
+// step keys, and names.Steps (the report's steps, in plan order) set the
+// order of Steps; other steps follow by scenario and step. A run without
+// run-wide keys gets run-wide phases merged from its steps.
+func Collect(hists map[string]*hdr.Histogram, names Names) Breakdown {
+	r := newResolver(names)
+	pos := make(map[[2]string]int, len(names.Steps))
+	for i, p := range names.Steps {
+		if _, dup := pos[p]; !dup {
+			pos[p] = i
+		}
+	}
+	run := map[string]*hdr.Histogram{}
+	steps := map[[2]string]map[string]*hdr.Histogram{}
+	seen := map[string]bool{}
+	for k, h := range hists {
+		phase, scenario, step, ok := parseKey(k, r)
+		if !ok || h == nil || h.TotalCount() == 0 {
+			continue
+		}
+		seen[phase] = true
+		if scenario == "" {
+			run[phase] = h
+			continue
+		}
+		id := [2]string{scenario, step}
+		if steps[id] == nil {
+			steps[id] = map[string]*hdr.Histogram{}
+		}
+		steps[id][phase] = h
+	}
+	var b Breakdown
+	for n := range seen {
+		b.Names = append(b.Names, n)
+	}
+	Sort(b.Names)
+
+	ids := make([][2]string, 0, len(steps))
+	for id := range steps {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		pi, iok := pos[ids[i]]
+		pj, jok := pos[ids[j]]
+		switch {
+		case iok && jok:
+			return pi < pj
+		case iok != jok:
+			return iok
+		case ids[i][0] != ids[j][0]:
+			return ids[i][0] < ids[j][0]
+		}
+		return ids[i][1] < ids[j][1]
+	})
+	for _, id := range ids {
+		sp := StepPhases{Scenario: id[0], Step: id[1]}
+		for _, n := range b.Names {
+			if st, ok := Of(n, steps[id][n]); ok {
+				sp.Phases = append(sp.Phases, st)
+			}
+		}
+		b.Steps = append(b.Steps, sp)
+	}
+
+	for _, n := range b.Names {
+		h := run[n]
+		if h == nil {
+			// Older or partial evidence: merge the steps' histograms.
+			for _, id := range ids {
+				if sh := steps[id][n]; sh != nil {
+					if h == nil {
+						h = iev.NewLatencyHistogram()
+					}
+					h.Merge(sh)
+				}
+			}
+		}
+		if st, ok := Of(n, h); ok {
+			b.Run = append(b.Run, st)
+		}
+	}
+	return b
+}

@@ -3,7 +3,7 @@ package recorder
 import (
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/engine/record"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
 )
 
 // BenchmarkObserveAndAdd measures the steady-state recorder hot path

@@ -57,4 +57,4 @@ SPEC-09 (interpreter)┘                                      │
 
 ## Later milestones
 
-M2 through M6 landed on `main` after this exit note. The run manager, leases, provisioner, correlator, and adapters live in `controller/`, `provisioner/`, `engine/correlator/`, and `adapters/`.
+M2 through M6 landed on `main` after this exit note. The run manager, leases, provisioner, correlator, and adapters live in `internal/controller/`, `internal/provisioner/`, `internal/engine/correlator/`, and `internal/adapters/`.

@@ -33,7 +33,7 @@ test-race:
 	go test -race ./...
 
 conformance:
-	go test ./conformance/...
+	go test ./conformance/... ./pkg/adapterkit/...
 
 lint:
 	go vet ./...
@@ -42,7 +42,7 @@ vuln:
 	GOTOOLCHAIN=go1.27.5 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 refserver:
-	go build -o bin/refserver ./refserver
+	go build -o bin/refserver ./cmd/refserver
 
 pulseforge:
 	go build -o bin/pulseforge ./cmd/pulseforge

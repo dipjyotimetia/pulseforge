@@ -17,7 +17,7 @@ Out of scope for this spec: runtime interpretation (SPEC-09), scheduling (SPEC-1
 | `contracts/schemas/scenario.schema.json` | JSON Schema for authoring YAML after merge |
 | `pulseforge validate <path…>` | Parse, merge overlays/includes, run static checks; exit non-zero on errors |
 | `pulseforge compile <path…> -o plan.pb` | Emit Plan bytes + digest + optional canonical JSON |
-| `compiler/` library | Same logic as CLI; callable from tests and SPEC-16 embedded run |
+| `internal/compiler/` library | Same logic as CLI; callable from tests and SPEC-16 embedded run |
 
 Diagnostics MUST cite **file, line, column, and JSON/YAML field path** for every error.
 
@@ -54,7 +54,7 @@ Digest computation follows canonical JSON + SHA-256 ([ADR-005](../adr/ADR-005.md
 
 ## Acceptance
 
-- **60 invalid fixtures** in `compiler/testdata/invalid/` — each file triggers **exactly one** reported diagnostic (code + location + field).
+- **60 invalid fixtures** in `internal/compiler/testdata/invalid/` — each file triggers **exactly one** reported diagnostic (code + location + field).
 - **Plan conformance fixtures** under `conformance/plan/` compile to Plans matching **expected digests** committed in fixtures.
 - Cross-platform digest test: Linux amd64 and (CI) macOS arm64 produce identical Plan digests for the golden corpus.
 - `pulseforge validate` and library `Compile()` share one code path (no drift).

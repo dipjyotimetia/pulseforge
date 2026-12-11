@@ -761,7 +761,7 @@ about the target), 3 on a configuration error. `--allow`, `--lab`, `--gate`,
 
 ## Building plans in Go
 
-`sdk/plan.NewPlan` builds the same plan as the YAML, with the same digest:
+`pkg/plan.NewPlan` builds the same plan as the YAML, with the same digest:
 
 ```go
 p := plan.NewPlan("checkout").HardEnd(30 * time.Second).AllowHosts("api.example.test")
@@ -779,7 +779,7 @@ built, err := p.Build()
 
 `Build` returns a `*planv0.Plan` ready for `run.Execute`, or every
 diagnostic the compiler found; `YAML()` shows the equivalent scenario file.
-See `ExampleNewPlan` in `sdk/plan` for a complete run.
+See `ExampleNewPlan` in `pkg/plan` for a complete run.
 
 ## Coming from other tools
 

@@ -10,7 +10,7 @@ Driver mode is the reserved adapter kind `step`. A built-in driver invokes a cal
 
 ## Interfaces
 
-Package `adapters/driver`. Implements `port.Builtin`.
+Package `internal/adapters/driver`. Implements `port.Builtin`.
 
 ```text
 Handler func(ctx context.Context, name, input string) (output string, error)

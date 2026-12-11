@@ -26,27 +26,28 @@ flowchart LR
 
 | Component | Package / path | Responsibility |
 | --- | --- | --- |
-| Compiler | `compiler/` | YAML/SDK → validated Plan protobuf + digest + source map |
-| Controller | `controller/` | Run lifecycle, policy, leases (M3), worker assignment |
-| Worker run loop | `engine/run` | Wires scheduler, executor pool, closed-loop users, adapters, recorder and bundle for one shard |
-| Scheduler | `engine/scheduler` | Open-loop arrival generation (constant, Poisson, ramp, stages) and overload policy |
-| Interpreter | `engine/interp` | Opcode VM over the Plan's step table, FORK/JOIN, captures |
-| Correlator | `engine/correlator` | Match async events to open `AWAIT` handles via capture keys |
-| Adapter host | `engine/host` | Sessions, credits, Execute/Subscribe framing |
-| Built-in adapters | `adapters/http`, `adapters/grpc`, `adapters/grpcstream`, `adapters/ws`, `adapters/pubsub`, `adapters/temporal`, `adapters/driver` | In-process shims implementing the Adapter contract |
-| Sidecar adapters | `adapters/kafka`, user binaries | gRPC over a Unix socket ([ADR-003](adr/ADR-003.md)). `run` serves the Kafka adapter in-process on a private socket; `adapters/kafka/cmd/kafka-adapter` is the same adapter as a separate binary |
-| Recorder | `engine/record` | Timestamps, HDR histograms, validity counters |
-| Live metrics | `engine/export`, `engine/otel` | Prometheus `/metrics` and remote-write, OTLP metrics and traces ([observability.md](observability.md)) |
-| Reports | `engine/summary`, `engine/report` | `summary.json`, JUnit, the end-of-run summary and the HTML report ([reporting.md](reporting.md)) |
-| Evidence bundle | `engine/bundle` | Writes the evidence directory ([SPEC-14](specs/SPEC-14.md)) |
-| Verdict engine | `engine/verdict` | Validity gates and objectives from counters and histograms ([SPEC-14](specs/SPEC-14.md)) |
-| CLI | `cli/` | Every `pulseforge` command: `run`, `local`, `controller`, `worker`, `provision`, `report`, `capacity`, `import`, `mock-server` and the rest ([guide.md](guide.md)) |
-| Provisioner | `provisioner/` | Kubernetes manifests/jobs for distributed runs (M3) |
-| refserver | `refserver/` | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)); `pulseforge demo-server` serves it |
-| Mock server | `mockserver/` | Multi-protocol system under test with server-side truth (`pulseforge mock-server`, [deploy/demo](../deploy/demo/README.md)) |
+| Compiler | `internal/compiler/` | YAML/SDK → validated Plan protobuf + digest + source map |
+| Controller | `internal/controller/` | Run lifecycle, policy, leases (M3), worker assignment |
+| Worker run loop | `internal/engine/run` | Wires scheduler, executor pool, closed-loop users, adapters, recorder and bundle for one shard |
+| Scheduler | `internal/engine/scheduler` | Open-loop arrival generation (constant, Poisson, ramp, stages) and overload policy |
+| Interpreter | `internal/engine/interp` | Opcode VM over the Plan's step table, FORK/JOIN, captures |
+| Correlator | `internal/engine/correlator` | Match async events to open `AWAIT` handles via capture keys |
+| Adapter host | `internal/engine/host` | Sessions, credits, Execute/Subscribe framing |
+| Built-in adapters | `internal/adapters/http`, `internal/adapters/grpc`, `internal/adapters/grpcstream`, `internal/adapters/ws`, `internal/adapters/pubsub`, `internal/adapters/temporal`, `internal/adapters/driver` | In-process shims implementing the Adapter contract |
+| Sidecar adapters | `internal/adapters/kafka`, user binaries | gRPC over a Unix socket ([ADR-003](adr/ADR-003.md)). `run` serves the Kafka adapter in-process on a private socket; `cmd/kafka-adapter` is the same adapter as a separate binary |
+| Recorder | `internal/engine/record` | Timestamps, HDR histograms, validity counters |
+| Live metrics | `internal/engine/export`, `internal/engine/otel` | Prometheus `/metrics` and remote-write, OTLP metrics and traces ([observability.md](observability.md)) |
+| Reports | `internal/engine/summary`, `internal/engine/report` | `summary.json`, JUnit, the end-of-run summary and the HTML report ([reporting.md](reporting.md)) |
+| Evidence bundle | `internal/engine/bundle` | Writes the evidence directory ([SPEC-14](specs/SPEC-14.md)) |
+| Verdict engine | `internal/engine/verdict` | Validity gates and objectives from counters and histograms ([SPEC-14](specs/SPEC-14.md)) |
+| CLI | `internal/cli/` | Every `pulseforge` command: `run`, `local`, `controller`, `worker`, `provision`, `report`, `capacity`, `import`, `mock-server` and the rest ([guide.md](guide.md)) |
+| Provisioner | `internal/provisioner/` | Kubernetes manifests/jobs for distributed runs (M3) |
+| refserver | `cmd/refserver`, `internal/refserver` (proto in `refserver/gen/v0`) | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)); `pulseforge demo-server` serves it |
+| Mock server | `internal/mockserver/` | Multi-protocol system under test with server-side truth (`pulseforge mock-server`, [deploy/demo](../deploy/demo/README.md)) |
 | Contracts | `contracts/` | Plan, Adapter, Evidence, Worker v0 protos + TIMING.md; compatibility rules in [contracts/README.md](../contracts/README.md) |
 | Conformance | `conformance/` | Cross-language contract tests |
-| SDK | `sdk/plan` | Go plan authoring with digest parity (a TypeScript SDK is not started) |
+| Plan SDK | `pkg/plan` | Go plan authoring with digest parity (a TypeScript SDK is not started) |
+| Adapter SDK | `pkg/adaptersdk`, `pkg/adapterkit` | Write a Go sidecar adapter; check any adapter against contract v0 |
 
 ### Dependency rules (enforced in build)
 
@@ -255,26 +256,46 @@ Pending ──grant──▶ Active ──renew──▶ Active
                 Released          Expired
 ```
 
-`controller/` is the in-memory run manager. It grants fenced leases, checks caller identity, and serves WorkerControl. `provisioner/` calibrates replica size from the plan and renders Kubernetes manifests. The correlator can run in-process or as its own role.
+`internal/controller/` is the in-memory run manager. It grants fenced leases, checks caller identity, and serves WorkerControl. `internal/provisioner/` calibrates replica size from the plan and renders Kubernetes manifests. The correlator can run in-process or as its own role.
 
 ## Repository layout
 
+The layout follows the usual Go conventions: binaries in `cmd/`, everything
+the binaries are built from in `internal/` (not importable from other
+modules), and `pkg/` only for the Go APIs that other projects are meant to
+import. The generated contract packages under `contracts/` are public too, and
+their import paths are frozen with the v0 wire format.
+
 ```text
 pulseforge/
-  contracts/{plan,adapter,worker,evidence}/v0/
-  contracts/schemas/
-  contracts/TIMING.md
-  engine/{run,scheduler,interp,host,record,bundle,verdict,correlator,data,
-         export,otel,opmeta,port,report,summary}/
-  compiler/ controller/ provisioner/ cli/ cmd/pulseforge/
-  internal/{canonical,cel,evidence,logging,netguard,tlsconf}/
-  adapters/{echo,http,grpc,grpcstream,ws,kafka,pubsub,temporal,driver}/
-  adapter-sdk/ sdk/plan/
-  conformance/{plan,adapter,worker,evidence}/
-  refserver/ mockserver/ bench/ capacity/ history/ importer/ mcp/
-  deploy/{demo,grafana,prometheus,k8s}/
-  prototypes/{go,rust}/   # throwaway SPEC-07
-  docs/{adr,specs}/ Dockerfile .goreleaser.yaml
+  cmd/
+    pulseforge/            # the pulseforge binary (every role and command)
+    kafka-adapter/         # the Kafka adapter as a standalone sidecar
+    refserver/             # ground-truth latency target for the accuracy harness
+  pkg/                     # public Go APIs
+    adaptersdk/            # write a sidecar adapter in Go (Serve, Handler)
+    adapterkit/            # adapter contract conformance kit for any server
+    plan/                  # build plans in Go with the same digest as YAML
+  contracts/               # v0 protos, generated Go, TIMING.md, JSON schemas
+    {plan,adapter,worker,evidence}/v0/
+  internal/
+    cli/                   # every pulseforge command (cobra)
+    compiler/              # YAML -> Plan protobuf, digest, diagnostics
+    controller/            # distributed run manager (WorkerControl, leases)
+    provisioner/           # Kubernetes manifests and Jobs
+    engine/{run,scheduler,interp,host,record,bundle,verdict,correlator,data,
+            export,otel,opmeta,port,report,summary}/
+    adapters/{http,grpc,grpcstream,ws,kafka,pubsub,temporal,driver,
+              httpobs,grpcobs}/
+    capacity/ history/ importer/ mcp/ mockserver/ refserver/
+    canonical/ cel/ evidence/ logging/ netguard/ tlsconf/
+  refserver/gen/v0/        # refserver Echo proto (path frozen by buf breaking)
+  conformance/{plan,adapter,evidence}/   # contract conformance suites
+  examples/echo-adapter/{go,python}/  # reference sidecar adapters
+  bench/{accuracy,compare,recorder}/     # accuracy harness, black-box comparisons
+  deploy/{demo,grafana,prometheus,k8s}/  # demo stack, dashboard, alert rules
+  docs/{adr,specs}/
+  prototypes/{go,rust,gate}/             # throwaway SPEC-07 language gate
 ```
 
 ## Test layers
@@ -286,8 +307,8 @@ pulseforge/
 | Accuracy | `bench/accuracy` vs `refserver` | Generator vs ground truth ([SPEC-06](specs/SPEC-06.md)) |
 | Competitor compare | `bench/compare` | Black-box CLIs, same scenarios |
 | Language gate | `make gate` | SPEC-07 prototypes |
-| Integration (M1+) | `cli/` end-to-end tests | Scenarios run through the real CLI against local targets |
+| Integration (M1+) | `internal/cli/` end-to-end tests | Scenarios run through the real CLI against local targets |
 | Demo accuracy | `deploy/demo` + `.github/workflows/demo-accuracy.yml` | The Docker demo stack: counts and percentiles against the mock server's record, Prometheus totals against `summary.json` |
-| Distributed (M3+) | `controller/` tests + `pulseforge provision` | Leases, failover, TLS, multi-worker |
+| Distributed (M3+) | `internal/controller/` tests + `pulseforge provision` | Leases, failover, TLS, multi-worker |
 
 CI runs on every PR ([SPEC-01](specs/SPEC-01.md)): Buf lint (STANDARD and COMMENTS), format and FILE-level breaking checks against the base branch, a generated-code freshness check, unit tests under `-race`, conformance, the accuracy harness, `go vet`, gofmt, staticcheck, govulncheck, cross-platform builds and the container image. Changes to the engine, adapters, CLI or Go modules also run the dockerised demo accuracy check (`deploy/demo`). The contract rules are in [contracts/README.md](../contracts/README.md).

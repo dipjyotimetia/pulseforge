@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/compiler"
-	"github.com/dipjyotimetia/pulseforge/mockserver"
+	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	"github.com/dipjyotimetia/pulseforge/internal/mockserver"
 )
 
 // The demo stack in demo/ runs the mock server, Kafka, a load generator,

@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath \
-      -ldflags "-s -w -X github.com/dipjyotimetia/pulseforge/cli.Version=${VERSION} -X github.com/dipjyotimetia/pulseforge/cli.Commit=${COMMIT} -X github.com/dipjyotimetia/pulseforge/cli.Date=${DATE}" \
+      -ldflags "-s -w -X github.com/dipjyotimetia/pulseforge/internal/cli.Version=${VERSION} -X github.com/dipjyotimetia/pulseforge/internal/cli.Commit=${COMMIT} -X github.com/dipjyotimetia/pulseforge/internal/cli.Date=${DATE}" \
       -o /out/pulseforge ./cmd/pulseforge
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5

@@ -15,13 +15,9 @@ on:
       - "Dockerfile"
       - "go.mod"
       - "go.sum"
-      - "adapters/**"
-      - "cli/**"
       - "cmd/**"
-      - "compiler/**"
       - "deploy/demo/**"
-      - "engine/**"
-      - "mockserver/**"
+      - "internal/**"
   workflow_dispatch:
     inputs:
       duration:

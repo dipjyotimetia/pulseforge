@@ -46,7 +46,7 @@ Tool arguments:
 ## Acceptance
 
 - `initialize` then `tools/list` returns the three tool names.
-- `tools/call` of `validate_scenario` on a known-good fixture YAML from `compiler/testdata` (or a minimal YAML the compiler accepts) returns `valid`.
+- `tools/call` of `validate_scenario` on a known-good fixture YAML from `internal/compiler/testdata` (or a minimal YAML the compiler accepts) returns `valid`.
 - An empty scenario returns `isError: true`.
 - `digest_plan` matches `canonical` digest of the compiled plan.
 

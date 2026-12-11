@@ -7,7 +7,7 @@ Matched settings against `refserver` for throughput, CPU, memory, and error rate
 1. Start refserver (defaults `http://127.0.0.1:8088`):
 
    ```bash
-   go build -o bin/refserver ./refserver
+   go build -o bin/refserver ./cmd/refserver
    bin/refserver -http :8088 -grpc :9088
    ```
 
