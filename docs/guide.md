@@ -37,7 +37,7 @@ metrics:
   - {scenario: browse, step: list, measure: latency_nano}
 thresholds:
   # metric is the index into metrics; limits are in nanoseconds.
-  - {metric: 0, statistic: p99, comparison: lte, limit: 250000000, window: steady}
+  - {metric: 0, statistic: p99, comparison: lte, limit: 250ms, window: "10s.."}
 ```
 
 ```bash

@@ -1,0 +1,62 @@
+package compiler
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func compileDoc(t *testing.T, body string) ([]Diagnostic, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "plan.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, diags, err := Compile([]string{path}, Options{})
+	return diags, err
+}
+
+const objBase = "name: t\nseed: 1\nhardEnd: 5s\nallowHosts: [a.test]\nscenarios:\n  - name: s\n    workload: constant:1/s\n    overload: Drop\n    steps:\n" +
+	"      - name: get\n        op: http\n        kind: get\n        url: https://a.test/\n      - end: true\n"
+
+func TestThresholdValidation(t *testing.T) {
+	cases := []struct {
+		tail, want string
+	}{
+		{"metrics:\n  - {scenario: s, step: get}\nthresholds:\n  - {metric: 0, statistic: p97, comparison: lte, limit: 1}\n", "unknown statistic"},
+		{"metrics:\n  - {scenario: s, step: get}\nthresholds:\n  - {metric: 0, statistic: p95, comparison: \"less than\", limit: 1}\n", "unknown comparison"},
+		{"metrics:\n  - {scenario: s, step: get}\nthresholds:\n  - {metric: 0, statistic: p95, comparison: lte, limit: 1, window: steady}\n", "FROM.."},
+		{"metrics:\n  - {scenario: s, step: gett}\nthresholds:\n  - {metric: 0, statistic: p95, comparison: lte, limit: 1}\n", "names no step"},
+		{"metrics:\n  - {scenario: s, step: get, measure: error_rate}\n", "unknown measure"},
+		{"metrics:\n  - {scenario: s, step: get}\nthresholds:\n  - {metric: 0, statistic: p95, comparison: lte, limit: fast}\n", "duration"},
+	}
+	for _, tc := range cases {
+		diags, err := compileDoc(t, objBase+tc.tail)
+		found := false
+		for _, d := range diags {
+			found = found || strings.Contains(d.Error(), tc.want)
+		}
+		if !found {
+			t.Errorf("%q: want a diagnostic containing %q, got %v %v", tc.tail, tc.want, diags, err)
+		}
+	}
+}
+
+func TestThresholdLimitsAndWindows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plan.yaml")
+	body := objBase + "metrics:\n  - {scenario: s, step: get, measure: ttfb_nano}\nthresholds:\n" +
+		"  - {metric: 0, statistic: p95, comparison: lte, limit: 250ms, window: \"10s..\"}\n" +
+		"  - {metric: 0, statistic: error_rate, comparison: lt, limit: 1%}\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan, diags, err := Compile([]string{path}, Options{})
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("%v %v", err, diags)
+	}
+	th := plan.GetThresholds()
+	if th[0].GetLimit() != 250e6 || th[0].GetWindow() != "10s.." || th[1].GetLimit() != 0.01 {
+		t.Fatalf("thresholds %v", th)
+	}
+}

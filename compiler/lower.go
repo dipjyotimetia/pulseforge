@@ -6,19 +6,23 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
 )
 
 type builder struct {
-	plan     *planv0.Plan
-	env      *pfcel.Env
-	diags    []Diagnostic
-	rootFile string
-	emitted  []emitted
-	names    map[string]int
-	ranges   []scenRange
+	// unboundMetric holds metrics that name no step, by index.
+	unboundMetric map[int]*yNode
+	plan          *planv0.Plan
+	env           *pfcel.Env
+	diags         []Diagnostic
+	rootFile      string
+	emitted       []emitted
+	names         map[string]int
+	ranges        []scenRange
 	// curScenario is the name of the scenario whose steps are being emitted.
 	curScenario string
 	// stepByName maps a (scenario, step) name pair to its emitted index, so
@@ -1143,6 +1147,20 @@ func (b *builder) buildMetrics(doc *yNode) {
 			!b.takeString(item, "measure", field, &m.Measure) {
 			continue
 		}
+		if m.Measure == "" {
+			m.Measure = "latency_nano"
+		}
+		if !knownMeasure(m.Measure) {
+			b.diagf(item.get("measure"), "PF009", field+".measure", "unknown measure %q (want %s)", m.Measure, strings.Join(Measures, ", "))
+			continue
+		}
+		if _, ok := b.stepByName[[2]string{m.Scenario, m.Step}]; !ok {
+			// Kept, so metric indexes stay put; a threshold on it is refused.
+			if b.unboundMetric == nil {
+				b.unboundMetric = map[int]*yNode{}
+			}
+			b.unboundMetric[len(b.plan.Metrics)] = item
+		}
 		b.plan.Metrics = append(b.plan.Metrics, m)
 		// Bind the metric to the step it names. Step.metric_id is 1-based so
 		// that 0 keeps meaning "no metric". The first metric naming a step
@@ -1200,6 +1218,11 @@ func (b *builder) buildThresholds(doc *yNode) {
 				continue
 			}
 			th.MetricId = uint32(mn.uintV)
+			if _, unbound := b.unboundMetric[int(mn.uintV)]; unbound {
+				m := b.plan.Metrics[mn.uintV]
+				b.diagf(mn, "PF006", field+".metric", "metric %d names no step %q in scenario %q, so it records nothing and the threshold could not be judged", mn.uintV, m.GetStep(), m.GetScenario())
+				continue
+			}
 		} else {
 			b.diagf(mn, "PF009", field+".metric", "metric must be an integer")
 			continue
@@ -1209,16 +1232,66 @@ func (b *builder) buildThresholds(doc *yNode) {
 			!b.takeString(item, "window", field, &th.Window) {
 			continue
 		}
+		if !verdict.KnownStatistic(th.Statistic) {
+			b.diagf(item.get("statistic"), "PF009", field+".statistic", "unknown statistic %q (want %s)", th.Statistic, strings.Join(verdict.Statistics, ", "))
+			continue
+		}
+		if !verdict.KnownComparison(th.Comparison) {
+			b.diagf(item.get("comparison"), "PF009", field+".comparison", "unknown comparison %q (want lte, lt, gte or gt)", th.Comparison)
+			continue
+		}
+		if _, err := verdict.ParseWindow(th.Window); err != nil {
+			b.diagf(item.get("window"), "PF009", field+".window", "%v", err)
+			continue
+		}
 		if ln := item.get("limit"); ln != nil {
 			f, ok := ln.float64()
 			if !ok {
-				b.diagf(ln, "PF009", field+".limit", "limit must be a number")
+				if s, isStr := ln.str(); isStr {
+					f, ok = parseLimit(s)
+				}
+			}
+			if !ok {
+				b.diagf(ln, "PF009", field+".limit", "limit must be a number, a duration such as 250ms, or a percentage such as 1%%")
 				continue
 			}
 			th.Limit = f
 		}
 		b.plan.Thresholds = append(b.plan.Thresholds, th)
 	}
+}
+
+// Measures are the metric measures the engine records. Time measures are
+// nanoseconds: latency_nano from when the op was due (intended time, so
+// queueing counts), service_nano from dispatch to completion, ttfb_nano
+// from dispatch to the first response byte.
+var Measures = []string{"latency_nano", "service_nano", "ttfb_nano"}
+
+func knownMeasure(m string) bool {
+	for _, x := range Measures {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
+
+// parseLimit reads a threshold limit written as a duration ("250ms", in
+// nanoseconds) or a percentage ("1%", as a fraction).
+func parseLimit(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if p, ok := strings.CutSuffix(s, "%"); ok {
+		f, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+		if err != nil || f < 0 {
+			return 0, false
+		}
+		return f / 100, true
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, false
+	}
+	return float64(d.Nanoseconds()), true
 }
 
 func metricShown(n *yNode) string {

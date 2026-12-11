@@ -7,4 +7,4 @@ scenarios:
     steps:
             - end: true
 thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 1, window: steady}
+  - {metric: 0, statistic: p99, comparison: lte, limit: 1}

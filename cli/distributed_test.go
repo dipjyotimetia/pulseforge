@@ -120,7 +120,7 @@ func TestAutoDistributedRun(t *testing.T) {
 		"  - name: ping\n    workload: constant:20/s\n    overload: Drop\n    slots: 1\n    inFlight: 4\n    steps:\n" +
 		"      - name: get\n        op: http\n        kind: get\n        url: " + srv.URL + "/\n        timeout: 2s\n      - end: true\n" +
 		"metrics:\n  - {scenario: ping, step: get, measure: latency_nano}\n" +
-		"thresholds:\n  - {metric: 0, statistic: p99, comparison: lte, limit: 2000000000, window: steady}\n"
+		"thresholds:\n  - {metric: 0, statistic: p99, comparison: lte, limit: 2000000000}\n"
 	if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}

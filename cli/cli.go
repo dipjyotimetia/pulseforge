@@ -315,7 +315,7 @@ func newRun(debug bool) *cobra.Command {
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow more than 10000 arrivals")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "validity gate signal=lte:1")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
 	cmd.Flags().BoolVar(&otelInsec, "otel-insecure", false, "send OTLP without TLS")
@@ -463,16 +463,30 @@ func newAdapters() *cobra.Command {
 	return parent
 }
 
+// parseGates applies --gate flags on top of the default validity gates: a
+// flag replaces the limit of the signal it names and leaves the others in
+// force. "signal=off" drops one gate. Unknown signals are refused, since a
+// gate on a counter that does not exist always passes.
 func parseGates(raw []string) (map[string]verdict.Gate, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	out := make(map[string]verdict.Gate, len(raw))
+	out := verdict.DefaultGates()
 	for _, item := range raw {
 		name, rest, ok := strings.Cut(item, "=")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("gate %q must look like signal=lte:1 or signal=off", item)
+		}
+		if !verdict.KnownSignal(name) {
+			return nil, fmt.Errorf("gate %q: unknown signal %q", item, name)
+		}
+		if rest == "off" {
+			delete(out, name)
+			continue
+		}
 		cmp, lim, ok2 := strings.Cut(rest, ":")
-		if !ok || !ok2 || name == "" || cmp == "" {
-			return nil, fmt.Errorf("gate %q must look like signal=lte:1", item)
+		if !ok2 || cmp == "" || !verdict.KnownComparison(cmp) {
+			return nil, fmt.Errorf("gate %q must look like signal=lte:1 (lte, lt, gte or gt) or signal=off", item)
 		}
 		n, err := strconv.ParseFloat(lim, 64)
 		if err != nil {
@@ -643,5 +657,5 @@ scenarios:
 metrics:
   - {scenario: ping, step: get, measure: latency_nano}
 thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 5000000000, window: steady}
+  - {metric: 0, statistic: p99, comparison: lte, limit: 5000000000}
 `

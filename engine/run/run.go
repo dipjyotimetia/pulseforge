@@ -490,6 +490,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 				if op.NativeCode != 0 {
 					rec.Add("ops.status."+itoa(uint64(op.NativeCode)), 1)
 				}
+				for _, m := range keys.forOp(op.MetricID) {
+					m.count(rec, m.key, op.OK)
+					for _, w := range m.windows {
+						if w.win.Contains(time.Duration(op.Intended - start)) {
+							m.count(rec, w.series, op.OK)
+						}
+					}
+				}
 			}
 			if op.Intended <= 0 || op.Completed < op.Intended {
 				continue
@@ -497,11 +505,18 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			if interrupted && !op.OK {
 				continue
 			}
-			lat := op.Completed - op.Intended
-			for _, key := range keys.forOp(op.MetricID) {
-				rec.Add(key, 1)
-				rec.Observe(key, lat)
-				pipe.RecordLatency(sctx, key, lat)
+			for _, m := range keys.forOp(op.MetricID) {
+				v, ok := m.value(op)
+				if !ok {
+					continue
+				}
+				m.observe(rec, m.key, v)
+				for _, w := range m.windows {
+					if w.win.Contains(time.Duration(op.Intended - start)) {
+						m.observe(rec, w.series, v)
+					}
+				}
+				pipe.RecordLatency(sctx, m.key, v)
 			}
 			// Scheduler lag belongs to the op the scheduler
 			// dispatched, not to later steps of the journey.
@@ -916,19 +931,84 @@ func rowSlots(set *data.Set) []string {
 // built by hand) fall back to recording every op into every metric, which
 // is only correct for single-metric plans.
 type metricRouter struct {
-	all    []string
-	byStep map[uint32][]string
+	all    []*metricSeries
+	byStep map[uint32][]*metricSeries
 	legacy bool
 }
 
+// metricSeries is one plan metric: its key, what it measures and the time
+// windows its thresholds read.
+type metricSeries struct {
+	key     string
+	measure string
+	windows []windowSeries
+}
+
+type windowSeries struct {
+	series string
+	win    verdict.Window
+}
+
+// value is what the metric measures for one op, in nanoseconds.
+func (m *metricSeries) value(op interp.OpSample) (int64, bool) {
+	switch m.measure {
+	case "service_nano":
+		if op.Dispatched <= 0 || op.Completed < op.Dispatched {
+			return 0, false
+		}
+		return op.Completed - op.Dispatched, true
+	case "ttfb_nano":
+		if op.Dispatched <= 0 || op.FirstByte < op.Dispatched {
+			return 0, false
+		}
+		return op.FirstByte - op.Dispatched, true
+	default:
+		return op.Completed - op.Intended, true
+	}
+}
+
+func (m *metricSeries) observe(rec *record.Recorder, series string, v int64) {
+	rec.Add(series, 1)
+	rec.Observe(series, v)
+}
+
+// count tallies every op of the metric's step, so error_rate can be judged.
+func (m *metricSeries) count(rec *record.Recorder, series string, ok bool) {
+	rec.Add(series+".total", 1)
+	if !ok {
+		rec.Add(series+".errors", 1)
+	}
+}
+
 func newMetricRouter(plan *planv0.Plan) metricRouter {
-	r := metricRouter{byStep: map[uint32][]string{}}
+	r := metricRouter{byStep: map[uint32][]*metricSeries{}}
 	metrics := plan.GetMetrics()
-	for _, m := range metrics {
+	series := make([]*metricSeries, len(metrics))
+	for i, m := range metrics {
 		if m == nil {
 			continue
 		}
-		r.all = append(r.all, metricKey(m))
+		series[i] = &metricSeries{key: metricKey(m), measure: m.GetMeasure()}
+		r.all = append(r.all, series[i])
+	}
+	for _, th := range plan.GetThresholds() {
+		id := th.GetMetricId()
+		if th.GetWindow() == "" || int(id) >= len(series) || series[id] == nil {
+			continue
+		}
+		w, err := verdict.ParseWindow(th.GetWindow())
+		if err != nil {
+			continue
+		}
+		ms := series[id]
+		name := verdict.SeriesName(ms.key, th.GetWindow())
+		dup := false
+		for _, have := range ms.windows {
+			dup = dup || have.series == name
+		}
+		if !dup {
+			ms.windows = append(ms.windows, windowSeries{series: name, win: w})
+		}
 	}
 	bound := false
 	for _, st := range plan.GetSteps() {
@@ -941,9 +1021,9 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 			continue
 		}
 		head := metrics[id-1]
-		for _, m := range metrics {
+		for i, m := range metrics {
 			if m != nil && m.GetScenario() == head.GetScenario() && m.GetStep() == head.GetStep() {
-				r.byStep[id] = append(r.byStep[id], metricKey(m))
+				r.byStep[id] = append(r.byStep[id], series[i])
 			}
 		}
 	}
@@ -951,7 +1031,7 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 	return r
 }
 
-func (r metricRouter) forOp(metricID uint32) []string {
+func (r metricRouter) forOp(metricID uint32) []*metricSeries {
 	if r.legacy {
 		return r.all
 	}
