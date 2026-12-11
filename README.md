@@ -74,6 +74,14 @@ request phases and, with tracing on, exemplars that link latency to traces:
 
 See [docs/reporting.md](docs/reporting.md) for every output.
 
+To see it all with realistic data, [deploy/demo](deploy/demo/) starts mock
+services (an HTTP shop API, WebSocket, gRPC, Pub/Sub and Temporal APIs, and
+a real Kafka broker) as the system under test, a ten-minute mixed-protocol
+load test against them, Prometheus, Grafana and Jaeger:
+`docker compose -f deploy/demo/docker-compose.yaml up -d --build`. The mock
+server records every request, and `pulseforge mock-server verify` checks the
+run's counts and percentiles against that record.
+
 ## Documentation
 
 | Area | Location |

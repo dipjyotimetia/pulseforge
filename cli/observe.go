@@ -22,13 +22,15 @@ type observeFlags struct {
 	rwInterval   time.Duration
 	otelInterval time.Duration
 	otelTraces   bool
+	otelMetrics  bool
 	outRequests  string
 	sampleRate   float64
 	junit        string
 }
 
 // register adds the flags. full is false for the worker, which has no
-// OTLP endpoint and no JUnit output (the controller judges the fleet).
+// JUnit output (the controller judges the fleet); the worker registers its
+// own --otel-endpoint and --otel-insecure.
 func (f *observeFlags) register(cmd *cobra.Command, lingerDefault time.Duration, full bool) {
 	fs := cmd.Flags()
 	fs.DurationVar(&f.linger, "metrics-linger", lingerDefault, "keep /metrics serving this long after the run ends, so a scraper gets the final values")
@@ -37,9 +39,10 @@ func (f *observeFlags) register(cmd *cobra.Command, lingerDefault time.Duration,
 	fs.DurationVar(&f.rwInterval, "prom-remote-write-interval", export.DefaultRemoteWriteInterval, "remote-write push interval")
 	fs.StringVar(&f.outRequests, "out-requests", "", "write one row per request to FILE.csv or FILE.jsonl (ts, scenario, step, vu, status, error_class, latency_ms, bytes_sent, bytes_recv, worker)")
 	fs.Float64Var(&f.sampleRate, "sample-rate", 1, "fraction of requests --out-requests keeps (0..1)")
+	fs.DurationVar(&f.otelInterval, "otel-interval", 5*time.Second, "OTLP metric export interval")
+	fs.BoolVar(&f.otelTraces, "otel-traces", true, "with --otel-endpoint: export journey and request spans and send W3C traceparent on requests")
+	fs.BoolVar(&f.otelMetrics, "otel-metrics", true, "with --otel-endpoint: also push metrics over OTLP (false sends only spans, for a trace backend such as Jaeger or Tempo)")
 	if full {
-		fs.DurationVar(&f.otelInterval, "otel-interval", 5*time.Second, "OTLP metric export interval")
-		fs.BoolVar(&f.otelTraces, "otel-traces", true, "with --otel-endpoint: export journey and request spans and send W3C traceparent on requests")
 		fs.StringVar(&f.junit, "junit", "", "write the thresholds and validity signals as JUnit XML to FILE")
 	}
 }
@@ -52,6 +55,7 @@ func (f *observeFlags) observe(otelEndpoint string) (run.Observe, error) {
 		MetricsLinger: f.linger,
 		OTELInterval:  f.otelInterval,
 		Tracing:       otelEndpoint != "" && f.otelTraces,
+		OTELNoMetrics: !f.otelMetrics,
 		OutRequests:   f.outRequests,
 		SampleRate:    f.sampleRate,
 	}

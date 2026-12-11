@@ -1,0 +1,15 @@
+# Loads the PulseForge run dashboard and the demo's client-vs-server
+# dashboard into a "PulseForge" folder.
+apiVersion: 1
+providers:
+  - name: pulseforge
+    orgId: 1
+    folder: PulseForge
+    folderUid: pulseforge
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards/pulseforge
+      foldersFromFilesStructure: false

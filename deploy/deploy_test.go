@@ -26,6 +26,7 @@ var contract = map[string][]string{
 	export.NameJourneyDur:    {"run", "scenario", "worker"},
 	export.NameChecks:        {"run", "scenario", "check", "result", "worker"},
 	export.NameVUs:           {"run", "scenario", "worker"},
+	export.NameUsers:         {"run", "scenario", "worker"},
 	export.NameInFlight:      {"run", "worker"},
 	export.NameBytesSent:     {"run", "scenario", "worker"},
 	export.NameBytesReceived: {"run", "scenario", "worker"},

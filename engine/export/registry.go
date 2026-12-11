@@ -10,6 +10,7 @@
 //	pulseforge_request_phase_seconds{run,scenario,step,phase,worker}        histogram
 //	pulseforge_journeys_total{run,scenario,outcome,worker}                  counter
 //	pulseforge_vus{run,scenario,worker}                                     gauge
+//	pulseforge_users{run,scenario,worker}                                   gauge
 //	pulseforge_in_flight{run,worker}                                        gauge
 //	pulseforge_data_sent_bytes_total{run,scenario,worker}                   counter
 //	pulseforge_data_received_bytes_total{run,scenario,worker}               counter
@@ -39,19 +40,28 @@ import (
 )
 
 // DurationBuckets are the request-duration histogram's upper bounds in
-// seconds: roughly exponential from 1ms to 60s.
+// seconds: 250us to 60s, at most about 1.33x apart up to 5s.
+// histogram_quantile interpolates linearly inside a bucket, so its error is
+// bounded by the bucket's width: the earlier 1-2.5-5-7.5-10 ladder put a
+// true p95 of 12ms anywhere in 10-25ms and was off by 19% on average (up
+// to 106%) on lognormal latencies; these bounds are off by 2.5% on average
+// (up to 21%, for a very narrow spread near 1ms), at about 2.4 times the
+// series (TestDurationBucketsQuantileError). Every earlier bound is kept,
+// so queries and Apdex thresholds on them still work.
 var DurationBuckets = []float64{
-	0.001, 0.0025, 0.005, 0.0075, 0.01, 0.025, 0.05, 0.075,
-	0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60,
+	0.00025, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.0025, 0.003, 0.004,
+	0.005, 0.006, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.025, 0.03, 0.04,
+	0.05, 0.06, 0.075, 0.1, 0.125, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6,
+	0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30, 60,
 }
 
 // PhaseBuckets are the request-phase histogram's upper bounds in seconds.
 // Connection setup and pool waits are usually well under a millisecond,
 // and a phase reused from a warm connection is 0, so they start at 10us
-// before joining DurationBuckets: with a 1ms first bound,
+// before joining DurationBuckets: with a 250us first bound,
 // histogram_quantile would put every sub-millisecond p95 near 1ms.
 var PhaseBuckets = append([]float64{
-	0.00001, 0.000025, 0.00005, 0.0001, 0.00025, 0.0005,
+	0.00001, 0.000025, 0.00005, 0.0001,
 }, DurationBuckets...)
 
 // LagBuckets are the scheduler-lag histogram's upper bounds in seconds.
@@ -105,6 +115,7 @@ const (
 	NamePhase         = "pulseforge_request_phase_seconds"
 	NameJourneys      = "pulseforge_journeys_total"
 	NameVUs           = "pulseforge_vus"
+	NameUsers         = "pulseforge_users"
 	NameInFlight      = "pulseforge_in_flight"
 	NameBytesSent     = "pulseforge_data_sent_bytes_total"
 	NameBytesReceived = "pulseforge_data_received_bytes_total"
@@ -120,7 +131,7 @@ const (
 // order. Monitoring assets are checked against it.
 var Names = []string{
 	NameRequests, NameDuration, NamePhase, NameJourneys, NameJourneyDur, NameChecks,
-	NameVUs, NameInFlight, NameBytesSent, NameBytesReceived, NameDropped,
+	NameVUs, NameUsers, NameInFlight, NameBytesSent, NameBytesReceived, NameDropped,
 	NameSchedulerLag, NameRunInfo, NameRunStart,
 }
 
@@ -184,6 +195,7 @@ type Registry struct {
 	duration sync.Map // stepKey -> *Histogram
 	journeys sync.Map // journeyKey -> *atomic.Uint64
 	vus      sync.Map // scenario -> *atomic.Int64
+	users    sync.Map // scenario -> *atomic.Int64
 	phases   sync.Map // stepKey -> *stepPhases
 	bytes    sync.Map // scenario -> *byteCounters
 	dropped  sync.Map // scenario -> *atomic.Uint64
@@ -251,6 +263,7 @@ func (r *Registry) Declare(scenarios ...string) {
 			r.journeyCounter(s, o)
 		}
 		r.vuGauge(s)
+		r.userGauge(s)
 		r.droppedCounter(s)
 		r.byteCounter(s)
 	}
@@ -274,6 +287,10 @@ func (r *Registry) journeyCounter(scenario, outcome string) *atomic.Uint64 {
 
 func (r *Registry) vuGauge(scenario string) *atomic.Int64 {
 	return loadOr(&r.vus, scenario, newI64)
+}
+
+func (r *Registry) userGauge(scenario string) *atomic.Int64 {
+	return loadOr(&r.users, scenario, newI64)
 }
 
 func (r *Registry) droppedCounter(scenario string) *atomic.Uint64 {
@@ -457,6 +474,16 @@ func (r *Registry) AddVUs(scenario string, delta int64) {
 		return
 	}
 	r.vuGauge(scenario).Add(delta)
+}
+
+// AddUsers moves a scenario's closed-loop user gauge: users started and
+// within the scenario's user target, think time included. This is the
+// summary's "VUs"; AddVUs counts journeys executing.
+func (r *Registry) AddUsers(scenario string, delta int64) {
+	if r == nil {
+		return
+	}
+	r.userGauge(scenario).Add(delta)
 }
 
 // AddInFlight moves the in-flight operation gauge.
@@ -705,6 +732,14 @@ func (r *Registry) Gather() []Family {
 	})
 	sortSamples(vu.Samples)
 	fams = append(fams, vu)
+
+	us := Family{Name: NameUsers, Type: "gauge", Help: "Closed-loop virtual users active now (started and within the user target, think time included), by scenario. Open-loop scenarios have none."}
+	r.users.Range(func(k, v any) bool {
+		us.Samples = append(us.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(v.(*atomic.Int64).Load())})
+		return true
+	})
+	sortSamples(us.Samples)
+	fams = append(fams, us)
 
 	fams = append(fams, Family{Name: NameInFlight, Type: "gauge", Help: "Operations sent and awaiting a response.", Samples: []Sample{{Labels: base(), Value: float64(r.inFlight.Load())}}})
 	bs := Family{Name: NameBytesSent, Type: "counter", Help: "Request bytes sent (headers and body, as reported by the adapter), by scenario."}

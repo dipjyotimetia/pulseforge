@@ -113,6 +113,7 @@ func newRoot() *cobra.Command {
 		newImport(),
 		newMCP(),
 		newDemoServer(),
+		newMockServer(),
 		newCapacity(),
 	)
 	return root

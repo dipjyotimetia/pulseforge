@@ -1,0 +1,196 @@
+# A mixed-protocol load test of the mock shop (pulseforge mock-server) and a
+# real Kafka broker: the demo stack in deploy/demo runs it. Every protocol
+# PulseForge supports gets a scenario, so each Grafana row has data.
+#
+# The mock's latencies are known (mock-config.yaml), so the reported numbers
+# can be checked: `pulseforge mock-server verify` compares summary.json with
+# the server's own /mock/stats (README.md).
+name: mock-shop
+seed: 7
+hardEnd: 10m
+allowHosts: [mocks, kafka]
+capabilities:
+  - adapter: http
+  - adapter: websocket
+  - adapter: grpc
+  - adapter: grpcstream
+  - adapter: kafka
+  - adapter: pubsub
+  - adapter: temporal
+dataSources:
+  # One number per journey (wrapping after 100000): user names,
+  # product ids and workflow ids come from it.
+  - {location: "range:1-100000", format: generator, selection: sequential}
+adapters:
+  kafka:
+    brokers: ["kafka:9092"]
+scenarios:
+  # Browse, add to cart and check out, as returning shoppers do.
+  - name: shopper
+    users: {count: 20, rampUp: 30s, think: 500ms-1500ms}
+    slots: 4
+    steps:
+      - name: login
+        op: http
+        kind: post
+        url: http://mocks:8080/api/login
+        headers: {Content-Type: application/json}
+        body: '{"user": "u{{0}}"}'
+        timeout: 2s
+        captures:
+          - {type: json_pointer, rule: /token, slot: 1}
+        checks:
+          - {name: got_token, expr: 'slot1.startsWith("tok_")'}
+      - name: products
+        op: http
+        kind: get
+        url: http://mocks:8080/api/products?page=2
+        timeout: 2s
+      - name: product
+        op: http
+        kind: get
+        url: http://mocks:8080/api/products/{{0}}
+        timeout: 2s
+        captures:
+          - {type: json_pointer, rule: /sku, slot: 2}
+      - pause: 200ms-600ms
+      - name: add_to_cart
+        op: http
+        kind: post
+        url: http://mocks:8080/api/cart
+        headers: {Content-Type: application/json, Authorization: "Bearer {{1}}"}
+        body: '{"sku": "{{2}}", "qty": 1}'
+        expectStatus: [201]
+        timeout: 2s
+        captures:
+          - {type: json_pointer, rule: /cart_id, slot: 3}
+      - name: checkout
+        op: http
+        kind: post
+        url: http://mocks:8080/api/checkout
+        headers: {Content-Type: application/json, Authorization: "Bearer {{1}}"}
+        body: '{"cart_id": "{{3}}"}'
+        timeout: 3s
+        captures:
+          - {type: json_pointer, rule: /body/status, slot: 2}
+        checks:
+          - {name: order_confirmed, expr: 'slot2 == "confirmed"'}
+      - end: true
+
+  # Product page reads at a steady open-loop rate.
+  - name: catalog
+    workload: constant:40/s
+    inFlight: 64
+    slots: 1
+    steps:
+      - name: product
+        op: http
+        kind: get
+        url: http://mocks:8080/api/products/{{0}}
+        timeout: 2s
+      - end: true
+
+  # A WebSocket chat session per journey: join, two messages, leave.
+  - name: chat
+    workload: constant:5/s
+    inFlight: 32
+    slots: 1
+    steps:
+      - {name: connect, op: websocket, kind: ws_connect, url: 'ws://mocks:8080/ws/chat', timeout: 2s}
+      - {name: join, op: websocket, kind: ws_send, body: '{"type":"join","user":"u{{0}}"}'}
+      - {name: joined, op: websocket, kind: ws_receive, payload: {match: '"joined"'}, timeout: 2s}
+      - {name: say, op: websocket, kind: ws_send, body: '{"type":"msg","text":"hello from {{0}}"}'}
+      - {name: ack, op: websocket, kind: ws_receive, payload: {match: '"ack"'}, timeout: 2s}
+      - {name: leave, op: websocket, kind: ws_close}
+      - end: true
+
+  # gRPC: a protobuf unary call (schema from server reflection) and a bidi
+  # stream of three frames.
+  - name: grpc
+    workload: constant:20/s
+    inFlight: 32
+    slots: 1
+    steps:
+      - name: echo
+        op: grpc
+        kind: unary
+        url: '{"target":"mocks:50051","method":"/pulseforge.refserver.v0.Echo/Echo","json":{"body":"cGluZw=="}}'
+        timeout: 2s
+      - name: talk
+        op: grpcstream
+        kind: bidi
+        url: '{"target":"mocks:50051","messages":["a","b","c"]}'
+        timeout: 2s
+      - end: true
+
+  # Kafka: produce order events to a real broker.
+  - name: orders
+    workload: constant:20/s
+    inFlight: 32
+    slots: 1
+    steps:
+      - name: produce
+        op: kafka
+        kind: produce
+        payload: {topic: orders, key: "order-{{0}}", value: '{"order":{{0}},"total":19.99}'}
+        timeout: 5s
+      - end: true
+
+  # Pub/Sub: publish payment events and pull them back from a subscription.
+  - name: payments
+    workload: constant:10/s
+    inFlight: 16
+    slots: 1
+    steps:
+      - name: publish
+        op: pubsub
+        kind: publish
+        payload: {topic: payments}
+        body: '{"payment":{{0}}}'
+        timeout: 2s
+      - name: pull
+        op: pubsub
+        kind: pull
+        payload: {topic: payments, group: payments-sub}
+        timeout: 3s
+      - end: true
+
+  # Temporal: start a fulfilment workflow, signal it, query its state.
+  - name: fulfilment
+    workload: constant:5/s
+    inFlight: 16
+    slots: 2
+    steps:
+      - name: start
+        op: temporal
+        kind: start_workflow
+        payload: {workflow: Fulfilment, id: "fulfil-{{0}}", input: '{"order":{{0}}}'}
+        timeout: 2s
+      - name: signal
+        op: temporal
+        kind: signal
+        payload: {workflow_id: "fulfil-{{0}}", signal: packed}
+        timeout: 2s
+      - name: query
+        op: temporal
+        kind: query
+        payload: {workflow_id: "fulfil-{{0}}", query: status}
+        timeout: 2s
+        captures:
+          - {type: json_pointer, rule: /output, slot: 1}
+        checks:
+          - {name: workflow_running, expr: 'slot1.contains("RUNNING")'}
+      - name: complete
+        op: temporal
+        kind: signal
+        payload: {workflow_id: "fulfil-{{0}}", signal: complete}
+        timeout: 2s
+      - end: true
+
+metrics:
+  - {scenario: shopper, step: checkout, measure: latency_nano}
+  - {scenario: catalog, step: product, measure: latency_nano}
+thresholds:
+  - {metric: 0, statistic: p95, comparison: lte, limit: 500ms}
+  - {metric: 1, statistic: p99, comparison: lte, limit: 200ms}
+  - {metric: checks, statistic: rate, comparison: gte, limit: 99%}

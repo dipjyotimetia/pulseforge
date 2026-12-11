@@ -43,6 +43,7 @@ func newLocal() *cobra.Command {
 	var tlsCert, tlsKey, tlsClientCA string
 	var gates, allows []string
 	var htmlPath, histDir, outDir, metricsBase string
+	var otel localOTel
 	cmd := &cobra.Command{
 		Use:   "local <scenario...>",
 		Short: "Run a distributed test from one command: a controller and N worker processes",
@@ -60,7 +61,10 @@ the workers measured and exits 2 (an interrupted run is invalid); a second
 signal quits at once.
 
 --gate, --allow, --duration, --html, --history and --out work as in ` + "`run`" + `,
-on the merged evidence. --max-arrivals 0 schedules what the profile needs,
+on the merged evidence. --otel-endpoint (with --otel-insecure, --otel-traces,
+--otel-metrics, --otel-interval) is handed to every worker process: each
+sends its spans and traceparent, and with --metrics-listen-base its /metrics
+carries trace_id exemplars. --max-arrivals 0 schedules what the profile needs,
 as in ` + "`run`" + `.
 
 --remote adds worker slots for other machines. The controller then listens
@@ -235,6 +239,7 @@ printed at the start.`,
 				wargs := []string{"worker", "--controller", local}
 				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, executors)...)
 				wargs = append(wargs, workerLogArgs(cmd)...)
+				wargs = append(wargs, otel.workerArgs()...)
 				if metricsBase != "" {
 					addr, err := workerMetricsAddr(metricsBase, i)
 					if err != nil {
@@ -350,6 +355,7 @@ printed at the start.`,
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
 	cmd.Flags().StringVar(&metricsBase, "metrics-listen-base", "", "serve Prometheus /metrics from each worker process: worker i listens on this host:port plus i (e.g. 127.0.0.1:9465)")
 	cmd.Flags().StringVar(&histDir, "history", "", "append this run's summary to DIR/history.jsonl")
+	otel.register(cmd)
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not echo worker output or print the summary")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 2*time.Minute, "how long to wait for every worker to register")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", time.Minute, "how long after the hard end to wait for uploads")
@@ -398,6 +404,42 @@ func workerMetricsAddr(base string, i int) (string, error) {
 		return "", fmt.Errorf("--metrics-listen-base %q: need a port that leaves room for every worker", base)
 	}
 	return net.JoinHostPort(host, strconv.Itoa(p+i)), nil
+}
+
+// localOTel are `local`'s tracing flags, handed to every worker process:
+// each exports its own spans, sends traceparent and, with
+// --metrics-listen-base, puts trace_id exemplars on its /metrics.
+type localOTel struct {
+	endpoint string
+	insecure bool
+	traces   bool
+	metrics  bool
+	interval time.Duration
+}
+
+func (o *localOTel) register(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.StringVar(&o.endpoint, "otel-endpoint", "", "OTLP HTTP endpoint (host:port) every worker process sends spans and metrics to")
+	f.BoolVar(&o.insecure, "otel-insecure", false, "send OTLP without TLS")
+	f.BoolVar(&o.traces, "otel-traces", true, "with --otel-endpoint: export journey and request spans and send W3C traceparent on requests")
+	f.BoolVar(&o.metrics, "otel-metrics", true, "with --otel-endpoint: also push metrics over OTLP (false sends only spans)")
+	f.DurationVar(&o.interval, "otel-interval", 5*time.Second, "OTLP metric export interval")
+}
+
+// workerArgs are the worker flags for these settings; none without an
+// endpoint.
+func (o *localOTel) workerArgs() []string {
+	if o.endpoint == "" {
+		return nil
+	}
+	out := []string{"--otel-endpoint", o.endpoint,
+		"--otel-traces=" + strconv.FormatBool(o.traces),
+		"--otel-metrics=" + strconv.FormatBool(o.metrics),
+		"--otel-interval", o.interval.String()}
+	if o.insecure {
+		out = append(out, "--otel-insecure")
+	}
+	return out
 }
 
 // workerPassThrough is the worker flags that must match `local`'s own:

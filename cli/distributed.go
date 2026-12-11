@@ -496,6 +496,8 @@ func newWorker() *cobra.Command {
 	var addr, secret, subject, token string
 	var tlsOn bool
 	var tlsCA, tlsCert, tlsKey, tlsServerName, metricsAt string
+	var otelEP string
+	var otelInsecure bool
 	var obsFlags observeFlags
 	var executors int
 	var shard, count uint32
@@ -555,7 +557,7 @@ func newWorker() *cobra.Command {
 			// Data files resolve next to the first scenario, as in `run`.
 			base := filepath.Dir(args[0])
 			fileAllows := readAllowFile(filepath.Join(base, ".pulseforge", "allow"))
-			observe, oerr := obsFlags.observe("")
+			observe, oerr := obsFlags.observe(otelEP)
 			if oerr != nil {
 				return &ExitError{Code: 3, Err: oerr}
 			}
@@ -565,6 +567,14 @@ func newWorker() *cobra.Command {
 				c.Observe.RemoteWrite = observe.RemoteWrite
 				c.Observe.OutRequests = observe.OutRequests
 				c.Observe.SampleRate = observe.SampleRate
+				// Tracing: spans per journey and request, traceparent on
+				// requests, and trace_id exemplars on this worker's
+				// /metrics, as in `run`.
+				c.OTELEndpoint = otelEP
+				c.OTELInsecure = otelInsecure
+				c.Observe.Tracing = observe.Tracing
+				c.Observe.OTELInterval = observe.OTELInterval
+				c.Observe.OTELNoMetrics = observe.OTELNoMetrics
 				if observe.RemoteWrite != nil || observe.OutRequests != "" {
 					c.Status = cmd.ErrOrStderr()
 				}
@@ -593,6 +603,8 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&token, "token", "", "pre-issued worker or join token from `pulseforge token` (or set "+tokenEnv+"); a join token also needs --subject")
 	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics while the shard runs")
 	obsFlags.register(cmd, 15*time.Second, false)
+	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port) for this worker's spans and metrics")
+	cmd.Flags().BoolVar(&otelInsecure, "otel-insecure", false, "send OTLP without TLS")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .pulseforge/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")

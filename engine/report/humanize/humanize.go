@@ -210,7 +210,9 @@ func StatisticUnit(stat string) Unit {
 	switch stat {
 	case "count", "errors":
 		return UnitCount
-	case "error_rate":
+	case "error_rate", "rate":
+		// rate is a check's pass fraction (the compiler allows it only on
+		// checks and checks.<name>).
 		return UnitFraction
 	}
 	return UnitNanos

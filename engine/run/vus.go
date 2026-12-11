@@ -99,8 +99,10 @@ func (r *runner) runVU(u vuUser) {
 			activeVU = on
 			if on {
 				r.live.vus.Add(1)
+				r.obs.userActive(u.scenario, 1)
 			} else {
 				r.live.vus.Add(-1)
+				r.obs.userActive(u.scenario, -1)
 			}
 		}
 	}

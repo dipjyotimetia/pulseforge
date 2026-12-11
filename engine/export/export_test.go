@@ -41,6 +41,7 @@ func fed() *Registry {
 	r.Journey("browse", OutcomeCompleted)
 	r.Journey("browse", OutcomeFailed)
 	r.AddVUs("browse", 2)
+	r.AddUsers("browse", 3)
 	r.AddInFlight(3)
 	r.DroppedArrival("browse")
 	r.SchedulerLag(int64(200 * time.Microsecond))
@@ -91,6 +92,7 @@ func TestExpositionIsValidAndFollowsContract(t *testing.T) {
 		NamePhase:         dto.MetricType_HISTOGRAM,
 		NameJourneys:      dto.MetricType_COUNTER,
 		NameVUs:           dto.MetricType_GAUGE,
+		NameUsers:         dto.MetricType_GAUGE,
 		NameInFlight:      dto.MetricType_GAUGE,
 		NameBytesSent:     dto.MetricType_COUNTER,
 		NameBytesReceived: dto.MetricType_COUNTER,
@@ -303,9 +305,10 @@ func TestHistogramBuckets(t *testing.T) {
 		{"lag at the gate", LagBuckets, 2_000_000, 0.002},
 		{"lag just over the gate", LagBuckets, 2_000_001, 0.003},
 		{"lag well under", LagBuckets, 30_000, 0.00005},
-		{"request 3ms", DurationBuckets, 3_000_000, 0.005},
+		{"request 3ms", DurationBuckets, 3_000_000, 0.003},
+		{"request just over 3ms", DurationBuckets, 3_000_001, 0.004},
 		{"journey 90s", JourneyBuckets, 90 * 1e9, 120},
-		{"negative is zero", DurationBuckets, -5, 0.001},
+		{"negative is zero", DurationBuckets, -5, 0.00025},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
