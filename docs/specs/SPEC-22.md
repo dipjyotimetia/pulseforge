@@ -6,7 +6,7 @@
 
 ## Scope
 
-A **run manager** owns one run’s lifecycle and speaks the Worker gRPC contract already generated from `contracts/worker/v0/worker.proto`. A worker process registers, heartbeats, receives scenario commands, executes the existing `engine/run` loop for its assignment, and uploads the evidence directory bytes.
+A **run manager** owns one run’s lifecycle and speaks the Worker gRPC contract already generated from `contracts/worker/v0/worker.proto`. A worker process registers, heartbeats, receives scenario commands, executes the existing `internal/engine/run` loop for its assignment, and uploads the evidence directory bytes.
 
 Standalone `pulseforge run` is unchanged. Distributed mode is an additional server and client over the same plan and evidence types.
 

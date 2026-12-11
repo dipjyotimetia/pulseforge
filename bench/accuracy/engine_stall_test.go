@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/compiler"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 )
 
 // stallServer answers in about 2ms, except that every request arriving in

@@ -10,7 +10,7 @@ A Go plan builder that emits `plan.v0.Plan` and stamps `Header.ContentDigest` wi
 
 ## Interfaces
 
-Package `sdk/plan`.
+Package `pkg/plan`.
 
 ```text
 New(name string) *Builder

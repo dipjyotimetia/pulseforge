@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/dipjyotimetia/pulseforge/cli"
+	"github.com/dipjyotimetia/pulseforge/internal/cli"
 )
 
 func main() {

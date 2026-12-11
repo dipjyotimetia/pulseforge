@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/adapters/echo/go/echo"
 	"github.com/dipjyotimetia/pulseforge/conformance/adapter/host"
+	"github.com/dipjyotimetia/pulseforge/examples/echo-adapter/go/echo"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -54,7 +54,7 @@ func TestEchoInProcess(t *testing.T) {
 
 func TestEchoSubprocess(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
-	echoMain := filepath.Join(repoRoot, "adapters", "echo", "go")
+	echoMain := filepath.Join(repoRoot, "examples", "echo-adapter", "go")
 
 	socket := filepath.Join(os.TempDir(), fmt.Sprintf("pulseforge-echo-test-%d.sock", time.Now().UnixNano()))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

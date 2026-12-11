@@ -10,9 +10,9 @@ Three built-in adapters, each implementing `port.Builtin`, contract version `0.1
 
 | Package | Name | Kinds | Shape |
 | --- | --- | --- | --- |
-| `adapters/pubsub` | `pubsub` | `publish`, `pull` | Call |
-| `adapters/grpcstream` | `grpcstream` | `bidi` | Stream |
-| `adapters/ws` | `websocket` | `websocket` | Call |
+| `internal/adapters/pubsub` | `pubsub` | `publish`, `pull` | Call |
+| `internal/adapters/grpcstream` | `grpcstream` | `bidi` | Stream |
+| `internal/adapters/ws` | `websocket` | `websocket` | Call |
 
 None of them register kind `step`.
 

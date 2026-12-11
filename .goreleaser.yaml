@@ -19,9 +19,9 @@ builds:
       - -trimpath
     ldflags:
       - -s -w
-      - -X github.com/dipjyotimetia/pulseforge/cli.Version={{ .Version }}
-      - -X github.com/dipjyotimetia/pulseforge/cli.Commit={{ .ShortCommit }}
-      - -X github.com/dipjyotimetia/pulseforge/cli.Date={{ .Date }}
+      - -X github.com/dipjyotimetia/pulseforge/internal/cli.Version={{ .Version }}
+      - -X github.com/dipjyotimetia/pulseforge/internal/cli.Commit={{ .ShortCommit }}
+      - -X github.com/dipjyotimetia/pulseforge/internal/cli.Date={{ .Date }}
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     ignore:

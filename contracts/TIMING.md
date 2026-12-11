@@ -44,7 +44,7 @@ Percentiles (p50, p95, p99, …) are taken over the population named by the thre
 
 Besides the four timestamps, an adapter may report where an operation's time went, as named durations in
 `adapterv0.Outcome.phases_nano` (nanoseconds). The canonical names are k6-aligned and defined in
-`engine/opmeta` (`opmeta.Phases`, in this order):
+`internal/engine/opmeta` (`opmeta.Phases`, in this order):
 
 | Phase | Time spent |
 | --- | --- |

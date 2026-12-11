@@ -44,7 +44,7 @@
 
 ## Acceptance
 
-- **New user path:** `init` → edit scenario → `run` against bundled refserver docs → **passing report** with only `--help` and README (scripted in `cli/e2e`).
+- **New user path:** `init` → edit scenario → `run` against bundled refserver docs → **passing report** with only `--help` and README (scripted in `internal/cli/e2e`).
 - **Debug pinpoints** failing extraction to **source line** in induced fixture.
 - All subcommands return SPEC-14 exit codes on `run`/`report` failures.
 

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/engine/export"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
 	"github.com/goccy/go-yaml"
 )
 

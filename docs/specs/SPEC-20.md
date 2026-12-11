@@ -10,7 +10,7 @@ A Go **SDK** that hosts an adapter behind adapter contract v0, and a **conforman
 
 ## Interfaces
 
-Package `adapter-sdk/go` (Go import `github.com/dipjyotimetia/pulseforge/adapter-sdk/go`):
+Package `pkg/adaptersdk/` (Go import `github.com/dipjyotimetia/pulseforge/pkg/adaptersdk`):
 
 ```text
 type Handler interface {
@@ -28,7 +28,7 @@ func Serve(ctx, net.Listener, Handler) error
 
 `Subscribe` may be left unimplemented (the SDK returns `codes.Unimplemented`). Sessions answer `SessionReady` on open and `SessionPong` on ping.
 
-Package `conformance/adapterkit`:
+Package `pkg/adapterkit`:
 
 ```text
 type Case struct {
@@ -52,7 +52,7 @@ func Run(ctx, *grpc.ClientConn, []Case) error
 
 ## Acceptance
 
-- A handler that echoes the payload passes `conformance/adapterkit.Run` over an in-memory listener.
+- A handler that echoes the payload passes `pkg/adapterkit.Run` over an in-memory listener.
 - The existing echo server passes the same kit for kind `echo`.
 - Cancelling an in-flight handler context yields `CANCELLED` on the outcome.
 - Two `Shutdown` calls do not return an error.
@@ -61,4 +61,4 @@ func Run(ctx, *grpc.ClientConn, []Case) error
 
 - [ ] SDK server with credits, cancel, sessions, and Execute.
 - [ ] Conformance kit `Run`.
-- [ ] Tests against a tiny echo handler and `adapters/echo/go/echo`.
+- [ ] Tests against a tiny echo handler and `examples/echo-adapter/go/echo`.

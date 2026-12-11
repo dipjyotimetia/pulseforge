@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/engine/export"
-	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
 )
 
 // exported is what a fully fed engine/export registry gathers: every family

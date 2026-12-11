@@ -108,4 +108,4 @@ Each run's start is an annotation, from
 
 The metrics are described in [docs/observability.md](../../docs/observability.md).
 `deploy/deploy_test.go` checks that every query uses metrics and labels that
-`engine/export` exports.
+`internal/engine/export` exports.

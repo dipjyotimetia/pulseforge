@@ -11,7 +11,7 @@ This is instrumentation, not a tracing product. The engine still records evidenc
 
 ## Interfaces
 
-Package `engine/otel`:
+Package `internal/engine/otel`:
 
 ```text
 type Config struct {

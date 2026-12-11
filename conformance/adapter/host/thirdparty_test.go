@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/adapters/kafka"
 	"github.com/dipjyotimetia/pulseforge/conformance/adapter/host"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/adapters/kafka"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"

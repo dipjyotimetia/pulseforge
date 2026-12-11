@@ -18,7 +18,7 @@ Assign(workers, scenarios) []Assignment
 
 `Assignment` is `worker_slot`, `scenario_index`, `shard_id`, `shard_count`. Workers are spread round-robin across scenarios. `shard_count` is how many workers share that scenario. `shard_id` is this worker’s index in that group, starting at 0. `workers < 1` or `scenarios < 1` returns an error. Extra workers beyond `scenarios` share earlier scenarios (shard_count > 1). Fewer workers than scenarios means some workers own more than one assignment; the function returns one assignment per worker slot, covering scenario `slot % scenarios`, and a second pass is not required — uncovered scenarios are assigned by giving worker `i` scenario `i % scenarios` when `workers < scenarios`, and the returned slice length is `max(workers, scenarios)` so every scenario has a shard. When `workers >= scenarios`, length is `workers`.
 
-Package `engine/correlator`:
+Package `internal/engine/correlator`:
 
 | API | Contract |
 | --- | --- |

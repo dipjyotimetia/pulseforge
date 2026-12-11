@@ -9,7 +9,7 @@ A built-in adapter of kinds `start_workflow`, `signal`, and `query` (shape `Call
 
 ## Interfaces
 
-Package `adapters/temporal`. Implements `port.Builtin`.
+Package `internal/adapters/temporal`. Implements `port.Builtin`.
 
 Payload JSON:
 
