@@ -92,8 +92,12 @@ func TestUnaryPhasesOnFailure(t *testing.T) {
 	}
 	assertPhases(t, out)
 	// The request went out; the op then waited for an answer until the
-	// deadline.
-	if ph := out.GetPhasesNano(); ph["waiting"] < int64(100*time.Millisecond) || ph["receiving"] != 0 {
+	// deadline. The server gets the deadline too (grpc-timeout), so its
+	// DEADLINE_EXCEEDED trailer can land a moment before the client's own
+	// timer fires; the trailer then opens a short receiving phase at the
+	// very end. Waiting must still hold the time, and receiving can only be
+	// that tail.
+	if ph := out.GetPhasesNano(); ph["waiting"] < int64(100*time.Millisecond) || ph["receiving"] > int64(20*time.Millisecond) {
 		t.Fatalf("timed out waiting: %v", ph)
 	}
 
