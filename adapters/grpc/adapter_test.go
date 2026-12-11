@@ -260,6 +260,9 @@ func TestUnknownKind(t *testing.T) {
 	}
 }
 
+// slowReply is how long the echo server holds a "slow" request.
+const slowReply = 40 * time.Millisecond
+
 type echoServer struct {
 	mu    sync.Mutex
 	trace string
@@ -276,6 +279,9 @@ func (e *echoServer) echo(ctx context.Context, req []byte) (*[]byte, error) {
 		e.mu.Unlock()
 	}
 	body, _ := field1(req)
+	if body == "slow" {
+		time.Sleep(slowReply)
+	}
 	if body == "block" {
 		<-ctx.Done()
 		return nil, status.FromContextError(ctx.Err()).Err()
@@ -320,18 +326,16 @@ func startEcho(t *testing.T) (string, *echoServer) {
 	return lis.Addr().String(), impl
 }
 
-func TestFinishFirstByteUsesTTFB(t *testing.T) {
+// An op that never reached a connection reports every phase as 0 and its
+// first byte at completion.
+func TestFinishWithoutCall(t *testing.T) {
 	dispatched := mono()
-	const ttfb = int64(5 * time.Millisecond)
-	out := finish(&adapterv0.Operation{}, dispatched, adapterv0.Status_OK, codes.OK, nil, "", "", 0, ttfb)
-	if out.GetFirstByteMonoNano() != dispatched+ttfb {
-		t.Fatalf("first byte %d want %d", out.GetFirstByteMonoNano(), dispatched+ttfb)
+	out := finish(&adapterv0.Operation{}, dispatched, adapterv0.Status_REJECTED, codes.OK, nil, "rejected", "x", nil)
+	if out.GetFirstByteMonoNano() != out.GetCompletedMonoNano() || out.GetCompletedMonoNano() < dispatched {
+		t.Fatalf("dispatched %d first %d completed %d", dispatched, out.GetFirstByteMonoNano(), out.GetCompletedMonoNano())
 	}
-	if out.GetCompletedMonoNano() < out.GetFirstByteMonoNano() {
-		t.Fatalf("completed %d before first byte %d", out.GetCompletedMonoNano(), out.GetFirstByteMonoNano())
-	}
-	if out.GetPhasesNano()["ttfb"] != ttfb {
-		t.Fatalf("ttfb phase %d", out.GetPhasesNano()["ttfb"])
+	if sum := assertPhases(t, out); sum != 0 {
+		t.Fatalf("phases %v", out.GetPhasesNano())
 	}
 }
 
@@ -354,16 +358,31 @@ func assertClock(t *testing.T, out *adapterv0.Outcome) {
 	if out.GetDispatchedMonoNano() > out.GetFirstByteMonoNano() || out.GetFirstByteMonoNano() > out.GetCompletedMonoNano() {
 		t.Fatalf("clock dispatched=%d first=%d completed=%d", out.GetDispatchedMonoNano(), out.GetFirstByteMonoNano(), out.GetCompletedMonoNano())
 	}
+	assertPhases(t, out)
+}
+
+var grpcPhases = []string{"blocked", "connect", "sending", "waiting", "receiving"}
+
+// assertPhases checks the outcome carries exactly the gRPC phases, none
+// negative, adding up to no more than the op's duration, and returns their sum.
+func assertPhases(t *testing.T, out *adapterv0.Outcome) int64 {
+	t.Helper()
 	ph := out.GetPhasesNano()
-	if ph["connect"] < 0 || ph["ttfb"] < 0 {
-		t.Fatalf("phases %+v", ph)
+	if len(ph) != len(grpcPhases) {
+		t.Fatalf("phases %v, want %v", ph, grpcPhases)
 	}
-	if _, ok := ph["connect"]; !ok {
-		t.Fatal("missing connect phase")
+	var sum int64
+	for _, k := range grpcPhases {
+		v, ok := ph[k]
+		if !ok || v < 0 {
+			t.Fatalf("phase %s = %d (present %v)", k, v, ok)
+		}
+		sum += v
 	}
-	if _, ok := ph["ttfb"]; !ok {
-		t.Fatal("missing ttfb phase")
+	if total := out.GetCompletedMonoNano() - out.GetDispatchedMonoNano(); sum > total {
+		t.Fatalf("phases sum %d > op duration %d: %v", sum, total, ph)
 	}
+	return sum
 }
 
 // Ops that set different authorities on one target get their own pooled

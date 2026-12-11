@@ -400,3 +400,34 @@ func TestRenderJoinSecret(t *testing.T) {
 		}
 	}
 }
+
+// LogFormat reaches the controller and worker containers as --log-format;
+// empty passes nothing, and an unknown format is refused.
+func TestRenderLogFormat(t *testing.T) {
+	plan := &planv0.Plan{Header: &planv0.Header{HardEndUnixNano: int64(time.Minute)}, Scenarios: []*planv0.Scenario{{InFlightCeiling: 2}}}
+	files := []ScenarioFile{{Name: "s.yaml", Content: []byte("name: run-1\n")}}
+	in := RenderInput{Image: "img", RunID: "run-1", Workers: 1, Plan: plan, Scenarios: files, InsecurePlaintext: true}
+	argsOf := func(in RenderInput) (ctrl, worker string) {
+		docs := renderDocs(t, in)
+		c := findDoc(t, docs, "Job", "pulseforge-run-1-controller")
+		w := findDoc(t, docs, "Job", "pulseforge-run-1-worker")
+		return strings.Join(c.Spec.Template.Spec.Containers[0].Args, " "), strings.Join(w.Spec.Template.Spec.Containers[0].Args, " ")
+	}
+	ctrl, worker := argsOf(in)
+	if strings.Contains(ctrl, "--log-format") || strings.Contains(worker, "--log-format") {
+		t.Fatalf("empty LogFormat added a flag: %s | %s", ctrl, worker)
+	}
+	in.LogFormat = "json"
+	ctrl, worker = argsOf(in)
+	if !strings.Contains(ctrl, "--log-format json") || !strings.Contains(worker, "--log-format json") {
+		t.Fatalf("json LogFormat: %s | %s", ctrl, worker)
+	}
+	// The scenario paths stay the last arguments.
+	if !strings.HasSuffix(ctrl, "s.yaml") || !strings.HasSuffix(worker, "s.yaml") {
+		t.Fatalf("scenario not last: %s | %s", ctrl, worker)
+	}
+	in.LogFormat = "xml"
+	if _, err := Render(in); err == nil {
+		t.Fatal("unknown log format rendered")
+	}
+}

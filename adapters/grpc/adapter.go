@@ -12,7 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/grpcobs"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
@@ -22,7 +24,6 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -37,7 +38,12 @@ const (
 var monoOrigin = time.Now()
 
 func mono() int64 {
-	d := time.Since(monoOrigin)
+	return toMono(time.Now())
+}
+
+// toMono converts a time (with its monotonic reading) to mono nanoseconds.
+func toMono(t time.Time) int64 {
+	d := t.Sub(monoOrigin)
 	if d < 0 {
 		return 0
 	}
@@ -91,8 +97,8 @@ const defaultCallTimeout = 60 * time.Second
 
 type pooledConn struct {
 	conn *grpc.ClientConn
-	mu   sync.Mutex
-	upAt time.Time
+	// obs times the connection's transport and its calls' phases.
+	obs *grpcobs.Handler
 }
 
 type requestPayload struct {
@@ -149,28 +155,6 @@ func (rawCodec) Unmarshal(data []byte, v any) error {
 	}
 	*dst = append([]byte(nil), data...)
 	return nil
-}
-
-type connStats struct{ c *pooledConn }
-
-func (s connStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
-	return ctx
-}
-
-func (s connStats) HandleRPC(context.Context, stats.RPCStats) {}
-
-func (s connStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
-	return ctx
-}
-
-func (s connStats) HandleConn(_ context.Context, st stats.ConnStats) {
-	if _, ok := st.(*stats.ConnBegin); ok {
-		s.c.mu.Lock()
-		if s.c.upAt.IsZero() {
-			s.c.upAt = time.Now()
-		}
-		s.c.mu.Unlock()
-	}
 }
 
 // New returns a gRPC unary adapter. Prepare may run before Execute.
@@ -305,24 +289,24 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	dispatched := mono()
 	if op.GetKind() != "unary" {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "unknown kind "+op.GetKind(), 0, 0), nil
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "unknown kind "+op.GetKind(), nil), nil
 	}
 	var payload requestPayload
 	if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "invalid payload", 0, 0), nil
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "invalid payload", nil), nil
 	}
 	payload.Target = strings.TrimSpace(payload.Target)
 	payload.Method = strings.TrimSpace(payload.Method)
 	if payload.Target == "" || payload.Method == "" {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "target and method are required", 0, 0), nil
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "target and method are required", nil), nil
 	}
 	host, err := hostOf(payload.Target)
 	if err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "invalid target", 0, 0), nil
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "invalid target", nil), nil
 	}
 	pol := a.policy()
 	if err := pol.vet(host); err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), nil), nil
 	}
 	if _, has := ctx.Deadline(); !has && pol.timeout > 0 {
 		// Only when the step set no timeout (and the engine no default),
@@ -342,8 +326,11 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	pc, err := a.connFor(payload.Target, mode, strings.TrimSpace(payload.Authority), useTLS, pol)
 	if err != nil {
-		return failOutcome(ctx, op, dispatched, err, nil, 0, 0), nil
+		return failOutcome(ctx, op, dispatched, err, nil, nil), nil
 	}
+	// The op needs the connection from here (reflection may dial it).
+	call := &grpcobs.Call{}
+	call.Begin(pc.obs, pc.conn.GetState() == connectivity.Ready)
 
 	var (
 		raw   []byte
@@ -354,16 +341,16 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		sch, mdesc, err = a.describe(ctx, pc, payload.Target+"|"+mode, payload.Method, pol)
 		if err != nil {
 			if ctx.Err() != nil {
-				return failOutcome(ctx, op, dispatched, ctx.Err(), nil, 0, 0), nil
+				return failOutcome(ctx, op, dispatched, ctx.Err(), nil, call), nil
 			}
-			return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
+			return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), call), nil
 		}
 		raw, err = sch.encodeJSON(mdesc, jsonBody(payload.JSON))
 	} else {
 		raw, err = encodeRequest(payload)
 	}
 	if err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), call), nil
 	}
 
 	md := metadata.New(payload.Metadata)
@@ -372,27 +359,13 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 			md.Set("traceparent", tp)
 		}
 	}
-	callCtx := metadata.NewOutgoingContext(ctx, md)
-
-	state := pc.conn.GetState()
-	pc.mu.Lock()
-	wasUp := state == connectivity.Ready && !pc.upAt.IsZero()
-	pc.mu.Unlock()
+	callCtx := grpcobs.WithCall(metadata.NewOutgoingContext(ctx, md), call)
 
 	var resp []byte
-	start := time.Now()
 	invokeErr := pc.conn.Invoke(callCtx, payload.Method, &raw, &resp, grpc.ForceCodec(rawCodec{}))
-	ttfb := time.Since(start).Nanoseconds()
-	var connectNS int64
-	if !wasUp {
-		pc.mu.Lock()
-		up := pc.upAt
-		pc.mu.Unlock()
-		if up.After(start) {
-			connectNS = up.Sub(start).Nanoseconds()
-		}
-	}
-	out := failOutcome(ctx, op, dispatched, invokeErr, &resp, connectNS, ttfb)
+	sent, recv := call.Bytes()
+	opmeta.AddBytes(ctx, sent, recv)
+	out := failOutcome(ctx, op, dispatched, invokeErr, &resp, call)
 	if mdesc != nil && invokeErr == nil {
 		out.CapturesJson = captureWith(codes.OK, resp, sch.decodeJSON(mdesc, resp))
 	}
@@ -517,10 +490,10 @@ func newConn(target, authority string, useTLS bool, pol policy) (*pooledConn, er
 	} else {
 		creds = insecure.NewCredentials()
 	}
-	pc := &pooledConn{}
+	pc := &pooledConn{obs: &grpcobs.Handler{}}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
-		grpc.WithStatsHandler(connStats{c: pc}),
+		grpc.WithStatsHandler(pc.obs),
 	}
 	if !lab {
 		// Vet what the target resolves to at dial time, not only its
@@ -657,7 +630,7 @@ func field1(b []byte) (string, bool) {
 	return "", false
 }
 
-func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error, resp *[]byte, connectNS, ttfbNS int64) *adapterv0.Outcome {
+func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error, resp *[]byte, call *grpcobs.Call) *adapterv0.Outcome {
 	st, code, class, msg := classify(ctx, err)
 	var cap []byte
 	if resp != nil || err == nil || st != adapterv0.Status_REJECTED {
@@ -667,7 +640,7 @@ func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64,
 		}
 		cap = capture(code, raw)
 	}
-	return finish(op, dispatched, st, code, cap, class, msg, connectNS, ttfbNS)
+	return finish(op, dispatched, st, code, cap, class, msg, call)
 }
 
 func classify(ctx context.Context, err error) (adapterv0.Status, codes.Code, string, string) {
@@ -728,15 +701,21 @@ func captureWith(code codes.Code, raw []byte, js json.RawMessage) []byte {
 	return blob
 }
 
-func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, code codes.Code, cap []byte, class, msg string, connectNS, ttfbNS int64) *adapterv0.Outcome {
-	if connectNS < 0 {
-		connectNS = 0
+// finish builds an outcome. call, when the op got as far as needing a
+// connection, supplies the phases and the first response time; otherwise
+// every phase is 0.
+func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, code codes.Code, cap []byte, class, msg string, call *grpcobs.Call) *adapterv0.Outcome {
+	completed := max(mono(), dispatched)
+	first := completed
+	var phases map[string]int64
+	if call != nil {
+		phases = call.Phases(completed, toMono)
+		if r := call.FirstResponse(toMono); r > 0 {
+			first = min(max(r, dispatched), completed)
+		}
+	} else {
+		phases = (&grpcobs.Call{}).Phases(completed, toMono)
 	}
-	if ttfbNS < 0 {
-		ttfbNS = 0
-	}
-	first := max(dispatched+ttfbNS, dispatched)
-	completed := max(mono(), first)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""
@@ -749,12 +728,9 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, code
 		DispatchedMonoNano: dispatched,
 		FirstByteMonoNano:  first,
 		CompletedMonoNano:  completed,
-		PhasesNano: map[string]int64{
-			"connect": connectNS,
-			"ttfb":    ttfbNS,
-		},
-		ErrorClass:   class,
-		ErrorMessage: msg,
+		PhasesNano:         phases,
+		ErrorClass:         class,
+		ErrorMessage:       msg,
 	}
 }
 

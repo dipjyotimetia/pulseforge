@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	mrand "math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +31,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/engine/export"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/pulseforge/internal/logging"
 )
 
 type dialCtxKey struct{}
@@ -132,6 +135,9 @@ func defaultWorkerRetries() workerRetries {
 // Shard id, shard count, and the scenario filter come from the register binding.
 // The shardID and shardCount arguments are ignored.
 // exec nil selects run.Execute. HardEnd is the plan deadline with no extra cap.
+// The logger in ctx (logging.NewContext) receives the worker's lifecycle
+// events with component=worker, run_id and worker_id; the token never
+// appears in them.
 func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, _, _ uint32, exec ExecFunc) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -146,15 +152,17 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	defer closeIdle()
 
 	subject := "worker"
-	if role, sub, _, ok := splitToken(token); ok && sub != "" && role != RoleJoin {
+	if sub := TokenWorkerID(token); sub != "" {
 		// A token with an expiry carries subject|run|expiry; the worker
 		// id is the subject alone.
-		sub, _, _ = strings.Cut(sub, scopeSep)
 		subject = sub
 	}
 	if inst, _ := ctx.Value(instanceCtxKey{}).(string); inst != "" {
 		subject = inst
 	}
+	baseLog := logging.FromContext(ctx).With(logging.KeyComponent, logging.ComponentWorker, logging.KeyRunID, planRunID(plan))
+	log := baseLog.With(logging.KeyWorkerID, subject)
+	ctx = logging.NewContext(ctx, log)
 	sum, err := canonical.Digest(plan)
 	if err != nil {
 		return fmt.Errorf("controller: plan digest: %w", err)
@@ -174,6 +182,8 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	auth.Set("Authorization", "Bearer "+token)
 	retries := defaultWorkerRetries()
 	version, _ := ctx.Value(engineVersionCtxKey{}).(string)
+	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
+		slog.String("controller", redactURL(controllerURL(addr, ctx.Value(tlsCtxKey{}) != nil))))
 	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
 		RunId:             planRunID(plan),
 		WorkerInstanceId:  subject,
@@ -197,8 +207,23 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	if interval <= 0 {
 		interval = defaultHeartbeat
 	}
+	if id := reg.GetWorkerId(); id != "" && id != subject {
+		log = baseLog.With(logging.KeyWorkerID, id)
+		ctx = logging.NewContext(ctx, log)
+	}
+	logging.Event(log, slog.LevelInfo, evWorkerRegistered, "registered with the controller",
+		scenariosAttr(reg.GetBinding().GetScenarioIndices()),
+		slog.Uint64("shard", uint64(reg.GetBinding().GetShardId())),
+		slog.Uint64("shard_count", uint64(reg.GetBinding().GetShardCount())),
+		slog.Uint64("fence", reg.GetFencingToken()),
+		logging.Millis("heartbeat_ms", interval),
+		slog.Time("lease_expiry", time.Unix(0, reg.GetLeaseExpiryUnixNano())),
+		slog.Bool("join", reg.GetSessionToken() != ""),
+	)
 	ctl := newRunControl()
+	ctl.log = log
 	sess := &workerSession{
+		log:        log,
 		client:     client,
 		header:     sessHeader,
 		interval:   interval,
@@ -227,6 +252,11 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	case <-ctl.started:
 	}
 	start := ctl.startCommand()
+	logging.Event(log, slog.LevelInfo, evWorkerStart, "start received",
+		slog.Time("scheduled_start", time.Unix(0, start.GetScheduledStartUnixNano())),
+		slog.Time("hard_end", time.Unix(0, start.GetHardEndUnixNano())),
+		slog.Uint64("max_arrivals", start.GetMaxArrivals()),
+	)
 
 	outDir, err := os.MkdirTemp("", "pulseforge-worker-*")
 	if err != nil {
@@ -285,7 +315,14 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	scheduled := toLocalClock(start.GetScheduledStartUnixNano(), offset)
 	// Every worker of a run gets the same scheduled start. Waiting for it lines
 	// up the shards' arrival processes, so the fleet-wide rate ramps together.
-	if wait := startDelay(scheduled, time.Now()); wait > 0 {
+	wait := startDelay(scheduled, time.Now())
+	logging.Event(log, slog.LevelInfo, evWorkerShardStart, "shard starting",
+		logging.Millis("start_wait_ms", wait),
+		logging.Millis("clock_offset_ms", offset),
+		slog.Uint64("shard", uint64(shardID)),
+		slog.Uint64("shard_count", uint64(shardCount)),
+	)
+	if wait > 0 {
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -325,13 +362,20 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	if tune != nil {
 		tune(&cfg)
 	}
+	execStart := time.Now()
 	summary, err := exec(execCtx, cfg)
 	if leaseLost.Load() {
+		logging.Event(log, slog.LevelError, evWorkerLeaseLost, "lease lost during the run; load stopped and evidence not uploaded",
+			slog.String("reason", sessErr(sess).Error()))
 		return fmt.Errorf("controller: lease lost during the run; load stopped and evidence not uploaded: %w", sessErr(sess))
 	}
 	if err != nil {
 		return fmt.Errorf("controller: execute: %w", err)
 	}
+	logging.Event(log, slog.LevelInfo, evWorkerShardDone, "shard finished",
+		sinceMs("duration_ms", execStart),
+		slog.Int("exit_code", summary.ExitCode),
+	)
 	bundleDir := summary.BundleDir
 	if bundleDir == "" {
 		bundleDir = outDir
@@ -355,6 +399,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			BundleBytes: zipped,
 		},
 	}
+	upStart := time.Now()
 	up, err := uploadWithRetry(ctx, client, sessHeader, retries.upload, req, sess)
 	if err != nil {
 		return fmt.Errorf("controller: upload: %w", err)
@@ -364,8 +409,13 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		if up != nil {
 			reason = up.GetRejectionReason()
 		}
+		logging.Event(log, slog.LevelError, evUploadRejected, "evidence upload rejected", slog.String("reason", reason))
 		return fmt.Errorf("controller: evidence rejected: %s", reason)
 	}
+	logging.Event(log, slog.LevelInfo, evUploadSent, "evidence uploaded",
+		slog.Int("bytes", len(zipped)),
+		sinceMs("duration_ms", upStart),
+	)
 	// /metrics keeps serving through --metrics-linger so a scraper gets
 	// the shard's final values; the evidence is already uploaded.
 	if summary.MetricsDone != nil {
@@ -427,6 +477,16 @@ func controllerURL(addr string, tlsOn bool) string {
 	return "http://" + addr
 }
 
+// redactURL drops any user info from a controller URL before it is logged.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
+
 func withHeader(ctx context.Context, h http.Header) context.Context {
 	ctx, info := connect.NewClientContext(ctx)
 	for k, vs := range h {
@@ -452,6 +512,8 @@ func toLocalClock(unixNano int64, offset time.Duration) int64 {
 // it breaks.
 // done closes when it gives up or ctx ends; err says why.
 type workerSession struct {
+	// log receives session events; nil logs nothing.
+	log      *slog.Logger
 	client   workerv0connect.WorkerControlClient
 	header   http.Header
 	interval time.Duration
@@ -476,6 +538,8 @@ type workerSession struct {
 	// progress is the run's latest live progress, sent with heartbeats.
 	progress atomic.Pointer[workerv0.ProgressUpdate]
 }
+
+func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) }
 
 // noteProgress keeps the run's latest progress for the next heartbeat.
 func (s *workerSession) noteProgress(p run.Progress) {
@@ -550,6 +614,8 @@ func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlCl
 		if time.Now().Add(wait).After(deadline) || (sess != nil && sess.leaseExpired(time.Now().Add(wait))) {
 			return nil, err
 		}
+		logging.Event(logging.FromContext(ctx), slog.LevelWarn, evUploadRetry, "evidence upload failed; retrying",
+			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -585,6 +651,8 @@ func (s *workerSession) run(ctx context.Context) {
 			return
 		}
 		if permanentSessionError(err) {
+			logging.Event(s.logger(), slog.LevelError, evWorkerSessionEnded, "session refused by the controller; giving up",
+				slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()))
 			s.err = err
 			return
 		}
@@ -600,10 +668,19 @@ func (s *workerSession) run(ctx context.Context) {
 			if err == nil {
 				err = io.EOF
 			}
+			logging.Event(s.logger(), slog.LevelError, evWorkerSessionEnded, "controller unreachable; giving up the session",
+				slog.String("reason", err.Error()), sinceMs("down_ms", downSince))
 			s.err = err
 			return
 		}
-		timer := time.NewTimer(jitter(backoff))
+		wait := jitter(backoff)
+		reason := "stream closed"
+		if err != nil {
+			reason = err.Error()
+		}
+		logging.Event(s.logger(), slog.LevelWarn, evSessionReconnect, "session broke; reconnecting",
+			slog.String("reason", reason), slog.Int("attempt", attempt+1), logging.Millis("backoff_ms", wait))
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -660,14 +737,28 @@ func (s *workerSession) once(ctx context.Context) (delivered bool, err error) {
 		if rerr != nil {
 			return delivered, rerr
 		}
+		if !delivered && s.reconnects.Load() > 0 {
+			logging.Event(s.logger(), slog.LevelInfo, evWorkerReconnected, "session reconnected", slog.Int64("reconnects", s.reconnects.Load()))
+		}
 		delivered = true
 		if ack := frame.GetHeartbeatAck(); ack != nil {
 			s.clock.observe(ack.GetMonoNano(), ack.GetControllerUnixNano(), time.Now().UnixNano())
 			s.setLease(ack.GetLeaseExpiryUnixNano())
 			if s.clockReady != nil {
-				if _, _, ok := s.clock.best(); ok {
-					s.clockOnce.Do(func() { close(s.clockReady) })
+				if off, rtt, ok := s.clock.best(); ok {
+					s.clockOnce.Do(func() {
+						logging.Event(s.logger(), slog.LevelInfo, evClockOffset, "clock offset from the controller measured",
+							logging.Millis("offset_ms", off), logging.Millis("rtt_ms", rtt), logging.Millis("uncertainty_ms", rtt/2))
+						close(s.clockReady)
+					})
 				}
+			}
+			if l := s.logger(); l.Enabled(ctx, slog.LevelDebug) {
+				off, rtt, _ := s.clock.best()
+				logging.Event(l, slog.LevelDebug, evHeartbeatAck, "heartbeat acknowledged",
+					slog.Time("lease_expiry", time.Unix(0, ack.GetLeaseExpiryUnixNano())),
+					logging.Millis("clock_offset_ms", off), logging.Millis("clock_rtt_ms", rtt),
+					slog.Uint64("state_version", ack.GetStateVersion()))
 			}
 			s.ctl.applyAck(ack)
 			continue
@@ -729,6 +820,8 @@ func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControl
 		if time.Now().Add(wait).After(deadline) {
 			return nil, err
 		}
+		logging.Event(logging.FromContext(ctx), slog.LevelInfo, evRegisterRetry, "registration not accepted yet; retrying",
+			slog.String("code", code.String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -799,6 +892,8 @@ func zipDir(dir string) ([]byte, error) {
 // state older than what was already applied is ignored, so a stale ack
 // cannot undo a newer Pause or Resume. started and stopped close once.
 type runControl struct {
+	// log receives pause, resume and stop events; nil logs nothing.
+	log     *slog.Logger
 	mu      sync.Mutex
 	version uint64
 	start   *workerv0.StartScenario
@@ -827,8 +922,8 @@ func (c *runControl) freshLocked(v uint64) bool {
 func (c *runControl) applyFrame(f *workerv0.SessionFrame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if f.GetStop() != nil {
-		c.stopLocked()
+	if st := f.GetStop(); st != nil {
+		c.stopLocked("stop: " + st.GetReason())
 		return
 	}
 	cmd := f.GetScenarioCommand()
@@ -839,11 +934,23 @@ func (c *runControl) applyFrame(f *workerv0.SessionFrame) {
 	case cmd.GetStart() != nil:
 		c.startLocked(cmd.GetStart())
 	case cmd.GetPause() != nil:
-		c.paused.Store(true)
+		c.setPausedLocked(true)
 	case cmd.GetResume() != nil:
-		c.paused.Store(false)
+		c.setPausedLocked(false)
 	case cmd.GetAbort() != nil:
-		c.stopLocked()
+		c.stopLocked("abort: " + cmd.GetAbort().GetReason())
+	}
+}
+
+// setPausedLocked applies a pause state and logs a change.
+func (c *runControl) setPausedLocked(p bool) {
+	if c.paused.Swap(p) == p {
+		return
+	}
+	if p {
+		logging.Event(logging.OrDiscard(c.log), slog.LevelInfo, evWorkerPaused, "paused by the controller")
+	} else {
+		logging.Event(logging.OrDiscard(c.log), slog.LevelInfo, evWorkerResumed, "resumed by the controller")
 	}
 }
 
@@ -857,12 +964,12 @@ func (c *runControl) applyAck(a *workerv0.HeartbeatAck) {
 		return
 	}
 	if a.GetStop() {
-		c.stopLocked()
+		c.stopLocked("stop")
 		return
 	}
 	if a.GetStart() != nil {
 		c.startLocked(a.GetStart())
-		c.paused.Store(a.GetPaused())
+		c.setPausedLocked(a.GetPaused())
 	}
 }
 
@@ -874,10 +981,11 @@ func (c *runControl) startLocked(s *workerv0.StartScenario) {
 	close(c.started)
 }
 
-func (c *runControl) stopLocked() {
+func (c *runControl) stopLocked(reason string) {
 	select {
 	case <-c.stopped:
 	default:
+		logging.Event(logging.OrDiscard(c.log), slog.LevelInfo, evWorkerStop, "stop received from the controller", slog.String("reason", reason))
 		close(c.stopped)
 	}
 }

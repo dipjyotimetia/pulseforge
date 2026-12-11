@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/httpobs"
 	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 )
 
@@ -45,25 +46,42 @@ func countBody(resp *http.Response) *countingBody {
 
 // reportBytes reports the op's application-level bytes to opmeta: request
 // line, headers and body sent; status line, headers and body received.
-// TLS and HTTP/2 framing overhead are not included.
+// TLS and HTTP/2 framing overhead are not included. A redirect chain is
+// counted hop by hop, as its phases are summed: each request sent, and each
+// redirect response's status line and headers (its body only when its
+// Content-Length is known and small enough for net/http to drain it).
 func reportBytes(ctx context.Context, req *http.Request, bodyLen int, resp *http.Response, cb *countingBody) {
 	if opmeta.From(ctx) == nil {
 		return
 	}
-	sent := int64(len(req.Method)+len(req.URL.RequestURI())+len(req.Proto)+4) + headerBytes(req.Header) + int64(len(req.Host)+8) + int64(bodyLen)
-	recv := int64(len(resp.Proto)+len(resp.Status)+3) + headerBytes(resp.Header)
+	var sent, recv int64
+	final := resp.Request
+	if final == nil {
+		final = req
+	}
+	for r, n := final, 0; r != nil && n <= maxRedirects+1; n++ {
+		body := r.ContentLength
+		if r == req || body < 0 {
+			body = int64(bodyLen)
+		}
+		sent += httpobs.RequestBytes(r, body)
+		prev := r.Response // the redirect that caused r
+		if prev == nil {
+			break
+		}
+		recv += httpobs.ResponseHeadBytes(prev)
+		if prev.ContentLength > 0 && prev.ContentLength <= redirectSlurp {
+			recv += prev.ContentLength
+		}
+		r = prev.Request
+	}
+	recv += httpobs.ResponseHeadBytes(resp)
 	if cb != nil {
 		recv += cb.n.Load()
 	}
 	opmeta.AddBytes(ctx, sent, recv)
 }
 
-func headerBytes(h http.Header) int64 {
-	var n int64
-	for k, vs := range h {
-		for _, v := range vs {
-			n += int64(len(k) + len(v) + 4) // "K: V\r\n"
-		}
-	}
-	return n + 2 // blank line
-}
+// redirectSlurp is how much of a redirect response's body net/http reads
+// and discards before following it (maxBodySlurpSize).
+const redirectSlurp = 2 << 10

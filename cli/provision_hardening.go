@@ -29,6 +29,7 @@ type provisionHardening struct {
 	linger            time.Duration
 	evidenceSize      string
 	correlatorAllowNS []string
+	podLogFormat      string
 }
 
 func (h *provisionHardening) register(cmd *cobra.Command) {
@@ -46,6 +47,7 @@ func (h *provisionHardening) register(cmd *cobra.Command) {
 	f.DurationVar(&h.linger, "linger", 10*time.Minute, "keep the controller pod up this long after the verdict so its evidence can be copied (0 exits at once)")
 	f.StringVar(&h.evidenceSize, "evidence-size", "", "render a per-run PersistentVolumeClaim of this size (e.g. 1Gi) for controller evidence")
 	f.StringArrayVar(&h.correlatorAllowNS, "correlator-allow-namespace", nil, "namespace that may also reach the correlator, e.g. the system under test (repeatable)")
+	f.StringVar(&h.podLogFormat, "pod-log-format", "json", "--log-format for the controller and worker pods: json (one JSON record per stderr line) or text")
 }
 
 func (h *provisionHardening) apply(in *provisioner.RenderInput) error {
@@ -77,6 +79,12 @@ func (h *provisionHardening) apply(in *provisioner.RenderInput) error {
 	in.Linger = h.linger
 	in.EvidenceSize = h.evidenceSize
 	in.CorrelatorAllowNamespaces = h.correlatorAllowNS
+	switch h.podLogFormat {
+	case "json", "text":
+		in.LogFormat = h.podLogFormat
+	default:
+		return fmt.Errorf("provision: --pod-log-format %q: want json or text", h.podLogFormat)
+	}
 	return nil
 }
 

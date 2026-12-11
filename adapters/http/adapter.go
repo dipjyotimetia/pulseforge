@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/httpobs"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
@@ -418,8 +419,8 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 
 	injectTrace(req, op.GetTraceContext())
 
-	pt := &phaseTrace{now: a.now}
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), pt.trace()))
+	pt := httpobs.New(a.now)
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), pt.ClientTrace()))
 
 	if err := a.authorize(req.Context(), req.URL); err != nil {
 		return a.finish(ctx, op, nil, err, pt, dispatched, nil), nil
@@ -458,7 +459,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		tooBig = wantCapture
 	}
 	done := a.now()
-	phases := pt.phases(done)
+	phases := pt.Phases(done)
 	var capBody []byte
 	if wantCapture {
 		capBody = capture(resp, buf, tooBig)
@@ -517,24 +518,24 @@ func (a *Adapter) readFile(ctx context.Context, op *adapterv0.Operation, u *url.
 		OpId:               op.GetOpId(),
 		Status:             adapterv0.Status_OK,
 		CapturesJson:       body,
-		PhasesNano:         emptyPhases(),
+		PhasesNano:         httpobs.Empty(),
 		DispatchedMonoNano: dispatched,
 		FirstByteMonoNano:  dispatched,
 		CompletedMonoNano:  done,
 	}
 }
 
-func (a *Adapter) finish(ctx context.Context, op *adapterv0.Operation, _ *http.Response, err error, pt *phaseTrace, dispatched int64, captures []byte) *adapterv0.Outcome {
+func (a *Adapter) finish(ctx context.Context, op *adapterv0.Operation, _ *http.Response, err error, pt *httpobs.Trace, dispatched int64, captures []byte) *adapterv0.Outcome {
 	done := a.now()
 	out := &adapterv0.Outcome{
 		OpId:               op.GetOpId(),
 		DispatchedMonoNano: dispatched,
 		CompletedMonoNano:  done,
 		CapturesJson:       captures,
-		PhasesNano:         emptyPhases(),
+		PhasesNano:         httpobs.Empty(),
 	}
 	if pt != nil {
-		out.PhasesNano = pt.phases(done)
+		out.PhasesNano = pt.Phases(done)
 		out.FirstByteMonoNano = firstOr(pt, dispatched)
 	}
 	if err == nil {
@@ -786,20 +787,12 @@ func isGeneratorFault(err error) bool {
 	return strings.Contains(msg, "too many open files") || strings.Contains(msg, "cannot assign requested address")
 }
 
-func emptyPhases() map[string]int64 {
-	return map[string]int64{
-		"dns": 0, "connect": 0, "tls": 0, "pool_wait": 0, "ttfb": 0, "transfer": 0,
-	}
-}
-
-func firstOr(pt *phaseTrace, fallback int64) int64 {
+func firstOr(pt *httpobs.Trace, fallback int64) int64 {
 	if pt == nil {
 		return fallback
 	}
-	pt.mu.Lock()
-	defer pt.mu.Unlock()
-	if pt.first > 0 {
-		return pt.first
+	if f := pt.First(); f > 0 {
+		return f
 	}
 	return fallback
 }

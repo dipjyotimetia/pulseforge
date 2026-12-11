@@ -12,8 +12,10 @@ is derived from the same measurements.
 
 `pulseforge run --metrics-listen 127.0.0.1:9464` (and `pulseforge worker
 --metrics-listen :9464`) serves `GET /metrics` in the Prometheus text format
-(version 0.0.4). It is unauthenticated, like most exporters; bind it to
-loopback or a private interface.
+(version 0.0.4). A scrape whose `Accept` header prefers
+`application/openmetrics-text` gets OpenMetrics 1.0.0 instead (see
+[Exemplars](#exemplars)). It is unauthenticated, like most exporters; bind it
+to loopback or a private interface.
 
 Every series carries `run` (the run id) and `worker` (the worker id in a
 distributed run, `local` for a standalone run).
@@ -22,11 +24,12 @@ distributed run, `local` for a standalone run).
 | --- | --- | --- | --- |
 | `pulseforge_requests_total` | counter | `scenario`, `step`, `status`, `error_class` | Operations sent. `status` is the protocol status (`200`, `503`, a gRPC code) or `ok`/`error` when the protocol has none. `error_class` is empty for a successful op, otherwise the adapter's class (`http_status`, `timeout`, `transport`, ...). |
 | `pulseforge_request_duration_seconds` | histogram | `scenario`, `step` | Intended-to-completed latency (coordinated-omission corrected: measured from when the request was due, not when it was sent). Buckets: 1ms, 2.5ms, 5ms, 7.5ms, 10ms, 25ms, 50ms, 75ms, 100ms, 250ms, 500ms, 750ms, 1s, 2.5s, 5s, 7.5s, 10s, 30s, 60s, +Inf. Ops that never completed (a transport error before a response) are counted in `requests_total` but have no duration. |
+| `pulseforge_request_phase_seconds` | histogram | `scenario`, `step`, `phase` | Time each operation spent in each phase the adapter reported: `blocked`, `dns`, `connect`, `tls`, `sending`, `waiting`, `receiving` (see [contracts/TIMING.md](../contracts/TIMING.md#phases-per-operation-breakdown)), or a protocol-specific name. Its buckets start at 10µs (then the request-duration buckets), so sub-millisecond phases get real quantiles. Connection phases (`dns`, `connect`, `tls`) are 0 for a reused connection and are counted, so their mean is over all requests. At most 16 phase names per process. |
 | `pulseforge_journeys_total` | counter | `scenario`, `outcome` | Journeys by outcome: `completed`, `failed`, `interrupted` (cut off by the hard end), `missed` (due inside the window but never started), `paused` (skipped while the run was paused). All five are exported from the start, at 0. |
 | `pulseforge_vus` | gauge | `scenario` | Journeys (virtual users) executing now. |
 | `pulseforge_in_flight` | gauge | | Operations sent and awaiting a response. |
-| `pulseforge_data_sent_bytes_total` | counter | | Request bytes: request line, headers and body. |
-| `pulseforge_data_received_bytes_total` | counter | | Response bytes: status line, headers and body. |
+| `pulseforge_data_sent_bytes_total` | counter | `scenario` | Request bytes: request line, headers and body. Each active scenario is exported from the start, at 0. |
+| `pulseforge_data_received_bytes_total` | counter | `scenario` | Response bytes: status line, headers and body. |
 | `pulseforge_dropped_arrivals_total` | counter | `scenario` | Arrivals due inside the window that were never started (queue full, `inFlight` ceiling, run cancelled). |
 | `pulseforge_scheduler_lag_seconds` | histogram | | How late the scheduler dispatched each open-loop arrival. Buckets: 50us, 100us, 250us, 500us, 1ms, 1.5ms, 2ms, 3ms, 5ms, 10ms and up to 10s; 2ms is a bound so that the default validity gate (p99 at most 2ms) reads exactly. |
 | `pulseforge_journey_duration_seconds` | histogram | `scenario` | Journey (k6: iteration) duration from its intended start to its end, for completed and failed journeys. Buckets: 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s, 30s, 60s, 120s, 300s, 600s, +Inf. |
@@ -39,9 +42,16 @@ a metric is `step_<index>` (its index in the compiled plan). `scenario` is the
 scenario name taken from the plan's metrics; a scenario without one is
 `scenario_<index>`.
 
-Byte counts are application-level and come from the adapter. The built-in
-HTTP adapter reports them; TLS and HTTP/2 framing are not included. Other
-adapters (gRPC, WebSocket, pub/sub, Temporal) report 0 for now.
+Byte counts and phases are application-level and come from the adapter
+(TLS and HTTP/2 framing are not included). What each built-in adapter counts
+and which phases it reports is in
+[observability-adapters.md](observability-adapters.md). An out-of-process
+adapter reports them on its outcome (`phases_nano`, `bytes_sent`,
+`bytes_received`; see `adapter-sdk/go`).
+
+The `phase` label is bounded like `step`: its values are the 7 canonical
+phase names plus at most 9 protocol-specific names per process; further
+names are dropped.
 
 `pulseforge_journeys_total` has a `worker` label as well, beyond the minimal
 label set, so series from different workers never collide under
@@ -56,6 +66,11 @@ sum by (scenario, step) (rate(pulseforge_requests_total[1m]))
 sum(rate(pulseforge_requests_total{error_class!=""}[1m])) / sum(rate(pulseforge_requests_total[1m]))
 # p95 latency per step, across workers
 histogram_quantile(0.95, sum by (le, scenario, step) (rate(pulseforge_request_duration_seconds_bucket[1m])))
+# Mean time to first byte per step
+sum by (scenario, step) (rate(pulseforge_request_phase_seconds_sum{phase="waiting"}[1m]))
+  / sum by (scenario, step) (rate(pulseforge_request_phase_seconds_count{phase="waiting"}[1m]))
+# Received throughput by scenario
+sum by (scenario) (rate(pulseforge_data_received_bytes_total[1m]))
 ```
 
 Classic-bucket percentiles are estimates within one bucket. The exact values
@@ -76,6 +91,25 @@ label must be one the registry emits, `rate()` and `increase()` read only
 counters (or a histogram's `_bucket`, `_sum` and `_count`),
 `histogram_quantile` reads only `_bucket` series aggregated by `le`, and every
 dashboard variable is defined and used.
+
+### Exemplars
+
+With tracing on (`--otel-endpoint` with traces, see below), each
+`pulseforge_request_duration_seconds` bucket keeps the trace of its latest
+request as an exemplar, so a Grafana latency panel links a slow bucket to a
+trace:
+
+```
+pulseforge_request_duration_seconds_bucket{run="r",scenario="browse",step="get",worker="local",le="0.25"} 41 # {trace_id="4bf92f3577b34da6a3ce929d0e0e4736"} 0.212 1765000000.123
+```
+
+The trace is the journey's, which the request span shares. Exemplars exist
+only in the OpenMetrics format (content type
+`application/openmetrics-text; version=1.0.0`, ending in `# EOF`), served
+when the scrape asks for it; the classic text format, the default, is
+unchanged and carries none. Prometheus negotiates OpenMetrics by default
+(`scrape_protocols`) but only stores exemplars with
+`--enable-feature=exemplar-storage`. Remote-write does not send exemplars.
 
 ### Endpoint lifetime
 
@@ -122,6 +156,7 @@ progress:
 | --- | --- | --- |
 | `pulseforge.requests` | counter | `scenario`, `step`, `status`, `error_class` |
 | `pulseforge.request.duration` | histogram, unit `s`, the bucket bounds of the Prometheus histogram | `scenario`, `step` |
+| `pulseforge.request.phase` | histogram, unit `s`, the same bounds | `scenario`, `step`, `phase` |
 | `pulseforge.journeys` | counter | `scenario`, `outcome` |
 | `pulseforge.latency` | histogram, unit `ns`, same bounds in nanoseconds | `series` (plan metric series) |
 | `pulseforge.ops` | counter | `name` (engine counter, pushed as deltas each interval) |
@@ -133,11 +168,23 @@ them off). Each journey is a span named `journey` with
 client span, named after the method and URL path template, with
 `pulseforge.step`, `pulseforge.kind`, `http.request.method`, `url.template`
 (variables shown as `{var}`) and `pulseforge.status`, plus
-`pulseforge.error_class` and an error status when the request failed. HTTP
+`pulseforge.error_class` and an error status when the request failed, and
+`pulseforge.phase.<phase>_ms` (float milliseconds, for example
+`pulseforge.phase.waiting_ms`) for each phase the adapter reported. HTTP
 requests carry the W3C `traceparent` (and `tracestate`) of their request span,
 so the target's traces join the load test's. A `traceparent` header the
 scenario sets itself is kept. With tracing off, no spans are created and no
 `traceparent` is sent.
+
+## Phase timings and bytes in the evidence
+
+The bundle holds each phase as nanosecond histograms, `phase_nano:<phase>`
+over the whole run and `phase_nano:<phase>:<scenario>.<step>` per step, and
+the byte counters `bytes.sent` / `bytes.received` plus
+`bytes.<scenario>.sent` / `bytes.<scenario>.received`. They merge across a
+fleet like the other series and appear in `summary.json` (`metrics` and
+`counters`). The rules (canonical names, zeros, the 16-name cap, the 1 µs HDR
+floor) are in [contracts/TIMING.md](../contracts/TIMING.md#phases-per-operation-breakdown).
 
 ## summary.json
 
@@ -206,6 +253,7 @@ verdict records from `validity.json`/`objectives.json` or an existing
 | `latency_ms` | Intended-to-completed latency; empty (CSV) or `null` (JSONL) for a request with no completion |
 | `bytes_sent`, `bytes_recv` | As in the byte counters |
 | `worker` | Worker id, or `local` |
+| `blocked_ms`, `dns_ms`, `connect_ms`, `tls_ms`, `sending_ms`, `waiting_ms`, `receiving_ms` | The request's canonical phases in milliseconds (3 decimals); empty (CSV) or omitted (JSONL) for a phase the adapter did not report. Protocol-specific phases are not written. |
 
 `--sample-rate 0.1` keeps a random 10% of requests. Rows are written by a
 background writer behind a 65,536-row buffer and the request path never
@@ -236,3 +284,9 @@ its metrics in readable units:
 
 A directory that does not exist is an error (exit 3). An existing directory
 with no history prints `empty`.
+
+## Logs
+
+The controller, worker, `run` and `local` commands take `--log-format text|json` and
+`--log-level`. JSON mode writes one structured record per lifecycle event on stderr, with
+`run_id` and `worker_id` fields. See [logging.md](logging.md).

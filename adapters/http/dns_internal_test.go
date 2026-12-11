@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http/httptrace"
 	"testing"
+
+	"github.com/dipjyotimetia/pulseforge/adapters/internal/httpobs"
 )
 
 // The adapter resolves names itself, so it must report the lookup to the
@@ -11,19 +13,24 @@ import (
 // lookup and reports nothing.
 func TestLookupReportsDNSPhase(t *testing.T) {
 	a := New()
-	p := &phaseTrace{}
-	ctx := httptrace.WithClientTrace(context.Background(), p.trace())
+	p := httpobs.New(a.now)
+	ctx := httptrace.WithClientTrace(context.Background(), p.ClientTrace())
 	if _, err := a.lookup(ctx, "localhost"); err != nil {
 		t.Skipf("no resolver for localhost: %v", err)
 	}
-	if p.dnsStart == 0 || p.dnsDone == 0 || p.dnsDone < p.dnsStart {
-		t.Fatalf("dns trace not reported: start %d done %d", p.dnsStart, p.dnsDone)
+	done := a.now()
+	if dns := p.Phases(done)["dns"]; dns <= 0 {
+		t.Fatalf("dns trace not reported: %v", p.Phases(done))
 	}
-	again := &phaseTrace{}
-	if _, err := a.lookup(httptrace.WithClientTrace(context.Background(), again.trace()), "localhost"); err != nil {
+	// The lookup is closed: dns does not grow with the op.
+	if p.Phases(done)["dns"] != p.Phases(done + 1e9)["dns"] {
+		t.Fatal("lookup still open after it returned")
+	}
+	again := httpobs.New(a.now)
+	if _, err := a.lookup(httptrace.WithClientTrace(context.Background(), again.ClientTrace()), "localhost"); err != nil {
 		t.Fatal(err)
 	}
-	if again.dnsStart != 0 {
+	if dns := again.Phases(a.now())["dns"]; dns != 0 {
 		t.Fatal("a cache hit is not a lookup")
 	}
 }

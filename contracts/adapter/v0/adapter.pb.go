@@ -1484,8 +1484,14 @@ type Outcome struct {
 	PhasesNano         map[string]int64       `protobuf:"bytes,8,rep,name=phases_nano,json=phasesNano,proto3" json:"phases_nano,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	ErrorClass         string                 `protobuf:"bytes,9,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
 	ErrorMessage       string                 `protobuf:"bytes,10,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Application-level bytes the adapter put on and took off the wire for
+	// this op (payload plus the protocol headers it can see). The engine uses
+	// a field for a direction only when the in-process byte hook reported 0
+	// for it. 0 means not reported.
+	BytesSent     int64 `protobuf:"varint,11,opt,name=bytes_sent,json=bytesSent,proto3" json:"bytes_sent,omitempty"`
+	BytesReceived int64 `protobuf:"varint,12,opt,name=bytes_received,json=bytesReceived,proto3" json:"bytes_received,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Outcome) Reset() {
@@ -1586,6 +1592,20 @@ func (x *Outcome) GetErrorMessage() string {
 		return x.ErrorMessage
 	}
 	return ""
+}
+
+func (x *Outcome) GetBytesSent() int64 {
+	if x != nil {
+		return x.BytesSent
+	}
+	return 0
+}
+
+func (x *Outcome) GetBytesReceived() int64 {
+	if x != nil {
+		return x.BytesReceived
+	}
+	return 0
 }
 
 type AdapterStats struct {
@@ -1882,7 +1902,7 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\aoutcome\x18\x01 \x01(\v2\x1e.pulseforge.adapter.v0.OutcomeH\x00R\aoutcome\x127\n" +
 	"\x06credit\x18\x02 \x01(\v2\x1d.pulseforge.adapter.v0.CreditH\x00R\x06credit\x12;\n" +
 	"\x05stats\x18\x03 \x01(\v2#.pulseforge.adapter.v0.AdapterStatsH\x00R\x05statsB\a\n" +
-	"\x05frame\"\x84\x04\n" +
+	"\x05frame\"\xca\x04\n" +
 	"\aOutcome\x12\x13\n" +
 	"\x05op_id\x18\x01 \x01(\x04R\x04opId\x125\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x1d.pulseforge.adapter.v0.StatusR\x06status\x12\x1f\n" +
@@ -1897,7 +1917,10 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\verror_class\x18\t \x01(\tR\n" +
 	"errorClass\x12#\n" +
 	"\rerror_message\x18\n" +
-	" \x01(\tR\ferrorMessage\x1a=\n" +
+	" \x01(\tR\ferrorMessage\x12\x1d\n" +
+	"\n" +
+	"bytes_sent\x18\v \x01(\x03R\tbytesSent\x12%\n" +
+	"\x0ebytes_received\x18\f \x01(\x03R\rbytesReceived\x1a=\n" +
 	"\x0fPhasesNanoEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"d\n" +

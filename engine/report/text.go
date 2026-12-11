@@ -140,6 +140,19 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 	if in, out := c["bytes.received"], c["bytes.sent"]; in+out > 0 {
 		kv = append(kv, []string{"data", "received " + fmtBytes(float64(in)), "sent " + fmtBytes(float64(out)), fmtBytes(float64(in)/math.Max(secs, 1e-9)) + "/s in"})
 	}
+	// Per scenario, when there is more than one to tell apart.
+	if sb := scenarioBytes(c); len(sb) > 1 {
+		names := make([]string, 0, len(sb))
+		for _, s := range scen {
+			if _, ok := sb[s.Name]; ok {
+				names = append(names, s.Name)
+			}
+		}
+		for _, n := range names {
+			b := sb[n]
+			kv = append(kv, []string{"  " + n, "received " + fmtBytes(float64(b[1])), "sent " + fmtBytes(float64(b[0]))})
+		}
+	}
 	if pk := peak(tl.gauge("in_flight")); !math.IsNaN(pk) {
 		line := []string{"concurrency", "peak in flight " + fmtNum(pk)}
 		if v := peak(tl.gauge("vus")); !math.IsNaN(v) && v > 0 {
@@ -184,6 +197,20 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 			rows = append(rows, lat(s.label(), s.h, s.count, s.errs))
 		}
 		p.table(rows, []bool{false, true, true, true, true, true, true, true, true, true}, 4)
+	}
+
+	// Request phases, k6-style.
+	if pb := phaseBreakdown(ev, steps); len(pb.Run) > 0 {
+		p.section("REQUEST PHASES  " + p.dim("over all requests; values under 1 µs show as 0"))
+		var rows [][]string
+		for _, st := range pb.Run {
+			rows = append(rows, []string{st.Phase, "avg " + fmtMs(st.Avg), "min " + fmtMs(float64(st.Min)), "med " + fmtMs(float64(st.Med)),
+				"max " + fmtMs(float64(st.Max)), "p90 " + fmtMs(float64(st.P90)), "p95 " + fmtMs(float64(st.P95))})
+		}
+		p.dotted(rows)
+		for _, h := range phaseHints(pb) {
+			p.line("      " + p.yellow("!") + " " + h)
+		}
 	}
 
 	// Journeys.

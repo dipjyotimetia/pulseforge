@@ -22,6 +22,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/engine/correlator"
 	"github.com/dipjyotimetia/pulseforge/engine/data"
 	"github.com/dipjyotimetia/pulseforge/engine/interp"
+	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 )
@@ -152,6 +153,11 @@ type Config struct {
 	NoProgress bool
 	// OnProgress, when set, receives a live Progress about once a second.
 	OnProgress func(Progress)
+
+	// replacePorts, when set, may swap adapter ports (by adapter name)
+	// before they are prepared. Tests use it to put a fake adapter behind
+	// the run's real wrapper, observer and recorder.
+	replacePorts func(map[string]port.AdapterPort)
 }
 
 // Summary is the verdict plus enough debug detail to point at a source line.

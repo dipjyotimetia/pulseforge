@@ -152,10 +152,13 @@ func (r *runner) recordJourney(ctx context.Context, scenario uint32, res interp.
 // series. An op the hard end cut off is not a failure of the target and
 // carries no latency.
 func (r *runner) recordOp(sctx context.Context, scenario uint32, index uint64, op interp.OpSample, interrupted bool) {
-	r.obs.op(sctx, scenario, int64(index), op, interrupted)
+	// Extra phase names beyond the run's cap are dropped before any sink
+	// sees them, so evidence, /metrics and OTLP agree.
+	r.phaseNames.Filter(&op.Phases)
+	r.obs.op(sctx, scenario, int64(index), &op, interrupted)
 	cutOff := interrupted && !op.OK
 	if !cutOff {
-		r.countOp(op)
+		r.countOp(scenario, &op)
 	}
 	if op.Intended <= 0 || op.Completed < op.Intended || cutOff {
 		return
@@ -188,10 +191,12 @@ func (r *runner) recordOp(sctx context.Context, scenario uint32, index uint64, o
 	// executor queue wait, hooks, data and rendering.
 }
 
-// countOp adds an op's per-op counters: requests sent, bytes, failures by
-// class and by protocol status, and the plan's metric counts. One lock
-// round trip per op, with prebuilt keys.
-func (r *runner) countOp(op interp.OpSample) {
+// countOp adds an op's per-op counters: requests sent, bytes (run-wide
+// and per scenario), failures by class and by protocol status, and the
+// plan's metric counts; and its phase histograms. One lock round trip per
+// op, with prebuilt keys.
+func (r *runner) countOp(scenario uint32, op *interp.OpSample) {
+	keys := r.opKeys.forOp(scenario, op.PlanStep)
 	r.rec.Update(func(tx record.Tx) {
 		tx.Add("ops.total", 1)
 		if op.BytesSent > 0 {
@@ -207,6 +212,7 @@ func (r *runner) countOp(op interp.OpSample) {
 		if op.NativeCode != 0 {
 			tx.Add(statusKey(op.NativeCode), 1)
 		}
+		recordPhasesAndBytes(tx, keys, op)
 		for _, m := range r.keys.forOp(op.MetricID) {
 			m.count(tx, m.keys, op.OK)
 			for _, w := range m.windows {

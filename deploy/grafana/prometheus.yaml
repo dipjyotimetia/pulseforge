@@ -15,6 +15,12 @@ scrape_configs:
   - job_name: pulseforge
     # Keep the run and worker labels pulseforge sets on every series.
     honor_labels: true
+    # Ask for OpenMetrics first: only that format carries the trace_id
+    # exemplars on pulseforge_request_duration_seconds buckets.
+    scrape_protocols:
+      - OpenMetricsText1.0.0
+      - OpenMetricsText0.0.1
+      - PrometheusText0.0.4
     static_configs:
       - targets:
           - host.docker.internal:9464

@@ -3,6 +3,7 @@ package export
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,10 @@ import (
 
 // ContentType is the Prometheus text exposition format version 0.0.4.
 const ContentType = "text/plain; version=0.0.4; charset=utf-8"
+
+// OpenMetricsContentType is the OpenMetrics 1.0.0 text format, served when
+// the scrape asks for it (see Handler).
+const OpenMetricsContentType = "application/openmetrics-text; version=1.0.0; charset=utf-8"
 
 // WriteText renders families in the Prometheus text exposition format.
 func WriteText(w io.Writer, fams []Family) error {
@@ -39,6 +44,12 @@ func WriteText(w io.Writer, fams []Family) error {
 }
 
 func writeSample(w *bufio.Writer, name string, labels []Label, extra *Label, v float64) {
+	writeSeries(w, name, labels, extra, formatFloat(v))
+	w.WriteByte('\n')
+}
+
+// writeSeries writes a sample's name, labels and value, without the line end.
+func writeSeries(w *bufio.Writer, name string, labels []Label, extra *Label, value string) {
 	w.WriteString(name)
 	if len(labels) > 0 || extra != nil {
 		w.WriteByte('{')
@@ -62,8 +73,69 @@ func writeSample(w *bufio.Writer, name string, labels []Label, extra *Label, v f
 		w.WriteByte('}')
 	}
 	w.WriteByte(' ')
-	w.WriteString(formatFloat(v))
-	w.WriteByte('\n')
+	w.WriteString(value)
+}
+
+// WriteOpenMetrics renders families in the OpenMetrics 1.0.0 text format:
+// counter families are named without their _total suffix in the metadata,
+// histogram buckets carry their exemplars, and the output ends in # EOF.
+func WriteOpenMetrics(w io.Writer, fams []Family) error {
+	bw := bufio.NewWriter(w)
+	for _, f := range fams {
+		name := f.Name
+		sample := f.Name
+		if f.Type == "counter" {
+			name = strings.TrimSuffix(f.Name, "_total")
+			sample = name + "_total"
+		}
+		fmt.Fprintf(bw, "# TYPE %s %s\n# HELP %s %s\n", name, f.Type, name, escapeOMHelp(f.Help))
+		for _, s := range f.Samples {
+			writeSeries(bw, sample, s.Labels, nil, formatFloat(s.Value))
+			bw.WriteByte('\n')
+		}
+		for _, h := range f.Hists {
+			for i := 0; i <= len(h.Bounds); i++ {
+				le, count := "+Inf", h.Count
+				if i < len(h.Bounds) {
+					le, count = formatOMFloat(h.Bounds[i]), h.Cumulative[i]
+				}
+				writeSeries(bw, name+"_bucket", h.Labels, &Label{"le", le}, strconv.FormatUint(count, 10))
+				if i < len(h.Exemplars) && h.Exemplars[i] != nil {
+					writeExemplar(bw, h.Exemplars[i])
+				}
+				bw.WriteByte('\n')
+			}
+			writeSeries(bw, name+"_count", h.Labels, nil, strconv.FormatUint(h.Count, 10))
+			bw.WriteByte('\n')
+			writeSeries(bw, name+"_sum", h.Labels, nil, formatFloat(h.Sum))
+			bw.WriteByte('\n')
+		}
+	}
+	bw.WriteString("# EOF\n")
+	return bw.Flush()
+}
+
+func writeExemplar(w *bufio.Writer, e *Exemplar) {
+	var id [32]byte
+	hex.Encode(id[:], e.TraceID[:])
+	w.WriteString(` # {trace_id="`)
+	w.Write(id[:])
+	w.WriteString(`"} `)
+	w.WriteString(formatFloat(e.Value))
+	if !e.Time.IsZero() {
+		w.WriteByte(' ')
+		w.WriteString(strconv.FormatFloat(float64(e.Time.UnixNano())/1e9, 'f', 3, 64))
+	}
+}
+
+// formatOMFloat formats a bucket bound as an OpenMetrics canonical float:
+// integral values keep a ".0" (le="1.0").
+func formatOMFloat(v float64) string {
+	s := formatFloat(v)
+	if !math.IsInf(v, 0) && !math.IsNaN(v) && !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	return s
 }
 
 func formatFloat(v float64) string {
@@ -80,16 +152,54 @@ func formatFloat(v float64) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 var helpEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
+var omHelpEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
 
-func escapeLabel(s string) string { return labelEscaper.Replace(s) }
-func escapeHelp(s string) string  { return helpEscaper.Replace(s) }
+func escapeLabel(s string) string  { return labelEscaper.Replace(s) }
+func escapeHelp(s string) string   { return helpEscaper.Replace(s) }
+func escapeOMHelp(s string) string { return omHelpEscaper.Replace(s) }
 
-// Handler serves the registry at any path in the text format.
+// Handler serves the registry at any path. The Prometheus text format is
+// the default; a scrape whose Accept header prefers
+// application/openmetrics-text gets OpenMetrics 1.0.0, which is the only
+// format that carries the request-duration exemplars.
 func Handler(r *Registry) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Add("Vary", "Accept")
+		if WantsOpenMetrics(req.Header.Get("Accept")) {
+			w.Header().Set("Content-Type", OpenMetricsContentType)
+			_ = WriteOpenMetrics(w, r.Gather())
+			return
+		}
 		w.Header().Set("Content-Type", ContentType)
 		_ = WriteText(w, r.Gather())
 	})
+}
+
+// WantsOpenMetrics reports whether an Accept header asks for OpenMetrics
+// at least as strongly (q value) as for the text format: text/plain, or
+// */* standing in for it. An empty header gets the text format.
+func WantsOpenMetrics(accept string) bool {
+	om, text := -1.0, -1.0
+	for part := range strings.SplitSeq(accept, ",") {
+		params := strings.Split(part, ";")
+		media := strings.ToLower(strings.TrimSpace(params[0]))
+		q := 1.0
+		for _, p := range params[1:] {
+			k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+					q = f
+				}
+			}
+		}
+		switch media {
+		case "application/openmetrics-text":
+			om = max(om, q)
+		case "text/plain", "text/*", "*/*":
+			text = max(text, q)
+		}
+	}
+	return om > 0 && om >= text
 }
 
 // Server is the /metrics endpoint of one run.

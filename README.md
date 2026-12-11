@@ -46,8 +46,9 @@ The [user guide](docs/guide.md) covers load models (constant, Poisson, staged ra
 Every run writes an evidence bundle, prints a grouped summary and, with
 `--html`, a single offline report. The verdict says why it passed or failed,
 and the report shows the numbers behind it: throughput, latency percentiles
-over time, the full latency distribution, every scenario and step, errors,
-and whether the generator itself kept up.
+over time, the full latency distribution, where each request's time went
+(blocked, dns, connect, tls, sending, waiting, receiving), every scenario and
+step, errors, and whether the generator itself kept up.
 
 ![HTML report: verdict with reasons, key figures with sparklines, objectives and validity](docs/images/report-overview.png)
 
@@ -59,13 +60,17 @@ and whether the generator itself kept up.
 | Every scenario and step, and where errors come from | Correctness: no coordinated omission, and proof the generator kept up |
 | ![Per-worker load balance, table and throughput over time](docs/images/report-workers.png) | ![The report in dark mode](docs/images/report-dark.png) |
 | Distributed runs: load balance and each worker over time | Light and dark themes |
+| ![Request timing breakdown: mean time per phase by step and phase percentiles](docs/images/report-timing.png) | |
+| Request timing: blocked, dns, connect, tls, sending, waiting and receiving per step | |
 
 Live and across runs, the Grafana dashboard in
-[deploy/grafana](deploy/grafana/) reads the Prometheus metrics:
+[deploy/grafana](deploy/grafana/) reads the Prometheus metrics, including
+request phases and, with tracing on, exemplars that link latency to traces:
 
 ![Grafana dashboard: run overview](docs/images/grafana-overview.png)
 ![Grafana dashboard: latency percentiles, heatmap, per-step latency and Apdex](docs/images/grafana-latency.png)
 ![Grafana dashboard: distributed fleet, per-worker throughput, p99 and load share](docs/images/grafana-fleet.png)
+![Grafana dashboard: request phases, mean and p95 per phase, step x phase table and data by scenario](docs/images/grafana-phases.png)
 
 See [docs/reporting.md](docs/reporting.md) for every output.
 

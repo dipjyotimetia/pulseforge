@@ -267,8 +267,8 @@ until `ws_close` or the end of the journey:
 ```
 
 `ws_receive` waits for `count` messages (default 1) that contain `match`
-(any message without it). `ws_connect` reports the handshake time as its
-`handshake` phase; `ws_receive` reports the time since the last send as
+(any message without it). `ws_connect` reports the upgrade's `blocked`, `dns`, `connect`, `tls`,
+`sending`, `waiting` and `receiving` phases, like an HTTP request; `ws_receive` reports the time since the last send as
 `rtt`. `ws_send` takes `binary: true` or `message_b64` for binary frames;
 binary messages are captured base64-encoded with `body_encoding: base64`.
 

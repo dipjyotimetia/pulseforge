@@ -145,6 +145,10 @@ type RenderInput struct {
 	// PersistentVolumeClaim for the controller's evidence. It is ignored
 	// when EvidenceClaim names an existing claim.
 	EvidenceSize string
+	// LogFormat, when set, is passed to the controller and worker
+	// containers as --log-format (text or json). Empty passes nothing,
+	// so the pods print text status lines.
+	LogFormat string
 	// now is the render time (tests).
 	now func() time.Time
 }
@@ -278,6 +282,11 @@ func validateInput(in RenderInput) error {
 	}
 	if in.EvidenceSize != "" && !quantityRE.MatchString(in.EvidenceSize) {
 		return fmt.Errorf("provisioner: evidence size %q is not a Kubernetes quantity", in.EvidenceSize)
+	}
+	switch in.LogFormat {
+	case "", "text", "json":
+	default:
+		return fmt.Errorf("provisioner: log format %q: want text or json", in.LogFormat)
 	}
 	return nil
 }
@@ -419,6 +428,7 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	if r.in.Linger > 0 {
 		w.args = append(w.args, "--linger", r.in.Linger.String())
 	}
+	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
 		w.mounts = append(w.mounts, tlsMnt())
 		w.vols = append(w.vols, volume{Name: "tls", Secret: &secretVol{SecretName: tlsSecret}})
@@ -428,6 +438,15 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	return w
 }
 
+// logArgs is the --log-format flag for the controller and worker
+// containers, or nothing when RenderInput.LogFormat is empty.
+func (r *run) logArgs() []string {
+	if r.in.LogFormat == "" {
+		return nil
+	}
+	return []string{"--log-format", r.in.LogFormat}
+}
+
 func (r *run) workerWiring(tlsSecret string) wiring {
 	addr := fmt.Sprintf("%s.%s.svc:%d", r.ctrlName, r.ns, controllerPort)
 	w := wiring{
@@ -435,6 +454,7 @@ func (r *run) workerWiring(tlsSecret string) wiring {
 		mounts: []volumeMount{scenarioMnt(), tmpMnt()},
 		vols:   []volume{r.scenarioVolume(), tmpVolume()},
 	}
+	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
 		// Workers only verify the controller: they get ca.crt and never
 		// the controller's private key.

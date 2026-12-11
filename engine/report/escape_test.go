@@ -29,15 +29,20 @@ func hostileEvidence(t *testing.T, payloads map[string]string) *Evidence {
 			"checks.total": 10, "checks.pass": 9,
 			"worker:" + payloads["worker"] + ":ops.total": 10,
 			"active." + scen: 2, "active.other": 1, "in_flight": 3,
+			"bytes.sent": 100, "bytes.received": 900, "bytes." + scen + ".sent": 100, "bytes." + scen + ".received": 900,
 		}
 	}
+	// Request phases and per-scenario bytes carry the names too.
+	hists := map[string]*hdr.Histogram{key: hist(1e6, 2e6, 5e6), journeyHist + scen: hist(3e6, 9e6),
+		"phase_nano:waiting": hist(1e6, 4e6), "phase_nano:waiting:" + scen + "." + stepName: hist(1e6, 4e6),
+		"phase_nano:connect": hist(3e6, 3e6), "phase_nano:connect:" + scen + "." + stepName: hist(3e6, 3e6)}
 	ev := &Evidence{
 		Fleet:      true,
 		RunID:      payloads["run"],
 		Start:      start,
 		End:        start.Add(3 * time.Second),
 		Counters:   counters(0),
-		Histograms: map[string]*hdr.Histogram{key: hist(1e6, 2e6, 5e6), journeyHist + scen: hist(3e6, 9e6)},
+		Histograms: hists,
 		Plan:       &planv0.Plan{Header: &planv0.Header{Name: payloads["plan"]}, Metrics: []*planv0.MetricDef{{Scenario: scen, Step: stepName, Measure: "latency_nano"}}},
 		Workers:    []Worker{{ID: payloads["worker"], Uploaded: true, HasStats: true, Requests: 10, Errors: 1, P99: time.Millisecond}},
 	}
@@ -91,6 +96,15 @@ func TestHTMLEscapesUserStrings(t *testing.T) {
 	}
 	if !strings.Contains(out, string(inJSON[1:len(inJSON)-1])) {
 		t.Error("scenario name missing from the chart data, or not \\u-escaped there")
+	}
+	// The timing breakdown names the step (in the bar chart, its
+	// tooltips and the per-step table) with the scenario escaped too.
+	i, j := strings.Index(out, `<h2 id="timing">`), strings.Index(out, `<h2 id="tables">`)
+	if i < 0 || j < i {
+		t.Fatal("no timing breakdown")
+	}
+	if c := strings.Count(out[i:j], "&lt;script&gt;alert(1)&lt;/script&gt; / &lt;img"); c < 3 {
+		t.Errorf("escaped step label appears %d times in the timing breakdown", c)
 	}
 	// The page's own script elements are the only ones.
 	if got, want := strings.Count(out, "<script"), 2; got != want {

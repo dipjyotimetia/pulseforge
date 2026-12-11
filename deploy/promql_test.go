@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/engine/export"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 )
 
 // exported is what a fully fed engine/export registry gathers: every family
@@ -25,7 +26,8 @@ func gatherRegistry(t *testing.T) exported {
 	r.SetRunInfo(export.RunInfo{Plan: "plan", Version: "v1", Start: time.Unix(1, 0)})
 	r.Declare("s")
 	r.DeclareChecks("s", "c")
-	r.ObserveRequest(export.Request{Scenario: "s", Step: "st", Status: "200", LatencyNanos: 1e6, BytesSent: 1, BytesRecv: 1})
+	phases := opmeta.PhasesFrom(map[string]int64{opmeta.PhaseWaiting: 1e6})
+	r.ObserveRequest(export.Request{Scenario: "s", Step: "st", Status: "200", LatencyNanos: 1e6, BytesSent: 1, BytesRecv: 1, Phases: &phases})
 	r.ObserveJourney("s", 1e6)
 	r.SchedulerLag(1e3)
 	e := exported{types: map[string]string{}, labels: map[string][]string{}}

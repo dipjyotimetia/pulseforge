@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
@@ -213,12 +214,44 @@ func NewFranzConfig(c FranzConfig) (Broker, error) {
 		}
 		opts = append(opts, kgo.SASL(m))
 	}
-	cl, err := kgo.NewClient(opts...)
+	// Only the producer needs the hook that stamps when a record is
+	// accepted (see produceStamp).
+	cl, err := kgo.NewClient(append(append([]kgo.Opt(nil), opts...), kgo.WithHooks(acceptHook{}))...)
 	if err != nil {
 		return nil, err
 	}
 	return &franzBroker{base: opts, prod: &closableClient{cl: cl}}, nil
 }
+
+// produceStamp records when the client accepted a produced record: it had
+// buffer space for it and knew its partition, so the record was queued for
+// the wire. The server puts one in Produce's context with withProduceStamp.
+type produceStamp struct{ accepted atomic.Int64 }
+
+type stampKey struct{}
+
+func withProduceStamp(ctx context.Context, s *produceStamp) context.Context {
+	return context.WithValue(ctx, stampKey{}, s)
+}
+
+// acceptHook stamps a record's produceStamp (carried in Record.Context,
+// which franz-go sets to the Produce context) when it is partitioned.
+type acceptHook struct{}
+
+var _ kgo.HookProduceRecordPartitioned = acceptHook{}
+
+func (acceptHook) OnProduceRecordPartitioned(r *kgo.Record, _ int32) {
+	if r == nil || r.Context == nil {
+		return
+	}
+	if s, _ := r.Context.Value(stampKey{}).(*produceStamp); s != nil {
+		s.accepted.CompareAndSwap(0, monoNano())
+	}
+}
+
+// stamps reports that the broker stamps produceStamp. The memory broker
+// does not: a record is accepted and acknowledged at once.
+func (f *franzBroker) stamps() bool { return true }
 
 func saslMechanism(name, user, pass string) (sasl.Mechanism, error) {
 	if user == "" {

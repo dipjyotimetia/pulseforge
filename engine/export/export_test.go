@@ -24,13 +24,17 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func fed() *Registry {
 	r := NewRegistry("r1", "")
 	r.Declare("browse")
+	ph := opmeta.PhasesFrom(map[string]int64{"dns": int64(time.Millisecond), "waiting": int64(2 * time.Millisecond)})
 	r.ObserveRequest(Request{Scenario: "browse", Step: "get", Status: "200", LatencyNanos: int64(3 * time.Millisecond), BytesSent: 100, BytesRecv: 1000})
+	r.ObservePhases("browse", "get", &ph)
 	r.ObserveRequest(Request{Scenario: "browse", Step: "get", Status: "200", LatencyNanos: int64(40 * time.Millisecond), BytesSent: 100, BytesRecv: 1000})
 	r.ObserveRequest(Request{Scenario: "browse", Step: "get", Status: "503", ErrorClass: "http_status", LatencyNanos: int64(2 * time.Second)})
 	r.ObserveRequest(Request{Scenario: "browse", Step: "get", Status: "error", ErrorClass: "timeout", LatencyNanos: -1})
@@ -84,6 +88,7 @@ func TestExpositionIsValidAndFollowsContract(t *testing.T) {
 	want := map[string]dto.MetricType{
 		NameRequests:      dto.MetricType_COUNTER,
 		NameDuration:      dto.MetricType_HISTOGRAM,
+		NamePhase:         dto.MetricType_HISTOGRAM,
 		NameJourneys:      dto.MetricType_COUNTER,
 		NameVUs:           dto.MetricType_GAUGE,
 		NameInFlight:      dto.MetricType_GAUGE,
@@ -189,6 +194,9 @@ func TestExpositionIsValidAndFollowsContract(t *testing.T) {
 	}
 	if v := fams[NameBytesSent].GetMetric()[0].GetCounter().GetValue(); v != 200 {
 		t.Fatalf("bytes sent %g", v)
+	}
+	if l := labels(fams[NameBytesSent].GetMetric()[0]); l["scenario"] != "browse" {
+		t.Fatalf("bytes sent labels %v", l)
 	}
 	if v := fams[NameBytesReceived].GetMetric()[0].GetCounter().GetValue(); v != 2000 {
 		t.Fatalf("bytes received %g", v)
@@ -571,7 +579,8 @@ func TestRawCSVAndJSONL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(rows[0], ",") != "ts,scenario,step,vu,status,error_class,latency_ms,bytes_sent,bytes_recv,worker" {
+	if strings.Join(rows[0], ",") != "ts,scenario,step,vu,status,error_class,latency_ms,bytes_sent,bytes_recv,worker,"+
+		"blocked_ms,dns_ms,connect_ms,tls_ms,sending_ms,waiting_ms,receiving_ms" {
 		t.Fatalf("header %v", rows[0])
 	}
 	if len(rows) != 3 || rows[1][6] != "12.500" || rows[1][3] != "7" || rows[2][6] != "" || rows[2][5] != "timeout" {
@@ -592,7 +601,8 @@ func TestRawCSVAndJSONL(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(raw), &doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range RawColumns {
+	// Phase columns are omitted when the adapter reported none.
+	for _, k := range RawColumns[:rawFixed] {
 		if _, ok := doc[k]; !ok {
 			t.Fatalf("jsonl lacks %s: %s", k, raw)
 		}

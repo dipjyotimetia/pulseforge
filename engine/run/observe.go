@@ -22,6 +22,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/engine/summary"
 	"go.opentelemetry.io/otel/attribute"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // Observe configures a run's live observability: the Prometheus endpoint's
@@ -240,7 +241,7 @@ func (o *observer) checks(scenario uint32, checks []interp.CheckSample) {
 // op feeds one finished op to the registry, OTLP and the raw output. An op
 // the hard end cut off (interrupted and not OK) is left out, as it is from
 // the ops.total counter.
-func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op interp.OpSample, interrupted bool) {
+func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op *interp.OpSample, interrupted bool) {
 	if o == nil || (interrupted && !op.OK) {
 		return
 	}
@@ -258,12 +259,21 @@ func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op interp.
 	if op.Intended > 0 && op.Completed >= op.Intended {
 		lat = op.Completed - op.Intended
 	}
-	o.reg.ObserveRequest(export.Request{
+	req := export.Request{
 		Scenario: scen, Step: step, Status: status, ErrorClass: errClass,
 		LatencyNanos: lat, BytesSent: op.BytesSent, BytesRecv: op.BytesRecv,
-	})
+	}
+	if lat >= 0 && o.pipe.Tracing() {
+		// ctx is the journey span's: its trace is the request span's too.
+		if sc := oteltrace.SpanContextFromContext(ctx); sc.HasTraceID() {
+			req.TraceID = sc.TraceID()
+		}
+	}
+	o.reg.ObserveRequest(req)
+	o.reg.ObservePhases(scen, step, &op.Phases)
 	if o.otlp {
 		o.pipe.RecordOp(ctx, scen, step, status, errClass, lat)
+		o.pipe.RecordPhases(ctx, scen, step, &op.Phases)
 	}
 	if o.raw != nil {
 		ms := -1.0
@@ -274,6 +284,7 @@ func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op interp.
 			TS: o.wallAt(op.Completed), Scenario: scen, Step: step, VU: vu,
 			Status: status, ErrorClass: errClass, LatencyMs: ms,
 			BytesSent: op.BytesSent, BytesRecv: op.BytesRecv, Worker: o.reg.Worker(),
+			Phases: op.Phases,
 		})
 	}
 }
@@ -354,7 +365,7 @@ func (o *observer) request(ctx context.Context, kind string) (context.Context, f
 		if err != nil && class == "" {
 			class = "adapter"
 		}
-		end(export.StatusLabel(out.GetNativeCode(), ok), class, ok)
+		end(export.StatusLabel(out.GetNativeCode(), ok), class, ok, pfotel.PhaseAttributes(out.GetPhasesNano())...)
 	}
 }
 

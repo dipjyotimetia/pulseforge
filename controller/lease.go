@@ -2,7 +2,10 @@ package controller
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
+
+	"github.com/dipjyotimetia/pulseforge/internal/logging"
 )
 
 const (
@@ -60,8 +63,26 @@ func (m *Manager) ExpireDue(now time.Time) {
 func (m *Manager) expireDueLocked(now time.Time) {
 	for _, l := range m.leases {
 		if l.state == leaseActive && !l.expiry.After(now) {
-			l.state = leaseExpired
+			m.expireLocked(l)
 		}
+	}
+}
+
+// expireLocked marks an active lease expired and logs it: worker.lost
+// while the worker still owed its evidence, lease.expired (debug) once it
+// had uploaded or the run was over.
+func (m *Manager) expireLocked(l *lease) {
+	l.state = leaseExpired
+	attrs := []slog.Attr{workerAttr(l.workerID), logging.Millis("lease_ttl_ms", l.ttl), slog.String("phase", string(m.phase))}
+	if w := m.workers[l.workerID]; w != nil && !w.lastHeartbeat.IsZero() {
+		attrs = append(attrs, slog.Time("last_heartbeat", w.lastHeartbeat))
+	}
+	_, uploaded := m.bundles[l.workerID]
+	switch {
+	case uploaded, m.phase == PhaseCompleted, m.phase == PhaseAborted, m.phase == PhaseFailed:
+		m.event(slog.LevelDebug, evLeaseExpired, "worker lease expired", attrs...)
+	default:
+		m.event(slog.LevelWarn, evWorkerLost, "worker lost: lease expired without a heartbeat", attrs...)
 	}
 }
 
@@ -115,7 +136,7 @@ func (m *Manager) renewLocked(workerID string, token uint64, now time.Time) (tim
 	}
 	if l.token != token || l.state != leaseActive || !now.Before(l.expiry) {
 		if l.state == leaseActive && !now.Before(l.expiry) {
-			l.state = leaseExpired
+			m.expireLocked(l)
 		}
 		return l.expiry, fmt.Errorf("controller: stale or expired lease")
 	}
@@ -141,7 +162,7 @@ func (m *Manager) leaseRejection(workerID, runID string, token uint64, now time.
 	}
 	if l.state == leaseExpired || (l.state == leaseActive && !now.Before(l.expiry)) {
 		if l.state == leaseActive {
-			l.state = leaseExpired
+			m.expireLocked(l)
 		}
 		return "expired"
 	}

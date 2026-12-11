@@ -6,6 +6,7 @@ import (
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 )
 
@@ -55,9 +56,14 @@ type OpSample struct {
 	// PlanStep is the plan step the op ran, for metric labels.
 	PlanStep *planv0.Step
 	// BytesSent and BytesRecv are what the adapter reported through
-	// opmeta.AddBytes (headers and body); zero for adapters that do not.
+	// opmeta.AddBytes (headers and body) or, for a direction it reported 0
+	// there, the Outcome's bytes_sent / bytes_received (out-of-process
+	// adapters); zero for adapters that report neither.
 	BytesSent int64
 	BytesRecv int64
+	// Phases are the adapter's Outcome.PhasesNano: canonical phases in a
+	// fixed array, valid extra names in a slice (see opmeta.PhasesFrom).
+	Phases opmeta.PhaseSet
 }
 
 // Result is the outcome of Execute. Trace and Slots are nil unless debug

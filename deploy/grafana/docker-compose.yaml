@@ -15,6 +15,9 @@ services:
       - --config.file=/etc/prometheus/prometheus.yaml
       - --storage.tsdb.retention.time=15d
       - --web.enable-remote-write-receiver
+      # Keep the trace_id exemplars on the latency buckets (pulseforge runs
+      # with tracing on); Grafana shows them on the latency panels.
+      - --enable-feature=exemplar-storage
     ports:
       - "9090:9090"
     extra_hosts:

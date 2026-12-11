@@ -98,15 +98,15 @@ func newRoot() *cobra.Command {
 		newValidate(),
 		newCompile(),
 		newPlan(),
-		newRun(false),
-		newRun(true),
+		withLogging(newRun(false), "run"),
+		withLogging(newRun(true), "run"),
 		newReport(),
 		newCompare(),
 		newAdapters(),
-		newController(),
-		newLocal(),
+		withLogging(newController(), "controller"),
+		withLogging(newLocal(), "local"),
 		newToken(),
-		newWorker(),
+		withLogging(newWorker(), "worker"),
 		newCorrelator(),
 		newProvision(),
 		newHistory(),
@@ -285,6 +285,13 @@ func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
 	if err != nil {
 		return err
 	}
+	var runID string
+	if logStateOf(cmd).active() {
+		// The engine names a run like this when RunID is empty; naming it
+		// here puts the id on the log records too.
+		runID = fmt.Sprintf("run-%d", time.Now().UnixNano())
+		logIDs(cmd, runID, "")
+	}
 	for _, w := range compiler.Warnings(plan) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 	}
@@ -295,6 +302,7 @@ func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
 	}
 	cfg.Plan = plan
 	cfg.Debug = debug
+	cfg.RunID = runID
 	summary, err := run.Execute(cmd.Context(), cfg)
 	if err != nil {
 		code := summary.ExitCode
@@ -333,7 +341,7 @@ func (f *runFlags) config(cmd *cobra.Command, firstScenario string) (run.Config,
 		Gates:         parsed,
 		Status:        cmd.ErrOrStderr(),
 		NoProgress:    f.quiet,
-		Prompt:        hostPrompt(cmd.InOrStdin(), cmd.ErrOrStderr()),
+		Prompt:        hostPrompt(cmd.InOrStdin(), rawStderr(cmd)),
 		AllowFile:     allowFile,
 		OTELEndpoint:  f.otelEP,
 		OTELInsecure:  f.otelInsec,
@@ -376,7 +384,9 @@ func (f *runFlags) report(cmd *cobra.Command, plan *planv0.Plan, summary run.Sum
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
 	if !f.quiet && !debug {
-		printRunSummary(cmd.ErrOrStderr(), summary.BundleDir, summary, f.apdexT)
+		w, done := blockWriter(cmd, "run summary")
+		printRunSummary(w, summary.BundleDir, summary, f.apdexT)
+		done()
 	}
 	if f.htmlPath != "" {
 		if err := writeHTMLReport(summary.BundleDir, f.htmlPath, f.apdexT); err != nil {

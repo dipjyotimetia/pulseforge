@@ -15,3 +15,10 @@ datasources:
       # Match the scrape interval so $__rate_interval spans four scrapes.
       timeInterval: 5s
       httpMethod: POST
+      # Link the trace_id exemplars on the latency panels to your tracing
+      # data source (runs with --otel-endpoint, where tracing is on by
+      # default): uncomment and set datasourceUid to that data source's
+      # uid, for example Tempo's.
+      # exemplarTraceIdDestinations:
+      #   - name: trace_id
+      #     datasourceUid: tempo

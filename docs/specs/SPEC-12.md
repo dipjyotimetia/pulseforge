@@ -14,7 +14,7 @@ Implement the Adapter contract for **HTTP/1.1 and HTTP/2 over TLS** as a built-i
 | --- | --- |
 | `http` | `get`, `post`, `put`, `patch`, `delete`, `request` (custom verb) |
 
-**Phase timings** (reported to recorder): `dns`, `connect`, `tls`, `pool_wait`, `ttfb`, `transfer`.
+**Phase timings** (reported to recorder): `blocked`, `dns`, `connect`, `tls`, `sending`, `waiting`, `receiving` (k6-aligned; see `docs/observability-adapters.md`).
 
 Payload schema published in adapter descriptor for compiler validation (SPEC-08).
 

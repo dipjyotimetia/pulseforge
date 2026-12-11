@@ -1,7 +1,7 @@
 {
   "uid": "pulseforge-run",
   "title": "PulseForge run",
-  "description": "Live and post-run view of PulseForge load tests from the Prometheus metrics (scrape /metrics or remote-write): SLO verdicts, throughput, errors, latency percentiles and distribution, Apdex, journeys and checks, the distributed fleet and load-generator health. Metric contract: docs/observability.md.",
+  "description": "Live and post-run view of PulseForge load tests from the Prometheus metrics (scrape /metrics or remote-write): SLO verdicts, throughput, errors, latency percentiles and distribution, Apdex, request phases, journeys and checks, the distributed fleet and load-generator health. Metric contract: docs/observability.md.",
   "tags": [
     "pulseforge",
     "load-testing",
@@ -1285,7 +1285,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(rate(pulseforge_data_sent_bytes_total{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval])) + sum(rate(pulseforge_data_received_bytes_total{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval]))) > 0",
+          "expr": "(sum(rate(pulseforge_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])) + sum(rate(pulseforge_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))) > 0",
           "legendFormat": "__auto",
           "refId": "A",
           "range": true,
@@ -2064,7 +2064,8 @@
           "refId": "A",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         },
         {
           "datasource": {
@@ -2076,7 +2077,8 @@
           "refId": "B",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         },
         {
           "datasource": {
@@ -2088,7 +2090,8 @@
           "refId": "C",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         },
         {
           "datasource": {
@@ -2100,7 +2103,8 @@
           "refId": "D",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         },
         {
           "datasource": {
@@ -2302,7 +2306,8 @@
           "range": true,
           "instant": false,
           "editorMode": "code",
-          "format": "heatmap"
+          "format": "heatmap",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -2386,7 +2391,8 @@
           "refId": "A",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -2475,7 +2481,8 @@
           "refId": "A",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -2691,7 +2698,8 @@
           "refId": "C",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         },
         {
           "datasource": {
@@ -2703,7 +2711,8 @@
           "refId": "D",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -3609,7 +3618,8 @@
           "refId": "A",
           "range": true,
           "instant": false,
-          "editorMode": "code"
+          "editorMode": "code",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -4139,7 +4149,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(pulseforge_data_received_bytes_total{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum(rate(pulseforge_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "received",
           "refId": "A",
           "range": true,
@@ -4151,7 +4161,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(pulseforge_data_sent_bytes_total{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum(rate(pulseforge_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "sent",
           "refId": "B",
           "range": true,
@@ -4932,6 +4942,909 @@
         "w": 24,
         "x": 0,
         "y": 104
+      }
+    },
+    {
+      "id": 49,
+      "type": "row",
+      "title": "Request phases",
+      "collapsed": false,
+      "description": "Where request time goes, phase by phase (blocked, dns, connect, tls, sending, waiting, receiving, and any protocol-specific phase), from pulseforge_request_phase_seconds, and data volume by scenario. Like the HTML report's Request timing breakdown.",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 113
+      },
+      "panels": []
+    },
+    {
+      "id": 50,
+      "type": "timeseries",
+      "title": "Mean time per phase",
+      "description": "Mean seconds per request in each phase (rate of _sum over rate of _count), stacked: the stack is about the mean request latency. dns, connect and tls are 0 on a reused connection, so a thick connect or tls band means connections are not reused; a thick blocked band means requests queue for a pool connection or stream.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (phase) (rate(pulseforge_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) / sum by (phase) (rate(pulseforge_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "legendFormat": "{{phase}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 60,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "lineInterpolation": "linear",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "barAlignment": 0,
+            "pointSize": 4,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "blocked"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#f2a600"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "dns"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#ee7fac"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "connect"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#f47230"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tls"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#6a4ce2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sending"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00b894"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "waiting"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#257de0"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "receiving"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#008a17"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 114
+      }
+    },
+    {
+      "id": 51,
+      "type": "timeseries",
+      "title": "p95 by phase",
+      "description": "95th percentile of each phase over the selected steps and workers (merged buckets). Percentiles do not add up: use the mean panel for the breakdown, this one for each phase's tail.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, phase) (rate(pulseforge_request_phase_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "legendFormat": "{{phase}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "lineInterpolation": "smooth",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "barAlignment": 0,
+            "pointSize": 4,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "blocked"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#f2a600"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "dns"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#ee7fac"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "connect"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#f47230"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tls"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#6a4ce2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sending"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00b894"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "waiting"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#257de0"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "receiving"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#008a17"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 114
+      }
+    },
+    {
+      "id": 52,
+      "type": "table",
+      "title": "Mean phase time by step",
+      "description": "One row per scenario and step, one column per phase: the mean seconds a request spent in that phase over the time range (increase of _sum over increase of _count). Cells share one colour scale across the table, so the slowest phases stand out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "label_join(sum by (scenario, step, phase) (increase(pulseforge_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / sum by (scenario, step, phase) (increase(pulseforge_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])), \"step_name\", \" / \", \"scenario\", \"step\")",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "range": false,
+          "instant": true,
+          "editorMode": "code",
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "phase",
+            "rowField": "step_name",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "indexByName": {
+              "step_name\\phase": 0,
+              "blocked": 1,
+              "dns": 2,
+              "connect": 3,
+              "tls": 4,
+              "sending": 5,
+              "waiting": 6,
+              "receiving": 7
+            },
+            "renameByName": {
+              "step_name\\phase": "Step"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "color-background",
+              "mode": "gradient"
+            },
+            "inspect": false,
+            "filterable": false
+          },
+          "color": {
+            "mode": "continuous-BlYlRd"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "-",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "min": 0,
+          "fieldMinMax": false
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Step"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "string"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 220
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "fields": "",
+          "countRows": false
+        },
+        "sortBy": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 123
+      }
+    },
+    {
+      "id": 53,
+      "type": "timeseries",
+      "title": "Waiting vs receiving",
+      "description": "Time to first byte (waiting: the server working on the request) against transfer time (receiving: reading the response body), mean and p95. Waiting that rises with load is the server; receiving that rises is response size or bandwidth.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (phase) (rate(pulseforge_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval])) / sum by (phase) (rate(pulseforge_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval]))",
+          "legendFormat": "mean {{phase}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, phase) (rate(pulseforge_request_phase_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval])))",
+          "legendFormat": "p95 {{phase}}",
+          "refId": "B",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "lineInterpolation": "smooth",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "barAlignment": 0,
+            "pointSize": 4,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^mean waiting$"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#257de0"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^p95 waiting$"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#257de0"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^mean receiving$"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#008a17"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^p95 receiving$"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#008a17"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 0,
+        "y": 132
+      }
+    },
+    {
+      "id": 54,
+      "type": "timeseries",
+      "title": "Data received by scenario",
+      "description": "Application bytes per second received from the target, per scenario (as reported by the adapters).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (scenario) (rate(pulseforge_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
+          "legendFormat": "{{scenario}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 25,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "lineInterpolation": "smooth",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "barAlignment": 0,
+            "pointSize": 4,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 8,
+        "y": 132
+      }
+    },
+    {
+      "id": 55,
+      "type": "timeseries",
+      "title": "Data sent by scenario",
+      "description": "Application bytes per second sent to the target, per scenario (as reported by the adapters).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (scenario) (rate(pulseforge_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
+          "legendFormat": "{{scenario}}",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 25,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "lineInterpolation": "smooth",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "barAlignment": 0,
+            "pointSize": 4,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "axisPlacement": "auto"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 132
       }
     }
   ]

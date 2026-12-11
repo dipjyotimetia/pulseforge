@@ -20,6 +20,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/engine/data"
 	"github.com/dipjyotimetia/pulseforge/engine/host"
 	"github.com/dipjyotimetia/pulseforge/engine/interp"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	pfotel "github.com/dipjyotimetia/pulseforge/engine/otel"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/engine/record"
@@ -63,9 +64,13 @@ type runner struct {
 	closeJourney func(key string)
 	correlator   *correlator.Engine
 	keys         metricRouter
-	pool         *interp.Pool
-	queueCap     int
-	jobs         chan queuedArrival
+	// opKeys are each op step's phase and byte evidence keys; phaseNames
+	// caps the distinct phase names of the run.
+	opKeys     *opKeyTable
+	phaseNames opmeta.PhaseNames
+	pool       *interp.Pool
+	queueCap   int
+	jobs       chan queuedArrival
 
 	timeline
 	tally
@@ -210,6 +215,7 @@ func (r *runner) setup() error {
 	r.pool = interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
 	r.live = newLiveWindow()
 	r.scenNames = scenarioNames(cfg.Plan)
+	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil
 }
@@ -257,6 +263,9 @@ func (r *runner) startAdapters() error {
 			return err
 		}
 		ports[name] = p
+	}
+	if cfg.replacePorts != nil {
+		cfg.replacePorts(ports)
 	}
 	prep := map[string]string{
 		"allow_hosts": strings.Join(allowList(r.allow), ","),
