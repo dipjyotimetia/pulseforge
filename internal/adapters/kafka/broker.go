@@ -47,7 +47,12 @@ type memoryBroker struct {
 	cond   *sync.Cond
 	topics map[string][]Record
 	cursor map[cursorKey]int
-	closed bool
+	// returned holds records a group took off its cursor but never handed
+	// to a reader (the consume ended first), lowest offset first. They go
+	// to the group's next reader before the cursor moves on, so a consume
+	// that ends does not lose a record to the group.
+	returned map[cursorKey][]Record
+	closed   bool
 	// done is closed by Close, to free deliveries blocked on a reader.
 	done chan struct{}
 }
@@ -56,9 +61,10 @@ type memoryBroker struct {
 // Each consumer group has its own cursor and observes every record once.
 func NewMemory() Broker {
 	m := &memoryBroker{
-		topics: make(map[string][]Record),
-		cursor: make(map[cursorKey]int),
-		done:   make(chan struct{}),
+		topics:   make(map[string][]Record),
+		cursor:   make(map[cursorKey]int),
+		returned: make(map[cursorKey][]Record),
+		done:     make(chan struct{}),
 	}
 	m.cond = sync.NewCond(&m.mu)
 	return m
@@ -116,25 +122,48 @@ func (m *memoryBroker) deliver(ctx context.Context, key cursorKey, out chan<- Re
 
 	for {
 		m.mu.Lock()
-		for !m.closed && ctx.Err() == nil && m.cursor[key] >= len(m.topics[key.topic]) {
+		for !m.closed && ctx.Err() == nil && len(m.returned[key]) == 0 && m.cursor[key] >= len(m.topics[key.topic]) {
 			m.cond.Wait()
 		}
 		if m.closed || ctx.Err() != nil {
 			m.mu.Unlock()
 			return
 		}
-		rec := cloneRecord(m.topics[key.topic][m.cursor[key]])
-		m.cursor[key]++
+		var rec Record
+		if q := m.returned[key]; len(q) > 0 {
+			rec = q[0]
+			m.returned[key] = q[1:]
+		} else {
+			rec = cloneRecord(m.topics[key.topic][m.cursor[key]])
+			m.cursor[key]++
+		}
 		m.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
+			m.giveBack(key, rec)
 			return
 		case <-m.done:
 			return
 		case out <- rec:
 		}
 	}
+}
+
+// giveBack returns a record taken for a reader that ended before taking it.
+func (m *memoryBroker) giveBack(key cursorKey, rec Record) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	q := m.returned[key]
+	i := len(q)
+	for i > 0 && q[i-1].Offset > rec.Offset {
+		i--
+	}
+	m.returned[key] = append(q[:i], append([]Record{rec}, q[i:]...)...)
+	m.cond.Broadcast()
 }
 
 func (m *memoryBroker) Close() error {

@@ -101,8 +101,11 @@ const CheckKindPrefix = "check:"
 // AWAIT fail with a timeout. Nil Plan or a scenario index past the plan
 // returns an error instead of StatusFailed.
 type Request struct {
-	Plan         *planv0.Plan
-	Scenario     uint32
+	Plan     *planv0.Plan
+	Scenario uint32
+	// Seed is the plan header's uint64 seed with its 64 bits reinterpreted
+	// as an int64 (int64(header.Seed)), so seeds >= 2^63 are negative here
+	// and in the CEL "seed" variable; uint64(Seed) recovers the header seed.
 	Seed         int64
 	Shard        int64
 	ArrivalIndex int64

@@ -47,11 +47,17 @@ func checkLeaseTTL(ttl time.Duration) error {
 
 // fleetOutputs writes what `run` writes for a single run, for a fleet's
 // merged evidence: a copy of it under out, the HTML report, and a history
-// record. Failures are reported but do not change the verdict.
-func fleetOutputs(errOut io.Writer, mgr *controller.Manager, plan *planv0.Plan, sum run.Summary, out, htmlPath, histDir string) error {
+// record. Failures are reported but do not change the verdict. As with
+// `run`, out must be empty or new, or with force hold an earlier run's
+// evidence, which the copy then replaces whole; callers check that with
+// checkFleetOutDir before the run starts, and it is checked again here.
+func fleetOutputs(errOut io.Writer, mgr *controller.Manager, plan *planv0.Plan, sum run.Summary, out string, force bool, htmlPath, histDir string) error {
 	merged := mgr.MergedDir()
 	if out != "" && merged != "" {
-		if err := copyDir(merged, out); err != nil {
+		if err := checkFleetOutDir(out, force); err != nil {
+			return err
+		}
+		if err := replaceDir(merged, out); err != nil {
 			return fmt.Errorf("--out: %w", err)
 		}
 		fmt.Fprintf(errOut, "merged evidence copied to %s\n", out)
@@ -93,6 +99,56 @@ func fleetSummary(mgr *controller.Manager, runID string) (run.Summary, bool) {
 		RunID:       runID,
 		BundleDir:   mgr.MergedDir(),
 	}, true
+}
+
+// checkFleetOutDir is checkOutDir for a fleet's --out. Merged evidence has
+// no manifest.json, so with force a directory holding fleet.json (an earlier
+// fleet --out copy) is accepted too.
+func checkFleetOutDir(dir string, force bool) error {
+	err := checkOutDir(dir, force)
+	if err == nil || !force {
+		return err
+	}
+	if fi, serr := os.Stat(filepath.Join(dir, "fleet.json")); serr == nil && fi.Mode().IsRegular() {
+		return nil
+	}
+	return err
+}
+
+// replaceDir makes dst a copy of src: it copies src into a new directory
+// beside dst and then swaps it in, so nothing dst held before stays.
+func replaceDir(src, dst string) error {
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(parent, ".pf-out-*")
+	if err != nil {
+		return err
+	}
+	if err := copyDir(src, tmp); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	var aside string
+	if _, err := os.Lstat(dst); err == nil {
+		aside = tmp + ".old"
+		if err := os.Rename(dst, aside); err != nil {
+			_ = os.RemoveAll(tmp)
+			return err
+		}
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.RemoveAll(tmp)
+		if aside != "" {
+			_ = os.Rename(aside, dst)
+		}
+		return err
+	}
+	if aside != "" {
+		_ = os.RemoveAll(aside)
+	}
+	return nil
 }
 
 // copyDir copies the regular files under src to dst, keeping the layout.

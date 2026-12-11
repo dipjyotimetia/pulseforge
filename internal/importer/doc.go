@@ -305,8 +305,13 @@ var (
 )
 
 // templateText escapes recorded "{{" and turns SlotRef markers into {{N}}.
+// A recorded "{" right before a marker would merge with the substitution's
+// own braces ("{{{N}}" reads as the substitution "{N"), so it is written as
+// the literal {{"{"}}. After literalTemplate no "{{" is left, so at most one
+// "{" can precede a marker.
 func templateText(s string) string {
-	return slotRefRe.ReplaceAllString(literalTemplate(s), "{{$1}}")
+	s = strings.ReplaceAll(literalTemplate(s), "{\x00", `{{"{"}}`+"\x00")
+	return slotRefRe.ReplaceAllString(s, "{{$1}}")
 }
 
 func (d Doc) hosts() []string {
@@ -364,12 +369,22 @@ func sanitizeName(s, fallback string) string {
 	return out
 }
 
+// uniqueName returns name, or for a repeat the first free name_N (N >= 2),
+// and marks the returned name used so a later literal name_N cannot clash.
 func uniqueName(used map[string]int, name string) string {
 	used[name]++
-	if n := used[name]; n > 1 {
-		return fmt.Sprintf("%s_%d", name, n)
+	n := used[name]
+	if n == 1 {
+		return name
 	}
-	return name
+	for ; ; n++ {
+		cand := fmt.Sprintf("%s_%d", name, n)
+		if used[cand] == 0 {
+			used[name] = n
+			used[cand] = 1
+			return cand
+		}
+	}
 }
 
 // commentText makes n safe inside a one-line YAML comment: every line

@@ -9,10 +9,13 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
@@ -401,6 +404,13 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 			return err
 		}
 	}
+	runID := planRunID(plan)
+	if err := checkRunID(runID); err != nil {
+		return err
+	}
+	if err := m.clearRunEvidence(runID); err != nil {
+		return err
+	}
 	if plan.Header == nil {
 		plan.Header = &planv0.Header{}
 	}
@@ -413,7 +423,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	}
 	m.plan = cloned
 	m.digest = append([]byte(nil), sum[:]...)
-	m.runID = planRunID(plan)
+	m.runID = runID
 	m.openedAt = m.now()
 	m.startAt = time.Time{}
 	m.hardEnd = hard
@@ -987,6 +997,49 @@ func planRunID(plan *planv0.Plan) string {
 		return n
 	}
 	return "run"
+}
+
+// checkRunID refuses a run id that is not a safe single path element: the
+// id names the run's directory under the evidence root (dir/runID/merged,
+// dir/runID/workers), so "..", a separator or a control character could
+// place evidence outside it.
+func checkRunID(runID string) error {
+	ok := runID != "" && runID != "." && runID != ".." && filepath.IsLocal(runID) &&
+		!strings.ContainsAny(runID, `/\`)
+	if ok {
+		for _, r := range runID {
+			if unicode.IsControl(r) {
+				ok = false
+				break
+			}
+		}
+	}
+	if !ok {
+		return fmt.Errorf("controller: run id %q (the plan name) is not a safe directory name: it must be one path element, not \".\" or \"..\", without '/', '\\' or control characters", runID)
+	}
+	return nil
+}
+
+// clearRunEvidence removes the merged/ and workers/ directories an earlier
+// run of the same id left under the evidence root, so the new run's merged
+// evidence never mixes with old histograms or bundles. Nothing else under
+// dir/runID is touched.
+func (m *Manager) clearRunEvidence(runID string) error {
+	if m.dir == "" {
+		return nil
+	}
+	runDir := filepath.Join(m.dir, runID)
+	if fi, err := os.Stat(runDir); err != nil || !fi.IsDir() {
+		// No run directory (or the evidence root is unusable, which the
+		// first write reports): nothing stale to clear.
+		return nil
+	}
+	for _, sub := range []string{"merged", "workers"} {
+		if err := os.RemoveAll(filepath.Join(runDir, sub)); err != nil {
+			return fmt.Errorf("controller: clear earlier evidence for run %q: %w", runID, err)
+		}
+	}
+	return nil
 }
 
 // hardEndDuration reads Header.HardEndUnixNano as a duration when it is at

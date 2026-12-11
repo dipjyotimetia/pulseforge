@@ -275,6 +275,10 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 			TLSClientConfig:       tlsSet.For(host),
 			ForceAttemptHTTP2:     http2,
 			ExpectContinueTimeout: time.Second,
+			// The adapter asks for gzip itself and inflates after the
+			// byte counter, so bytes received are wire bytes, not the
+			// decompressed size (see askGzip).
+			DisableCompression: true,
 		}
 	}
 	trs := &transports{def: newTransport(""), hosts: map[string]*http.Transport{}, tls: tlsSet, mk: newTransport}
@@ -415,6 +419,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 
 	injectTrace(req, op.GetTraceContext())
+	askedGzip := askGzip(req)
 
 	pt := httpobs.New(a.now)
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), pt.ClientTrace()))
@@ -439,7 +444,11 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	defer resp.Body.Close()
 	counted := countBody(resp)
-	defer reportBytes(ctx, req, len(payload.Body), resp, counted)
+	wire := resp
+	if askedGzip {
+		wire = inflateGzip(resp)
+	}
+	defer reportBytes(ctx, req, len(payload.Body), wire, counted)
 
 	wantCapture := pol.captureAlways || len(op.GetCaptures()) > 0
 	keep := pol.maxBody

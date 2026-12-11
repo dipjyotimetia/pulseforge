@@ -1,9 +1,11 @@
 package httpadapter
 
 import (
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
@@ -43,6 +45,68 @@ func countBody(resp *http.Response) *countingBody {
 	resp.Body = cb
 	return cb
 }
+
+// askGzip asks for a gzip response when the scenario set no
+// Accept-Encoding, as net/http's transport does on its own (not for HEAD
+// or a Range request). The transport's own decompression is off, because
+// it inflates the body before countBody sees it and bytes received would
+// be the decompressed size. It reports whether it set the header; only
+// then is a gzip response inflated (inflateGzip). A scenario that set
+// Accept-Encoding itself gets the body as sent, as with net/http.
+func askGzip(req *http.Request) bool {
+	if req.Method == http.MethodHead || req.Header.Get("Range") != "" || req.Header.Get("Accept-Encoding") != "" {
+		return false
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	return true
+}
+
+// inflateGzip makes a gzip response (Content-Encoding: gzip) read as plain
+// text after the byte counter, as net/http's transparent decompression
+// does: resp.Body inflates the counted wire body, Content-Encoding and
+// Content-Length are dropped, ContentLength is -1 and Uncompressed is set,
+// so captures and checks see the plain body. It returns the response as
+// received, for byte accounting; resp itself when it is not gzip.
+func inflateGzip(resp *http.Response) *http.Response {
+	if !strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") || resp.Body == nil || resp.Body == http.NoBody {
+		return resp
+	}
+	wire := *resp
+	wire.Header = resp.Header.Clone()
+	resp.Body = &gzipBody{body: resp.Body}
+	resp.Header.Del("Content-Encoding")
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
+	resp.Uncompressed = true
+	return &wire
+}
+
+// gzipBody inflates body, reading the gzip header on the first Read (as
+// net/http's gzipReader), so a bad header is a body read error.
+type gzipBody struct {
+	body io.ReadCloser
+	zr   *gzip.Reader
+	err  error
+}
+
+func (g *gzipBody) Read(p []byte) (int, error) {
+	if g.err != nil {
+		return 0, g.err
+	}
+	if g.zr == nil {
+		g.zr, g.err = gzip.NewReader(g.body)
+		if g.err != nil {
+			return 0, g.err
+		}
+	}
+	n, err := g.zr.Read(p)
+	if err != nil {
+		g.err = err
+	}
+	return n, err
+}
+
+func (g *gzipBody) Close() error { return g.body.Close() }
 
 // reportBytes reports the op's application-level bytes to opmeta: request
 // line, headers and body sent; status line, headers and body received.

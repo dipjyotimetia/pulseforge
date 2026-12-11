@@ -79,7 +79,7 @@ func newController() *cobra.Command {
 	var leaseTTL time.Duration
 	var joinNonce, htmlPath, outDir string
 	var gates []string
-	var allowPause bool
+	var allowPause, force bool
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -98,6 +98,10 @@ SIGINT or SIGTERM stops the load, merges the evidence the workers upload
 within the grace (at most 30s) and exits 2: an interrupted run is invalid.
 A second signal quits at once. Interactive input that ends (EOF) while the
 run could still send load aborts it.
+
+--out copies the merged evidence to a directory that, as in ` + "`run`" + `, must be
+empty or new unless --force replaces an earlier run's evidence there; it is
+checked before the run starts.
 
 A pause skips arrivals, so a paused run is invalid (paused_arrival_rate)
 unless --allow-pause is set.
@@ -126,6 +130,11 @@ state or controller failover.`,
 			}
 			if err := checkLeaseTTL(leaseTTL); err != nil {
 				return &ExitError{Code: 3, Err: err}
+			}
+			if outDir != "" {
+				if err := checkFleetOutDir(outDir, force); err != nil {
+					return err
+				}
 			}
 			if joinNonce == "" {
 				joinNonce = os.Getenv(joinNonceEnv)
@@ -230,7 +239,7 @@ state or controller failover.`,
 				return &ExitError{Code: 2, Err: fmt.Errorf("controller: run ended in phase %s without a verdict", ph)}
 			}
 			if sum, ok := fleetSummary(mgr, runID); ok {
-				if err := fleetOutputs(cmd.ErrOrStderr(), mgr, plan, sum, outDir, htmlPath, ""); err != nil {
+				if err := fleetOutputs(cmd.ErrOrStderr(), mgr, plan, sum, outDir, force, htmlPath, ""); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "controller: %v\n", err)
 				}
 			}
@@ -254,7 +263,8 @@ state or controller failover.`,
 	cmd.Flags().BoolVar(&allowPause, "allow-pause", false, "let a run that was paused pass (by default skipped paused arrivals make it invalid)")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report of the merged evidence")
-	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory")
+	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")
+	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
 	cmd.Flags().DurationVar(&maxSkew, "max-clock-skew", 0, "mark the fleet verdict invalid when a worker's clock offset is uncertain by more than this (0 only records it in fleet.json)")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve TLS with this PEM certificate")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")

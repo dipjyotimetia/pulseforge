@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -31,6 +32,10 @@ func TestMergeIntervalsBoundedMemory(t *testing.T) {
 		}
 		parts[w].Worker = fmt.Sprint(w)
 	}
+	// Collect often while measuring: with the default GOGC the heap may hold
+	// up to the live size again in garbage before a cycle runs, and on a
+	// loaded machine the pacer lags, which made this bound flaky.
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
 	runtime.GC()
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)

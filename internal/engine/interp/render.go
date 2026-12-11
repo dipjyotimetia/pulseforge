@@ -1,7 +1,9 @@
 package interp
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -195,8 +197,8 @@ func regexValue(raw []byte, rule string) (string, bool) {
 var regexCount atomic.Int64
 
 func jsonPointer(doc []byte, pointer string) (string, bool) {
-	var cur any
-	if err := json.Unmarshal(doc, &cur); err != nil {
+	cur, ok := decodeJSONNumbers(doc)
+	if !ok {
 		return "", false
 	}
 	if pointer == "" {
@@ -223,6 +225,23 @@ func jsonPointer(doc []byte, pointer string) (string, bool) {
 		i = j + 1
 	}
 	return stringify(cur)
+}
+
+// decodeJSONNumbers decodes one JSON document, keeping numbers as
+// json.Number so that integers past 2^53 keep their exact digits both when
+// captured directly and when an enclosing object or array is re-marshalled.
+// Like json.Unmarshal it rejects trailing data after the document.
+func decodeJSONNumbers(doc []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	return v, true
 }
 
 func stepJSON(cur any, tok string) (any, bool) {

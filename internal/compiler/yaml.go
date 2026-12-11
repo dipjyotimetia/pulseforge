@@ -72,6 +72,15 @@ func (n *yNode) uint64() (uint64, bool) {
 	return n.uintV, true
 }
 
+// fullUint64 is uint64 extended to the whole uint64 range, including the
+// values >= 2^63 that the parser marks huge (they do not fit an int64).
+func (n *yNode) fullUint64() (uint64, bool) {
+	if n == nil || n.kind != yInt || n.neg {
+		return 0, false
+	}
+	return n.uintV, true
+}
+
 func (n *yNode) positiveUint32() (uint32, bool) {
 	v, ok := n.uint32()
 	if !ok || v == 0 {

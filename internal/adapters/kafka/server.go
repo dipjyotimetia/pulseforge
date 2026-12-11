@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
@@ -494,17 +496,39 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 		go runOp(op, opCtx)
 	}
 
+	// applyCancel cancels the running ops a Cancel frame names and drops
+	// the queued ones, answering each CANCELLED without running it, as the
+	// adapter SDK does (matchCancel).
 	applyCancel := func(c *adapterv0.Cancel) {
+		if c == nil {
+			return
+		}
 		mu.Lock()
-		defer mu.Unlock()
 		for id, aop := range active {
-			if c.GetCancelBound() != 0 && id > c.GetCancelBound() {
+			if matchCancel(id, c) {
+				aop.cancel()
+			}
+		}
+		var dropped []*adapterv0.Operation
+		kept := pendingOps[:0:0]
+		for _, op := range pendingOps {
+			if matchCancel(op.GetOpId(), c) {
+				dropped = append(dropped, op)
 				continue
 			}
-			if c.GetOpId() != 0 && id != c.GetOpId() {
-				continue
-			}
-			aop.cancel()
+			kept = append(kept, op)
+		}
+		if len(dropped) > 0 {
+			pendingOps = kept
+			queueDepth = uint32(len(pendingOps))
+		}
+		mu.Unlock()
+		for _, op := range dropped {
+			now := monoNano()
+			sendOutcome(&adapterv0.Outcome{
+				OpId: op.GetOpId(), Status: adapterv0.Status_CANCELLED,
+				DispatchedMonoNano: now, FirstByteMonoNano: now, CompletedMonoNano: now,
+			})
 		}
 	}
 
@@ -551,7 +575,7 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 }
 
 func (s *Server) Subscribe(req *adapterv0.SubscribeRequest, stream grpc.ServerStreamingServer[adapterv0.EventFrame]) error {
-	topic, group, err := parseSubscribe(req)
+	sub, err := parseSubscribe(req)
 	if err != nil {
 		return err
 	}
@@ -562,12 +586,17 @@ func (s *Server) Subscribe(req *adapterv0.SubscribeRequest, stream grpc.ServerSt
 	if shut || b == nil {
 		return status.Error(codes.FailedPrecondition, "broker closed")
 	}
-	ctx := stream.Context()
-	records, err := b.Consume(ctx, topic, group)
+	// The consume ends once the op has its count, so the broker stops
+	// handing records to it: a record not taken stays with the group for
+	// the next consume op instead of being consumed and dropped.
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	records, err := b.Consume(ctx, sub.topic, sub.group)
 	if err != nil {
 		return status.Error(codes.FailedPrecondition, string(s.scrub([]byte(err.Error()))))
 	}
-	for {
+	matched := 0
+	for matched < sub.count {
 		select {
 		case <-ctx.Done():
 			return nil
@@ -575,28 +604,50 @@ func (s *Server) Subscribe(req *adapterv0.SubscribeRequest, stream grpc.ServerSt
 			if !ok {
 				return nil
 			}
-			payload, err := json.Marshal(struct {
-				Topic     string `json:"topic"`
-				Partition int32  `json:"partition"`
-				Offset    int64  `json:"offset"`
-				Key       string `json:"key"`
-				Value     string `json:"value"`
-			}{
-				Topic: rec.Topic, Partition: rec.Partition, Offset: rec.Offset,
-				Key: rec.Key, Value: string(rec.Value),
-			})
+			payload, err := json.Marshal(consumeEvent(rec))
 			if err != nil {
 				return status.Error(codes.Internal, "encode record")
 			}
+			payload = s.scrub(payload)
+			// The host counts only events whose payload contains match
+			// and skips the rest, so only those count here too.
+			if len(sub.match) == 0 || bytes.Contains(payload, sub.match) {
+				matched++
+			}
 			if err := stream.Send(&adapterv0.EventFrame{
 				SubscriptionId:   req.GetSubscriptionId(),
-				Payload:          s.scrub(payload),
+				Payload:          payload,
 				ReceivedMonoNano: monoNano(),
 			}); err != nil {
 				return err
 			}
 		}
 	}
+	return nil
+}
+
+// consumeJSON is a consume event's JSON. Value holds the record value as is
+// when it is UTF-8 text; otherwise it holds it base64-encoded and
+// ValueEncoding is "base64", since JSON would replace every invalid byte
+// (as the http adapter's body and body_encoding).
+type consumeJSON struct {
+	Topic         string `json:"topic"`
+	Partition     int32  `json:"partition"`
+	Offset        int64  `json:"offset"`
+	Key           string `json:"key"`
+	Value         string `json:"value"`
+	ValueEncoding string `json:"value_encoding,omitempty"`
+}
+
+func consumeEvent(rec Record) consumeJSON {
+	ev := consumeJSON{Topic: rec.Topic, Partition: rec.Partition, Offset: rec.Offset, Key: rec.Key}
+	if utf8.Valid(rec.Value) {
+		ev.Value = string(rec.Value)
+	} else {
+		ev.Value = base64.StdEncoding.EncodeToString(rec.Value)
+		ev.ValueEncoding = "base64"
+	}
+	return ev
 }
 
 func (s *Server) Shutdown(context.Context, *adapterv0.ShutdownRequest) (*adapterv0.ShutdownResponse, error) {
@@ -612,28 +663,59 @@ func (s *Server) Shutdown(context.Context, *adapterv0.ShutdownRequest) (*adapter
 	return &adapterv0.ShutdownResponse{}, nil
 }
 
-func parseSubscribe(req *adapterv0.SubscribeRequest) (string, string, error) {
+// subscription is a consume's channel and filter_json (the op payload).
+type subscription struct {
+	topic string
+	group string
+	// count is how many matching events the op takes (default 1).
+	count int
+	// match, when set, is the substring an event payload must contain to
+	// count, as the host applies it.
+	match []byte
+}
+
+func parseSubscribe(req *adapterv0.SubscribeRequest) (subscription, error) {
 	const prefix = "kafka:"
 	channel := req.GetChannel()
 	if !strings.HasPrefix(channel, prefix) || len(channel) == len(prefix) {
-		return "", "", status.Error(codes.InvalidArgument, "channel must be kafka:<topic>")
+		return subscription{}, status.Error(codes.InvalidArgument, "channel must be kafka:<topic>")
 	}
-	topic := channel[len(prefix):]
-	group := "default"
+	sub := subscription{topic: channel[len(prefix):], group: "default", count: 1}
 	raw := bytesTrim(req.GetFilterJson())
 	if len(raw) == 0 {
-		return topic, group, nil
+		return sub, nil
 	}
 	var filter struct {
 		Group string `json:"group"`
+		Count int    `json:"count"`
+		Match string `json:"match"`
 	}
 	if err := json.Unmarshal(raw, &filter); err != nil {
-		return "", "", status.Error(codes.InvalidArgument, "filter_json")
+		return subscription{}, status.Error(codes.InvalidArgument, "filter_json")
 	}
 	if strings.TrimSpace(filter.Group) != "" {
-		group = filter.Group
+		sub.group = filter.Group
 	}
-	return topic, group, nil
+	if filter.Count > 0 {
+		sub.count = filter.Count
+	}
+	if filter.Match != "" {
+		sub.match = []byte(filter.Match)
+	}
+	return sub, nil
+}
+
+// matchCancel reports whether a Cancel frame names op id, as in the adapter
+// SDK: op_id names one op, else cancel_bound names every op up to it, and a
+// frame with neither names none.
+func matchCancel(id uint64, c *adapterv0.Cancel) bool {
+	if c.GetOpId() != 0 {
+		return id == c.GetOpId()
+	}
+	if c.GetCancelBound() != 0 {
+		return id <= c.GetCancelBound()
+	}
+	return false
 }
 
 func bytesTrim(b []byte) []byte {

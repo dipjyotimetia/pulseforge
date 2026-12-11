@@ -37,6 +37,10 @@ type RemoteWriter struct {
 	stop chan struct{}
 	done chan struct{}
 	once sync.Once
+	// cancel aborts an in-flight periodic push; Stop calls it first so the
+	// final push is not queued behind a periodic one.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu     sync.Mutex
 	pushes int
@@ -70,6 +74,7 @@ func StartRemoteWrite(reg *Registry, cfg RemoteWriteConfig) *RemoteWriter {
 		cfg.Client = &http.Client{Timeout: cfg.Timeout}
 	}
 	w := &RemoteWriter{cfg: cfg, reg: reg, stop: make(chan struct{}), done: make(chan struct{})}
+	w.ctx, w.cancel = context.WithCancel(context.Background())
 	go w.loop()
 	return w
 }
@@ -83,7 +88,7 @@ func (w *RemoteWriter) loop() {
 		case <-w.stop:
 			return
 		case <-t.C:
-			ctx, cancel := context.WithTimeout(context.Background(), w.cfg.Timeout)
+			ctx, cancel := context.WithTimeout(w.ctx, w.cfg.Timeout)
 			w.push(ctx)
 			cancel()
 		}
@@ -91,14 +96,20 @@ func (w *RemoteWriter) loop() {
 }
 
 // Stop ends the periodic pushes and makes a final push with the run's last
-// values, bounded by ctx. It is safe to call more than once.
+// values, bounded by ctx and cfg.Timeout, whichever ends first. It is safe
+// to call more than once.
+//
+// A periodic push still in flight is canceled (its samples are superseded
+// by the final push's), so the final push gets the whole of ctx rather than
+// what is left after a periodic push against a slow endpoint times out.
 func (w *RemoteWriter) Stop(ctx context.Context) {
 	if w == nil {
 		return
 	}
 	w.once.Do(func() {
+		w.cancel()
 		close(w.stop)
-		<-w.done
+		<-w.done // prompt: the loop's push, if any, was just canceled
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -171,7 +182,13 @@ func Flatten(fams []Family) []Series {
 	add := func(name string, labels []Label, extra *Label, v float64) {
 		ls := make([]Label, 0, len(labels)+2)
 		ls = append(ls, Label{"__name__", name})
-		ls = append(ls, labels...)
+		for _, l := range labels {
+			// An empty value is the same as no label to Prometheus, and
+			// remote-write 1.0 forbids sending one.
+			if l.Value != "" {
+				ls = append(ls, l)
+			}
+		}
 		if extra != nil {
 			ls = append(ls, *extra)
 		}

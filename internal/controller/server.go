@@ -181,6 +181,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if fresh {
 		m.workers[workerID] = w
 	}
+	m.recordFleetIdentityLocked(req)
 	w.subject = id.Subject
 	if id.Subject != "" {
 		m.bySubject[id.Subject] = workerID
@@ -238,25 +239,31 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 }
 
 // checkFleetIdentityLocked holds every worker to the engine build and data
-// digest the first worker to register reported; a worker that differs
+// digest the first worker to hold a slot reported; a worker that differs
 // would merge results from another build or other input files into the
 // same verdict. Workers that send neither (older builds) are not checked.
+// It only checks: recordFleetIdentityLocked pins the identity once a
+// registration has succeeded, so a refused caller leaves nothing behind.
 func (m *Manager) checkFleetIdentityLocked(req *workerv0.RegisterRequest) error {
-	if v := req.GetEngineVersion(); v != "" {
-		if m.fleetVersion == "" {
-			m.fleetVersion = v
-		} else if v != m.fleetVersion {
-			return status.Error(codes.FailedPrecondition, fmt.Sprintf("engine version %q differs from the fleet's %q", v, m.fleetVersion))
-		}
+	if v := req.GetEngineVersion(); v != "" && m.fleetVersion != "" && v != m.fleetVersion {
+		return status.Error(codes.FailedPrecondition, fmt.Sprintf("engine version %q differs from the fleet's %q", v, m.fleetVersion))
 	}
-	if d := req.GetDataDigest(); len(d) > 0 {
-		if m.fleetData == nil {
-			m.fleetData = append([]byte(nil), d...)
-		} else if !bytes.Equal(d, m.fleetData) {
-			return status.Error(codes.FailedPrecondition, "data files differ from the fleet's (data digest mismatch)")
-		}
+	if d := req.GetDataDigest(); len(d) > 0 && m.fleetData != nil && !bytes.Equal(d, m.fleetData) {
+		return status.Error(codes.FailedPrecondition, "data files differ from the fleet's (data digest mismatch)")
 	}
 	return nil
+}
+
+// recordFleetIdentityLocked pins the fleet's engine build and data digest
+// from the first registration that is granted a slot. Call it only after
+// checkFleetIdentityLocked passed and every refusal check is behind us.
+func (m *Manager) recordFleetIdentityLocked(req *workerv0.RegisterRequest) {
+	if v := req.GetEngineVersion(); v != "" && m.fleetVersion == "" {
+		m.fleetVersion = v
+	}
+	if d := req.GetDataDigest(); len(d) > 0 && m.fleetData == nil {
+		m.fleetData = append([]byte(nil), d...)
+	}
 }
 
 // checkJoinLocked validates a join-token registration. A join token is
@@ -708,14 +715,19 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 				old.bound = false
 				old.slot = -1
 			}
-			m.failovers++
-			m.event(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
-				slog.Int("slot", i),
-				workerAttr(workerID),
-				slog.String("previous_worker_id", sl.holder),
-				slog.Int("failovers", m.failovers),
-				slog.String("phase", string(m.phase)),
-			)
+			// Before Start the dead holder never sent load, so handing its
+			// slot on loses nothing and is not a failover; only after
+			// Start does a lost share of the load invalidate the verdict.
+			if m.startedLocked() {
+				m.failovers++
+				m.event(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
+					slog.Int("slot", i),
+					workerAttr(workerID),
+					slog.String("previous_worker_id", sl.holder),
+					slog.Int("failovers", m.failovers),
+					slog.String("phase", string(m.phase)),
+				)
+			}
 			pick = i
 			break
 		}
@@ -729,6 +741,12 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 	}
 	m.slots[pick].holder = workerID
 	return pick, b, nil
+}
+
+// startedLocked reports whether the run has been started, so workers may
+// already have sent load.
+func (m *Manager) startedLocked() bool {
+	return m.phase == PhaseRunning || m.phase == PhasePaused || !m.startAt.IsZero()
 }
 
 // slotBindingLocked is what slot runs. With at most one expected worker

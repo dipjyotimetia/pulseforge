@@ -10,8 +10,17 @@ import (
 const Redacted = "[REDACTED]"
 
 // tokenRe matches a PulseForge bearer token, role:subject:hex-MAC, as the
-// controller issues them (viewer, operator, worker and join tokens).
-var tokenRe = regexp.MustCompile(`\b(?:operator|viewer|worker|join):[^\s:"']*:[0-9a-fA-F]{64}\b`)
+// controller issues them (viewer, operator, worker and join tokens). It is
+// anchored on the role prefix and the trailing :<64 hex> MAC. The subject
+// of a scoped token carries the run id (the plan name), which may hold
+// spaces (and, in older plans, colons), so the subject is any run of text
+// without a line break or quote, matched non-greedily so it stops at the
+// first MAC. Text is only redacted when a role prefix is followed on the
+// same line by ":" and 64 hex digits, so ordinary log lines are untouched;
+// a line holding both a role word with a colon and a later ":<64 hex>"
+// (say "worker:w1 ... sha256:<hex>") is redacted from the role on, which
+// errs on the side of hiding a credential.
+var tokenRe = regexp.MustCompile(`\b(?:operator|viewer|worker|join):[^\r\n"']*?:[0-9a-fA-F]{64}\b`)
 
 // bearerRe matches an Authorization header value.
 var bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[^\s"']+`)

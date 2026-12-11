@@ -547,8 +547,11 @@ what each machine runs, with a join token good for this run only:
 ```bash
 pulseforge local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090 --advertise 10.0.0.5:9090
 # printed for you, run on each remote machine from a copy of the scenario files:
-pulseforge worker --controller 10.0.0.5:9090 --token <join token> --subject <unique name> checkout.yaml
+pulseforge worker --controller 10.0.0.5:9090 --token '<join token>' --subject <unique name> checkout.yaml
 ```
+
+The printed line is shell-quoted (the join token contains `|`), so paste it
+as is and replace only `<unique name>`.
 
 Remote machines need the same scenario and data files and the same
 PulseForge build; the controller refuses a worker whose build or data
@@ -562,8 +565,10 @@ warning. The printed join token expires after `--join-ttl` (24h). `local`
 also prints a viewer token to paste into the dashboard.
 
 `local` takes `run`'s `--duration`, `--gate`, `--allow`, `--html`,
-`--history`, `--executors`, `--allow-high-load` and `--out` (a copy of the
-merged evidence); `--max-arrivals 0` schedules what the profile needs, as in
+`--history`, `--executors`, `--allow-high-load`, `--out` (a copy of the
+merged evidence) and `--force`: as with `run`, a non-empty `--out` is
+refused before the run starts unless `--force` replaces an earlier run's
+evidence there; `--max-arrivals 0` schedules what the profile needs, as in
 `run`. `--metrics-listen-base 127.0.0.1:9465` gives worker process i its own
 `/metrics` on port 9465+i, and `--otel-endpoint` (with the other `--otel-*`
 flags) is handed to every worker process. Ctrl-C or SIGTERM stops the
@@ -601,7 +606,9 @@ invalid. `--workers` must be at least 1. Pausing skips arrivals, so a run
 that was paused is invalid (`paused_arrival_rate`) unless the controller
 runs with `--allow-pause`. SIGINT/SIGTERM stops the load, merges the
 uploads and exits 2; interactive input that ends while the run is live
-aborts it. `--gate`, `--html` and `--out` apply to the merged evidence. The
+aborts it. `--gate`, `--html` and `--out` apply to the merged evidence;
+`--out` must be empty or new unless `--force` replaces an earlier run's
+evidence there, as in `run`, and is checked before the run starts. The
 auth secret must be at least 32 bytes. Controller state is in memory only:
 a controller restart loses the run (there is no persisted state or
 controller failover).
@@ -742,7 +749,9 @@ finds the knee: the highest constant arrival rate at which the scenario still
 passes its thresholds. Each probe runs every scenario at the probed rate for
 `--window`, writes its evidence to `--out/probe-NN-RATE`, and halves the
 interval. It prints one line per probe and then `knee  A/s passes; B/s
-fails`. Exit 0 when a rate passed, 1 when none did, 2 when a probe was
+fails`; when every probe passed, `--high` itself was never probed, so it says
+no probe failed up to `--high` instead (raise `--high` to find the knee).
+Exit 0 when a rate passed, 1 when none did, 2 when a probe was
 invalid (the generator could not offer the rate, so the result says nothing
 about the target), 3 on a configuration error. `--allow`, `--lab`, `--gate`,
 `--force` and `--allow-high-load` work as in `run`.

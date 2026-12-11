@@ -102,7 +102,12 @@ func (s *Session) dispatch(pc uint32) (Result, error) {
 	if s.plan != nil {
 		s.ensureLoop(len(s.plan.Steps))
 	}
+	// from is the pc of the previously dispatched instruction (-1 before
+	// the first), so a LOOP header can tell a fresh entry from a return
+	// through its own body.
+	from, cur := int64(-1), int64(-1)
 	for {
+		from, cur = cur, int64(pc)
 		if s.ctx == nil || s.ctx.Err() != nil {
 			return s.abort()
 		}
@@ -205,7 +210,7 @@ func (s *Session) dispatch(pc uint32) (Result, error) {
 				pc++
 			}
 		case planv0.Opcode_LOOP:
-			pc = s.loopAt(pc, step)
+			pc = s.loopAt(pc, step, from)
 		case planv0.Opcode_FORK:
 			if !s.spawn(step) {
 				return s.fail(0, detailFork)
@@ -324,10 +329,19 @@ func (s *Session) dispatch(pc uint32) (Result, error) {
 // at BodyEnd is what returns here. When the remaining count is already 0,
 // the counter is cleared and pc moves to the instruction after BodyEnd,
 // which is the instruction after that back-edge.
-func (s *Session) loopAt(pc uint32, step *planv0.Step) uint32 {
+//
+// from is the pc dispatched just before this header. Arriving from inside
+// the body [BodyStart, BodyEnd] (the back-edge, or a jump within the body
+// back to the header) continues the current run of the loop. Arriving from
+// anywhere else is a fresh entry and restarts the count, so a jumpIf that
+// left the body early (a "break") cannot leave a stale counter behind.
+func (s *Session) loopAt(pc uint32, step *planv0.Step, from int64) uint32 {
 	idx := int(pc)
 	if idx >= len(s.loopRem) {
 		s.ensureLoop(idx + 1)
+	}
+	if from < int64(step.BodyStart) || from > int64(step.BodyEnd) {
+		s.loopRem[idx] = -1
 	}
 	if s.loopRem[idx] < 0 {
 		s.loopRem[idx] = int64(step.LoopBound)

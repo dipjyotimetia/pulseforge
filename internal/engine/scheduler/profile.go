@@ -87,6 +87,24 @@ func (p profile) count() uint64 {
 	return uint64(math.Ceil(p.total - 1e-9))
 }
 
+// arrivalsBy is N(t), the profile's integral from its start to t
+// nanoseconds: arrival k is intended at the instant N reaches k. Past the
+// last stage it is the whole profile's total.
+func (p profile) arrivalsBy(t int64) float64 {
+	if t <= 0 {
+		return 0
+	}
+	for _, s := range p.stages {
+		if t < s.dur {
+			sec := float64(t) / 1e9
+			full := float64(s.dur) / 1e9
+			return s.before + s.r0*sec + (s.r1-s.r0)/(2*full)*sec*sec
+		}
+		t -= s.dur
+	}
+	return p.total
+}
+
 // offset is the time from the profile start at which arrival k is intended.
 // It inverts N(t) = r0*t + (r1-r0)/(2D)*t^2 inside the stage holding k, in
 // the cancellation-free form t = 2c / (r0 + sqrt(r0^2 + 4ac)).
