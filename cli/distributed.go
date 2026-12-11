@@ -384,6 +384,7 @@ func newWorker() *cobra.Command {
 func newCorrelator() *cobra.Command {
 	var listen string
 	var n, id int
+	var maxQueued int64
 	cmd := &cobra.Command{
 		Use:   "correlator",
 		Short: "Serve one correlation partition over HTTP",
@@ -391,7 +392,9 @@ func newCorrelator() *cobra.Command {
 			if n < 1 {
 				n = 1
 			}
-			role := &correlator.Role{Eng: correlator.New(), N: n, ID: id}
+			eng := correlator.New()
+			eng.SetMaxQueuedBytes(maxQueued)
+			role := &correlator.Role{Eng: eng, N: n, ID: id}
 			lis, err := net.Listen("tcp", listen)
 			if err != nil {
 				return err
@@ -416,6 +419,7 @@ func newCorrelator() *cobra.Command {
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:9091", "HTTP listen address")
 	cmd.Flags().IntVar(&n, "partitions", 1, "partition count")
 	cmd.Flags().IntVar(&id, "id", 0, "this role's partition id")
+	cmd.Flags().Int64Var(&maxQueued, "max-queued-bytes", correlator.DefaultMaxQueuedBytes, "payload bytes held for keys nobody awaits yet; deliveries past it are refused")
 	return cmd
 }
 

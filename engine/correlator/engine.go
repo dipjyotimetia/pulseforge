@@ -18,7 +18,14 @@ type Counters struct {
 	Matched    uint64
 	Expired    uint64
 	Rejected   uint64
+	// Dropped counts deliveries refused because the queue was full.
+	Dropped uint64
 }
+
+// DefaultMaxQueuedBytes caps the payload bytes held for keys nobody is
+// awaiting yet, so deliveries for keys that never get awaited cannot grow
+// the process without bound.
+const DefaultMaxQueuedBytes = 256 << 20
 
 // Engine is the process-wide FIFO mailbox from correlation keys to waiters.
 type Engine struct {
@@ -26,6 +33,25 @@ type Engine struct {
 	queues  map[string][][]byte
 	waiters map[string][]chan []byte
 	stats   Counters
+	// queued is the bytes held in queues; limit caps it (0 is the default).
+	queued int64
+	limit  int64
+}
+
+// cost is what one queued payload counts against the cap: its bytes plus a
+// rough per-entry overhead, so empty payloads for endless keys count too.
+func cost(p []byte) int64 { return int64(len(p)) + 64 }
+
+// SetMaxQueuedBytes caps the payload bytes held for unawaited keys. A
+// delivery that would go past it is refused and counted as Dropped. Zero or
+// less restores [DefaultMaxQueuedBytes].
+func (e *Engine) SetMaxQueuedBytes(n int64) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.limit = n
+	e.mu.Unlock()
 }
 
 // New returns an empty engine.
@@ -52,6 +78,8 @@ func (e *Engine) Register(key string) {
 }
 
 // Deliver queues a copy of payload. An empty key returns false and increments Rejected.
+// A payload that would take the queued bytes past the cap returns false and
+// increments Dropped; a waiting Await still takes it.
 // Otherwise it returns true and increments Delivered. Delivery is FIFO per key and
 // is safe before Await. A queued payload is handed to the oldest waiter when one exists.
 func (e *Engine) Deliver(key string, payload []byte) bool {
@@ -79,6 +107,17 @@ func (e *Engine) Deliver(key string, payload []byte) bool {
 		w <- cp
 		return true
 	}
+	limit := e.limit
+	if limit <= 0 {
+		limit = DefaultMaxQueuedBytes
+	}
+	if e.queued+cost(cp) > limit {
+		e.stats.Delivered--
+		e.stats.Dropped++
+		e.mu.Unlock()
+		return false
+	}
+	e.queued += cost(cp)
 	e.queues[key] = append(e.queues[key], cp)
 	e.mu.Unlock()
 	return true
@@ -179,6 +218,7 @@ func (e *Engine) pop(key string) ([]byte, bool) {
 	}
 	p := q[0]
 	q[0] = nil
+	e.queued -= cost(p)
 	if len(q) == 1 {
 		delete(e.queues, key)
 	} else {
