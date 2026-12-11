@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/compiler"
@@ -47,15 +48,14 @@ func validNonce(s string) bool {
 // without holding the secret that mints operator tokens.
 const tokenEnv = "PULSEFORGE_TOKEN"
 
-// init names this build for the controller's fleet check, so workers from
-// different releases cannot share one run.
-func init() {
-	if controller.EngineVersion == "" {
-		controller.EngineVersion = version()
-		if Commit != "" {
-			controller.EngineVersion += "+" + Commit
-		}
+// engineVersion names this build for the controller's fleet check, so
+// workers from different releases cannot share one run, and for the
+// merged evidence.
+func engineVersion() string {
+	if Commit != "" {
+		return version() + "+" + Commit
 	}
+	return version()
 }
 
 func resolveSecret(flag string) string {
@@ -161,6 +161,7 @@ state or controller failover.`,
 				warnPlaintext(cmd.ErrOrStderr(), "the controller", listen)
 			}
 			mgr := controller.New(controller.Options{
+				EngineVersion:   engineVersion(),
 				TLS:             tlsCfg,
 				Dir:             evidenceDir,
 				Secret:          secret,
@@ -186,8 +187,12 @@ state or controller failover.`,
 			errCh := make(chan error, 1)
 			go func() { errCh <- mgr.Serve(lis) }()
 			tickCtx, tickStop := context.WithCancel(cmd.Context())
-			defer tickStop()
-			go tickManager(tickCtx, mgr, managerTickEvery)
+			var ticker sync.WaitGroup
+			ticker.Go(func() { tickManager(tickCtx, mgr, managerTickEvery) })
+			defer func() {
+				tickStop()
+				ticker.Wait()
+			}()
 			var runErr error
 			var endPhase controller.Phase
 			if auto {
@@ -570,6 +575,7 @@ func newWorker() *cobra.Command {
 					c.Status = cmd.ErrOrStderr()
 				}
 			})
+			ctx = controller.WithEngineVersion(ctx, engineVersion())
 			err = controller.RunWorker(ctx, addr, plan, token, nil, shard, count, nil)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -627,12 +633,10 @@ func newCorrelator() *cobra.Command {
 				ReadHeaderTimeout: 10 * time.Second,
 				IdleTimeout:       2 * time.Minute,
 			}
-			go func() {
-				<-cmd.Context().Done()
-				_ = srv.Close()
-			}()
+			stop := context.AfterFunc(cmd.Context(), func() { _ = srv.Close() })
+			defer stop()
 			err = srv.Serve(lis)
-			if err == http.ErrServerClosed {
+			if errors.Is(err, http.ErrServerClosed) {
 				return nil
 			}
 			return err
@@ -804,7 +808,7 @@ func newMCP() *cobra.Command {
 		Use:   "mcp",
 		Short: "Serve plan tools over stdio MCP",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return mcp.NewServer().Serve(cmd.Context(), os.Stdin, cmd.OutOrStdout())
+			return mcp.NewServer().Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 }

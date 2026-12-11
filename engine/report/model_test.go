@@ -240,3 +240,37 @@ func TestTimelineCapsPoints(t *testing.T) {
 		t.Errorf("span %v", tl.span)
 	}
 }
+
+// The scenario table reports journey duration at p50, p90, p95, p99 and
+// max, the percentiles k6 prints for iteration_duration.
+func TestScenarioTableDurationPercentiles(t *testing.T) {
+	durs := make([]int64, 0, 100)
+	for i := 1; i <= 100; i++ {
+		durs = append(durs, int64(i)*1_000_000)
+	}
+	ev := &Evidence{
+		Counters:   map[string]uint64{"journeys.shop.completed": 100},
+		Histograms: map[string]*hdr.Histogram{journeyHist + "shop": hist(durs...)},
+	}
+	tl := newTimeline(ev, MaxPoints)
+	tab := scenarioTable(ev, tl, scenarioStats(ev, nil))
+	if len(tab.Rows) != 1 {
+		t.Fatalf("%d rows, want 1", len(tab.Rows))
+	}
+	cells := tab.Rows[0].Cells
+	if len(cells) != len(tab.Cols) {
+		t.Fatalf("%d cells for %d columns", len(cells), len(tab.Cols))
+	}
+	want := map[string]string{"Duration p50": "50 ms", "p90": "90 ms", "p95": "95 ms", "p99": "99 ms", "Max": "100 ms"}
+	for i, c := range tab.Cols {
+		if w, ok := want[c.Label]; ok {
+			if cells[i].Text != w {
+				t.Errorf("%s = %q, want %q", c.Label, cells[i].Text, w)
+			}
+			delete(want, c.Label)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("scenario table lacks columns %v", want)
+	}
+}

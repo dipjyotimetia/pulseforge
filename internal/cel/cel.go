@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -20,10 +21,23 @@ import (
 	"github.com/google/cel-go/checker"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/interpreter"
 )
 
 // DefaultStepBudget is the maximum evaluation cost for a single expression.
 const DefaultStepBudget uint64 = 256
+
+// ErrCostLimit matches, with errors.Is, an error from compiling or
+// evaluating an expression whose cost exceeds its budget, whether the
+// static estimate or the runtime tracker caught it.
+var ErrCostLimit = errors.New("cel: cost limit exceeded")
+
+// costLimitError keeps the underlying error's message and adds
+// ErrCostLimit to its chain.
+type costLimitError struct{ err error }
+
+func (e costLimitError) Error() string   { return e.err.Error() }
+func (e costLimitError) Unwrap() []error { return []error{e.err, ErrCostLimit} }
 
 // Env wraps a type-checked CEL environment with PulseForge builtins.
 type Env struct {
@@ -67,151 +81,159 @@ func (e *Env) program(expr string, budget uint64) (cel.Program, error) {
 
 // NewEnv builds the fixed function library and standard CEL operators.
 func NewEnv() (*Env, error) {
+	str := []*cel.Type{cel.StringType}
+	ints := []*cel.Type{cel.IntType, cel.IntType, cel.IntType}
 	e, err := cel.NewEnv(
 		cel.Variable("seed", cel.IntType),
 		cel.Variable("shard", cel.IntType),
 		cel.Variable("arrival_index", cel.IntType),
 		cel.Variable("slots", cel.ListType(cel.StringType)),
 		cel.Function("sha256",
-			cel.Overload("sha256_string", []*cel.Type{cel.StringType}, cel.StringType,
-				cel.UnaryBinding(func(v ref.Val) ref.Val {
-					s, ok := v.(types.String)
-					if !ok {
-						return types.ValOrErr(v, "sha256: string required")
-					}
-					sum := sha256.Sum256([]byte(s))
-					return types.String(hex.EncodeToString(sum[:]))
-				})),
-		),
+			cel.Overload("sha256_string", str, cel.StringType, cel.UnaryBinding(sha256Fn))),
 		cel.Function("hmac_sha256",
 			cel.Overload("hmac_sha256_string_string", []*cel.Type{cel.StringType, cel.StringType}, cel.StringType,
-				cel.BinaryBinding(func(key, msg ref.Val) ref.Val {
-					k, ok1 := key.(types.String)
-					m, ok2 := msg.(types.String)
-					if !ok1 || !ok2 {
-						return types.ValOrErr(key, "hmac_sha256: string key and message required")
-					}
-					mac := hmac.New(sha256.New, []byte(k))
-					_, _ = mac.Write([]byte(m))
-					return types.String(hex.EncodeToString(mac.Sum(nil)))
-				})),
-		),
+				cel.BinaryBinding(hmacSHA256Fn))),
 		cel.Function("base64_encode",
-			cel.Overload("base64_encode_string", []*cel.Type{cel.StringType}, cel.StringType,
-				cel.UnaryBinding(func(v ref.Val) ref.Val {
-					s, ok := v.(types.String)
-					if !ok {
-						return types.ValOrErr(v, "base64_encode: string required")
-					}
-					if base64.StdEncoding.EncodedLen(len(s)) > MaxBuiltinOutputBytes {
-						return outputTooLarge("base64_encode")
-					}
-					return types.String(base64.StdEncoding.EncodeToString([]byte(s)))
-				})),
-		),
+			cel.Overload("base64_encode_string", str, cel.StringType, cel.UnaryBinding(base64EncodeFn))),
 		cel.Function("base64_decode",
-			cel.Overload("base64_decode_string", []*cel.Type{cel.StringType}, cel.StringType,
-				cel.UnaryBinding(func(v ref.Val) ref.Val {
-					s, ok := v.(types.String)
-					if !ok {
-						return types.ValOrErr(v, "base64_decode: string required")
-					}
-					if base64.StdEncoding.DecodedLen(len(s)) > MaxBuiltinOutputBytes {
-						return outputTooLarge("base64_decode")
-					}
-					b, err := base64.StdEncoding.DecodeString(string(s))
-					if err != nil {
-						return types.NewErr("base64_decode: %v", err)
-					}
-					return types.String(string(b))
-				})),
-		),
+			cel.Overload("base64_decode_string", str, cel.StringType, cel.UnaryBinding(base64DecodeFn))),
 		cel.Function("hex_encode",
-			cel.Overload("hex_encode_string", []*cel.Type{cel.StringType}, cel.StringType,
-				cel.UnaryBinding(func(v ref.Val) ref.Val {
-					s, ok := v.(types.String)
-					if !ok {
-						return types.ValOrErr(v, "hex_encode: string required")
-					}
-					if hex.EncodedLen(len(s)) > MaxBuiltinOutputBytes {
-						return outputTooLarge("hex_encode")
-					}
-					return types.String(hex.EncodeToString([]byte(s)))
-				})),
-		),
+			cel.Overload("hex_encode_string", str, cel.StringType, cel.UnaryBinding(hexEncodeFn))),
 		cel.Function("hex_decode",
-			cel.Overload("hex_decode_string", []*cel.Type{cel.StringType}, cel.StringType,
-				cel.UnaryBinding(func(v ref.Val) ref.Val {
-					s, ok := v.(types.String)
-					if !ok {
-						return types.ValOrErr(v, "hex_decode: string required")
-					}
-					if hex.DecodedLen(len(s)) > MaxBuiltinOutputBytes {
-						return outputTooLarge("hex_decode")
-					}
-					b, err := hex.DecodeString(string(s))
-					if err != nil {
-						return types.NewErr("hex_decode: %v", err)
-					}
-					return types.String(string(b))
-				})),
-		),
+			cel.Overload("hex_decode_string", str, cel.StringType, cel.UnaryBinding(hexDecodeFn))),
 		cel.Function("format_time_unix_nano",
 			cel.Overload("format_time_unix_nano_int_string", []*cel.Type{cel.IntType, cel.StringType}, cel.StringType,
-				cel.BinaryBinding(func(ts, layout ref.Val) ref.Val {
-					n, ok1 := ts.(types.Int)
-					lay, ok2 := layout.(types.String)
-					if !ok1 || !ok2 {
-						return types.ValOrErr(ts, "format_time_unix_nano: int timestamp and string layout required")
-					}
-					// A Go layout expands each token by at most 2x
-					// ("1" -> "12"), so bound the layout before formatting.
-					if 2*len(lay) > MaxBuiltinOutputBytes {
-						return outputTooLarge("format_time_unix_nano")
-					}
-					t := time.Unix(0, int64(n)).UTC()
-					out := t.Format(string(lay))
-					if len(out) > MaxBuiltinOutputBytes {
-						return outputTooLarge("format_time_unix_nano")
-					}
-					return types.String(out)
-				})),
-		),
+				cel.BinaryBinding(formatTimeUnixNanoFn))),
 		cel.Function("uuid_from_seed",
-			cel.Overload("uuid_from_seed_int_int_int", []*cel.Type{cel.IntType, cel.IntType, cel.IntType}, cel.StringType,
-				cel.FunctionBinding(func(args ...ref.Val) ref.Val {
-					if len(args) != 3 {
-						return types.NewErr("uuid_from_seed: expected 3 arguments")
-					}
-					seed, sOK := args[0].(types.Int)
-					shard, shOK := args[1].(types.Int)
-					idx, iOK := args[2].(types.Int)
-					if !sOK || !shOK || !iOK {
-						return types.NewErr("uuid_from_seed: int arguments required")
-					}
-					return types.String(deterministicUUID(int64(seed), int64(shard), int64(idx)))
-				})),
-		),
+			cel.Overload("uuid_from_seed_int_int_int", ints, cel.StringType, cel.FunctionBinding(uuidFromSeedFn))),
 		cel.Function("seeded_random",
-			cel.Overload("seeded_random_int_int_int", []*cel.Type{cel.IntType, cel.IntType, cel.IntType}, cel.DoubleType,
-				cel.FunctionBinding(func(args ...ref.Val) ref.Val {
-					if len(args) != 3 {
-						return types.NewErr("seeded_random: expected 3 arguments")
-					}
-					seed, sOK := args[0].(types.Int)
-					shard, shOK := args[1].(types.Int)
-					idx, iOK := args[2].(types.Int)
-					if !sOK || !shOK || !iOK {
-						return types.NewErr("seeded_random: int arguments required")
-					}
-					return types.Double(seededUnit(int64(seed), int64(shard), int64(idx)))
-				})),
-		),
+			cel.Overload("seeded_random_int_int_int", ints, cel.DoubleType, cel.FunctionBinding(seededRandomFn))),
 	)
 	if err != nil {
 		return nil, err
 	}
 	return &Env{inner: e}, nil
+}
+
+func sha256Fn(v ref.Val) ref.Val {
+	s, ok := v.(types.String)
+	if !ok {
+		return types.ValOrErr(v, "sha256: string required")
+	}
+	sum := sha256.Sum256([]byte(s))
+	return types.String(hex.EncodeToString(sum[:]))
+}
+
+func hmacSHA256Fn(key, msg ref.Val) ref.Val {
+	k, ok1 := key.(types.String)
+	m, ok2 := msg.(types.String)
+	if !ok1 || !ok2 {
+		return types.ValOrErr(key, "hmac_sha256: string key and message required")
+	}
+	mac := hmac.New(sha256.New, []byte(k))
+	_, _ = mac.Write([]byte(m))
+	return types.String(hex.EncodeToString(mac.Sum(nil)))
+}
+
+func base64EncodeFn(v ref.Val) ref.Val {
+	s, ok := v.(types.String)
+	if !ok {
+		return types.ValOrErr(v, "base64_encode: string required")
+	}
+	if base64.StdEncoding.EncodedLen(len(s)) > MaxBuiltinOutputBytes {
+		return outputTooLarge("base64_encode")
+	}
+	return types.String(base64.StdEncoding.EncodeToString([]byte(s)))
+}
+
+func base64DecodeFn(v ref.Val) ref.Val {
+	s, ok := v.(types.String)
+	if !ok {
+		return types.ValOrErr(v, "base64_decode: string required")
+	}
+	if base64.StdEncoding.DecodedLen(len(s)) > MaxBuiltinOutputBytes {
+		return outputTooLarge("base64_decode")
+	}
+	b, err := base64.StdEncoding.DecodeString(string(s))
+	if err != nil {
+		return types.NewErr("base64_decode: %v", err)
+	}
+	return types.String(string(b))
+}
+
+func hexEncodeFn(v ref.Val) ref.Val {
+	s, ok := v.(types.String)
+	if !ok {
+		return types.ValOrErr(v, "hex_encode: string required")
+	}
+	if hex.EncodedLen(len(s)) > MaxBuiltinOutputBytes {
+		return outputTooLarge("hex_encode")
+	}
+	return types.String(hex.EncodeToString([]byte(s)))
+}
+
+func hexDecodeFn(v ref.Val) ref.Val {
+	s, ok := v.(types.String)
+	if !ok {
+		return types.ValOrErr(v, "hex_decode: string required")
+	}
+	if hex.DecodedLen(len(s)) > MaxBuiltinOutputBytes {
+		return outputTooLarge("hex_decode")
+	}
+	b, err := hex.DecodeString(string(s))
+	if err != nil {
+		return types.NewErr("hex_decode: %v", err)
+	}
+	return types.String(string(b))
+}
+
+func formatTimeUnixNanoFn(ts, layout ref.Val) ref.Val {
+	n, ok1 := ts.(types.Int)
+	lay, ok2 := layout.(types.String)
+	if !ok1 || !ok2 {
+		return types.ValOrErr(ts, "format_time_unix_nano: int timestamp and string layout required")
+	}
+	// A Go layout expands each token by at most 2x
+	// ("1" -> "12"), so bound the layout before formatting.
+	if 2*len(lay) > MaxBuiltinOutputBytes {
+		return outputTooLarge("format_time_unix_nano")
+	}
+	t := time.Unix(0, int64(n)).UTC()
+	out := t.Format(string(lay))
+	if len(out) > MaxBuiltinOutputBytes {
+		return outputTooLarge("format_time_unix_nano")
+	}
+	return types.String(out)
+}
+
+// seedArgs reads the (seed, shard, arrival index) arguments of fn.
+func seedArgs(fn string, args []ref.Val) (seed, shard, idx int64, errVal ref.Val) {
+	if len(args) != 3 {
+		return 0, 0, 0, types.NewErr("%s: expected 3 arguments", fn)
+	}
+	s, sOK := args[0].(types.Int)
+	sh, shOK := args[1].(types.Int)
+	i, iOK := args[2].(types.Int)
+	if !sOK || !shOK || !iOK {
+		return 0, 0, 0, types.NewErr("%s: int arguments required", fn)
+	}
+	return int64(s), int64(sh), int64(i), nil
+}
+
+func uuidFromSeedFn(args ...ref.Val) ref.Val {
+	seed, shard, idx, errVal := seedArgs("uuid_from_seed", args)
+	if errVal != nil {
+		return errVal
+	}
+	return types.String(deterministicUUID(seed, shard, idx))
+}
+
+func seededRandomFn(args ...ref.Val) ref.Val {
+	seed, shard, idx, errVal := seedArgs("seeded_random", args)
+	if errVal != nil {
+		return errVal
+	}
+	return types.Double(seededUnit(seed, shard, idx))
 }
 
 func deterministicUUID(seed, shard, arrivalIdx int64) string {
@@ -273,7 +295,7 @@ func (e *Env) CompileWithBudget(expr string, budget uint64) (*cel.Ast, error) {
 		return nil, fmt.Errorf("cost estimate: %w", err)
 	}
 	if est.Min > budget {
-		return nil, fmt.Errorf("expression cost limit exceeded: estimated cost %d exceeds budget %d", est.Min, budget)
+		return nil, costLimitError{fmt.Errorf("expression cost limit exceeded: estimated cost %d exceeds budget %d", est.Min, budget)}
 	}
 	return ast, nil
 }
@@ -291,6 +313,10 @@ func (e *Env) EvalWithBudget(expr string, vars map[string]any, budget uint64) (a
 	}
 	out, _, err := prg.Eval(vars)
 	if err != nil {
+		var cancelled interpreter.EvalCancelledError
+		if errors.As(err, &cancelled) && cancelled.Cause == interpreter.CostLimitExceeded {
+			return nil, costLimitError{err}
+		}
 		return nil, err
 	}
 	if types.IsError(out) {

@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -20,12 +19,8 @@ import (
 // the report's grouped text summary, or the short form when the evidence
 // cannot be read.
 func printRunSummary(w io.Writer, dir string, s run.Summary, apdexT time.Duration) {
-	color := false
-	if f, ok := w.(*os.File); ok {
-		color = isTerminal(f)
-	}
 	if dir != "" {
-		if err := report.WriteTextDir(dir, w, report.TextOptions{Color: color, ApdexT: apdexT}); err == nil {
+		if err := report.WriteTextDir(dir, w, report.TextOptions{Color: colorFor(w), ApdexT: apdexT}); err == nil {
 			return
 		}
 	}

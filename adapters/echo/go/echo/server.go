@@ -135,12 +135,14 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 		return stream.Send(&adapterv0.OutcomeFrame{Frame: &adapterv0.OutcomeFrame_Stats{Stats: st}})
 	}
 
+	// The reader is the only sender on frames and closes it on every exit,
+	// so the dispatch loop always ends.
 	go func() {
+		defer close(frames)
 		for {
 			frame, err := stream.Recv()
 			if err != nil {
 				cancel()
-				close(frames)
 				return
 			}
 			select {

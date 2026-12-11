@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"fmt"
-	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -12,6 +11,7 @@ import (
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/data"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
 )
@@ -204,47 +204,53 @@ func (b *builder) buildCapabilities(doc *yNode) {
 			continue
 		}
 		b.unknownKeys(item, field, allowed)
-		cap := &planv0.Capability{}
-		if a := item.get("adapter"); a != nil {
-			s, ok := a.str()
-			if !ok {
-				b.diagf(a, "PF009", field+".adapter", "adapter must be a string")
-			} else {
-				cap.Adapter = s
-			}
-		}
-		if a := item.get("minContractVersion"); a != nil {
-			s, ok := a.str()
-			if !ok {
-				b.diagf(a, "PF009", field+".minContractVersion", "minContractVersion must be a string")
-			} else {
-				cap.MinContractVersion = s
-			}
-		}
-		if a := item.get("imageDigest"); a != nil {
-			s, ok := a.str()
-			if !ok {
-				b.diagf(a, "PF009", field+".imageDigest", "imageDigest must be a string")
-			} else {
-				cap.ImageDigest = s
-			}
-		}
-		if a := item.get("operationKinds"); a != nil {
-			if a.kind != ySeq {
-				b.diagf(a, "PF009", field+".operationKinds", "operationKinds must be a sequence")
-			} else {
-				for j, k := range a.items {
-					s, ok := k.str()
-					if !ok {
-						b.diagf(k, "PF009", fmt.Sprintf("%s.operationKinds[%d]", field, j), "operation kind must be a string")
-						continue
-					}
-					cap.OperationKinds = append(cap.OperationKinds, s)
-				}
-			}
-		}
-		b.plan.Capabilities = append(b.plan.Capabilities, cap)
+		b.plan.Capabilities = append(b.plan.Capabilities, b.lowerCapability(item, field))
 	}
+}
+
+// lowerCapability lowers one capabilities entry. A field of the wrong type
+// is reported and left unset.
+func (b *builder) lowerCapability(item *yNode, field string) *planv0.Capability {
+	c := &planv0.Capability{}
+	if a := item.get("adapter"); a != nil {
+		s, ok := a.str()
+		if !ok {
+			b.diagf(a, "PF009", field+".adapter", "adapter must be a string")
+		} else {
+			c.Adapter = s
+		}
+	}
+	if a := item.get("minContractVersion"); a != nil {
+		s, ok := a.str()
+		if !ok {
+			b.diagf(a, "PF009", field+".minContractVersion", "minContractVersion must be a string")
+		} else {
+			c.MinContractVersion = s
+		}
+	}
+	if a := item.get("imageDigest"); a != nil {
+		s, ok := a.str()
+		if !ok {
+			b.diagf(a, "PF009", field+".imageDigest", "imageDigest must be a string")
+		} else {
+			c.ImageDigest = s
+		}
+	}
+	if a := item.get("operationKinds"); a != nil {
+		if a.kind != ySeq {
+			b.diagf(a, "PF009", field+".operationKinds", "operationKinds must be a sequence")
+		} else {
+			for j, k := range a.items {
+				s, ok := k.str()
+				if !ok {
+					b.diagf(k, "PF009", fmt.Sprintf("%s.operationKinds[%d]", field, j), "operation kind must be a string")
+					continue
+				}
+				c.OperationKinds = append(c.OperationKinds, s)
+			}
+		}
+	}
+	return c
 }
 
 func (b *builder) buildScenarios(doc *yNode) {
@@ -294,12 +300,35 @@ func (b *builder) buildScenarios(doc *yNode) {
 			seen[name] = true
 		}
 		b.curScenario = name
-		b.buildScenario(item, i, field)
+		b.buildScenario(item, field)
 	}
 }
 
-func (b *builder) buildScenario(item *yNode, index int, field string) {
+func (b *builder) buildScenario(item *yNode, field string) {
 	scen := &planv0.Scenario{}
+	b.scenarioWorkload(scen, item, field)
+	b.scenarioOverload(scen, item, field)
+	slots := b.scenarioLimits(scen, item, field)
+
+	begin := len(b.emitted)
+	b.names = map[string]int{}
+	b.emitScenarioSteps(item, field, slots)
+	end := len(b.emitted)
+	b.resolveJumpTargets(begin, end)
+	entry := b.scenarioEntry(item, field, begin)
+	if end > begin {
+		if entry < begin || entry >= end {
+			entry = begin
+		}
+		scen.EntryStep = uint32(entry)
+		b.ranges = append(b.ranges, scenRange{begin: begin, end: end, entry: entry, slots: slots})
+	}
+	b.plan.Scenarios = append(b.plan.Scenarios, scen)
+}
+
+// scenarioWorkload sets scen's workload model from stages, users or
+// workload, then appends the gracefulStop option.
+func (b *builder) scenarioWorkload(scen *planv0.Scenario, item *yNode, field string) {
 	if n := item.get("stages"); n != nil {
 		if item.get("workload") != nil {
 			b.diagf(n, "PF016", field+".stages", "set either workload or stages, not both")
@@ -345,23 +374,33 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 			scen.WorkloadModel = scheduler.WithGracefulStop(scen.WorkloadModel, time.Duration(d))
 		}
 	}
-	if n := item.get("overload"); n != nil {
-		s, ok := n.str()
-		if !ok || !validOverload(s) {
-			shown := ""
-			if ok {
-				shown = s
-			}
-			b.diagf(n, "PF016", field+".overload", "unknown overload %q", shown)
-		} else {
-			scen.OverloadPolicy = s
-		}
-	} else {
+}
+
+// scenarioOverload sets scen's overload policy, Drop when none is given.
+func (b *builder) scenarioOverload(scen *planv0.Scenario, item *yNode, field string) {
+	n := item.get("overload")
+	if n == nil {
 		// Without a policy the scheduler would refuse the plan at run
 		// time. Drop is the open-loop default: an arrival that cannot be
 		// admitted is counted as missed, never queued behind the target.
 		scen.OverloadPolicy = "Drop"
+		return
 	}
+	s, ok := n.str()
+	if !ok || !validOverload(s) {
+		shown := ""
+		if ok {
+			shown = s
+		}
+		b.diagf(n, "PF016", field+".overload", "unknown overload %q", shown)
+		return
+	}
+	scen.OverloadPolicy = s
+}
+
+// scenarioLimits sets scen's slot count, in-flight ceiling and phases, and
+// returns the slot count.
+func (b *builder) scenarioLimits(scen *planv0.Scenario, item *yNode, field string) uint32 {
 	var slots uint32
 	if n := item.get("slots"); n != nil {
 		v, ok := n.uint32()
@@ -394,9 +433,13 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 			}
 		}
 	}
+	return slots
+}
 
+// emitScenarioSteps emits a scenario's steps, reporting a scenario that
+// yields none.
+func (b *builder) emitScenarioSteps(item *yNode, field string, slots uint32) {
 	begin := len(b.emitted)
-	b.names = map[string]int{}
 	before := len(b.diags)
 	steps := item.get("steps")
 	switch {
@@ -414,7 +457,11 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 			b.diagf(steps, "PF009", field+".steps", "scenario has no steps")
 		}
 	}
-	end := len(b.emitted)
+}
+
+// resolveJumpTargets points the jumps emitted in [begin, end) at the steps
+// they name.
+func (b *builder) resolveJumpTargets(begin, end int) {
 	for i := begin; i < end; i++ {
 		e := &b.emitted[i]
 		if e.targetName == "" {
@@ -427,27 +474,25 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 			e.unresolved = true
 		}
 	}
-	entry := begin
-	if n := item.get("entry"); n != nil {
-		s, ok := n.str()
-		if !ok {
-			b.diagf(n, "PF009", field+".entry", "entry must be a step name")
-		} else if idx, ok := b.names[s]; ok {
-			entry = idx
-		} else {
-			b.diagf(n, "PF009", field+".entry", "unknown entry %q", s)
-			entry = begin
-		}
+}
+
+// scenarioEntry is the emitted index of the scenario's entry step: the step
+// its entry field names, or begin.
+func (b *builder) scenarioEntry(item *yNode, field string, begin int) int {
+	n := item.get("entry")
+	if n == nil {
+		return begin
 	}
-	if end > begin {
-		if entry < begin || entry >= end {
-			entry = begin
-		}
-		scen.EntryStep = uint32(entry)
-		b.ranges = append(b.ranges, scenRange{begin: begin, end: end, entry: entry, slots: slots})
+	s, ok := n.str()
+	if !ok {
+		b.diagf(n, "PF009", field+".entry", "entry must be a step name")
+		return begin
 	}
-	b.plan.Scenarios = append(b.plan.Scenarios, scen)
-	_ = index
+	if idx, ok := b.names[s]; ok {
+		return idx
+	}
+	b.diagf(n, "PF009", field+".entry", "unknown entry %q", s)
+	return begin
 }
 
 func (b *builder) finishSteps() {
@@ -645,48 +690,9 @@ var opExtra = map[string]bool{
 const failClassOp = 1
 
 func (b *builder) emitStep(n *yNode, field string, slots uint32) {
-	if n == nil || n.kind != yMap {
-		b.diagf(n, "PF009", field, "unknown step shape")
+	verb, name, ok := b.stepShape(n, field)
+	if !ok {
 		return
-	}
-	var verbs []string
-	var unknown []string
-	for _, k := range n.keys {
-		if k == "name" {
-			continue
-		}
-		if stepVerbs[k] {
-			verbs = append(verbs, k)
-			continue
-		}
-		unknown = append(unknown, k)
-	}
-	if len(verbs) != 1 {
-		b.diagf(n, "PF009", field, "unknown step shape")
-		return
-	}
-	verb := verbs[0]
-	if verb == "op" {
-		for _, k := range unknown {
-			if opExtra[k] {
-				continue
-			}
-			b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
-			return
-		}
-	} else if len(unknown) > 0 {
-		k := unknown[0]
-		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
-		return
-	}
-	name := ""
-	if nn := n.get("name"); nn != nil {
-		s, ok := nn.str()
-		if !ok {
-			b.diagf(nn, "PF009", field+".name", "step name must be a string")
-			return
-		}
-		name = s
 	}
 	val := n.get(verb)
 	vfield := field + "." + verb
@@ -737,6 +743,48 @@ func (b *builder) emitStep(n *yNode, field string, slots uint32) {
 	}
 }
 
+// stepShape finds a step's one verb and its optional name, reporting a
+// step with no verb or several, an unknown field, or a non-string name.
+func (b *builder) stepShape(n *yNode, field string) (verb, name string, ok bool) {
+	if n == nil || n.kind != yMap {
+		b.diagf(n, "PF009", field, "unknown step shape")
+		return "", "", false
+	}
+	var verbs []string
+	var unknown []string
+	for _, k := range n.keys {
+		if k == "name" {
+			continue
+		}
+		if stepVerbs[k] {
+			verbs = append(verbs, k)
+			continue
+		}
+		unknown = append(unknown, k)
+	}
+	if len(verbs) != 1 {
+		b.diagf(n, "PF009", field, "unknown step shape")
+		return "", "", false
+	}
+	verb = verbs[0]
+	for _, k := range unknown {
+		if verb == "op" && opExtra[k] {
+			continue
+		}
+		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
+		return "", "", false
+	}
+	if nn := n.get("name"); nn != nil {
+		s, isStr := nn.str()
+		if !isStr {
+			b.diagf(nn, "PF009", field+".name", "step name must be a string")
+			return "", "", false
+		}
+		name = s
+	}
+	return verb, name, true
+}
+
 func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	opNode := n.get("op")
 	var opName string
@@ -760,17 +808,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if !okID {
 		return
 	}
-	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter, FailureClass: failClassOp}
-	if oe := n.get("onError"); oe != nil {
-		v, _ := oe.str()
-		switch v {
-		case "fail":
-		case "continue":
-			st.FailureClass = 0
-		default:
-			b.diagf(oe, "PF009", field+".onError", "onError must be fail or continue")
-		}
-	}
+	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter, FailureClass: b.opFailureClass(n.get("onError"), field)}
 	if k := n.get("kind"); k != nil {
 		s, ok := k.str()
 		if !ok {
@@ -793,15 +831,8 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if urlNode == nil {
 		urlNode = n
 	}
-	if mn := n.get("method"); mn != nil && opName == "http" {
-		// The http adapter takes the method from kind unless kind is
-		// "request"; a method that disagrees would be ignored silently.
-		if m, ok := mn.str(); ok && m != "" {
-			k := strings.ToLower(st.Kind)
-			if k != "" && k != "request" && !strings.EqualFold(m, k) {
-				b.diagf(mn, "PF009", field+".method", "method %s conflicts with kind %s; use kind: request to set the method, or drop method", strings.ToUpper(m), st.Kind)
-			}
-		}
+	if opName == "http" {
+		b.checkHTTPMethod(n.get("method"), st.Kind, field)
 	}
 	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil || n.get("payload") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
@@ -819,40 +850,82 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 		}
 	}
 	if c := n.get("captures"); c != nil {
-		if c.kind != ySeq {
-			b.diagf(c, "PF009", field+".captures", "captures must be a sequence")
-		} else {
-			for i, item := range c.items {
-				cf := fmt.Sprintf("%s.captures[%d]", field, i)
-				if item == nil || item.kind != yMap {
-					b.diagf(item, "PF009", cf, "capture must be a mapping")
-					continue
-				}
-				if k := firstUnknown(item, "type", "rule", "slot"); k != "" {
-					b.diagf(item.vals[k], "PF009", cf+"."+k, "unknown field %q", k)
-					continue
-				}
-				tn, rn, sn := item.get("type"), item.get("rule"), item.get("slot")
-				if tn == nil || rn == nil || sn == nil {
-					b.diagf(item, "PF009", cf, "capture requires type, rule, and slot")
-					continue
-				}
-				ts, ok1 := tn.str()
-				rs, ok2 := rn.str()
-				slot, ok3 := sn.uint32()
-				if !ok1 || !ok2 || !ok3 {
-					b.diagf(item, "PF009", cf, "capture type and rule must be strings and slot an integer")
-					continue
-				}
-				b.checkSlot(slot, slots, sn, cf+".slot")
-				if !b.checkCapture(ts, rs, item, cf) {
-					continue
-				}
-				st.CaptureIds = append(st.CaptureIds, b.addCapture(ts, rs, slot))
-			}
-		}
+		st.CaptureIds = append(st.CaptureIds, b.opCaptures(c, field, slots)...)
 	}
 	b.addStep(st, n, field+".op", name)
+}
+
+// opFailureClass is the failure class for an op step's onError setting:
+// failClassOp unless it is continue.
+func (b *builder) opFailureClass(oe *yNode, field string) uint32 {
+	if oe == nil {
+		return failClassOp
+	}
+	v, _ := oe.str()
+	switch v {
+	case "fail":
+	case "continue":
+		return 0
+	default:
+		b.diagf(oe, "PF009", field+".onError", "onError must be fail or continue")
+	}
+	return failClassOp
+}
+
+// checkHTTPMethod reports an http op whose method disagrees with its kind.
+// The http adapter takes the method from kind unless kind is "request"; a
+// method that disagrees would be ignored silently.
+func (b *builder) checkHTTPMethod(mn *yNode, kind, field string) {
+	if mn == nil {
+		return
+	}
+	m, ok := mn.str()
+	if !ok || m == "" {
+		return
+	}
+	k := strings.ToLower(kind)
+	if k != "" && k != "request" && !strings.EqualFold(m, k) {
+		b.diagf(mn, "PF009", field+".method", "method %s conflicts with kind %s; use kind: request to set the method, or drop method", strings.ToUpper(m), kind)
+	}
+}
+
+// opCaptures validates an op's captures sequence and returns the ids of
+// the captures it adds to the plan.
+func (b *builder) opCaptures(c *yNode, field string, slots uint32) []uint32 {
+	if c.kind != ySeq {
+		b.diagf(c, "PF009", field+".captures", "captures must be a sequence")
+		return nil
+	}
+	var ids []uint32
+	for i, item := range c.items {
+		cf := fmt.Sprintf("%s.captures[%d]", field, i)
+		if item == nil || item.kind != yMap {
+			b.diagf(item, "PF009", cf, "capture must be a mapping")
+			continue
+		}
+		if k := firstUnknown(item, "type", "rule", "slot"); k != "" {
+			b.diagf(item.vals[k], "PF009", cf+"."+k, "unknown field %q", k)
+			continue
+		}
+		tn, rn, sn := item.get("type"), item.get("rule"), item.get("slot")
+		if tn == nil || rn == nil || sn == nil {
+			b.diagf(item, "PF009", cf, "capture requires type, rule, and slot")
+			continue
+		}
+		ts, ok1 := tn.str()
+		rs, ok2 := rn.str()
+		slot, ok3 := sn.uint32()
+		if !ok1 || !ok2 || !ok3 {
+			b.diagf(item, "PF009", cf, "capture type and rule must be strings and slot an integer")
+			continue
+		}
+		b.checkSlot(slot, slots, sn, cf+".slot")
+		if !b.checkCapture(ts, rs, item, cf) {
+			continue
+		}
+		ids = append(ids, b.addCapture(ts, rs, slot))
+	}
+	return ids
 }
 
 func (b *builder) checkSlot(slot, slots uint32, n *yNode, field string) {
@@ -1358,6 +1431,8 @@ func (b *builder) buildThresholds(doc *yNode) {
 	allowed := map[string]bool{
 		"metric": true, "statistic": true, "comparison": true, "limit": true, "window": true,
 	}
+	// Check metrics a threshold adds are appended after the declared
+	// ones; an integer metric must name a declared one.
 	nMetrics := uint64(len(b.plan.Metrics))
 	for i, item := range n.items {
 		field := fmt.Sprintf("thresholds[%d]", i)
@@ -1366,78 +1441,102 @@ func (b *builder) buildThresholds(doc *yNode) {
 			continue
 		}
 		b.unknownKeys(item, field, allowed)
-		th := &planv0.Threshold{}
-		if mn := item.get("metric"); mn == nil {
-			b.diagf(item, "PF009", field+".metric", "threshold requires metric")
-			continue
-		} else if mn.kind == yInt {
-			if mn.neg || mn.huge || mn.uintV > uint64(^uint32(0)) || mn.uintV >= nMetrics {
-				b.diagf(mn, "PF006", field+".metric", "metric %s out of range", metricShown(mn))
-				continue
-			}
-			th.MetricId = uint32(mn.uintV)
-			if _, unbound := b.unboundMetric[int(mn.uintV)]; unbound {
-				m := b.plan.Metrics[mn.uintV]
-				b.diagf(mn, "PF006", field+".metric", "metric %d names no step %q in scenario %q, so it records nothing and the threshold could not be judged", mn.uintV, m.GetStep(), m.GetScenario())
-				continue
-			}
-		} else if s, isStr := mn.str(); isStr && (s == checkMeasure || strings.HasPrefix(s, checkMeasure+".")) {
-			id, ok := b.checkThresholdMetric(mn, field+".metric")
-			if !ok {
-				continue
-			}
-			th.MetricId = id
-		} else {
-			b.diagf(mn, "PF009", field+".metric", "metric must be an integer, \"checks\" or \"checks.<name>\"")
-			continue
+		if th, ok := b.lowerThreshold(item, field, nMetrics); ok {
+			b.plan.Thresholds = append(b.plan.Thresholds, th)
 		}
-		if !b.takeString(item, "statistic", field, &th.Statistic) ||
-			!b.takeString(item, "comparison", field, &th.Comparison) ||
-			!b.takeString(item, "window", field, &th.Window) {
-			continue
-		}
-		if !verdict.KnownStatistic(th.Statistic) {
-			b.diagf(item.get("statistic"), "PF009", field+".statistic", "unknown statistic %q (want %s)", th.Statistic, strings.Join(verdict.Statistics, ", "))
-			continue
-		}
-		if !b.checkThresholdStatistic(item, field, th.MetricId, th.Statistic) {
-			continue
-		}
-		if !verdict.KnownComparison(th.Comparison) {
-			b.diagf(item.get("comparison"), "PF009", field+".comparison", "unknown comparison %q (want lte, lt, gte or gt)", th.Comparison)
-			continue
-		}
-		if _, err := verdict.ParseWindow(th.Window); err != nil {
-			b.diagf(item.get("window"), "PF009", field+".window", "%v", err)
-			continue
-		}
-		ln := item.get("limit")
-		if ln == nil || ln.kind == yNull {
-			// A threshold without a limit would compare against 0 and
-			// fail (or pass) for a reason nobody wrote down.
-			b.diagf(item, "PF009", field+".limit", "threshold requires limit")
-			continue
-		}
-		{
-			f, ok := ln.float64()
-			if ok && timeStatistic(th.Statistic) {
-				// "limit: 250" on a latency would be 250 nanoseconds.
-				b.diagf(ln, "PF009", field+".limit", "%s limit %s needs a unit: write a duration such as 250ms or 2s (a bare number would be read as nanoseconds)", th.Statistic, strconv.FormatFloat(f, 'f', -1, 64))
-				continue
-			}
-			if !ok {
-				if s, isStr := ln.str(); isStr {
-					f, ok = parseLimit(s)
-				}
-			}
-			if !ok {
-				b.diagf(ln, "PF009", field+".limit", "limit must be a number, a duration such as 250ms, or a percentage such as 1%%")
-				continue
-			}
-			th.Limit = f
-		}
-		b.plan.Thresholds = append(b.plan.Thresholds, th)
 	}
+}
+
+// lowerThreshold lowers one thresholds entry. ok is false when the entry
+// was reported and should be skipped.
+func (b *builder) lowerThreshold(item *yNode, field string, nMetrics uint64) (*planv0.Threshold, bool) {
+	th := &planv0.Threshold{}
+	id, ok := b.thresholdMetric(item, field, nMetrics)
+	if !ok {
+		return nil, false
+	}
+	th.MetricId = id
+	if !b.takeString(item, "statistic", field, &th.Statistic) ||
+		!b.takeString(item, "comparison", field, &th.Comparison) ||
+		!b.takeString(item, "window", field, &th.Window) {
+		return nil, false
+	}
+	if !verdict.KnownStatistic(th.Statistic) {
+		b.diagf(item.get("statistic"), "PF009", field+".statistic", "unknown statistic %q (want %s)", th.Statistic, strings.Join(verdict.Statistics, ", "))
+		return nil, false
+	}
+	if !b.checkThresholdStatistic(item, field, th.MetricId, th.Statistic) {
+		return nil, false
+	}
+	if !verdict.KnownComparison(th.Comparison) {
+		b.diagf(item.get("comparison"), "PF009", field+".comparison", "unknown comparison %q (want lte, lt, gte or gt)", th.Comparison)
+		return nil, false
+	}
+	if _, err := verdict.ParseWindow(th.Window); err != nil {
+		b.diagf(item.get("window"), "PF009", field+".window", "%v", err)
+		return nil, false
+	}
+	limit, ok := b.thresholdLimit(item, field, th.Statistic)
+	if !ok {
+		return nil, false
+	}
+	th.Limit = limit
+	return th, true
+}
+
+// thresholdMetric resolves a threshold's metric: an index into the plan's
+// first nMetrics metrics, "checks" or "checks.<name>".
+func (b *builder) thresholdMetric(item *yNode, field string, nMetrics uint64) (uint32, bool) {
+	mn := item.get("metric")
+	if mn == nil {
+		b.diagf(item, "PF009", field+".metric", "threshold requires metric")
+		return 0, false
+	}
+	if mn.kind == yInt {
+		if mn.neg || mn.huge || mn.uintV > uint64(^uint32(0)) || mn.uintV >= nMetrics {
+			b.diagf(mn, "PF006", field+".metric", "metric %s out of range", metricShown(mn))
+			return 0, false
+		}
+		if _, unbound := b.unboundMetric[int(mn.uintV)]; unbound {
+			m := b.plan.Metrics[mn.uintV]
+			b.diagf(mn, "PF006", field+".metric", "metric %d names no step %q in scenario %q, so it records nothing and the threshold could not be judged", mn.uintV, m.GetStep(), m.GetScenario())
+			return 0, false
+		}
+		return uint32(mn.uintV), true
+	}
+	if s, isStr := mn.str(); isStr && (s == checkMeasure || strings.HasPrefix(s, checkMeasure+".")) {
+		return b.checkThresholdMetric(mn, field+".metric")
+	}
+	b.diagf(mn, "PF009", field+".metric", "metric must be an integer, \"checks\" or \"checks.<name>\"")
+	return 0, false
+}
+
+// thresholdLimit reads a threshold's limit: a number, a duration or a
+// percentage. A time statistic needs a unit.
+func (b *builder) thresholdLimit(item *yNode, field, stat string) (float64, bool) {
+	ln := item.get("limit")
+	if ln == nil || ln.kind == yNull {
+		// A threshold without a limit would compare against 0 and
+		// fail (or pass) for a reason nobody wrote down.
+		b.diagf(item, "PF009", field+".limit", "threshold requires limit")
+		return 0, false
+	}
+	f, ok := ln.float64()
+	if ok && timeStatistic(stat) {
+		// "limit: 250" on a latency would be 250 nanoseconds.
+		b.diagf(ln, "PF009", field+".limit", "%s limit %s needs a unit: write a duration such as 250ms or 2s (a bare number would be read as nanoseconds)", stat, strconv.FormatFloat(f, 'f', -1, 64))
+		return 0, false
+	}
+	if !ok {
+		if s, isStr := ln.str(); isStr {
+			f, ok = parseLimit(s)
+		}
+	}
+	if !ok {
+		b.diagf(ln, "PF009", field+".limit", "limit must be a number, a duration such as 250ms, or a percentage such as 1%%")
+		return 0, false
+	}
+	return f, true
 }
 
 // Measures are the metric measures the engine records. Time measures are
@@ -1725,93 +1824,110 @@ func (b *builder) usersWorkload(n *yNode, field string) (string, bool) {
 		return "", false
 	}
 	b.unknownKeys(n, field, map[string]bool{"count": true, "rampUp": true, "think": true, "start": true, "stages": true})
-	dur := func(key string) (string, bool) {
-		dn := n.get(key)
-		if dn == nil {
-			return "", true
-		}
-		d, ok := dn.str()
-		if !ok {
-			b.diagf(dn, "PF009", field+"."+key, "%s must be a duration like 30s", key)
-			return "", false
-		}
-		return d, true
-	}
-	think, ok := dur("think")
-	if !ok || !b.checkUsersDuration(n, field, "think", think) {
+	think, ok := b.usersDuration(n, field, "think")
+	if !ok {
 		return "", false
 	}
 	var s string
-	switch stages := n.get("stages"); {
-	case stages != nil:
-		if c := n.get("count"); c != nil {
-			b.diagf(c, "PF016", field+".count", "set either count or stages")
-			return "", false
-		}
-		if r := n.get("rampUp"); r != nil {
-			b.diagf(r, "PF016", field+".rampUp", "rampUp goes with count; stages set their own ramps")
-			return "", false
-		}
-		start := uint32(0)
-		if sn := n.get("start"); sn != nil {
-			v, ok := sn.uint32()
-			if !ok {
-				b.diagf(sn, "PF009", field+".start", "start must be a user count")
-				return "", false
-			}
-			start = v
-		}
-		if stages.kind != ySeq || len(stages.items) == 0 {
-			b.diagf(stages, "PF009", field+".stages", "stages must be a non-empty sequence")
-			return "", false
-		}
-		parts := []string{fmt.Sprintf("vustages:%d", start)}
-		for j, st := range stages.items {
-			at := fmt.Sprintf("%s.stages[%d]", field, j)
-			if st == nil || st.kind != yMap {
-				b.diagf(st, "PF009", at, "stage must be a mapping with duration and target")
-				return "", false
-			}
-			b.unknownKeys(st, at, map[string]bool{"duration": true, "target": true})
-			dn, tn := st.get("duration"), st.get("target")
-			d, ok1 := dn.str()
-			t, ok2 := tn.uint32()
-			if dn == nil || tn == nil || !ok1 || !ok2 {
-				b.diagf(st, "PF009", at, "stage needs a duration like 30s and a target user count")
-				return "", false
-			}
-			parts = append(parts, fmt.Sprintf("%s:%d", d, t))
-		}
-		if think != "" {
-			parts = append(parts, "think="+think)
-		}
-		s = strings.Join(parts, ",")
-	default:
-		cn := n.get("count")
-		count, ok := cn.positiveUint32()
-		if cn == nil || !ok {
-			b.diagf(n, "PF009", field+".count", "users needs a positive count, or stages")
-			return "", false
-		}
-		if sn := n.get("start"); sn != nil {
-			b.diagf(sn, "PF016", field+".start", "start goes with stages")
-			return "", false
-		}
-		ramp, ok := dur("rampUp")
-		if !ok || !b.checkUsersDuration(n, field, "rampUp", ramp) {
-			return "", false
-		}
-		s = fmt.Sprintf("vus:%d", count)
-		if think != "" {
-			s += ",think=" + think
-		}
-		if ramp != "" {
-			s += ",rampUp=" + ramp
-		}
+	if stages := n.get("stages"); stages != nil {
+		s, ok = b.usersStagesWorkload(n, stages, field, think)
+	} else {
+		s, ok = b.usersCountWorkload(n, field, think)
+	}
+	if !ok {
+		return "", false
 	}
 	if err := scheduler.ValidateWorkload(s); err != nil {
 		b.diagf(n, "PF016", field, "%v", err)
 		return "", false
+	}
+	return s, true
+}
+
+// usersDuration reads the users block's duration option key ("" when it
+// is unset) and checks it.
+func (b *builder) usersDuration(n *yNode, field, key string) (string, bool) {
+	dn := n.get(key)
+	if dn == nil {
+		return "", true
+	}
+	d, ok := dn.str()
+	if !ok {
+		b.diagf(dn, "PF009", field+"."+key, "%s must be a duration like 30s", key)
+		return "", false
+	}
+	return d, b.checkUsersDuration(n, field, key, d)
+}
+
+// usersStagesWorkload lowers a users block with stages to a vustages
+// workload.
+func (b *builder) usersStagesWorkload(n, stages *yNode, field, think string) (string, bool) {
+	if c := n.get("count"); c != nil {
+		b.diagf(c, "PF016", field+".count", "set either count or stages")
+		return "", false
+	}
+	if r := n.get("rampUp"); r != nil {
+		b.diagf(r, "PF016", field+".rampUp", "rampUp goes with count; stages set their own ramps")
+		return "", false
+	}
+	start := uint32(0)
+	if sn := n.get("start"); sn != nil {
+		v, ok := sn.uint32()
+		if !ok {
+			b.diagf(sn, "PF009", field+".start", "start must be a user count")
+			return "", false
+		}
+		start = v
+	}
+	if stages.kind != ySeq || len(stages.items) == 0 {
+		b.diagf(stages, "PF009", field+".stages", "stages must be a non-empty sequence")
+		return "", false
+	}
+	parts := []string{fmt.Sprintf("vustages:%d", start)}
+	for j, st := range stages.items {
+		at := fmt.Sprintf("%s.stages[%d]", field, j)
+		if st == nil || st.kind != yMap {
+			b.diagf(st, "PF009", at, "stage must be a mapping with duration and target")
+			return "", false
+		}
+		b.unknownKeys(st, at, map[string]bool{"duration": true, "target": true})
+		dn, tn := st.get("duration"), st.get("target")
+		d, ok1 := dn.str()
+		t, ok2 := tn.uint32()
+		if dn == nil || tn == nil || !ok1 || !ok2 {
+			b.diagf(st, "PF009", at, "stage needs a duration like 30s and a target user count")
+			return "", false
+		}
+		parts = append(parts, fmt.Sprintf("%s:%d", d, t))
+	}
+	if think != "" {
+		parts = append(parts, "think="+think)
+	}
+	return strings.Join(parts, ","), true
+}
+
+// usersCountWorkload lowers a users block with a count to a vus workload.
+func (b *builder) usersCountWorkload(n *yNode, field, think string) (string, bool) {
+	cn := n.get("count")
+	count, ok := cn.positiveUint32()
+	if cn == nil || !ok {
+		b.diagf(n, "PF009", field+".count", "users needs a positive count, or stages")
+		return "", false
+	}
+	if sn := n.get("start"); sn != nil {
+		b.diagf(sn, "PF016", field+".start", "start goes with stages")
+		return "", false
+	}
+	ramp, ok := b.usersDuration(n, field, "rampUp")
+	if !ok {
+		return "", false
+	}
+	s := fmt.Sprintf("vus:%d", count)
+	if think != "" {
+		s += ",think=" + think
+	}
+	if ramp != "" {
+		s += ",rampUp=" + ramp
 	}
 	return s, true
 }

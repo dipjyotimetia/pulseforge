@@ -54,7 +54,7 @@ func (m *Manager) guardBodies(next http.Handler, limit int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case workerv0connect.WorkerControlUploadEvidenceProcedure:
-			if !m.headerAuthorized(r.Header, ActionUpload) {
+			if !m.headerAuthorized(r.Context(), r.Header, ActionUpload) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = io.WriteString(w, `{"code":"unauthenticated","message":"bad token"}`)
@@ -85,12 +85,12 @@ func (m *Manager) guardBodies(next http.Handler, limit int) http.Handler {
 }
 
 // headerAuthorized is authorizeCtx on raw HTTP headers.
-func (m *Manager) headerAuthorized(h http.Header, action string) bool {
+func (m *Manager) headerAuthorized(ctx context.Context, h http.Header, action string) bool {
 	md := metadata.MD{}
 	for k, vs := range h {
 		md[strings.ToLower(k)] = vs
 	}
-	_, err := m.authorizeCtx(metadata.NewIncomingContext(context.Background(), md), action)
+	_, err := m.authorizeCtx(metadata.NewIncomingContext(ctx, md), action)
 	return err == nil
 }
 

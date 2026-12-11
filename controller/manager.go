@@ -134,6 +134,12 @@ type Options struct {
 	// already shift the scheduled start by the measured offset; this bound
 	// is on what remains. Zero only records the measurements.
 	MaxClockSkew time.Duration
+	// EngineVersion names this build in the merged run.json
+	// (pulseforge_version). Empty leaves it out.
+	EngineVersion string
+	// Now is the controller's clock for leases, the scheduled start and
+	// the merged window. Nil uses time.Now.
+	Now func() time.Time
 }
 
 // Manager owns one run, its worker leases, and the WorkerControl server.
@@ -141,17 +147,27 @@ type Manager struct {
 	workerv0.UnimplementedWorkerControlServer
 
 	mu sync.Mutex
+	// lifeMu serializes the calls that move the run's phase. Finish holds
+	// it, and not mu, while it merges and writes the evidence, so phase
+	// changes wait for it as they did when the write held mu, while
+	// heartbeats, uploads and status do not.
+	lifeMu sync.Mutex
+	// finishing is set while Finish works without mu: Register then
+	// treats the run as finalizing.
+	finishing bool
 
-	dir      string
-	secret   string
-	limits   Limits
-	expected int
-	leaseTTL time.Duration
-	hbEvery  time.Duration
-	lead     time.Duration
-	budget   uint64
-	tlsCfg   *tls.Config
-	maxUp    int
+	now           func() time.Time
+	engineVersion string
+	dir           string
+	secret        string
+	limits        Limits
+	expected      int
+	leaseTTL      time.Duration
+	hbEvery       time.Duration
+	lead          time.Duration
+	budget        uint64
+	tlsCfg        *tls.Config
+	maxUp         int
 	// fleetVersion and fleetData are the engine build and data digest the
 	// first registered worker reported; later workers must match.
 	fleetVersion string
@@ -179,11 +195,13 @@ type Manager struct {
 	hardEnd time.Duration
 	httpSrv *http.Server
 
-	workers     map[string]*workerState
-	bySubject   map[string]string
-	leases      map[string]*lease
-	fence       map[shardKey]uint64
-	assignments []Assignment
+	workers   map[string]*workerState
+	bySubject map[string]string
+	leases    map[string]*lease
+	fence     map[shardKey]uint64
+	// bindings has what each slot runs when more than one worker is
+	// expected; nil otherwise.
+	bindings []slotBinding
 	// slots has one entry per expected worker. A slot whose holder died
 	// before uploading is handed to the next worker that registers.
 	slots       []slotState
@@ -204,29 +222,28 @@ type slotState struct {
 	uploaded bool
 }
 
-// boundShard is one scenario partition owned by a worker.
-type boundShard struct {
-	scenario uint32
-	shard    uint32
-	count    uint32
-}
-
 type workerState struct {
 	// slot is the index into Manager.slots, or -1 when no worker count is expected.
 	slot int
 	// evicted is set when the slot was handed to a replacement. An evicted
 	// worker that registers again competes for a free slot like a new one.
-	evicted  bool
-	id       string
-	subject  string
-	shards   []boundShard
-	scenario uint32
-	shard    uint32
-	count    uint32
-	bound    bool
-	token    uint64
-	expiry   time.Time
-	inbox    *frameQueue
+	evicted bool
+	id      string
+	subject string
+	// scenarios is the scenario filter sent in the binding; nil runs the
+	// whole plan.
+	scenarios []uint32
+	scenario  uint32
+	shard     uint32
+	count     uint32
+	// vuShard and vuCount are the worker's share of the closed-loop
+	// scenarios' users; vuCount is zero when it runs none.
+	vuShard uint32
+	vuCount uint32
+	bound   bool
+	token   uint64
+	expiry  time.Time
+	inbox   *frameQueue
 	// One Session stream serves a worker at a time. A newer stream cancels
 	// the older one through sessCancel; sessGen tells them apart.
 	sessGen    uint64
@@ -288,28 +305,34 @@ func New(opts Options) *Manager {
 	case lead == 0 && opts.ExpectedWorkers > 1:
 		lead = defaultStartLead
 	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Manager{
-		dir:        opts.Dir,
-		secret:     opts.Secret,
-		limits:     opts.Limits,
-		expected:   opts.ExpectedWorkers,
-		leaseTTL:   ttl,
-		hbEvery:    defaultHeartbeat,
-		lead:       lead,
-		budget:     opts.MaxArrivals,
-		tlsCfg:     opts.TLS,
-		maxUp:      opts.MaxUploadBytes,
-		maxSkew:    opts.MaxClockSkew,
-		joinNonce:  opts.JoinNonce,
-		allowPause: opts.AllowPausedLoad,
-		gates:      opts.Gates,
-		uploads:    make(chan struct{}, upN),
-		phase:      PhaseCreated,
-		workers:    make(map[string]*workerState),
-		bySubject:  make(map[string]string),
-		leases:     make(map[string]*lease),
-		fence:      make(map[shardKey]uint64),
-		bundles:    make(map[string]storedEvidence),
+		now:           now,
+		engineVersion: opts.EngineVersion,
+		dir:           opts.Dir,
+		secret:        opts.Secret,
+		limits:        opts.Limits,
+		expected:      opts.ExpectedWorkers,
+		leaseTTL:      ttl,
+		hbEvery:       defaultHeartbeat,
+		lead:          lead,
+		budget:        opts.MaxArrivals,
+		tlsCfg:        opts.TLS,
+		maxUp:         opts.MaxUploadBytes,
+		maxSkew:       opts.MaxClockSkew,
+		joinNonce:     opts.JoinNonce,
+		allowPause:    opts.AllowPausedLoad,
+		gates:         opts.Gates,
+		uploads:       make(chan struct{}, upN),
+		phase:         PhaseCreated,
+		workers:       make(map[string]*workerState),
+		bySubject:     make(map[string]string),
+		leases:        make(map[string]*lease),
+		fence:         make(map[shardKey]uint64),
+		bundles:       make(map[string]storedEvidence),
 	}
 }
 
@@ -351,16 +374,12 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	if err := CheckLimits(m.limits, 0, vu, hard); err != nil {
 		return err
 	}
-	nScen := max(len(plan.GetScenarios()), 1)
-	var asg []Assignment
+	var bindings []slotBinding
 	if m.expected > 1 {
-		// Workers go to scenarios by expected load, so a 1000/s scenario
-		// next to a 1/s one is not left with half the fleet.
-		weights := scenarioWeights(plan, hard)
-		if len(weights) != nScen {
-			weights = make([]float64, nScen)
-		}
-		asg, err = AssignWeighted(m.expected, weights)
+		// Open-loop scenarios go to workers by expected load, so a
+		// 1000/s scenario next to a 1/s one is not left with half the
+		// fleet; closed-loop users spread over every worker.
+		bindings, err = planSlots(m.expected, plan, hard)
 		if err != nil {
 			return err
 		}
@@ -378,10 +397,10 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.plan = cloned
 	m.digest = append([]byte(nil), sum[:]...)
 	m.runID = planRunID(plan)
-	m.openedAt = time.Now()
+	m.openedAt = m.now()
 	m.startAt = time.Time{}
 	m.hardEnd = hard
-	m.assignments = asg
+	m.bindings = bindings
 	m.slots = nil
 	if m.expected >= 1 {
 		m.slots = make([]slotState, m.expected)
@@ -403,7 +422,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 func (m *Manager) Start(id Identity, runID string) error {
 	var at time.Time
 	return m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
-		at = time.Now().Add(m.lead)
+		at = m.now().Add(m.lead)
 		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return startFrame(w.scenario, at, m.hardEnd, m.budget)
 		})
@@ -462,6 +481,8 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 	if err := Authorize(id, ActionAbort); err != nil {
 		return err
 	}
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.gateLocked(runID); err != nil {
@@ -514,39 +535,77 @@ func (m *Manager) FinishPartial(id Identity, runID string) error {
 	return m.finish(id, runID, true)
 }
 
+// finish copies what it merges under mu, merges and writes the evidence
+// without it, then publishes the result and completes the run under mu
+// again. lifeMu keeps every other phase change out meanwhile; Tick may
+// still move the run to finalizing, which finish does anyway.
 func (m *Manager) finish(id Identity, runID string, partial bool) error {
 	if err := Authorize(id, ActionFinish); err != nil {
 		return err
 	}
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
+	in, err := m.beginFinish(runID, partial)
+	if err != nil {
+		return err
+	}
+	run, err := mergeFleet(in)
+	if err == nil {
+		err = writeMerged(in, run)
+	}
 	m.mu.Lock()
-	if err := m.gateLocked(runID); err != nil {
+	m.finishing = false
+	if err != nil {
 		m.mu.Unlock()
 		return err
+	}
+	frames, err := m.completeLocked(in, run)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return pushAll(frames)
+}
+
+// beginFinish checks that the run can finish and copies what it merges.
+func (m *Manager) beginFinish(runID string, partial bool) (*finishInput, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.gateLocked(runID); err != nil {
+		return nil, err
 	}
 	if m.phase != PhaseRunning && m.phase != PhasePaused && m.phase != PhaseFinalizing {
-		err := transitionError(m.phase, PhaseFinalizing)
-		m.mu.Unlock()
-		return err
+		return nil, transitionError(m.phase, PhaseFinalizing)
 	}
-	if err := m.mergeAndWriteLocked(partial); err != nil {
-		m.mu.Unlock()
-		return err
+	in, err := m.finishInputLocked(partial, m.now())
+	if err != nil {
+		return nil, err
 	}
+	m.finishing = true
+	return in, nil
+}
+
+// completeLocked publishes a merged run that is on disk, moves the run to
+// completed and returns the StopWorker frames for every worker.
+func (m *Manager) completeLocked(in *finishInput, run *mergedRun) ([]delivery, error) {
 	frames := withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 		return stopFrame("finish")
 	}), deliverUrgent)
 	if m.phase != PhaseFinalizing {
 		if err := m.transitionLocked(PhaseFinalizing); err != nil {
-			m.mu.Unlock()
-			return err
+			return nil, err
 		}
 	}
 	if err := m.transitionLocked(PhaseCompleted); err != nil {
-		m.mu.Unlock()
-		return err
+		return nil, err
 	}
-	m.mu.Unlock()
-	return pushAll(frames)
+	m.mergedSpan = in.span
+	m.merged = run.counters
+	m.mergedHists = run.hists
+	m.mergedJourneys = run.journeys
+	report := run.report
+	m.report = &report
+	return frames, nil
 }
 
 // Fail moves the run to failed when that transition is legal.
@@ -695,6 +754,8 @@ func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, coll
 	if err := Authorize(id, action); err != nil {
 		return err
 	}
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.gateLocked(runID); err != nil {
@@ -746,7 +807,7 @@ func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck)
 
 func (m *Manager) collectLocked(build func(*workerState) *workerv0.SessionFrame) []delivery {
 	out := make([]delivery, 0, len(m.workers))
-	now := time.Now()
+	now := m.now()
 	for _, w := range m.workers {
 		if w.evicted {
 			// Its slot belongs to a replacement, and nothing drains its inbox.

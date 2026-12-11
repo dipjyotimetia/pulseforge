@@ -1,6 +1,7 @@
 package refsrv
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"math/rand"
@@ -57,7 +58,10 @@ type Script struct {
 type scriptState struct {
 	mu     sync.RWMutex
 	script Script
-	rng    *rand.Rand
+
+	// rngMu serialises use of rng, which is not safe for concurrent use.
+	rngMu sync.Mutex
+	rng   *rand.Rand
 }
 
 func newScriptState(seed int64) *scriptState {
@@ -103,9 +107,25 @@ func (s *scriptState) apply(raw json.RawMessage) error {
 	if cfg.Latency.Kind == LatencyFixed && cfg.Latency.FixedNS == 0 {
 		cfg.Latency.FixedNS = 1_000_000
 	}
-	*s.rng = *rand.New(rand.NewSource(cfg.RandSeed))
+	s.rngMu.Lock()
+	s.rng = rand.New(rand.NewSource(cfg.RandSeed))
+	s.rngMu.Unlock()
 	s.script = cfg
 	return nil
+}
+
+// float64 draws from the script's seeded source.
+func (s *scriptState) float64() float64 {
+	s.rngMu.Lock()
+	defer s.rngMu.Unlock()
+	return s.rng.Float64()
+}
+
+// normFloat64 draws a standard normal value from the script's seeded source.
+func (s *scriptState) normFloat64() float64 {
+	s.rngMu.Lock()
+	defer s.rngMu.Unlock()
+	return s.rng.NormFloat64()
 }
 
 func (s *scriptState) snapshot() Script {
@@ -117,14 +137,13 @@ func (s *scriptState) snapshot() Script {
 func (s *scriptState) sampleServiceTime() time.Duration {
 	s.mu.RLock()
 	sc := s.script
-	rng := s.rng
 	s.mu.RUnlock()
 
 	var ns float64
 	switch sc.Latency.Kind {
 	case LatencyBimodal:
 		low, high := float64(sc.Latency.LowNS), float64(sc.Latency.HighNS)
-		if sc.Latency.HighWeight > 0 && rng.Float64() < sc.Latency.HighWeight {
+		if sc.Latency.HighWeight > 0 && s.float64() < sc.Latency.HighWeight {
 			ns = high
 		} else {
 			ns = low
@@ -138,7 +157,7 @@ func (s *scriptState) sampleServiceTime() time.Duration {
 		if sigma <= 0 {
 			sigma = 0.8
 		}
-		ns = median * math.Exp(rng.NormFloat64()*sigma)
+		ns = median * math.Exp(s.normFloat64()*sigma)
 	case LatencyFixed, "":
 		ns = float64(sc.Latency.FixedNS)
 	default:
@@ -153,12 +172,11 @@ func (s *scriptState) sampleServiceTime() time.Duration {
 func (s *scriptState) shouldError() bool {
 	s.mu.RLock()
 	rate := s.script.ErrorRate
-	rng := s.rng
 	s.mu.RUnlock()
 	if rate <= 0 {
 		return false
 	}
-	return rng.Float64() < rate
+	return s.float64() < rate
 }
 
 func (s *scriptState) shouldReset() bool {
@@ -167,7 +185,8 @@ func (s *scriptState) shouldReset() bool {
 	return s.script.ResetConn
 }
 
-func (s *scriptState) waitStall() {
+// waitStall blocks while a scripted stall is active, or until ctx is done.
+func (s *scriptState) waitStall(ctx context.Context) {
 	for {
 		s.mu.RLock()
 		until := s.script.StallUntilMono
@@ -184,7 +203,13 @@ func (s *scriptState) waitStall() {
 			s.mu.Unlock()
 			return
 		}
-		time.Sleep(time.Duration(until-now) / 10)
+		t := time.NewTimer(time.Duration(until-now) / 10)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
 	}
 }
 

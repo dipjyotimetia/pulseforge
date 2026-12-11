@@ -74,6 +74,10 @@ message WorkerStatus {
   bool clock_measured = 15;
   // The worker's latest live progress, from its heartbeat.
   ProgressUpdate progress = 16;
+  // The worker's share of every closed-loop (vus) scenario's users; zero
+  // count when it runs none.
+  uint32 vu_shard_id = 17;
+  uint32 vu_shard_count = 18;
 }
 
 message RegisterRequest {
@@ -118,6 +122,13 @@ message RunBinding {
   repeated uint32 scenario_indices = 7;
   // max_upload_bytes is the largest evidence upload the controller takes.
   int64 max_upload_bytes = 8;
+  // vu_shard_id and vu_shard_count split the users of every closed-loop
+  // (vus) scenario in scenario_indices across the fleet. shard_id and
+  // shard_count then apply to the open-loop scenarios and data. A zero
+  // vu_shard_count (an older controller) means shard_id and shard_count
+  // apply to the closed-loop scenarios too.
+  uint32 vu_shard_id = 9;
+  uint32 vu_shard_count = 10;
 }
 
 message SessionFrame {

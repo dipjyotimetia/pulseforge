@@ -3,13 +3,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/dipjyotimetia/pulseforge/history"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,9 +18,11 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/compiler"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/report"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
+	"github.com/dipjyotimetia/pulseforge/history"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -50,24 +53,34 @@ func (e *ExitError) ExitCode() int {
 
 // Execute runs the CLI with args (not including argv0) and returns the status code.
 func Execute(args []string) int {
+	ctx, stop := signalContext(context.Background())
+	defer stop()
+	return execute(ctx, args, os.Stdout, os.Stderr)
+}
+
+// execute runs the command tree with args and returns the status code. An
+// error is printed to stderr: an ExitError without a cause prints nothing.
+func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot()
 	root.SetArgs(args)
-	root.SetOut(os.Stdout)
-	root.SetErr(os.Stderr)
-	ctx, stop := signalContext()
-	defer stop()
-	err := root.ExecuteContext(ctx)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	return exitCode(stderr, root.ExecuteContext(ctx))
+}
+
+// exitCode prints err to w and maps it to a status: 0 for nil, the code
+// an ExitError carries, else 3.
+func exitCode(w io.Writer, err error) int {
 	if err == nil {
 		return 0
 	}
-	var exit *ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*ExitError](err); ok {
 		if exit.Err != nil {
-			fmt.Fprintln(os.Stderr, exit.Err.Error())
+			fmt.Fprintln(w, exit.Err.Error())
 		}
 		return exit.ExitCode()
 	}
-	fmt.Fprintln(os.Stderr, err.Error())
+	fmt.Fprintln(w, err.Error())
 	return 3
 }
 
@@ -192,6 +205,52 @@ func newPlan() *cobra.Command {
 	}
 }
 
+// runFlags are the flags of `run` and `debug`.
+type runFlags struct {
+	outDir    string
+	allows    []string
+	maxN      uint64
+	executors int
+	metricsAt string
+	lab       bool
+	high      bool
+	gates     []string
+	htmlPath  string
+	otelEP    string
+	otelInsec bool
+	histDir   string
+	quiet     bool
+	duration  time.Duration
+	apdexT    time.Duration
+	force     bool
+	httpDebug int
+	graceful  time.Duration
+	obsFlags  observeFlags
+}
+
+func (f *runFlags) register(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.histDir, "history", "", "append this run's summary to DIR/history.jsonl")
+	cmd.Flags().BoolVar(&f.quiet, "quiet", false, "print only the JSON verdict, not the readable summary")
+	cmd.Flags().DurationVar(&f.duration, "duration", 0, "override the plan's hardEnd")
+	cmd.Flags().DurationVar(&f.graceful, "graceful-stop", 0, "how long journeys in flight at the end may finish before they are cancelled (default: the plan's gracefulStop, else 30s; 0s cancels at once)")
+	cmd.Flags().StringVar(&f.outDir, "out", "evidence", "evidence directory (must be empty or new, unless --force)")
+	cmd.Flags().BoolVar(&f.force, "force", false, "replace an earlier run's evidence in --out")
+	cmd.Flags().IntVar(&f.httpDebug, "http-debug", 0, "print the first N HTTP exchanges (method, URL, status, headers, start of the body; secrets redacted)")
+	cmd.Flags().Lookup("http-debug").NoOptDefVal = "10"
+	cmd.Flags().StringSliceVar(&f.allows, "allow", nil, "extra allowlisted host (repeatable)")
+	cmd.Flags().Uint64Var(&f.maxN, "max-arrivals", 0, "cap arrivals per scenario (0 schedules what the profile needs)")
+	cmd.Flags().StringVar(&f.metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
+	cmd.Flags().IntVar(&f.executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
+	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
+	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals")
+	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
+	cmd.Flags().StringVar(&f.htmlPath, "html", "", "also write an HTML report")
+	cmd.Flags().DurationVar(&f.apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
+	cmd.Flags().StringVar(&f.otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
+	cmd.Flags().BoolVar(&f.otelInsec, "otel-insecure", false, "send OTLP without TLS")
+	f.obsFlags.register(cmd, 0, true)
+}
+
 func newRun(debug bool) *cobra.Command {
 	use := "run <path...>"
 	short := "Execute a scenario and write an evidence bundle"
@@ -199,154 +258,143 @@ func newRun(debug bool) *cobra.Command {
 		use = "debug <path...>"
 		short = "Run one session and print source locations"
 	}
-	var (
-		outDir    string
-		allows    []string
-		maxN      uint64
-		executors int
-		metricsAt string
-		lab       bool
-		high      bool
-		gates     []string
-		htmlPath  string
-		otelEP    string
-		otelInsec bool
-		histDir   string
-		quiet     bool
-		duration  time.Duration
-		apdexT    time.Duration
-		force     bool
-		httpDebug int
-		graceful  time.Duration
-		obsFlags  observeFlags
-	)
+	var f runFlags
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !debug {
-				if err := checkOutDir(outDir, force); err != nil {
-					return err
-				}
+			if cmd.Flags().Changed("graceful-stop") && f.graceful <= 0 {
+				f.graceful = -1 // an explicit 0s: cancel in-flight journeys at the end
 			}
-			plan, err := loadPlanArgs(cmd, args)
-			if err != nil {
-				return err
-			}
-			for _, w := range compiler.Warnings(plan) {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
-			}
-			warnHooks(cmd.ErrOrStderr(), plan)
-			if cmd.Flags().Changed("graceful-stop") && graceful <= 0 {
-				graceful = -1 // an explicit 0s: cancel in-flight journeys at the end
-			}
-			base := filepath.Dir(args[0])
-			allowFile := filepath.Join(base, ".pulseforge", "allow")
-			fileAllows := readAllowFile(allowFile)
-			parsed, err := parseGates(gates)
-			if err != nil {
-				return &ExitError{Code: 3, Err: err}
-			}
-			var prompt func(string) (bool, error)
-			if isTerminal(os.Stdin) {
-				prompt = func(host string) (bool, error) {
-					fmt.Fprintf(cmd.ErrOrStderr(), "allow %s? [y/N] ", host)
-					var ans string
-					if _, err := fmt.Fscanln(os.Stdin, &ans); err != nil {
-						return false, err
-					}
-					return strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes"), nil
-				}
-			}
-			observe, err := obsFlags.observe(otelEP)
-			if err != nil {
-				return &ExitError{Code: 3, Err: err}
-			}
-			summary, err := run.Execute(cmd.Context(), run.Config{
-				Observe:       observe,
-				Plan:          plan,
-				AllowHosts:    append(fileAllows, allows...),
-				Lab:           lab,
-				MaxArrivals:   maxN,
-				Executors:     executors,
-				MetricsListen: metricsAt,
-				OutDir:        outDir,
-				BaseDir:       base,
-				Debug:         debug,
-				AllowHighLoad: high,
-				Gates:         parsed,
-				Status:        cmd.ErrOrStderr(),
-				NoProgress:    quiet,
-				Prompt:        prompt,
-				AllowFile:     allowFile,
-				OTELEndpoint:  otelEP,
-				OTELInsecure:  otelInsec,
-				HardEnd:       duration,
-				GracefulStop:  graceful,
-				HTTPDebug:     cmd.ErrOrStderr(),
-				HTTPDebugN:    httpDebug,
-			})
-			if err != nil {
-				code := summary.ExitCode
-				if code == 0 {
-					code = 3
-				}
-				return &ExitError{Code: code, Err: err}
-			}
-			if debug {
-				for _, step := range summary.Trace {
-					fmt.Fprintf(cmd.OutOrStdout(), "%s:%d:%d: %s\n", step.File, step.Line, step.Column, step.Detail)
-				}
-			}
-			raw, err := summary.Report.SummaryJSON()
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
-			if !quiet && !debug {
-				printRunSummary(cmd.ErrOrStderr(), summary.BundleDir, summary, apdexT)
-			}
-			if htmlPath != "" {
-				if err := writeHTMLReport(summary.BundleDir, htmlPath, apdexT); err != nil {
-					return err
-				}
-			}
-			if histDir != "" {
-				if err := appendHistory(histDir, plan, summary); err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "history: %v\n", err)
-				}
-			}
-			if err := obsFlags.after(cmd, summary, cmd.ErrOrStderr()); err != nil {
-				return &ExitError{Code: 3, Err: err}
-			}
-			if summary.ExitCode != 0 {
-				return &ExitError{Code: summary.ExitCode}
-			}
-			return nil
+			return f.run(cmd, args, debug)
 		},
 	}
-	cmd.Flags().StringVar(&histDir, "history", "", "append this run's summary to DIR/history.jsonl")
-	cmd.Flags().BoolVar(&quiet, "quiet", false, "print only the JSON verdict, not the readable summary")
-	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
-	cmd.Flags().DurationVar(&graceful, "graceful-stop", 0, "how long journeys in flight at the end may finish before they are cancelled (default: the plan's gracefulStop, else 30s; 0s cancels at once)")
-	cmd.Flags().StringVar(&outDir, "out", "evidence", "evidence directory (must be empty or new, unless --force)")
-	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
-	cmd.Flags().IntVar(&httpDebug, "http-debug", 0, "print the first N HTTP exchanges (method, URL, status, headers, start of the body; secrets redacted)")
-	cmd.Flags().Lookup("http-debug").NoOptDefVal = "10"
-	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
-	cmd.Flags().Uint64Var(&maxN, "max-arrivals", 0, "cap arrivals per scenario (0 schedules what the profile needs)")
-	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
-	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
-	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
-	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
-	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report")
-	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
-	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
-	cmd.Flags().BoolVar(&otelInsec, "otel-insecure", false, "send OTLP without TLS")
-	obsFlags.register(cmd, 0, true)
+	f.register(cmd)
 	return cmd
+}
+
+// run executes the plan named by args and reports its verdict.
+func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
+	if !debug {
+		if err := checkOutDir(f.outDir, f.force); err != nil {
+			return err
+		}
+	}
+	plan, err := loadPlanArgs(cmd, args)
+	if err != nil {
+		return err
+	}
+	for _, w := range compiler.Warnings(plan) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
+	}
+	warnHooks(cmd.ErrOrStderr(), plan)
+	cfg, err := f.config(cmd, args[0])
+	if err != nil {
+		return err
+	}
+	cfg.Plan = plan
+	cfg.Debug = debug
+	summary, err := run.Execute(cmd.Context(), cfg)
+	if err != nil {
+		code := summary.ExitCode
+		if code == 0 {
+			code = 3
+		}
+		return &ExitError{Code: code, Err: err}
+	}
+	return f.report(cmd, plan, summary, debug)
+}
+
+// config builds the run.Config from the flags, the allow file next to the
+// first scenario and, on a terminal, a host prompt. Plan and Debug are left
+// to the caller.
+func (f *runFlags) config(cmd *cobra.Command, firstScenario string) (run.Config, error) {
+	base := filepath.Dir(firstScenario)
+	allowFile := filepath.Join(base, ".pulseforge", "allow")
+	parsed, err := parseGates(f.gates)
+	if err != nil {
+		return run.Config{}, &ExitError{Code: 3, Err: err}
+	}
+	observe, err := f.obsFlags.observe(f.otelEP)
+	if err != nil {
+		return run.Config{}, &ExitError{Code: 3, Err: err}
+	}
+	return run.Config{
+		Observe:       observe,
+		AllowHosts:    append(readAllowFile(allowFile), f.allows...),
+		Lab:           f.lab,
+		MaxArrivals:   f.maxN,
+		Executors:     f.executors,
+		MetricsListen: f.metricsAt,
+		OutDir:        f.outDir,
+		BaseDir:       base,
+		AllowHighLoad: f.high,
+		Gates:         parsed,
+		Status:        cmd.ErrOrStderr(),
+		NoProgress:    f.quiet,
+		Prompt:        hostPrompt(cmd.InOrStdin(), cmd.ErrOrStderr()),
+		AllowFile:     allowFile,
+		OTELEndpoint:  f.otelEP,
+		OTELInsecure:  f.otelInsec,
+		HardEnd:       f.duration,
+		GracefulStop:  f.graceful,
+		HTTPDebug:     cmd.ErrOrStderr(),
+		HTTPDebugN:    f.httpDebug,
+	}, nil
+}
+
+// hostPrompt asks on w whether to allow a host and reads the answer from
+// in. It is nil, so nothing prompts, unless in is a terminal.
+func hostPrompt(in io.Reader, w io.Writer) func(string) (bool, error) {
+	f, ok := in.(*os.File)
+	if !ok || !isTerminal(f) {
+		return nil
+	}
+	return func(host string) (bool, error) {
+		fmt.Fprintf(w, "allow %s? [y/N] ", host)
+		var ans string
+		if _, err := fmt.Fscanln(in, &ans); err != nil {
+			return false, err
+		}
+		return strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes"), nil
+	}
+}
+
+// report prints the run's trace (debug), JSON verdict and readable
+// summary, writes the HTML report and history, and maps the verdict to the
+// exit status.
+func (f *runFlags) report(cmd *cobra.Command, plan *planv0.Plan, summary run.Summary, debug bool) error {
+	if debug {
+		for _, step := range summary.Trace {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s:%d:%d: %s\n", step.File, step.Line, step.Column, step.Detail)
+		}
+	}
+	raw, err := summary.Report.SummaryJSON()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
+	if !f.quiet && !debug {
+		printRunSummary(cmd.ErrOrStderr(), summary.BundleDir, summary, f.apdexT)
+	}
+	if f.htmlPath != "" {
+		if err := writeHTMLReport(summary.BundleDir, f.htmlPath, f.apdexT); err != nil {
+			return err
+		}
+	}
+	if f.histDir != "" {
+		if err := appendHistory(f.histDir, plan, summary); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "history: %v\n", err)
+		}
+	}
+	if err := f.obsFlags.after(cmd, summary, cmd.ErrOrStderr()); err != nil {
+		return &ExitError{Code: 3, Err: err}
+	}
+	if summary.ExitCode != 0 {
+		return &ExitError{Code: summary.ExitCode}
+	}
+	return nil
 }
 
 func newReport() *cobra.Command {
@@ -374,11 +422,7 @@ or the fleet run directory above it.`,
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
 			if text {
 				errOut := cmd.ErrOrStderr()
-				color := false
-				if f, ok := errOut.(*os.File); ok {
-					color = isTerminal(f)
-				}
-				if err := report.WriteTextDir(args[0], errOut, report.TextOptions{Color: color, ApdexT: apdexT}); err != nil {
+				if err := report.WriteTextDir(args[0], errOut, report.TextOptions{Color: colorFor(errOut), ApdexT: apdexT}); err != nil {
 					return &ExitError{Code: 3, Err: err}
 				}
 			}
@@ -426,19 +470,10 @@ either run is invalid, 0 otherwise. Differences inside the tolerances are
 listed but do not fail the comparison.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			a, err := run.LoadBundle(args[0])
+			res, err := compareBundles(args[0], args[1], history.Options{Tolerance: tol, MinDelta: minDelta, ErrorTolerance: errTol})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			b, err := run.LoadBundle(args[1])
-			if err != nil {
-				return &ExitError{Code: 3, Err: err}
-			}
-			res := history.CompareRuns(
-				history.Run{Report: a.Report, Counters: a.Counters, Histograms: a.Histograms, Duration: a.Duration},
-				history.Run{Report: b.Report, Counters: b.Counters, Histograms: b.Histograms, Duration: b.Duration},
-				history.Options{Tolerance: tol, MinDelta: minDelta, ErrorTolerance: errTol},
-			)
 			for _, line := range res.Lines {
 				fmt.Fprintln(cmd.OutOrStdout(), line)
 			}
@@ -457,6 +492,24 @@ listed but do not fail the comparison.`,
 	return cmd
 }
 
+// compareBundles loads two evidence directories and compares candidate
+// with baseline.
+func compareBundles(baseline, candidate string, opt history.Options) (history.Comparison, error) {
+	a, err := run.LoadBundle(baseline)
+	if err != nil {
+		return history.Comparison{}, err
+	}
+	b, err := run.LoadBundle(candidate)
+	if err != nil {
+		return history.Comparison{}, err
+	}
+	return history.CompareRuns(bundleRun(a), bundleRun(b), opt), nil
+}
+
+func bundleRun(b run.Bundle) history.Run {
+	return history.Run{Report: b.Report, Counters: b.Counters, Histograms: b.Histograms, Duration: b.Duration}
+}
+
 func newAdapters() *cobra.Command {
 	parent := &cobra.Command{Use: "adapters", Short: "Manage adapters.lock"}
 	var lockPath string
@@ -468,7 +521,7 @@ func newAdapters() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			lock, err := readLock(lockPath)
 			if err != nil {
-				if os.IsNotExist(err) {
+				if errors.Is(err, fs.ErrNotExist) {
 					fmt.Fprintln(cmd.OutOrStdout(), "no adapters")
 					return nil
 				}
@@ -490,20 +543,10 @@ func newAdapters() *cobra.Command {
 				return err
 			}
 			lock, err := readLock(lockPath)
-			if err != nil && !os.IsNotExist(err) {
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
-			replaced := false
-			for i := range lock.Adapters {
-				if lock.Adapters[i].Name == args[0] {
-					lock.Adapters[i].Digest = sum
-					replaced = true
-				}
-			}
-			if !replaced {
-				lock.Adapters = append(lock.Adapters, lockEntry{Name: args[0], Digest: sum})
-			}
-			return writeLock(lockPath, lock)
+			return writeLock(lockPath, lock.pin(args[0], sum))
 		},
 	})
 	parent.AddCommand(&cobra.Command{
@@ -519,16 +562,11 @@ func newAdapters() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			for _, a := range lock.Adapters {
-				if a.Name == args[0] {
-					if a.Digest != sum {
-						return &ExitError{Code: 3, Err: fmt.Errorf("digest mismatch for %s", args[0])}
-					}
-					fmt.Fprintln(cmd.OutOrStdout(), "ok")
-					return nil
-				}
+			if err := lock.verify(args[0], sum); err != nil {
+				return &ExitError{Code: 3, Err: err}
 			}
-			return &ExitError{Code: 3, Err: fmt.Errorf("adapter %s is not locked", args[0])}
+			fmt.Fprintln(cmd.OutOrStdout(), "ok")
+			return nil
 		},
 	})
 	return parent
@@ -593,6 +631,34 @@ type lockEntry struct {
 	Digest string `json:"digest"`
 }
 
+// pin sets name's digest, adding an entry when name is not locked yet.
+func (l lockFile) pin(name, digest string) lockFile {
+	replaced := false
+	for i := range l.Adapters {
+		if l.Adapters[i].Name == name {
+			l.Adapters[i].Digest = digest
+			replaced = true
+		}
+	}
+	if !replaced {
+		l.Adapters = append(l.Adapters, lockEntry{Name: name, Digest: digest})
+	}
+	return l
+}
+
+// verify checks digest against the first entry for name.
+func (l lockFile) verify(name, digest string) error {
+	for _, a := range l.Adapters {
+		if a.Name == name {
+			if a.Digest != digest {
+				return fmt.Errorf("digest mismatch for %s", name)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("adapter %s is not locked", name)
+}
+
 func readLock(path string) (lockFile, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -618,12 +684,21 @@ func ensureGitignore(path string) error {
 	const want = "evidence/\n*.pb\n"
 	existing, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return os.WriteFile(path, []byte(want), 0o644)
 		}
 		return err
 	}
-	text := string(existing)
+	extra := gitignoreExtra(string(existing))
+	if extra == "" {
+		return nil
+	}
+	return appendFile(path, extra)
+}
+
+// gitignoreExtra is what a .gitignore holding text lacks of the evidence
+// and plan patterns, starting on a new line.
+func gitignoreExtra(text string) string {
 	var extra string
 	if !strings.Contains(text, "evidence/") {
 		extra += "evidence/\n"
@@ -631,19 +706,31 @@ func ensureGitignore(path string) error {
 	if !strings.Contains(text, "*.pb") {
 		extra += "*.pb\n"
 	}
-	if extra == "" {
-		return nil
-	}
-	if len(text) > 0 && !strings.HasSuffix(text, "\n") {
+	if extra != "" && len(text) > 0 && !strings.HasSuffix(text, "\n") {
 		extra = "\n" + extra
 	}
+	return extra
+}
+
+// appendFile appends s to the existing file at path.
+func appendFile(path, s string) (err error) {
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.WriteString(extra)
+	defer func() {
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
+	_, err = f.WriteString(s)
 	return err
+}
+
+// colorFor reports whether output to w may use color: only a terminal.
+func colorFor(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && isTerminal(f)
 }
 
 // isTerminal reports whether f is an interactive terminal. /dev/null and

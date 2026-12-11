@@ -241,11 +241,51 @@ func summarize(h *hdr.Histogram) SeriesSummary {
 	}
 }
 
-// mergeAndWriteLocked sums uploaded counters, merges latency histograms,
-// rejects conflicting plan bytes, and judges the fleet verdict.
-// The caller holds m.mu. With an expected worker count every slot must have
-// an upload from its current holder unless partial is set.
-func (m *Manager) mergeAndWriteLocked(partial bool) error {
+// finishInput is everything one Finish merges and writes, copied under
+// m.mu so that the merge and the disk writes run without it.
+type finishInput struct {
+	plan          *planv0.Plan
+	gates         map[string]verdict.Gate
+	allowPause    bool
+	interrupted   bool
+	maxSkew       time.Duration
+	runID         string
+	engineVersion string
+	// dir is the merged evidence directory; empty writes nothing.
+	dir string
+	// ids are the uploading workers, sorted; bundles and offsets follow
+	// them. An offset is zero for a worker whose clock was not measured.
+	ids     []string
+	bundles []storedEvidence
+	offsets []time.Duration
+	clocks  map[string]WorkerClock
+	// worstClock is the largest clock uncertainty among ids, unmeasured
+	// how many of them never measured one.
+	worstClock time.Duration
+	unmeasured int
+	slots      int
+	missing    int
+	failovers  int
+	perWorker  map[string]workerSummary
+	// span is the collection window's length, window its unix nanosecond
+	// bounds (zeros when the run never started).
+	span   time.Duration
+	window [2]int64
+}
+
+// mergedRun is a merged fleet result. It becomes visible on the Manager
+// only once it is on disk.
+type mergedRun struct {
+	counters map[string]uint64
+	hists    map[string]*hdr.Histogram
+	journeys *evidencev0.JourneyOutcomes
+	report   verdict.Report
+}
+
+// finishInputLocked copies what a Finish at now merges. With an expected
+// worker count every slot must have an upload from its current holder
+// unless partial is set. The caller holds m.mu.
+func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, error) {
 	missing := 0
 	for _, sl := range m.slots {
 		if !sl.uploaded {
@@ -253,20 +293,63 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 		}
 	}
 	if missing > 0 && !partial {
-		return fmt.Errorf("controller: evidence missing: %d of %d worker slots have no upload", missing, len(m.slots))
+		return nil, fmt.Errorf("controller: evidence missing: %d of %d worker slots have no upload", missing, len(m.slots))
 	}
 	ids := make([]string, 0, len(m.bundles))
 	for id := range m.bundles {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	parts := make([]map[string]uint64, 0, len(ids))
-	fileParts := make([][]FileDigest, 0, len(ids))
-	histParts := make([]map[string]*hdr.Histogram, 0, len(ids))
+	in := &finishInput{
+		plan:          m.plan,
+		gates:         m.gates,
+		allowPause:    m.allowPause,
+		interrupted:   m.interrupted,
+		maxSkew:       m.maxSkew,
+		runID:         m.runID,
+		engineVersion: m.engineVersion,
+		ids:           ids,
+		bundles:       make([]storedEvidence, len(ids)),
+		offsets:       make([]time.Duration, len(ids)),
+		slots:         len(m.slots),
+		missing:       missing,
+		failovers:     m.failovers,
+		perWorker:     m.perWorkerLocked(),
+		span:          m.mergedSpan,
+	}
+	if m.dir != "" && m.runID != "" {
+		in.dir = filepath.Join(m.dir, m.runID, "merged")
+	}
+	for i, id := range ids {
+		in.bundles[i] = m.bundles[id]
+		if w := m.workers[id]; w != nil && w.clockMeasured {
+			in.offsets[i] = w.clockOffset
+		}
+	}
+	in.clocks, in.worstClock, in.unmeasured = m.clockReportLocked(ids)
+	if !m.startAt.IsZero() {
+		end := now
+		if hard := m.startAt.Add(m.hardEnd); end.After(hard) {
+			end = hard
+		}
+		if end.After(m.startAt) {
+			in.span = end.Sub(m.startAt)
+		}
+		start := m.startAt.UnixNano()
+		in.window = [2]int64{start, start + int64(in.span)}
+	}
+	return in, nil
+}
+
+// mergeFleet sums the uploaded counters, merges latency histograms,
+// rejects conflicting plan bytes, and judges the fleet verdict.
+func mergeFleet(in *finishInput) (*mergedRun, error) {
+	parts := make([]map[string]uint64, 0, len(in.ids))
+	fileParts := make([][]FileDigest, 0, len(in.ids))
+	histParts := make([]map[string]*hdr.Histogram, 0, len(in.ids))
 	journeys := &evidencev0.JourneyOutcomes{}
 	workerFailed := map[string]int{}
-	for _, id := range ids {
-		b := m.bundles[id]
+	for _, b := range in.bundles {
 		parts = append(parts, b.counters)
 		fileParts = append(fileParts, b.files)
 		histParts = append(histParts, b.histograms)
@@ -281,13 +364,13 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 		}
 	}
 	if _, err := MergeFiles(fileParts...); err != nil {
-		return err
+		return nil, err
 	}
 	merged := MergeCounters(parts...)
 	hists := MergeHistograms(histParts...)
-	report := fleetVerdictGates(m.plan, m.gates, merged, hists, journeys, workerFailed, missing, m.failovers)
-	pausedValidity(&report, merged, m.allowPause)
-	if m.interrupted {
+	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers)
+	pausedValidity(&report, merged, in.allowPause)
+	if in.interrupted {
 		if !hasSignal(report.Validity, "run_interrupted") {
 			report.Validity = append(report.Validity, evidencev0.ValidityRecord{
 				Signal: "run_interrupted", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
@@ -297,69 +380,96 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 		report.ExitCode = 2
 		report.ObjectiveFail = false
 	}
-	clocks, worstUncertainty, unmeasured := m.clockReportLocked(ids)
-	if m.maxSkew > 0 {
-		observed := float64(worstUncertainty) / float64(time.Millisecond)
-		passed := unmeasured == 0 && worstUncertainty <= m.maxSkew
-		if unmeasured > 0 {
-			observed = -1
-		}
-		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
-			Signal:     "clock_skew_uncertainty_ms",
-			Observed:   observed,
-			Limit:      float64(m.maxSkew) / float64(time.Millisecond),
-			Comparison: "lte",
-			Passed:     passed,
-		})
-		if !passed {
-			report.Invalid = true
-			report.ExitCode = 2
-			report.ObjectiveFail = false
-		}
-	}
-	// The merged results become visible (Report, MergedCounters, ...) only
-	// once the merged evidence is on disk: a Finish that fails to write it
-	// leaves the phase unchanged and must not leave a verdict behind.
-	// mergedSpan is set up front because the bundle writer reads it, and
-	// put back if the write fails.
-	prevSpan := m.mergedSpan
-	if !m.startAt.IsZero() {
-		end := time.Now()
-		if hard := m.startAt.Add(m.hardEnd); end.After(hard) {
-			end = hard
-		}
-		if end.After(m.startAt) {
-			m.mergedSpan = end.Sub(m.startAt)
-		}
-	}
-	if err := m.writeMergedLocked(ids, merged, hists, journeys, report, missing, clocks); err != nil {
-		m.mergedSpan = prevSpan
-		return err
-	}
-	m.merged = merged
-	m.mergedHists = hists
-	m.mergedJourneys = journeys
-	m.report = &report
-	return nil
+	clockSkewValidity(&report, in.maxSkew, in.worstClock, in.unmeasured)
+	return &mergedRun{counters: merged, hists: hists, journeys: journeys, report: report}, nil
 }
 
-// writeMergedLocked writes the merged evidence directory, when the manager
-// has an evidence directory and an open run. The caller holds m.mu.
-func (m *Manager) writeMergedLocked(ids []string, merged map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, report verdict.Report, missing int, clocks map[string]WorkerClock) error {
-	if m.dir == "" || m.runID == "" {
+// clockSkewValidity makes the report invalid when maxSkew is set and some
+// worker's clock uncertainty exceeds it or was never measured.
+func clockSkewValidity(report *verdict.Report, maxSkew, worst time.Duration, unmeasured int) {
+	if maxSkew <= 0 {
+		return
+	}
+	observed := float64(worst) / float64(time.Millisecond)
+	passed := unmeasured == 0 && worst <= maxSkew
+	if unmeasured > 0 {
+		observed = -1
+	}
+	report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+		Signal:     "clock_skew_uncertainty_ms",
+		Observed:   observed,
+		Limit:      float64(maxSkew) / float64(time.Millisecond),
+		Comparison: "lte",
+		Passed:     passed,
+	})
+	if !passed {
+		report.Invalid = true
+		report.ExitCode = 2
+		report.ObjectiveFail = false
+	}
+}
+
+// writeMerged writes the merged evidence directory, when in has one.
+func writeMerged(in *finishInput, run *mergedRun) error {
+	if in.dir == "" {
 		return nil
 	}
-	dir := filepath.Join(m.dir, m.runID, "merged")
+	dir := in.dir
 	if err := os.MkdirAll(filepath.Join(dir, "histograms"), 0o755); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(merged)
+	raw, err := json.Marshal(run.counters)
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "counters.json"), raw, 0o644); err != nil {
 		return err
 	}
+	if err := writeMergedHistograms(dir, run.hists); err != nil {
+		return err
+	}
+	// The time series, counters.pb, the verdict records and run.json in
+	// the single-run layout, so report, compare and the HTML report read a
+	// merged directory like any bundle.
+	if err := writeMergedBundle(dir, in, run.counters, run.report); err != nil {
+		return err
+	}
+	journeys := run.journeys
+	raw, err = json.MarshalIndent(map[string]any{
+		"workers":              in.ids,
+		"slots":                in.slots,
+		"missing_slots":        in.missing,
+		"failovers":            in.failovers,
+		"journeys_started":     journeys.GetJourneysStarted(),
+		"journeys_completed":   journeys.GetJourneysCompleted(),
+		"journeys_failed":      journeys.GetJourneysFailed(),
+		"journeys_interrupted": journeys.GetJourneysInterrupted(),
+		"clock":                in.clocks,
+		"run_id":               in.runID,
+		"start_unix_nano":      in.window[0],
+		"end_unix_nano":        in.window[1],
+		"per_worker":           in.perWorker,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fleet.json"), raw, 0o644); err != nil {
+		return err
+	}
+	// summary.json uses the same summary/v1 schema as a single run, so CI
+	// parsers read fleet and single-run results the same way.
+	sum, err := runsummary.FromEvidenceDir(dir)
+	if err != nil {
+		return err
+	}
+	sum.ExitCode = run.report.ExitCode
+	sum.Verdict = runsummary.VerdictWord(run.report.ExitCode)
+	return runsummary.Write(dir, sum)
+}
+
+// writeMergedHistograms writes each merged series under dir/histograms and
+// their summaries to dir/latency.json.
+func writeMergedHistograms(dir string, hists map[string]*hdr.Histogram) error {
 	series := make([]string, 0, len(hists))
 	for k := range hists {
 		series = append(series, k)
@@ -383,50 +493,11 @@ func (m *Manager) writeMergedLocked(ids []string, merged map[string]uint64, hist
 		}
 		summary[k] = summarize(hists[k])
 	}
-	raw, err = json.MarshalIndent(summary, "", "  ")
+	raw, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "latency.json"), raw, 0o644); err != nil {
-		return err
-	}
-	// The time series, counters.pb, the verdict records and run.json in
-	// the single-run layout, so report, compare and the HTML report read a
-	// merged directory like any bundle.
-	span := m.mergedWindowLocked()
-	if err := m.writeMergedBundleLocked(dir, ids, merged, report, span); err != nil {
-		return err
-	}
-	raw, err = json.MarshalIndent(map[string]any{
-		"workers":              ids,
-		"slots":                len(m.slots),
-		"missing_slots":        missing,
-		"failovers":            m.failovers,
-		"journeys_started":     journeys.GetJourneysStarted(),
-		"journeys_completed":   journeys.GetJourneysCompleted(),
-		"journeys_failed":      journeys.GetJourneysFailed(),
-		"journeys_interrupted": journeys.GetJourneysInterrupted(),
-		"clock":                clocks,
-		"run_id":               m.runID,
-		"start_unix_nano":      span[0],
-		"end_unix_nano":        span[1],
-		"per_worker":           m.perWorkerLocked(),
-	}, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "fleet.json"), raw, 0o644); err != nil {
-		return err
-	}
-	// summary.json uses the same summary/v1 schema as a single run, so CI
-	// parsers read fleet and single-run results the same way.
-	sum, err := runsummary.FromEvidenceDir(dir)
-	if err != nil {
-		return err
-	}
-	sum.ExitCode = report.ExitCode
-	sum.Verdict = runsummary.VerdictWord(report.ExitCode)
-	return runsummary.Write(dir, sum)
+	return os.WriteFile(filepath.Join(dir, "latency.json"), raw, 0o644)
 }
 
 // fleetVerdict judges the merged run the same way a standalone run is judged:

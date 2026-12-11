@@ -263,36 +263,71 @@ func prepare(f Files) (Files, error) {
 	return f, nil
 }
 
-func writeTree(root string, f Files) error {
-	var files []writtenFile
-	add := func(rel string, data []byte) error {
-		sum := sha256.Sum256(data)
-		digest := make([]byte, len(sum))
-		copy(digest, sum[:])
-		if err := writeDisk(root, rel, data); err != nil {
-			return err
-		}
-		files = append(files, writtenFile{path: rel, digest: digest, size: int64(len(data))})
-		return nil
-	}
+// tree writes bundle members under root and records each one's digest
+// and size for the manifest.
+type tree struct {
+	root  string
+	files []writtenFile
+}
 
-	planBytes, err := protoMarshal.Marshal(f.Plan)
+func (t *tree) add(rel string, data []byte) error {
+	sum := sha256.Sum256(data)
+	digest := make([]byte, len(sum))
+	copy(digest, sum[:])
+	if err := writeDisk(t.root, rel, data); err != nil {
+		return err
+	}
+	t.files = append(t.files, writtenFile{path: rel, digest: digest, size: int64(len(data))})
+	return nil
+}
+
+func (t *tree) addProto(rel string, m proto.Message) error {
+	b, err := protoMarshal.Marshal(m)
 	if err != nil {
 		return err
 	}
-	if err := add("plan.pb", planBytes); err != nil {
+	return t.add(rel, b)
+}
+
+func (t *tree) addJSON(rel string, v any) error {
+	b, err := encodeJSON(v)
+	if err != nil {
 		return err
 	}
+	return t.add(rel, b)
+}
+
+func writeTree(root string, f Files) error {
+	t := &tree{root: root}
+	if err := t.addProto("plan.pb", f.Plan); err != nil {
+		return err
+	}
+	if err := t.addDocuments(f); err != nil {
+		return err
+	}
+	if err := t.addProto("counters.pb", &evidencev0.Counters{Values: f.Counters}); err != nil {
+		return err
+	}
+	if err := t.addProto("journeys.pb", f.Journeys); err != nil {
+		return err
+	}
+	if err := t.addHistograms(f.Histograms); err != nil {
+		return err
+	}
+	if err := t.addIntervals(f.Intervals); err != nil {
+		return err
+	}
+	return t.writeManifest(f)
+}
+
+// addDocuments writes run.json, the JSON documents and the JSONL logs.
+func (t *tree) addDocuments(f Files) error {
 	runInfo := map[string]any{}
 	maps.Copy(runInfo, f.RunInfo)
 	runInfo["run_id"] = f.RunID
 	runInfo["start_unix_nano"] = f.StartUnixNano
 	runInfo["end_unix_nano"] = f.EndUnixNano
-	runDoc, err := encodeJSON(runInfo)
-	if err != nil {
-		return err
-	}
-	if err := add("run.json", runDoc); err != nil {
+	if err := t.addJSON("run.json", runInfo); err != nil {
 		return err
 	}
 	for _, item := range []struct {
@@ -305,79 +340,63 @@ func writeTree(root string, f Files) error {
 		{"validity.json", f.Validity},
 		{"objectives.json", f.Objectives},
 	} {
-		b, err := encodeJSON(item.v)
-		if err != nil {
-			return err
-		}
-		if err := add(item.name, b); err != nil {
+		if err := t.addJSON(item.name, item.v); err != nil {
 			return err
 		}
 	}
-	if err := add("samples.jsonl", jsonlBytes(f.Samples)); err != nil {
+	if err := t.add("samples.jsonl", jsonlBytes(f.Samples)); err != nil {
 		return err
 	}
-	if err := add("ambiguous.jsonl", jsonlBytes(f.Ambiguous)); err != nil {
-		return err
-	}
+	return t.add("ambiguous.jsonl", jsonlBytes(f.Ambiguous))
+}
 
-	counterBytes, err := protoMarshal.Marshal(&evidencev0.Counters{Values: f.Counters})
-	if err != nil {
-		return err
-	}
-	if err := add("counters.pb", counterBytes); err != nil {
-		return err
-	}
-	journeyBytes, err := protoMarshal.Marshal(f.Journeys)
-	if err != nil {
-		return err
-	}
-	if err := add("journeys.pb", journeyBytes); err != nil {
-		return err
-	}
-
-	series := make([]string, 0, len(f.Histograms))
-	for k := range f.Histograms {
+// addHistograms writes one histograms/<series>.pb per series, in series
+// order.
+func (t *tree) addHistograms(hists map[string]*hdr.Histogram) error {
+	series := make([]string, 0, len(hists))
+	for k := range hists {
 		series = append(series, k)
 	}
 	sort.Strings(series)
 	for _, k := range series {
-		h := f.Histograms[k]
+		h := hists[k]
 		if h == nil {
-			return fmt.Errorf("nil histogram %q", k)
+			return fmt.Errorf("bundle: nil histogram %q", k)
 		}
 		if stringsHasPath(k) {
-			return fmt.Errorf("invalid histogram series %q", k)
+			return fmt.Errorf("bundle: invalid histogram series %q", k)
 		}
 		msg, err := iev.ToProto(k, h)
 		if err != nil {
 			return err
 		}
-		b, err := protoMarshal.Marshal(msg)
-		if err != nil {
-			return err
-		}
-		if err := add("histograms/"+k+".pb", b); err != nil {
+		if err := t.addProto("histograms/"+k+".pb", msg); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	for i, snap := range f.Intervals {
+// addIntervals writes intervals/NNN.pb for each snapshot.
+func (t *tree) addIntervals(intervals []*evidencev0.IntervalSnapshot) error {
+	for i, snap := range intervals {
 		if snap == nil {
-			return fmt.Errorf("nil interval %d", i)
+			return fmt.Errorf("bundle: nil interval %d", i)
 		}
-		b, err := protoMarshal.Marshal(snap)
-		if err != nil {
-			return err
-		}
-		if err := add(fmt.Sprintf("intervals/%03d.pb", i), b); err != nil {
+		if err := t.addProto(fmt.Sprintf("intervals/%03d.pb", i), snap); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
+// writeManifest writes manifest.json over every member added so far.
+func (t *tree) writeManifest(f Files) error {
 	planDigest, err := planDigestHex(f.Plan)
 	if err != nil {
 		return err
 	}
+	files := t.files
 	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
 	memberDigests := make(map[string][]byte, len(files))
 	manifestFiles := make([]bundleFile, 0, len(files))
@@ -404,7 +423,7 @@ func writeTree(root string, f Files) error {
 	if err != nil {
 		return err
 	}
-	return writeDisk(root, "manifest.json", mb)
+	return writeDisk(t.root, "manifest.json", mb)
 }
 
 func planDigestHex(p *planv0.Plan) (string, error) {
@@ -425,7 +444,7 @@ func intervalSumsMatch(totals map[string]uint64, intervals []*evidencev0.Interva
 	sum := map[string]uint64{}
 	for _, snap := range intervals {
 		if snap == nil {
-			return fmt.Errorf("nil interval snapshot")
+			return fmt.Errorf("bundle: nil interval snapshot")
 		}
 		if snap.GetCounters() == nil {
 			continue
@@ -441,12 +460,12 @@ func intervalSumsMatch(totals map[string]uint64, intervals []*evidencev0.Interva
 			continue
 		}
 		if sum[k] != v {
-			return fmt.Errorf("counter %s interval sum %d != total %d", k, sum[k], v)
+			return fmt.Errorf("bundle: counter %s interval sum %d != total %d", k, sum[k], v)
 		}
 	}
 	for k, v := range sum {
 		if totals[k] != v {
-			return fmt.Errorf("counter %s interval sum %d != total %d", k, v, totals[k])
+			return fmt.Errorf("bundle: counter %s interval sum %d != total %d", k, v, totals[k])
 		}
 	}
 	return nil
@@ -524,7 +543,7 @@ func scanForbidden(root string, forbidden []string) error {
 		for _, n := range needles {
 			if bytes.Contains(b, n) {
 				rel, _ := filepath.Rel(root, path)
-				return fmt.Errorf("forbidden content in %s", filepath.ToSlash(rel))
+				return fmt.Errorf("bundle: forbidden content in %s", filepath.ToSlash(rel))
 			}
 		}
 		return nil

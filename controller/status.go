@@ -55,6 +55,8 @@ func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 			ScenarioIndex:   w.scenario,
 			ShardId:         w.shard,
 			ShardCount:      w.count,
+			VuShardId:       w.vuShard,
+			VuShardCount:    w.vuCount,
 			Evicted:         w.evicted,
 			InFlightOps:     w.inFlight,
 			CpuUtilization:  w.cpu,
@@ -99,7 +101,7 @@ func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*
 	defer t.Stop()
 	var last *workerv0.RunStatus
 	for {
-		st := m.Status(time.Now())
+		st := m.Status(m.now())
 		if last == nil || !proto.Equal(st, last) {
 			if err := send(st); err != nil {
 				return err
@@ -162,7 +164,7 @@ func (m *Manager) serveStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	raw, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(m.Status(time.Now()))
+	raw, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(m.Status(m.now()))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -175,7 +177,7 @@ func (m *Manager) serveStatus(w http.ResponseWriter, r *http.Request) {
 // serveMetrics writes fleet progress in the Prometheus text format. It holds
 // counts only, no worker identities, so it needs no token.
 func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
-	st := m.Status(time.Now())
+	st := m.Status(m.now())
 	var b strings.Builder
 	gauge := func(name, help string, v float64, labels string) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s%s %g\n", name, help, name, name, labels, v)

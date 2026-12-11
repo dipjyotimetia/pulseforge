@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"errors"
 	"strconv"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -38,7 +39,7 @@ func (s *Session) eval(idx int) (any, bool, error) {
 	}
 	v, err := env.EvalWithBudget(expr, vars, pfcel.DefaultStepBudget)
 	if err != nil {
-		return nil, isBudget(err), err
+		return nil, errors.Is(err, pfcel.ErrCostLimit), err
 	}
 	return v, false, nil
 }
@@ -58,25 +59,6 @@ func (s *Session) evalString(idx int) (string, bool, bool) {
 		}
 		return str, false, true
 	}
-}
-
-func isBudget(err error) bool {
-	if err == nil {
-		return false
-	}
-	return hasSubstr(err.Error(), "cost limit")
-}
-
-func hasSubstr(s, sub string) bool {
-	if len(sub) == 0 || len(sub) > len(s) {
-		return len(sub) == 0
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
 }
 
 func formatCEL(v any) (string, bool) {

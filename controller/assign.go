@@ -160,6 +160,109 @@ func normalizeWeights(in []float64) []float64 {
 	return out
 }
 
+// slotBinding is everything one worker slot runs: the scenarios, the
+// open-loop shard, and its share of every closed-loop scenario's users.
+type slotBinding struct {
+	// scenarios lists the slot's scenario indices in ascending order.
+	scenarios []uint32
+	// scenario is the slot's first open-loop scenario, or its first
+	// closed-loop one when it has none. Its lease is fenced on scenario
+	// and shard.
+	scenario uint32
+	// shard and count are the open-loop shard. A slot that runs no
+	// open-loop scenario gets slot of workers, which also partitions data.
+	shard uint32
+	count uint32
+	// vuShard and vuCount split the users of the closed-loop scenarios.
+	// vuCount is zero when the slot runs none.
+	vuShard uint32
+	vuCount uint32
+}
+
+// assignSlots builds one binding per worker slot. Closed-loop (vus)
+// scenarios run on every slot, each slot taking its share of their users;
+// open-loop scenarios go to slots by AssignWeighted on their weights alone.
+// closed and weights are indexed by scenario and must be the same length.
+func assignSlots(workers int, closed []bool, weights []float64) ([]slotBinding, error) {
+	if workers < 1 || len(closed) < 1 || len(closed) != len(weights) {
+		return nil, fmt.Errorf("controller: workers and scenarios must be positive")
+	}
+	var open, vus []uint32
+	var openWeights []float64
+	for i, c := range closed {
+		if c {
+			vus = append(vus, uint32(i))
+			continue
+		}
+		open = append(open, uint32(i))
+		openWeights = append(openWeights, weights[i])
+	}
+	out := make([]slotBinding, workers)
+	for slot := range out {
+		b := &out[slot]
+		b.shard, b.count = uint32(slot), uint32(workers)
+		if len(vus) > 0 {
+			b.vuShard, b.vuCount = uint32(slot), uint32(workers)
+			b.scenarios = append(b.scenarios, vus...)
+		}
+	}
+	if len(open) > 0 {
+		asg, err := AssignWeighted(workers, openWeights)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range asg {
+			b := &out[a.WorkerSlot]
+			b.scenarios = append(b.scenarios, open[a.ScenarioIndex])
+			b.shard, b.count = a.ShardID, a.ShardCount
+		}
+	}
+	for slot := range out {
+		b := &out[slot]
+		sort.Slice(b.scenarios, func(i, j int) bool { return b.scenarios[i] < b.scenarios[j] })
+		b.scenario = primaryScenario(b.scenarios, closed)
+	}
+	return out, nil
+}
+
+// primaryScenario is the first open-loop scenario in scenarios, or the
+// first scenario when all are closed-loop.
+func primaryScenario(scenarios []uint32, closed []bool) uint32 {
+	for _, sc := range scenarios {
+		if !closed[sc] {
+			return sc
+		}
+	}
+	if len(scenarios) > 0 {
+		return scenarios[0]
+	}
+	return 0
+}
+
+// planSlots is assignSlots for plan's scenarios, with open-loop scenarios
+// weighted by the arrivals they schedule over window. A plan with no
+// scenarios counts as one open-loop scenario.
+func planSlots(workers int, plan *planv0.Plan, window time.Duration) ([]slotBinding, error) {
+	closed := closedLoop(plan)
+	weights := scenarioWeights(plan, window)
+	if len(closed) == 0 {
+		closed, weights = []bool{false}, []float64{0}
+	}
+	return assignSlots(workers, closed, weights)
+}
+
+// closedLoop reports, per scenario, whether it is a closed-loop (vus)
+// workload.
+func closedLoop(plan *planv0.Plan) []bool {
+	scs := plan.GetScenarios()
+	out := make([]bool, len(scs))
+	for i, sc := range scs {
+		_, ok, _ := scheduler.ParseVUs(sc.GetWorkloadModel())
+		out[i] = ok
+	}
+	return out
+}
+
 // scenarioWeights is each scenario's expected load over window: the
 // arrivals its open-loop profile schedules, or for a closed-loop (vus)
 // scenario its users times the window in seconds, as if each user ran one

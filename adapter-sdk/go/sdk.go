@@ -59,9 +59,10 @@ func Serve(ctx context.Context, lis net.Listener, h Handler) error {
 		gs.Stop()
 	}
 
-	_, shutErr := h.Shutdown(context.Background(), &adapterv0.ShutdownRequest{})
+	// ctx may already be done; Shutdown still gets to run.
+	_, shutErr := h.Shutdown(context.WithoutCancel(ctx), &adapterv0.ShutdownRequest{})
 	if serveErr != nil && shutErr != nil {
-		return fmt.Errorf("%w; shutdown: %v", serveErr, shutErr)
+		return fmt.Errorf("%w; shutdown: %w", serveErr, shutErr)
 	}
 	if serveErr != nil {
 		return serveErr
@@ -106,7 +107,7 @@ func (a *adapterSvc) Subscribe(*adapterv0.SubscribeRequest, grpc.ServerStreaming
 func (a *adapterSvc) Sessions(stream grpc.BidiStreamingServer[adapterv0.SessionCommand, adapterv0.SessionEvent]) error {
 	for {
 		cmd, err := stream.Recv()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
@@ -185,26 +186,30 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 		}
 	}()
 
+	var sendErr error
 	for frame := range frames {
 		if frame == nil {
 			continue
 		}
-		var err error
 		switch f := frame.GetFrame().(type) {
 		case *adapterv0.ExecuteFrame_Credit:
-			err = st.addCredit(f.Credit)
+			sendErr = st.addCredit(f.Credit)
 		case *adapterv0.ExecuteFrame_Cancel:
 			st.applyCancel(f.Cancel)
 		case *adapterv0.ExecuteFrame_Op:
 			st.enqueue(f.Op)
 		}
-		if err != nil {
+		if sendErr != nil {
 			cancel()
 			break
 		}
 	}
 	statsStop()
 	st.wg.Wait()
+	if sendErr != nil {
+		// The reader may still be running, so recvErr is not read here.
+		return fmt.Errorf("sdk: send credit ack: %w", sendErr)
+	}
 	return recvErr
 }
 

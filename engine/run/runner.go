@@ -1,0 +1,406 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dipjyotimetia/pulseforge/adapters/driver"
+	grpcadapter "github.com/dipjyotimetia/pulseforge/adapters/grpc"
+	grpcstream "github.com/dipjyotimetia/pulseforge/adapters/grpcstream"
+	"github.com/dipjyotimetia/pulseforge/adapters/http"
+	"github.com/dipjyotimetia/pulseforge/adapters/ws"
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/correlator"
+	"github.com/dipjyotimetia/pulseforge/engine/data"
+	"github.com/dipjyotimetia/pulseforge/engine/host"
+	"github.com/dipjyotimetia/pulseforge/engine/interp"
+	pfotel "github.com/dipjyotimetia/pulseforge/engine/otel"
+	"github.com/dipjyotimetia/pulseforge/engine/port"
+	"github.com/dipjyotimetia/pulseforge/engine/record"
+)
+
+// runner holds one Execute call's state. Execute builds it phase by phase:
+// setup (hooks, data, secrets, recorder, adapters, telemetry), the
+// timeline, the executors and closed-loop users, the status loop, the
+// scheduler, and finally the verdict and the evidence bundle.
+type runner struct {
+	cfg    Config
+	budget arrivalBudget
+	allow  map[string]struct{}
+
+	// parent is the caller's context: when it ends before the hard end
+	// (SIGINT/SIGTERM, or a distributed abort) the run is cut short and
+	// judged invalid, but its evidence is still written.
+	parent context.Context
+	// ctx is the hard cancellation, at hard+grace; schedCtx ends with the
+	// schedule at hard: no new arrival or closed-loop iteration starts
+	// after it.
+	ctx      context.Context
+	cancel   context.CancelFunc
+	schedCtx context.Context
+
+	wallStart   time.Time
+	hard        time.Duration
+	hardEndUnix int64
+	grace       time.Duration
+
+	hooks   data.Lifecycle
+	tables  *data.Set
+	secrets map[string]string
+	rec     *record.Recorder
+	clock   port.System
+	obs     *observer
+	pipe    *pfotel.Pipeline
+	adapter *markingPort
+	// closeJourney ends a journey's WebSocket connections; nil when the
+	// plan opens none.
+	closeJourney func(key string)
+	correlator   *correlator.Engine
+	keys         metricRouter
+	pool         *interp.Pool
+	queueCap     int
+	jobs         chan queuedArrival
+
+	timeline
+	tally
+
+	live      *liveWindow
+	scenNames []string
+	// active counts journeys in progress per scenario.
+	active []atomic.Int64
+
+	// Status loop state: the console line, the last OnProgress tick, and
+	// the interval snapshots. The status goroutine owns them until it
+	// stops; finish reads them after.
+	con       *console
+	lastTick  time.Time
+	intervals []*evidencev0.IntervalSnapshot
+	lastSnap  int64
+
+	// closers run in reverse order when Execute returns.
+	closers []func()
+}
+
+// timeline is the run's schedule on the monotonic clock.
+type timeline struct {
+	// start is the run's time zero; a late joiner's start is backdated to
+	// the fleet's scheduled start.
+	start int64
+	// skipBefore drops arrivals due before it (a late joiner's backlog).
+	skipBefore int64
+	// endMono is when the schedule ends.
+	endMono int64
+	// deadlineMono is the hard cancellation, or zero without a deadline.
+	deadlineMono int64
+	// cutMono is when the run's context ended (hard end or cancel), so a
+	// journey that failed before then is a real failure, not a casualty
+	// of the cut. Zero until it ends.
+	cutMono atomic.Int64
+}
+
+// tally counts journeys and misses as the run goes.
+type tally struct {
+	started     atomic.Uint64
+	done        atomic.Uint64
+	failed      atomic.Uint64
+	interrupted atomic.Uint64
+	missed      atomic.Uint64
+	aborted     atomic.Bool
+	// misses counts scheduler misses; only the timing thread writes it.
+	misses int
+
+	mu     sync.Mutex
+	traces []interp.StepTrace
+}
+
+func newRunner(parent context.Context, cfg Config, b arrivalBudget, allow map[string]struct{}) *runner {
+	return &runner{cfg: cfg, budget: b, allow: allow, parent: parent}
+}
+
+// onClose registers f to run when Execute returns, after every function
+// registered later: the order defer statements would give.
+func (r *runner) onClose(f func()) { r.closers = append(r.closers, f) }
+
+// close runs the registered closers, last registered first.
+func (r *runner) close() {
+	for i := len(r.closers) - 1; i >= 0; i-- {
+		r.closers[i]()
+	}
+	r.closers = nil
+}
+
+// startClock fixes the run's deadline and derives its contexts. The hard
+// end was sized before the allow-list prompt, so the time spent there
+// comes out of the run.
+func (r *runner) startClock() {
+	r.wallStart = time.Now()
+	r.hard, r.hardEndUnix = runDeadline(r.cfg, r.budget.hard, r.wallStart)
+	// The schedule ends at hard; journeys still in flight then get the
+	// graceful stop to finish before ctx (the hard cancellation) ends.
+	// With an absolute deadline the graceful window cannot pass it.
+	r.grace = graceFor(r.cfg)
+	var schedCancel context.CancelFunc
+	r.ctx, r.cancel = context.WithTimeout(r.parent, r.hard+r.grace)
+	r.onClose(r.cancel)
+	r.schedCtx, schedCancel = context.WithTimeout(r.ctx, r.hard)
+	r.onClose(schedCancel)
+}
+
+// setup runs the plan's setup hooks and loads everything a journey needs:
+// data, secrets, the recorder, the observer, the adapters and telemetry.
+// Every failure here is a configuration error (exit 3).
+func (r *runner) setup() error {
+	cfg := r.cfg
+	r.hooks = hooksFrom(cfg.Plan, cfg.Hook)
+	if err := r.hooks.SetupAll(r.ctx); err != nil {
+		return err
+	}
+	r.onClose(func() { _ = r.hooks.TeardownAll(context.Background()) })
+
+	tables, err := data.Load(cfg.Plan, cfg.BaseDir, cfg.ShardID, cfg.ShardCount, cfg.Plan.GetHeader().GetSeed())
+	if err != nil {
+		return err
+	}
+	r.tables = tables
+	warnAll(cfg.Status, tables.Warnings())
+	r.onClose(func() { tables.Close() })
+
+	if r.secrets, err = resolveSecrets(r.ctx, cfg); err != nil {
+		return err
+	}
+
+	r.rec = record.New()
+	if r.budget.truncated > 0 {
+		// An explicit budget below the profile: record how much of the
+		// designed load was never scheduled, so the bundle shows it.
+		r.rec.Add("arrivals.truncated", r.budget.truncated)
+	}
+	r.clock = port.NewSystem()
+	if r.obs, err = newObserver(cfg, r.clock); err != nil {
+		return err
+	}
+	r.onClose(r.obs.abort)
+	if err := r.startAdapters(); err != nil {
+		return err
+	}
+	if err := r.startTelemetry(); err != nil {
+		return err
+	}
+
+	r.correlator = cfg.Correlator
+	if r.correlator == nil {
+		r.correlator = correlator.New()
+	}
+	r.keys = newMetricRouter(cfg.Plan)
+	r.queueCap = cfg.QueueCap
+	if r.queueCap <= 0 {
+		r.queueCap = 64
+	}
+	// One shared queue feeds every executor, so a slow journey never strands
+	// arrivals behind it while other executors sit idle. The scheduler still
+	// bounds admission per lane (QueueCap) and per scenario (in-flight
+	// ceiling), so the queue never holds more than Executors*QueueCap.
+	r.jobs = make(chan queuedArrival, cfg.Executors*r.queueCap)
+	r.pool = interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
+	r.live = newLiveWindow()
+	r.scenNames = scenarioNames(cfg.Plan)
+	r.active = make([]atomic.Int64, len(r.scenNames))
+	return nil
+}
+
+// adapterNames are the in-process adapters every run registers, in the
+// order their ports are looked up.
+var adapterNames = []string{"http", "grpc", "grpcstream", "websocket", "pubsub", "temporal", "driver"}
+
+// startAdapters registers the adapters on an in-process host, starts Kafka
+// when the plan produces or consumes, prepares every adapter with the
+// run's settings, and builds the marking port journeys send through.
+func (r *runner) startAdapters() error {
+	cfg := r.cfg
+	rec := r.rec
+	h := host.New(host.Options{
+		// Each executor can have an op in flight per adapter, and forks add
+		// more: the credit window must not be the run's concurrency limit.
+		CreditWindow:   max(256, 4*cfg.Executors),
+		Clock:          r.clock,
+		OnCreditStarve: func() { rec.NoteCreditStarvation() },
+	})
+	httpAd := httpadapter.New()
+	setHTTPDebug(httpAd, cfg, r.secrets)
+	httpAd.SetClock(r.clock)
+	h.Register("http", httpAd)
+	h.Register("grpc", grpcadapter.New())
+	h.Register("grpcstream", grpcstream.New())
+	h.Register("websocket", ws.New())
+	kinds := planKinds(cfg.Plan)
+	ps, tc, err := realBackends(r.allow, kinds, cfg.Lab, cfg.Status)
+	if err != nil {
+		return err
+	}
+	h.Register("pubsub", ps)
+	h.Register("temporal", tc)
+	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
+		return "", errors.New("driver: no step handler configured")
+	}))
+	r.onClose(func() { _ = h.Shutdown(context.Background()) })
+
+	ports := make(map[string]port.AdapterPort, len(adapterNames)+1)
+	for _, name := range adapterNames {
+		p, err := h.Port(name)
+		if err != nil {
+			return err
+		}
+		ports[name] = p
+	}
+	prep := map[string]string{
+		"allow_hosts": strings.Join(allowList(r.allow), ","),
+		"lab":         fmt.Sprintf("%t", cfg.Lab),
+		"synthetic":   "true",
+		// Keep an idle connection per executor so connections are reused.
+		"max_idle_per_host": strconv.Itoa(max(cfg.Executors, 32)),
+	}
+	extraPrep := map[string]map[string]string{}
+	var kafkaPort port.AdapterPort
+	if usesAny(kinds, "produce", "consume") {
+		// Kafka runs in this process behind the adapter contract; without
+		// it produce would fall through to the HTTP adapter.
+		kp, kprep, stopKafka, kerr := startKafka(r.ctx, cfg, h, r.allow, cfg.Status)
+		if kerr != nil {
+			return kerr
+		}
+		r.onClose(stopKafka)
+		kafkaPort = kp
+		extraPrep["kafka"] = kprep
+	}
+	r.adapter = newMarkingPort(cfg.RunID, ports, kafkaPort)
+	// A journey's WebSocket connections end with the journey.
+	if kinds["ws_connect"] {
+		wsPort := ports["websocket"]
+		r.closeJourney = func(key string) { _ = wsPort.CloseSession(context.Background(), key) }
+	}
+	// Each adapter gets the run's settings plus the plan's adapters.<name>
+	// options (TLS, HTTP/2, timeouts, limits, brokers).
+	ports["kafka"] = kafkaPort
+	return prepareAdapters(r.ctx, cfg, ports, prep, extraPrep)
+}
+
+// newMarkingPort routes each op kind to its adapter: HTTP and gRPC by
+// default, the rest by kind. kafka may be nil when the plan uses none.
+func newMarkingPort(runID string, ports map[string]port.AdapterPort, kafka port.AdapterPort) *markingPort {
+	stream, wsPort := ports["grpcstream"], ports["websocket"]
+	pubsubPort, temporalPort := ports["pubsub"], ports["temporal"]
+	m := &markingPort{
+		inner: ports["http"],
+		grpc:  ports["grpc"],
+		runID: runID,
+		nonce: newNonce(),
+		byKind: map[string]port.AdapterPort{
+			"bidi":           stream,
+			"websocket":      wsPort,
+			"ws_connect":     wsPort,
+			"ws_send":        wsPort,
+			"ws_receive":     wsPort,
+			"ws_close":       wsPort,
+			"publish":        pubsubPort,
+			"pull":           pubsubPort,
+			"start_workflow": temporalPort,
+			"signal":         temporalPort,
+			"query":          temporalPort,
+			"step":           ports["driver"],
+		},
+	}
+	if kafka != nil {
+		m.byKind["produce"] = kafka
+		m.byKind["consume"] = kafka
+	}
+	return m
+}
+
+// startTelemetry starts the OTel pipeline and attaches the observer to it.
+func (r *runner) startTelemetry() error {
+	cfg := r.cfg
+	pipe, err := pfotel.NewPipeline(r.ctx, pfotel.Config{
+		ServiceName: "pulseforge",
+		Endpoint:    cfg.OTELEndpoint,
+		Insecure:    cfg.OTELInsecure,
+		Interval:    cfg.Observe.OTELInterval,
+		Tracing:     cfg.Observe.Tracing,
+	})
+	if err != nil {
+		return err
+	}
+	r.pipe = pipe
+	r.onClose(func() { _ = pipe.Shutdown(context.Background()) })
+	r.obs.attach(pipe, r.rec)
+	r.adapter.obs = r.obs
+	return nil
+}
+
+// startTimeline fixes the run's schedule on the monotonic clock.
+func (r *runner) startTimeline() {
+	now := r.clock.Mono()
+	r.start = now
+	// A worker that joins a distributed run late (a failover replacement)
+	// picks the profile up where the fleet is: its timeline starts at the
+	// run's scheduled start, and the arrivals already due are skipped, not
+	// fired in a burst or replayed from the beginning.
+	if r.cfg.StartUnixNano > 0 {
+		if late := time.Since(time.Unix(0, r.cfg.StartUnixNano)); late > lateJoin {
+			r.start = now - int64(late)
+			r.skipBefore = now
+			r.rec.Add("late_join_skipped_nano", uint64(late))
+		}
+	}
+	clock := r.clock
+	stopCut := context.AfterFunc(r.ctx, func() { r.cutMono.CompareAndSwap(0, clock.Mono()) })
+	r.onClose(func() { stopCut() })
+	// The hard end on the monotonic clock, for when a journey is classified
+	// before the AfterFunc above has run.
+	if d, ok := r.ctx.Deadline(); ok {
+		r.deadlineMono = now + int64(time.Until(d))
+	}
+	// The hard end was fixed before setup hooks, data loading and adapter
+	// start-up, so the time they took comes out of the schedule: planning
+	// a full hard end from here would plan arrivals past the deadline that
+	// are then never offered or counted.
+	r.endMono = now + int64(r.hard)
+	if d, ok := r.schedCtx.Deadline(); ok {
+		if schedMono := now + int64(time.Until(d)); schedMono < r.endMono {
+			r.endMono = schedMono
+		}
+	}
+}
+
+// cutAt is when the run's context ended, on the monotonic clock: the
+// AfterFunc's reading, else now capped at the deadline.
+func (r *runner) cutAt() int64 {
+	if c := r.cutMono.Load(); c != 0 {
+		return c
+	}
+	c := r.clock.Mono()
+	if r.deadlineMono > 0 && r.deadlineMono < c {
+		c = r.deadlineMono
+	}
+	r.cutMono.CompareAndSwap(0, c)
+	return r.cutMono.Load()
+}
+
+// sampleGauges reads the concurrency gauges that each interval snapshot
+// stores: journeys in progress per scenario and in total, and live
+// closed-loop users.
+func (r *runner) sampleGauges() map[string]uint64 {
+	g := map[string]uint64{
+		"in_flight": uint64(max(r.live.inFlight.Load(), 0)),
+		"vus":       uint64(max(r.live.vus.Load(), 0)),
+	}
+	for i := range r.active {
+		g["active."+r.scenNames[i]] = uint64(max(r.active[i].Load(), 0))
+	}
+	return g
+}

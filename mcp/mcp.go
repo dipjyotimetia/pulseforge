@@ -3,6 +3,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -67,11 +68,8 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		}
 		line, tooLong, err := readLine(r, maxRequestBytes)
 		if tooLong {
-			if werr := writeMsg(out, rpcResponse{
-				JSONRPC: "2.0",
-				ID:      json.RawMessage("null"),
-				Error:   &rpcError{Code: -32600, Message: fmt.Sprintf("request over %d bytes", maxRequestBytes)},
-			}); werr != nil {
+			msg := fmt.Sprintf("request over %d bytes", maxRequestBytes)
+			if werr := writeMsg(out, errorResponse(json.RawMessage("null"), -32600, msg)); werr != nil {
 				return werr
 			}
 		} else if strings.TrimSpace(line) != "" {
@@ -115,43 +113,36 @@ func readLine(r *bufio.Reader, max int) (line string, tooLong bool, err error) {
 func (s *Server) handle(line string, out io.Writer) error {
 	var req rpcRequest
 	if err := json.Unmarshal([]byte(line), &req); err != nil {
-		return writeMsg(out, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      json.RawMessage("null"),
-			Error:   &rpcError{Code: -32700, Message: "parse error"},
-		})
+		return writeMsg(out, errorResponse(json.RawMessage("null"), -32700, "parse error"))
 	}
-	if req.Method == "notifications/initialized" {
+	if req.Method == "notifications/initialized" || req.ID == nil {
 		return nil
 	}
-	if req.ID == nil {
-		return nil
-	}
-	id := *req.ID
-	switch req.Method {
+	return writeMsg(out, dispatch(*req.ID, req.Method, req.Params))
+}
+
+// dispatch answers one request that carries an id.
+func dispatch(id json.RawMessage, method string, params json.RawMessage) rpcResponse {
+	switch method {
 	case "initialize":
-		return writeMsg(out, rpcResponse{JSONRPC: "2.0", ID: id, Result: initializeResult()})
+		return rpcResponse{JSONRPC: "2.0", ID: id, Result: initializeResult()}
 	case "tools/list":
-		return writeMsg(out, rpcResponse{JSONRPC: "2.0", ID: id, Result: toolsList()})
+		return rpcResponse{JSONRPC: "2.0", ID: id, Result: toolsList()}
 	case "tools/call":
-		result, callErr := callTool(req.Params)
+		result, callErr := callTool(params)
 		if callErr != nil {
-			return writeMsg(out, rpcResponse{JSONRPC: "2.0", ID: id, Error: callErr})
+			return rpcResponse{JSONRPC: "2.0", ID: id, Error: callErr}
 		}
-		return writeMsg(out, rpcResponse{JSONRPC: "2.0", ID: id, Result: result})
+		return rpcResponse{JSONRPC: "2.0", ID: id, Result: result}
 	case "":
-		return writeMsg(out, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Error:   &rpcError{Code: -32600, Message: "invalid request"},
-		})
+		return errorResponse(id, -32600, "invalid request")
 	default:
-		return writeMsg(out, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Error:   &rpcError{Code: -32601, Message: "method not found"},
-		})
+		return errorResponse(id, -32601, "method not found")
 	}
+}
+
+func errorResponse(id json.RawMessage, code int, msg string) rpcResponse {
+	return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: msg}}
 }
 
 func initializeResult() map[string]any {
@@ -197,7 +188,7 @@ func callTool(params json.RawMessage) (toolResult, *rpcError) {
 			YAML string `json:"yaml"`
 		} `json:"arguments"`
 	}
-	if len(bytesTrim(params)) > 0 && string(params) != "null" {
+	if len(bytes.TrimSpace(params)) > 0 && string(params) != "null" {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return toolResult{}, &rpcError{Code: -32602, Message: "invalid params"}
 		}
@@ -215,10 +206,6 @@ func callTool(params json.RawMessage) (toolResult, *rpcError) {
 	default:
 		return toolResult{}, &rpcError{Code: -32602, Message: "unknown tool"}
 	}
-}
-
-func bytesTrim(b []byte) []byte {
-	return []byte(strings.TrimSpace(string(b)))
 }
 
 func textResult(text string, isError bool) toolResult {

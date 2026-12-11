@@ -288,63 +288,80 @@ func (p *Plan) YAML() (string, error) {
 		return "", errors.New("plan: add at least one scenario")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "name: %s\nseed: %d\nhardEnd: %s\n", q(p.name), p.seed, q(p.hardEnd.String()))
+	p.writeHeader(&b)
+	b.WriteString("scenarios:\n")
+	for _, s := range p.scenarios {
+		writeScenario(&b, s)
+	}
+	p.writeObjectives(&b)
+	return b.String(), nil
+}
+
+// writeHeader writes the top-level settings, hosts, secrets and data
+// sources.
+func (p *Plan) writeHeader(b *strings.Builder) {
+	fmt.Fprintf(b, "name: %s\nseed: %d\nhardEnd: %s\n", q(p.name), p.seed, q(p.hardEnd.String()))
 	if len(p.allowHosts) > 0 {
 		b.WriteString("allowHosts:\n")
 		for _, h := range p.allowHosts {
-			fmt.Fprintf(&b, "  - %s\n", q(h))
+			fmt.Fprintf(b, "  - %s\n", q(h))
 		}
 	}
 	if len(p.secrets) > 0 {
 		b.WriteString("secrets:\n")
 		for _, s := range p.secrets {
-			fmt.Fprintf(&b, "  - %s\n", q(s))
+			fmt.Fprintf(b, "  - %s\n", q(s))
 		}
 	}
 	if len(p.dataSources) > 0 {
 		b.WriteString("dataSources:\n")
 		for _, d := range p.dataSources {
-			fmt.Fprintf(&b, "  - {location: %s, format: %s", q(d.location), q(d.format))
+			fmt.Fprintf(b, "  - {location: %s, format: %s", q(d.location), q(d.format))
 			if d.selection != "" {
-				fmt.Fprintf(&b, ", selection: %s", q(d.selection))
+				fmt.Fprintf(b, ", selection: %s", q(d.selection))
 			}
 			b.WriteString("}\n")
 		}
 	}
-	b.WriteString("scenarios:\n")
-	for _, s := range p.scenarios {
-		fmt.Fprintf(&b, "  - name: %s\n    workload: %s\n", q(s.name), q(s.workload))
-		if s.overload != "" {
-			fmt.Fprintf(&b, "    overload: %s\n", q(s.overload))
-		}
-		if s.slots > 0 {
-			fmt.Fprintf(&b, "    slots: %d\n", s.slots)
-		}
-		if s.inFlight > 0 {
-			fmt.Fprintf(&b, "    inFlight: %d\n", s.inFlight)
-		}
-		b.WriteString("    steps:\n")
-		for _, st := range s.steps {
-			b.WriteString("      - ")
-			if st.name != "" {
-				fmt.Fprintf(&b, "name: %s\n        ", q(st.name))
-			}
-			switch st.verb {
-			case "http":
-				writeRequest(&b, st.req)
-			case "set":
-				slot, expr, _ := strings.Cut(st.value, "\x00")
-				fmt.Fprintf(&b, "set: {slot: %s, expr: %s}\n", slot, q(expr))
-			default:
-				fmt.Fprintf(&b, "%s: %s\n", st.verb, q(st.value))
-			}
-		}
-		b.WriteString("      - end: true\n")
+}
+
+// writeScenario writes one scenarios entry, ending its steps with end.
+func writeScenario(b *strings.Builder, s *Scenario) {
+	fmt.Fprintf(b, "  - name: %s\n    workload: %s\n", q(s.name), q(s.workload))
+	if s.overload != "" {
+		fmt.Fprintf(b, "    overload: %s\n", q(s.overload))
 	}
+	if s.slots > 0 {
+		fmt.Fprintf(b, "    slots: %d\n", s.slots)
+	}
+	if s.inFlight > 0 {
+		fmt.Fprintf(b, "    inFlight: %d\n", s.inFlight)
+	}
+	b.WriteString("    steps:\n")
+	for _, st := range s.steps {
+		b.WriteString("      - ")
+		if st.name != "" {
+			fmt.Fprintf(b, "name: %s\n        ", q(st.name))
+		}
+		switch st.verb {
+		case "http":
+			writeRequest(b, st.req)
+		case "set":
+			slot, expr, _ := strings.Cut(st.value, "\x00")
+			fmt.Fprintf(b, "set: {slot: %s, expr: %s}\n", slot, q(expr))
+		default:
+			fmt.Fprintf(b, "%s: %s\n", st.verb, q(st.value))
+		}
+	}
+	b.WriteString("      - end: true\n")
+}
+
+// writeObjectives writes the metrics and thresholds blocks.
+func (p *Plan) writeObjectives(b *strings.Builder) {
 	if len(p.metrics) > 0 {
 		b.WriteString("metrics:\n")
 		for _, m := range p.metrics {
-			fmt.Fprintf(&b, "  - {scenario: %s, step: %s, measure: %s}\n", q(m.scenario), q(m.step), q(m.measure))
+			fmt.Fprintf(b, "  - {scenario: %s, step: %s, measure: %s}\n", q(m.scenario), q(m.step), q(m.measure))
 		}
 	}
 	if len(p.thresholds) > 0 {
@@ -354,14 +371,13 @@ func (p *Plan) YAML() (string, error) {
 			if _, err := strconv.Atoi(m); err != nil {
 				m = q(m)
 			}
-			fmt.Fprintf(&b, "  - {metric: %s, statistic: %s, comparison: %s, limit: %s", m, q(t.stat), q(t.cmp), q(t.limit))
+			fmt.Fprintf(b, "  - {metric: %s, statistic: %s, comparison: %s, limit: %s", m, q(t.stat), q(t.cmp), q(t.limit))
 			if t.wind != "" {
-				fmt.Fprintf(&b, ", window: %s", q(t.wind))
+				fmt.Fprintf(b, ", window: %s", q(t.wind))
 			}
 			b.WriteString("}\n")
 		}
 	}
-	return b.String(), nil
 }
 
 var simpleMethods = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}

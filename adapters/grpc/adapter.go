@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -217,7 +216,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 1024 {
 			a.mu.Unlock()
-			return fmt.Errorf("conns_per_target: want 1..1024")
+			return errors.New("conns_per_target: want 1..1024")
 		}
 		conns = n
 	}
@@ -235,7 +234,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
 		d, err := time.ParseDuration(raw)
 		if err != nil || d < 0 {
-			return fmt.Errorf("default_timeout: invalid")
+			return errors.New("default_timeout: invalid")
 		}
 		timeout = d
 	}

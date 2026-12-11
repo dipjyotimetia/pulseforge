@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"io"
 	"maps"
 	"os/exec"
@@ -20,6 +18,8 @@ import (
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // adapter is one registered built-in or sidecar and the AdapterPort for it.
@@ -72,6 +72,13 @@ type adapter struct {
 	// stderr keeps the tail of the sidecar's stderr and forwards a
 	// bounded amount of it.
 	stderr *tailWriter
+
+	// life is cancelled by shutdown. Background work the adapter starts on
+	// its own (restarting a sidecar, replaying its state) derives from it.
+	life     context.Context
+	stopLife context.CancelFunc
+	// supervisors tracks the goroutines that wait on sidecar processes.
+	supervisors sync.WaitGroup
 }
 
 type prepareCall struct {
@@ -79,7 +86,10 @@ type prepareCall struct {
 }
 
 func newAdapter(name string, opt Options) *adapter {
+	life, stop := context.WithCancel(context.Background())
 	return &adapter{
+		life:     life,
+		stopLife: stop,
 		name:     name,
 		window:   opt.CreditWindow,
 		grace:    opt.Grace,
@@ -127,7 +137,7 @@ func (a *adapter) Prepare(ctx context.Context, secrets, config map[string]string
 	}
 	client := a.currentClient()
 	if client == nil {
-		return errors.New("adapter not connected")
+		return ErrNotConnected
 	}
 	if err := prepareClient(ctx, client, secrets, config); err != nil {
 		return err
@@ -166,7 +176,7 @@ func (a *adapter) OpenSession(ctx context.Context, key string, attrs map[string]
 	}
 	client := a.currentClient()
 	if client == nil {
-		return errors.New("adapter not connected")
+		return ErrNotConnected
 	}
 	if err := openSessionClient(ctx, client, key, attrs); err != nil {
 		return err
@@ -216,7 +226,7 @@ func (a *adapter) CloseSession(ctx context.Context, key string) error {
 	a.mu.Unlock()
 	client := a.currentClient()
 	if client == nil {
-		return errors.New("adapter not connected")
+		return ErrNotConnected
 	}
 	stream, err := client.Sessions(ctx)
 	if err != nil {
@@ -452,7 +462,8 @@ func (a *adapter) ensureStream(ctx context.Context) error {
 	window := a.window
 	a.mu.Unlock()
 
-	sctx, cancel := context.WithCancel(context.Background())
+	// The stream outlives the op that opened it; shutdown ends it via life.
+	sctx, cancel := context.WithCancel(a.life)
 	type dialRes struct {
 		st  adapterv0.Adapter_ExecuteClient
 		err error
@@ -568,6 +579,8 @@ func (a *adapter) failStream(stream adapterv0.Adapter_ExecuteClient, err error) 
 	}
 	pending := a.pending
 	a.pending = make(map[uint64]chan *adapterv0.Outcome)
+	cancel := a.streamCancel
+	a.streamCancel = nil
 	a.stream = nil
 	a.sendCh = nil
 	a.streamCtx = nil
@@ -575,6 +588,17 @@ func (a *adapter) failStream(stream adapterv0.Adapter_ExecuteClient, err error) 
 		a.healthy = false
 	}
 	a.mu.Unlock()
+	a.failPending(pending, msg)
+	// Cancelled after the waiters have their outcomes, so they report msg
+	// rather than a bare stream close. This also ends the other loop and
+	// releases the gRPC stream.
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// failPending gives every waiter in pending an adapter fault carrying msg.
+func (a *adapter) failPending(pending map[uint64]chan *adapterv0.Outcome, msg string) {
 	for id, ch := range pending {
 		select {
 		case ch <- &adapterv0.Outcome{
@@ -594,7 +618,6 @@ func (a *adapter) closeStream() {
 	a.mu.Lock()
 	cancel := a.streamCancel
 	a.streamCancel = nil
-	stream := a.stream
 	a.stream = nil
 	a.sendCh = nil
 	a.streamCtx = nil
@@ -604,20 +627,12 @@ func (a *adapter) closeStream() {
 	if cancel != nil {
 		cancel()
 	}
-	_ = stream
-	for id, ch := range pending {
-		select {
-		case ch <- &adapterv0.Outcome{
-			OpId:               id,
-			Status:             adapterv0.Status_ADAPTER_FAULT,
-			ErrorClass:         "adapter_fault",
-			ErrorMessage:       "stream closed",
-			DispatchedMonoNano: monoNow(a.clock),
-			CompletedMonoNano:  monoNow(a.clock),
-		}:
-		default:
-		}
-	}
+	a.failPending(pending, "stream closed")
+}
+
+// goSupervise watches cmd on a goroutine that shutdown waits for.
+func (a *adapter) goSupervise(cmd *exec.Cmd) {
+	a.supervisors.Go(func() { a.supervise(cmd) })
 }
 
 func (a *adapter) supervise(cmd *exec.Cmd) {
@@ -646,7 +661,7 @@ func (a *adapter) restart() error {
 	a.mu.Lock()
 	if a.shuttingDown {
 		a.mu.Unlock()
-		return errors.New("shutting down")
+		return errShuttingDown
 	}
 	binary := a.binary
 	args := append([]string{}, a.args...)
@@ -663,29 +678,27 @@ func (a *adapter) restart() error {
 	cmd := exec.Command(binary, args...)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = a.stderrWriter()
+	cmd.WaitDelay = pipeWaitDelay
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), socketWait)
+	ctx, cancel := context.WithTimeout(a.life, socketWait)
 	defer cancel()
 	if err := waitSocket(ctx, socket); err != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		killWait(cmd)
 		return err
 	}
 	conn, client, err := dialDescribeRetry(ctx, socket)
 	if err != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		killWait(cmd)
 		return err
 	}
 	// The new process knows nothing of the run: replay the plan's Prepare
 	// and reopen live sessions before it is marked healthy, so no op
 	// reaches an unconfigured adapter (an in-memory default, no TLS).
-	if err := a.replay(client); err != nil {
+	if err := a.replay(a.life, client); err != nil {
 		_ = conn.Close()
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		killWait(cmd)
 		return fmt.Errorf("adapter %s restart: %w", a.name, err)
 	}
 	a.mu.Lock()
@@ -693,27 +706,26 @@ func (a *adapter) restart() error {
 	if a.shuttingDown {
 		a.mu.Unlock()
 		_ = conn.Close()
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-		return errors.New("shutting down")
+		killWait(cmd)
+		return errShuttingDown
 	}
 	a.conn = conn
 	a.client = client
 	a.cmd = cmd
 	a.healthy = true
 	a.mu.Unlock()
-	go a.supervise(cmd)
+	a.goSupervise(cmd)
 	return nil
 }
 
 // replay sends the last Prepare and reopens the open sessions.
-func (a *adapter) replay(client adapterv0.AdapterClient) error {
+func (a *adapter) replay(ctx context.Context, client adapterv0.AdapterClient) error {
 	a.mu.Lock()
 	prep := a.prepared
 	sessions := make(map[string]map[string]string, len(a.sessions))
 	maps.Copy(sessions, a.sessions)
 	a.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), replayTimeout)
+	ctx, cancel := context.WithTimeout(ctx, replayTimeout)
 	defer cancel()
 	if prep != nil {
 		if err := prepareClient(ctx, client, prep.secrets, prep.config); err != nil {
@@ -727,6 +739,9 @@ func (a *adapter) replay(client adapterv0.AdapterClient) error {
 	}
 	return nil
 }
+
+// errShuttingDown stops a restart that raced with shutdown.
+var errShuttingDown = errors.New("shutting down")
 
 // replayTimeout bounds the Prepare and session replay after a restart.
 const replayTimeout = 30 * time.Second
@@ -1021,7 +1036,26 @@ func (a *adapter) shutdown(ctx context.Context) error {
 	if conn != nil {
 		_ = conn.Close()
 	}
+	a.stopLife()
+	if err := a.waitSupervisors(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// waitSupervisors waits for the process supervisors to return, or for ctx.
+func (a *adapter) waitSupervisors(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		a.supervisors.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("adapter %s: waiting for sidecar to exit: %w", a.name, ctx.Err())
+	}
 }
 
 func (a *adapter) currentClient() adapterv0.AdapterClient {

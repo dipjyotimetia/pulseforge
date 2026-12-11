@@ -21,6 +21,22 @@ import (
 const (
 	defaultCreditWindow = 256
 	socketWait          = 5 * time.Second
+	// pipeWaitDelay bounds how long reaping a dead sidecar waits for its
+	// stderr pipe, which a stray grandchild may still hold open.
+	pipeWaitDelay = 2 * time.Second
+)
+
+// Errors callers can match with errors.Is.
+var (
+	// ErrShutdown reports a registration attempted after Shutdown.
+	ErrShutdown = errors.New("host shut down")
+	// ErrAlreadyRegistered reports a second adapter under one name.
+	ErrAlreadyRegistered = errors.New("already registered")
+	// ErrNotRegistered reports a lookup of an unknown adapter name.
+	ErrNotRegistered = errors.New("not registered")
+	// ErrNotConnected reports a sidecar call made while the adapter has no
+	// connection (after shutdown, or between a crash and its restart).
+	ErrNotConnected = errors.New("adapter not connected")
 )
 
 // Options configures the host-wide execute window and deadline grace.
@@ -81,11 +97,11 @@ func (h *Host) Dial(ctx context.Context, name, socketPath string) error {
 	defer h.mu.Unlock()
 	if h.closed {
 		_ = conn.Close()
-		return errors.New("host shut down")
+		return ErrShutdown
 	}
 	if _, exists := h.adapters[name]; exists {
 		_ = conn.Close()
-		return fmt.Errorf("adapter %q already registered", name)
+		return fmt.Errorf("adapter %q %w", name, ErrAlreadyRegistered)
 	}
 	h.adapters[name] = a
 	return nil
@@ -107,20 +123,19 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 	a := newAdapter(name, h.opt)
 	cmd := exec.Command(binary, args...)
 	cmd.Stderr = a.stderrWriter()
+	cmd.WaitDelay = pipeWaitDelay
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, socketWait)
 	defer cancel()
 	if err := waitSocket(waitCtx, socketPath); err != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		killWait(cmd)
 		return fmt.Errorf("adapter %q did not accept %s: %w", name, socketPath, err)
 	}
 	conn, client, err := dialDescribeRetry(waitCtx, socketPath)
 	if err != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		killWait(cmd)
 		return err
 	}
 	a.managed = true
@@ -136,21 +151,26 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 	if h.closed {
 		h.mu.Unlock()
 		_ = conn.Close()
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-		return errors.New("host shut down")
+		killWait(cmd)
+		return ErrShutdown
 	}
 	if _, exists := h.adapters[name]; exists {
 		h.mu.Unlock()
 		_ = conn.Close()
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-		return fmt.Errorf("adapter %q already registered", name)
+		killWait(cmd)
+		return fmt.Errorf("adapter %q %w", name, ErrAlreadyRegistered)
 	}
 	h.adapters[name] = a
 	h.mu.Unlock()
-	go a.supervise(cmd)
+	a.goSupervise(cmd)
 	return nil
+}
+
+// killWait stops a child that never became a supervised adapter and reaps
+// it.
+func killWait(cmd *exec.Cmd) {
+	_ = cmd.Process.Kill()
+	_, _ = cmd.Process.Wait()
 }
 
 // Port returns the interpreter-facing port for a registered adapter.
@@ -159,7 +179,7 @@ func (h *Host) Port(name string) (port.AdapterPort, error) {
 	defer h.mu.Unlock()
 	a, ok := h.adapters[name]
 	if !ok {
-		return nil, fmt.Errorf("adapter %q not registered", name)
+		return nil, fmt.Errorf("adapter %q %w", name, ErrNotRegistered)
 	}
 	return a, nil
 }

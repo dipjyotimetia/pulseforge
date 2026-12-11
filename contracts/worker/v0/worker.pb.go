@@ -334,7 +334,11 @@ type WorkerStatus struct {
 	ClockRttNano    int64 `protobuf:"varint,14,opt,name=clock_rtt_nano,json=clockRttNano,proto3" json:"clock_rtt_nano,omitempty"`
 	ClockMeasured   bool  `protobuf:"varint,15,opt,name=clock_measured,json=clockMeasured,proto3" json:"clock_measured,omitempty"`
 	// The worker's latest live progress, from its heartbeat.
-	Progress      *ProgressUpdate `protobuf:"bytes,16,opt,name=progress,proto3" json:"progress,omitempty"`
+	Progress *ProgressUpdate `protobuf:"bytes,16,opt,name=progress,proto3" json:"progress,omitempty"`
+	// The worker's share of every closed-loop (vus) scenario's users; zero
+	// count when it runs none.
+	VuShardId     uint32 `protobuf:"varint,17,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
+	VuShardCount  uint32 `protobuf:"varint,18,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -479,6 +483,20 @@ func (x *WorkerStatus) GetProgress() *ProgressUpdate {
 		return x.Progress
 	}
 	return nil
+}
+
+func (x *WorkerStatus) GetVuShardId() uint32 {
+	if x != nil {
+		return x.VuShardId
+	}
+	return 0
+}
+
+func (x *WorkerStatus) GetVuShardCount() uint32 {
+	if x != nil {
+		return x.VuShardCount
+	}
+	return 0
 }
 
 type RegisterRequest struct {
@@ -728,8 +746,15 @@ type RunBinding struct {
 	ScenarioIndices []uint32 `protobuf:"varint,7,rep,packed,name=scenario_indices,json=scenarioIndices,proto3" json:"scenario_indices,omitempty"`
 	// max_upload_bytes is the largest evidence upload the controller takes.
 	MaxUploadBytes int64 `protobuf:"varint,8,opt,name=max_upload_bytes,json=maxUploadBytes,proto3" json:"max_upload_bytes,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// vu_shard_id and vu_shard_count split the users of every closed-loop
+	// (vus) scenario in scenario_indices across the fleet. shard_id and
+	// shard_count then apply to the open-loop scenarios and data. A zero
+	// vu_shard_count (an older controller) means shard_id and shard_count
+	// apply to the closed-loop scenarios too.
+	VuShardId     uint32 `protobuf:"varint,9,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
+	VuShardCount  uint32 `protobuf:"varint,10,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RunBinding) Reset() {
@@ -814,6 +839,20 @@ func (x *RunBinding) GetScenarioIndices() []uint32 {
 func (x *RunBinding) GetMaxUploadBytes() int64 {
 	if x != nil {
 		return x.MaxUploadBytes
+	}
+	return 0
+}
+
+func (x *RunBinding) GetVuShardId() uint32 {
+	if x != nil {
+		return x.VuShardId
+	}
+	return 0
+}
+
+func (x *RunBinding) GetVuShardCount() uint32 {
+	if x != nil {
+		return x.VuShardCount
 	}
 	return 0
 }
@@ -2012,7 +2051,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x06missed\x18\b \x01(\x04R\x06missed\x12+\n" +
 	"\x11reporting_workers\x18\t \x01(\rR\x10reportingWorkers\x12*\n" +
 	"\x11updated_unix_nano\x18\n" +
-	" \x01(\x03R\x0fupdatedUnixNano\"\xe4\x04\n" +
+	" \x01(\x03R\x0fupdatedUnixNano\"\xaa\x05\n" +
 	"\fWorkerStatus\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x12\n" +
 	"\x04slot\x18\x02 \x01(\x05R\x04slot\x12%\n" +
@@ -2031,7 +2070,9 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x11clock_offset_nano\x18\r \x01(\x03R\x0fclockOffsetNano\x12$\n" +
 	"\x0eclock_rtt_nano\x18\x0e \x01(\x03R\fclockRttNano\x12%\n" +
 	"\x0eclock_measured\x18\x0f \x01(\bR\rclockMeasured\x12@\n" +
-	"\bprogress\x18\x10 \x01(\v2$.pulseforge.worker.v0.ProgressUpdateR\bprogress\"\xba\x02\n" +
+	"\bprogress\x18\x10 \x01(\v2$.pulseforge.worker.v0.ProgressUpdateR\bprogress\x12\x1e\n" +
+	"\vvu_shard_id\x18\x11 \x01(\rR\tvuShardId\x12$\n" +
+	"\x0evu_shard_count\x18\x12 \x01(\rR\fvuShardCount\"\xba\x02\n" +
 	"\x0fRegisterRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12,\n" +
 	"\x12worker_instance_id\x18\x02 \x01(\tR\x10workerInstanceId\x12.\n" +
@@ -2050,7 +2091,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x12:\n" +
 	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\x12#\n" +
-	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\"\xc3\x02\n" +
+	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\"\x89\x03\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
@@ -2061,7 +2102,10 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\vshard_count\x18\x06 \x01(\rR\n" +
 	"shardCount\x12)\n" +
 	"\x10scenario_indices\x18\a \x03(\rR\x0fscenarioIndices\x12(\n" +
-	"\x10max_upload_bytes\x18\b \x01(\x03R\x0emaxUploadBytes\"\x8b\x04\n" +
+	"\x10max_upload_bytes\x18\b \x01(\x03R\x0emaxUploadBytes\x12\x1e\n" +
+	"\vvu_shard_id\x18\t \x01(\rR\tvuShardId\x12$\n" +
+	"\x0evu_shard_count\x18\n" +
+	" \x01(\rR\fvuShardCount\"\x8b\x04\n" +
 	"\fSessionFrame\x12E\n" +
 	"\theartbeat\x18\x01 \x01(\v2%.pulseforge.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12I\n" +
 	"\rheartbeat_ack\x18\x02 \x01(\v2\".pulseforge.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12R\n" +

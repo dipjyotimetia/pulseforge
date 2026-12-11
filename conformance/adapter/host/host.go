@@ -120,6 +120,10 @@ func Run(ctx context.Context, opts RunOptions) error {
 }
 
 func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient, kinds []KindCase) error {
+	// Cancelling on return ends the stream, and with it the reader below,
+	// on every early exit.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stream, err := cli.Execute(ctx)
 	if err != nil {
 		return fmt.Errorf("execute: %w", err)
@@ -331,7 +335,18 @@ func checkMono(o *adapterv0.Outcome, requireCaptures bool) error {
 	return nil
 }
 
-// DialUnix dials an adapter listening on a unix socket path.
+// DialUnix dials an adapter listening on a unix socket path. It does not
+// wait for the connection to be ready: it starts connecting in the
+// background and the first RPC reports a connection failure. It fails only
+// when ctx is already done.
 func DialUnix(ctx context.Context, socket string) (*grpc.ClientConn, error) {
-	return grpc.DialContext(ctx, "unix://"+socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn, err := grpc.NewClient("unix://"+socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("host: dial %s: %w", socket, err)
+	}
+	conn.Connect()
+	return conn, nil
 }

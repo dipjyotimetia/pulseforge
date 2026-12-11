@@ -78,7 +78,7 @@ It holds:
 - **Latency distribution**: the HdrHistogram percentile spectrum (log axis
   from 0% to 99.999%) and a log-scale histogram, for all requests or any
   one step.
-- **Scenarios**: journeys, failure rate, journey duration p50/p95/p99/max.
+- **Scenarios**: journeys, failure rate, journey duration p50/p90/p95/p99/max.
   **Steps**: every step's count, rate, errors, min/mean/p50/p90/p95/p99/
   p99.9/max, APDEX and a p95 trend.
 - **Errors**: by class, by status code, by step; journey failures by reason

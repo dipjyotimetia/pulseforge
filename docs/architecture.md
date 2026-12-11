@@ -78,7 +78,7 @@ One worker process (or goroutine pool) per assigned scenario shard:
 
 **Scheduler:** priority queue of intended arrival times; supports constant rate, Poisson, index ramps and time-based `stages`; applies scenario `OverloadPolicy` when queue or in-flight limits hit ([ADR-011](adr/ADR-011.md)). Dispatched arrivals go to one shared queue served by an executor pool sized from the scenarios' `inFlight` ceilings (`run --executors` overrides it), so journeys run concurrently. Journeys the hard end cuts off count as `interrupted`, not failed.
 
-**Closed-loop users:** a `vus:N[,think=DUR]` scenario bypasses the arrival scheduler. N users (split across shards) each run the journey back to back until the hard end. Their iterations are counted as `vu_iterations` and stay out of the open-loop missed-arrival and scheduler-lag signals.
+**Closed-loop users:** a `vus:N[,think=DUR]` scenario bypasses the arrival scheduler. N users each run the journey back to back until the hard end. In a distributed run the users are spread over every worker (each worker takes its share, whatever open-loop scenario it was given). Their iterations are counted as `vu_iterations` and stay out of the open-loop missed-arrival and scheduler-lag signals.
 
 **Interpreter:** deterministic opcode loop over `Steps` table; manipulates session registers, captures, and fork/join trees; evaluates CEL subset expressions between steps ([ADR-006](adr/ADR-006.md)).
 

@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc"
 )
 
 // Server hosts HTTP echo, control API, and coordinates gRPC.
@@ -25,8 +27,11 @@ type Server struct {
 	truth  *truthLog
 
 	httpSrv *http.Server
-	grpcLis net.Listener
+	grpcSrv *grpc.Server
 	wg      sync.WaitGroup
+	// done is closed by Close, ending Start's shutdown watcher.
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // NewServer builds a server with default script seed.
@@ -42,6 +47,7 @@ func NewServer(httpAddr, grpcAddr, truthPath string) (*Server, error) {
 		RingCap:   10_000,
 		script:    newScriptState(0),
 		truth:     t,
+		done:      make(chan struct{}),
 	}, nil
 }
 
@@ -100,7 +106,7 @@ func (s *Server) handleHTTPEcho(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	s.script.waitStall()
+	s.script.waitStall(r.Context())
 	serviceSleep := s.script.sampleServiceTime()
 	if serviceSleep > 0 {
 		select {
@@ -180,43 +186,40 @@ func (s *Server) Start(ctx context.Context) error {
 			_ = httpLn.Close()
 			return err
 		}
-		s.grpcLis = ln
 		s.GRPCAddr = ln.Addr().String()
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			_ = s.serveGRPC(s.grpcLis)
-		}()
+		s.grpcSrv = s.newGRPCServer()
+		s.wg.Go(func() { _ = s.grpcSrv.Serve(ln) })
 	}
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		_ = s.httpSrv.Serve(httpLn)
-	}()
+	s.wg.Go(func() { _ = s.httpSrv.Serve(httpLn) })
 
-	go func() {
-		<-ctx.Done()
-		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = s.httpSrv.Shutdown(shCtx)
-		if s.grpcLis != nil {
-			_ = s.grpcLis.Close()
+	s.wg.Go(func() {
+		select {
+		case <-ctx.Done():
+			s.stop()
+		case <-s.done:
 		}
-	}()
+	})
 
 	return nil
 }
 
+// stop shuts the HTTP server down, waiting up to 5s for requests in flight,
+// and stops the gRPC server.
+func (s *Server) stop() {
+	shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.httpSrv.Shutdown(shCtx)
+	if s.grpcSrv != nil {
+		s.grpcSrv.Stop()
+	}
+}
+
 // Close shuts down and flushes truth log.
 func (s *Server) Close() error {
+	s.closeOnce.Do(func() { close(s.done) })
 	if s.httpSrv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = s.httpSrv.Shutdown(ctx)
-	}
-	if s.grpcLis != nil {
-		_ = s.grpcLis.Close()
+		s.stop()
 	}
 	s.wg.Wait()
 	return s.truth.close()

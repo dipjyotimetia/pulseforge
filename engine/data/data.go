@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -22,6 +23,9 @@ import (
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 )
+
+// ErrClosed is returned by Next and Reload after Close.
+var ErrClosed = errors.New("data: closed")
 
 // Set is the shard-local view of a plan's data sources.
 type Set struct {
@@ -188,7 +192,7 @@ func (s *Set) Next(sourceIndex int) (map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, fmt.Errorf("data: closed")
+		return nil, ErrClosed
 	}
 	if sourceIndex < 0 || sourceIndex >= len(s.sources) {
 		return nil, fmt.Errorf("data: source index %d out of range", sourceIndex)
@@ -230,7 +234,7 @@ func (s *Set) Reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return fmt.Errorf("data: closed")
+		return ErrClosed
 	}
 	for i := range s.sources {
 		s.sources[i].rows = next[i]
