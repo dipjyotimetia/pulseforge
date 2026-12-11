@@ -65,8 +65,10 @@ func TestAssignWeightedByRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	per = map[uint32]int{}
-	for _, a := range m.assignments {
-		per[a.ScenarioIndex]++
+	for _, b := range m.bindings {
+		for _, sc := range b.scenarios {
+			per[sc]++
+		}
 	}
 	if per[0] != 3 || per[1] != 1 {
 		t.Fatalf("Open assigned %v", per)

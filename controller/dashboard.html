@@ -178,7 +178,7 @@
       tr.append(
         cell(w.workerId + (w.evicted ? " (replaced)" : "")),
         cell(w.slot >= 0 ? String(w.slot) : "-"),
-        cell((w.shardId || 0) + "/" + (w.shardCount || 1)),
+        cell((w.shardId || 0) + "/" + (w.shardCount || 1) + (w.vuShardCount ? " (vus " + (w.vuShardId || 0) + "/" + w.vuShardCount + ")" : "")),
         cell(w.lease || "-", "l " + (w.lease === "active" ? "ok" : (w.lease ? "warn" : ""))),
         cell(p && win ? fmt(num(p.windowOps) / win) : "-"),
         cell(p ? num(p.completedOps).toLocaleString("en-US") : "-"),

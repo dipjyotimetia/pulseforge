@@ -95,27 +95,12 @@ func (a *Adapter) dialContext(ctx context.Context, network, addr string) (net.Co
 
 func ipNetwork(network string, ip net.IP) (string, bool) {
 	v4 := ip.To4() != nil
-	switch network {
-	case "tcp4", "tcp":
-		if network == "tcp4" && !v4 {
-			return "", false
-		}
-		if v4 {
-			return "tcp4", true
-		}
-		if network == "tcp4" {
-			return "", false
-		}
-		return "tcp6", true
-	case "tcp6":
-		if v4 {
-			return "", false
-		}
-		return "tcp6", true
+	switch {
+	case network == "tcp4" && !v4, network == "tcp6" && v4:
+		return "", false
+	case v4:
+		return "tcp4", true
 	default:
-		if v4 {
-			return "tcp4", true
-		}
 		return "tcp6", true
 	}
 }

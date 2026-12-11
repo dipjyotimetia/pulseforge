@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -35,49 +38,53 @@ Existing files are kept.`,
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 				return &ExitError{Code: 3, Err: fmt.Errorf("--target %q must be an http or https URL", target)}
 			}
-			host := u.Hostname()
-			if err := os.MkdirAll(filepath.Join(dir, ".pulseforge"), 0o755); err != nil {
-				return err
-			}
-			out := cmd.OutOrStdout()
-			scenario := filepath.Join(dir, "scenario.yaml")
-			wrote, err := writeIfMissing(scenario, starterScenario(target, host))
-			if err != nil {
-				return err
-			}
-			if wrote {
-				fmt.Fprintf(out, "wrote %s\n", scenario)
-			} else {
-				fmt.Fprintf(out, "kept existing %s\n", scenario)
-			}
-			allow := filepath.Join(dir, ".pulseforge", "allow")
-			if wrote, err := writeIfMissing(allow, host+"\n"); err != nil {
-				return err
-			} else if !wrote {
-				fmt.Fprintf(out, "kept existing %s\n", allow)
-			}
-			if err := ensureGitignore(filepath.Join(dir, ".gitignore")); err != nil {
-				return err
-			}
-			fmt.Fprintln(out, "\nnext steps:")
-			if dir != "." {
-				fmt.Fprintf(out, "  cd %s\n", dir)
-			}
-			if target == defaultTarget {
-				fmt.Fprintf(out, "  pulseforge demo-server &        # a local target on %s; or rerun init with --target URL\n", defaultDemoListen)
-			}
-			fmt.Fprintln(out, "  pulseforge run scenario.yaml --html report.html")
-			return nil
+			return writeStarter(cmd.OutOrStdout(), dir, target, u.Hostname())
 		},
 	}
 	cmd.Flags().StringVar(&target, "target", defaultTarget, "URL the starter scenario requests (its host is allowlisted)")
 	return cmd
 }
 
+// writeStarter writes the starter files into dir, keeping any that exist,
+// and prints what it did and the next steps to out.
+func writeStarter(out io.Writer, dir, target, host string) error {
+	if err := os.MkdirAll(filepath.Join(dir, ".pulseforge"), 0o755); err != nil {
+		return err
+	}
+	scenario := filepath.Join(dir, "scenario.yaml")
+	wrote, err := writeIfMissing(scenario, starterScenario(target, host))
+	if err != nil {
+		return err
+	}
+	if wrote {
+		fmt.Fprintf(out, "wrote %s\n", scenario)
+	} else {
+		fmt.Fprintf(out, "kept existing %s\n", scenario)
+	}
+	allow := filepath.Join(dir, ".pulseforge", "allow")
+	if wrote, err := writeIfMissing(allow, host+"\n"); err != nil {
+		return err
+	} else if !wrote {
+		fmt.Fprintf(out, "kept existing %s\n", allow)
+	}
+	if err := ensureGitignore(filepath.Join(dir, ".gitignore")); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "\nnext steps:")
+	if dir != "." {
+		fmt.Fprintf(out, "  cd %s\n", dir)
+	}
+	if target == defaultTarget {
+		fmt.Fprintf(out, "  pulseforge demo-server &        # a local target on %s; or rerun init with --target URL\n", defaultDemoListen)
+	}
+	fmt.Fprintln(out, "  pulseforge run scenario.yaml --html report.html")
+	return nil
+}
+
 // writeIfMissing writes data to path unless something is already there.
 func writeIfMissing(path, data string) (bool, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if os.IsExist(err) {
+	if errors.Is(err, fs.ErrExist) {
 		return false, nil
 	}
 	if err != nil {

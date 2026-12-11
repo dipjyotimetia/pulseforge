@@ -626,16 +626,23 @@ func TestAwaitCELKey(t *testing.T) {
 
 func TestDeliverDuringAwait(t *testing.T) {
 	corr := NewMemoryCorrelator()
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		corr.Deliver("k", []byte("x"))
-	}()
-	got, err := corr.Await(context.Background(), "k", time.Second)
-	if err != nil {
-		t.Fatal(err)
+	type awaited struct {
+		p   []byte
+		err error
 	}
-	if string(got) != "x" {
-		t.Fatalf("payload %q", got)
+	done := make(chan awaited, 1)
+	go func() {
+		p, err := corr.Await(context.Background(), "k", 5*time.Second)
+		done <- awaited{p, err}
+	}()
+	waitForWaiter(t, corr, "k")
+	corr.Deliver("k", []byte("x"))
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if string(got.p) != "x" {
+		t.Fatalf("payload %q", got.p)
 	}
 }
 

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"testing"
-	"time"
 )
 
 func freeAddr(t *testing.T) string {
@@ -34,7 +33,6 @@ func TestHealthAndEcho(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	time.Sleep(50 * time.Millisecond)
 
 	raw := []byte(`{"latency":{"kind":"fixed","fixed_ns":2000000},"rand_seed":42}`)
 	req, _ := http.NewRequest(http.MethodPost, "http://"+httpAddr+"/control/script", bytes.NewReader(raw))

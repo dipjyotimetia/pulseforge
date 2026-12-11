@@ -97,9 +97,7 @@ func faultOutcomeAt(req port.ExecuteRequest, msg string, clock port.Clock, dispa
 	}
 }
 
-// stamp fills a missing dispatch/complete bracket with wall-clock nanos and
-// keeps completed >= dispatched. Adapters that already set the fields are
-// left alone aside from that ordering clamp.
+// monoNow reads clock, or wall-clock Unix nanos when clock is nil.
 func monoNow(clock port.Clock) int64 {
 	if clock != nil {
 		return clock.Mono()
@@ -149,6 +147,9 @@ func rebase(out *adapterv0.Outcome, before, after int64) {
 	out.CompletedMonoNano = shift(out.GetCompletedMonoNano())
 }
 
+// stamp fills a missing dispatch/complete bracket from clock and keeps
+// completed >= dispatched. Adapters that already set the fields are left
+// alone aside from that ordering clamp.
 func stamp(out *adapterv0.Outcome, opID uint64, clock port.Clock) *adapterv0.Outcome {
 	if out == nil {
 		out = &adapterv0.Outcome{OpId: opID, Status: adapterv0.Status_OK}

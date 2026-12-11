@@ -128,6 +128,8 @@ func Pct(frac float64) string {
 	}
 }
 
+// TrimZeros drops trailing zeros after a decimal point, and the point
+// itself when nothing follows it ("1.50" → "1.5", "2.00" → "2").
 func TrimZeros(s string) string {
 	if !strings.Contains(s, ".") {
 		return s
@@ -136,6 +138,7 @@ func TrimZeros(s string) string {
 	return strings.TrimSuffix(s, ".")
 }
 
+// Group formats an integer with comma thousands separators.
 func Group(n int64) string {
 	neg := n < 0
 	if neg {
@@ -175,6 +178,7 @@ func CmpSymbol(c string) string {
 // Unit is how a threshold or validity value is shown.
 type Unit int
 
+// Units of threshold and validity values.
 const (
 	UnitCount Unit = iota
 	UnitNanos
@@ -183,6 +187,7 @@ const (
 	UnitFraction
 )
 
+// FormatUnit formats v, given in unit u, for a person.
 func FormatUnit(u Unit, v float64) string {
 	switch u {
 	case UnitNanos:
@@ -241,6 +246,8 @@ var signalLabels = map[string]string{
 	"overload_abort":                     "Overload abort",
 }
 
+// SignalLabel is a validity signal's readable name; unknown signals are
+// spelled out from their snake_case key.
 func SignalLabel(sig string) string {
 	if l, ok := signalLabels[sig]; ok {
 		return l
@@ -258,6 +265,7 @@ var statLabels = map[string]string{
 	"p50": "p50", "p75": "p75", "p90": "p90", "p95": "p95", "p99": "p99", "p999": "p99.9",
 }
 
+// StatLabel is a threshold statistic's readable name.
 func StatLabel(s string) string {
 	if l, ok := statLabels[s]; ok {
 		return l

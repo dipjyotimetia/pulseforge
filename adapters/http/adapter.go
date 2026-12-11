@@ -208,7 +208,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if raw := strings.TrimSpace(config["max_body"]); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || n < 0 {
-			return fmt.Errorf("max_body: invalid")
+			return errors.New("max_body: invalid")
 		}
 		maxBody = n
 	}
@@ -216,7 +216,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if raw := strings.TrimSpace(config["proxy"]); raw != "" {
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme == "" || u.Host == "" {
-			return fmt.Errorf("proxy: invalid url")
+			return errors.New("proxy: invalid url")
 		}
 		proxy = http.ProxyURL(u)
 	}
@@ -242,7 +242,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
 		d, err := time.ParseDuration(raw)
 		if err != nil || d < 0 {
-			return fmt.Errorf("default_timeout: invalid")
+			return errors.New("default_timeout: invalid")
 		}
 		pol.timeout = d
 	}
@@ -559,7 +559,7 @@ func (a *Adapter) checkRedirect(req *http.Request, via []*http.Request) error {
 	// via includes the requests already issued. Allowing len(via) <= maxRedirects
 	// follows at most that many redirects.
 	if len(via) > maxRedirects {
-		return fmt.Errorf("too many redirects")
+		return errors.New("too many redirects")
 	}
 	return a.authorize(req.Context(), req.URL)
 }

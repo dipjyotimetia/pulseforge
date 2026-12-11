@@ -3,6 +3,7 @@ package capacity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -36,10 +37,10 @@ type Result struct {
 // Knee is the raised lower bound, or 0 when no probe confirmed a rate.
 func Discover(ctx context.Context, low, high float64, rounds int, probe Probe) (Result, error) {
 	if low < 0 || high <= low {
-		return Result{}, fmt.Errorf("capacity: low must be >= 0 and high must be greater than low")
+		return Result{}, errors.New("capacity: low must be >= 0 and high must be greater than low")
 	}
 	if probe == nil {
-		return Result{}, fmt.Errorf("capacity: nil probe")
+		return Result{}, errors.New("capacity: nil probe")
 	}
 	if rounds < 1 {
 		rounds = 8

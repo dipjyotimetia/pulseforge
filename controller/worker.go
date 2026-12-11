@@ -65,18 +65,63 @@ func WithRunOptions(ctx context.Context, tune func(*run.Config)) context.Context
 	return context.WithValue(ctx, runOptsCtxKey{}, tune)
 }
 
-// EngineVersion is sent at Register so the controller can refuse a fleet
-// that mixes builds. The CLI sets it to its release version.
-var EngineVersion = ""
+type engineVersionCtxKey struct{}
+
+// WithEngineVersion returns a context whose RunWorker reports version at
+// Register, so the controller can refuse a fleet that mixes builds. The
+// CLI passes its release version.
+func WithEngineVersion(ctx context.Context, version string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, engineVersionCtxKey{}, version)
+}
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
 type ExecFunc func(context.Context, run.Config) (run.Summary, error)
 
-// sessionRetryFor bounds how long a worker keeps reopening a broken Session
-// stream. The lease lapses after its TTL without heartbeats, and the
-// controller then fails the slot over, so retrying far past that only
-// delays the error.
-var sessionRetryFor = 2 * time.Minute
+// retryPolicy is how a worker retries a call that failed in transit: it
+// waits a jittered backoff that starts at first and doubles while it is
+// under growBelow, and gives up once giveUpAfter has passed.
+type retryPolicy struct {
+	giveUpAfter time.Duration
+	first       time.Duration
+	growBelow   time.Duration
+}
+
+// next is the backoff after b.
+func (p retryPolicy) next(b time.Duration) time.Duration {
+	if b < p.growBelow {
+		return 2 * b
+	}
+	return b
+}
+
+// workerRetries are RunWorker's retry policies.
+type workerRetries struct {
+	// register bounds how long a worker keeps retrying Register while
+	// the controller is not up yet (Unavailable) or every slot is held by
+	// a live worker (ResourceExhausted). A replacement worker waits here
+	// until the dead holder's lease lapses and its slot frees up.
+	register retryPolicy
+	// upload bounds how long a worker retries an evidence upload that
+	// failed in transit. The controller accepts the upload only while the
+	// lease is live, so retrying past it is pointless.
+	upload retryPolicy
+	// session bounds how long a worker keeps reopening a broken Session
+	// stream. The lease lapses after its TTL without heartbeats, and the
+	// controller then fails the slot over, so retrying far past that only
+	// delays the error.
+	session retryPolicy
+}
+
+func defaultWorkerRetries() workerRetries {
+	return workerRetries{
+		register: retryPolicy{giveUpAfter: 2 * time.Minute, first: 250 * time.Millisecond, growBelow: 5 * time.Second},
+		upload:   retryPolicy{giveUpAfter: time.Minute, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
+		session:  retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
+	}
+}
 
 // RunWorker dials addr, registers, heartbeats until StartScenario, runs exec,
 // and uploads a zip of the evidence directory.
@@ -127,11 +172,13 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	auth := http.Header{}
 	auth.Set("Authorization", "Bearer "+token)
-	reg, err := registerWithRetry(ctx, client, auth, &workerv0.RegisterRequest{
+	retries := defaultWorkerRetries()
+	version, _ := ctx.Value(engineVersionCtxKey{}).(string)
+	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
 		RunId:             planRunID(plan),
 		WorkerInstanceId:  subject,
 		PlanContentDigest: append([]byte(nil), sum[:]...),
-		EngineVersion:     EngineVersion,
+		EngineVersion:     version,
 		DataDigest:        dataSum,
 		Resources:         resources,
 	})
@@ -155,6 +202,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		client:     client,
 		header:     sessHeader,
 		interval:   interval,
+		retry:      retries.session,
 		ctl:        ctl,
 		done:       make(chan struct{}),
 		clockReady: make(chan struct{}),
@@ -194,13 +242,18 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	scenarios := append([]uint32(nil), binding.GetScenarioIndices()...)
 	hard := hardEndDuration(plan)
 	execCtx, execCancel := context.WithCancel(ctx)
-	defer execCancel()
+	watchDone := make(chan struct{})
+	defer func() {
+		execCancel()
+		<-watchDone
+	}()
 	// leaseLost is set when this worker may no longer generate load: the
 	// session gave up, or the lease ran out without a renewal (a network
 	// partition). The controller fails the slot over at lease expiry, so
 	// a worker that kept going would double the load on the target.
 	var leaseLost atomic.Bool
 	go func() {
+		defer close(watchDone)
 		tick := time.NewTicker(leaseCheckEvery(interval))
 		defer tick.Stop()
 		for {
@@ -248,6 +301,8 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
+		VUShardID:     binding.GetVuShardId(),
+		VUShardCount:  binding.GetVuShardCount(),
 		Scenarios:     scenarios,
 		OutDir:        outDir,
 		MaxArrivals:   start.GetMaxArrivals(),
@@ -300,7 +355,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			BundleBytes: zipped,
 		},
 	}
-	up, err := uploadWithRetry(ctx, client, sessHeader, req, sess)
+	up, err := uploadWithRetry(ctx, client, sessHeader, retries.upload, req, sess)
 	if err != nil {
 		return fmt.Errorf("controller: upload: %w", err)
 	}
@@ -400,10 +455,12 @@ type workerSession struct {
 	client   workerv0connect.WorkerControlClient
 	header   http.Header
 	interval time.Duration
-	ctl      *runControl
-	clock    clockEstimator
-	done     chan struct{}
-	err      error
+	// retry is how the session reopens a broken stream.
+	retry retryPolicy
+	ctl   *runControl
+	clock clockEstimator
+	done  chan struct{}
+	err   error
 	// reconnects counts streams opened after the first.
 	reconnects atomic.Int64
 	// leaseUnix is the lease expiry on the controller's clock, from the
@@ -474,14 +531,11 @@ func leaseCheckEvery(interval time.Duration) time.Duration {
 	return max(interval/4, 50*time.Millisecond)
 }
 
-// uploadRetryFor bounds how long a worker retries an evidence upload that
-// failed in transit. The controller accepts the upload only while the
-// lease is live, so retrying past it is pointless.
-var uploadRetryFor = time.Minute
-
-func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
-	deadline := time.Now().Add(uploadRetryFor)
-	backoff := 250 * time.Millisecond
+// uploadWithRetry uploads req, retrying transient failures by policy for
+// as long as sess's lease outlives the wait.
+func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
+	deadline := time.Now().Add(policy.giveUpAfter)
+	backoff := policy.first
 	for {
 		up, err := client.UploadEvidence(withHeader(ctx, header), req)
 		if err == nil {
@@ -503,9 +557,7 @@ func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlCl
 			return nil, ctx.Err()
 		case <-t.C:
 		}
-		if backoff < 4*time.Second {
-			backoff *= 2
-		}
+		backoff = policy.next(backoff)
 	}
 }
 
@@ -521,7 +573,7 @@ func jitter(d time.Duration) time.Duration {
 
 func (s *workerSession) run(ctx context.Context) {
 	defer close(s.done)
-	backoff := 100 * time.Millisecond
+	backoff := s.retry.first
 	var downSince time.Time
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
@@ -539,12 +591,12 @@ func (s *workerSession) run(ctx context.Context) {
 		if delivered {
 			// The stream worked for a while; start the outage clock afresh.
 			downSince = time.Time{}
-			backoff = 100 * time.Millisecond
+			backoff = s.retry.first
 		}
 		if downSince.IsZero() {
 			downSince = time.Now()
 		}
-		if time.Since(downSince) > sessionRetryFor {
+		if time.Since(downSince) > s.retry.giveUpAfter {
 			if err == nil {
 				err = io.EOF
 			}
@@ -559,9 +611,7 @@ func (s *workerSession) run(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		if backoff < 2*time.Second {
-			backoff *= 2
-		}
+		backoff = s.retry.next(backoff)
 	}
 }
 
@@ -658,15 +708,11 @@ func permanentSessionError(err error) bool {
 	return false
 }
 
-// registerRetryFor bounds how long a worker keeps retrying Register while the
-// controller is not up yet (Unavailable) or every slot is held by a live
-// worker (ResourceExhausted). A replacement worker waits here until the dead
-// holder's lease lapses and its slot frees up.
-var registerRetryFor = 2 * time.Minute
-
-func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
-	deadline := time.Now().Add(registerRetryFor)
-	backoff := 250 * time.Millisecond
+// registerWithRetry registers req, retrying by policy while the controller
+// is unreachable or has no free slot yet.
+func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
+	deadline := time.Now().Add(policy.giveUpAfter)
+	backoff := policy.first
 	for {
 		reg, err := client.Register(withHeader(ctx, header), req)
 		if err == nil {
@@ -690,9 +736,7 @@ func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControl
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
-		if backoff < 5*time.Second {
-			backoff *= 2
-		}
+		backoff = policy.next(backoff)
 	}
 }
 

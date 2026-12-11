@@ -49,6 +49,9 @@ func (g *Generator) Run(ctx context.Context, startAt ...time.Time) ([]int64, err
 		if delay > 0 {
 			select {
 			case <-ctx.Done():
+				// In-flight requests share ctx, so they end promptly;
+				// wait for them so none outlives the call or races on lat.
+				wg.Wait()
 				return lat, ctx.Err()
 			case <-time.After(delay):
 			}

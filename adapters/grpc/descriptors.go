@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	reflectionv1 "google.golang.org/grpc/reflection/grpc_reflection_v1"
-	reflectionv1alpha "google.golang.org/grpc/reflection/grpc_reflection_v1alpha"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -252,35 +251,6 @@ func reflectV1(ctx context.Context, conn *grpc.ClientConn, service string) (*des
 			req.MessageRequest = &reflectionv1.ServerReflectionRequest_FileContainingSymbol{FileContainingSymbol: symbol}
 		} else {
 			req.MessageRequest = &reflectionv1.ServerReflectionRequest_FileByFilename{FileByFilename: filename}
-		}
-		if err := st.Send(req); err != nil {
-			return nil, err
-		}
-		resp, err := st.Recv()
-		if err != nil {
-			return nil, err
-		}
-		if e := resp.GetErrorResponse(); e != nil {
-			return nil, status.Error(codes.Code(e.GetErrorCode()), e.GetErrorMessage())
-		}
-		return resp.GetFileDescriptorResponse().GetFileDescriptorProto(), nil
-	})
-}
-
-func reflectV1alpha(ctx context.Context, conn *grpc.ClientConn, service string) (*descriptorpb.FileDescriptorSet, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	st, err := reflectionv1alpha.NewServerReflectionClient(conn).ServerReflectionInfo(ctx, grpc.ForceCodec(protoCodec{}))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = st.CloseSend() }()
-	return collect(service, func(symbol, filename string) ([][]byte, error) {
-		req := &reflectionv1alpha.ServerReflectionRequest{}
-		if symbol != "" {
-			req.MessageRequest = &reflectionv1alpha.ServerReflectionRequest_FileContainingSymbol{FileContainingSymbol: symbol}
-		} else {
-			req.MessageRequest = &reflectionv1alpha.ServerReflectionRequest_FileByFilename{FileByFilename: filename}
 		}
 		if err := st.Send(req); err != nil {
 			return nil, err

@@ -2,7 +2,6 @@ package refsrv
 
 import (
 	"context"
-	"net"
 	"time"
 
 	refserverv0 "github.com/dipjyotimetia/pulseforge/refserver/gen/v0"
@@ -18,7 +17,7 @@ type echoGRPC struct {
 
 func (e *echoGRPC) Echo(ctx context.Context, req *refserverv0.EchoRequest) (*refserverv0.EchoResponse, error) {
 	start := time.Now()
-	e.srv.script.waitStall()
+	e.srv.script.waitStall(ctx)
 	serviceSleep := e.srv.script.sampleServiceTime()
 	if serviceSleep > 0 {
 		timer := time.NewTimer(serviceSleep)
@@ -57,8 +56,8 @@ func (e *echoGRPC) Echo(ctx context.Context, req *refserverv0.EchoRequest) (*ref
 	return &refserverv0.EchoResponse{Body: body}, nil
 }
 
-func (s *Server) serveGRPC(lis net.Listener) error {
+func (s *Server) newGRPCServer() *grpc.Server {
 	grpcSrv := grpc.NewServer()
 	refserverv0.RegisterEchoServer(grpcSrv, &echoGRPC{srv: s})
-	return grpcSrv.Serve(lis)
+	return grpcSrv
 }

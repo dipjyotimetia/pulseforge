@@ -12,6 +12,32 @@ import (
 
 var importFormats = []string{"vegeta", "k6", "har", "jmeter", "postman", "openapi"}
 
+// convertImport converts raw, read from path, from format into scenario
+// YAML. Vegeta body files resolve next to path.
+func convertImport(format, path string, raw []byte, har importer.HAROptions) (string, error) {
+	switch strings.ToLower(format) {
+	case "vegeta":
+		dir := filepath.Dir(path)
+		return importer.VegetaWith(string(raw), importer.VegetaOptions{ReadBody: func(p string) ([]byte, error) {
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(dir, p)
+			}
+			return os.ReadFile(p)
+		}})
+	case "k6":
+		return importer.K6(string(raw))
+	case "har":
+		return importer.HAR(string(raw), har)
+	case "jmeter", "jmx":
+		return importer.JMeter(string(raw))
+	case "postman":
+		return importer.Postman(string(raw))
+	case "openapi", "oas", "swagger":
+		return importer.OpenAPI(string(raw))
+	}
+	return "", fmt.Errorf("import: unknown format %s (want %s)", format, strings.Join(importFormats, ", "))
+}
+
 func newImport() *cobra.Command {
 	var assets, pauses bool
 	cmd := &cobra.Command{
@@ -26,29 +52,7 @@ in particular recorded credentials, before running it.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			var yaml string
-			switch strings.ToLower(args[0]) {
-			case "vegeta":
-				dir := filepath.Dir(args[1])
-				yaml, err = importer.VegetaWith(string(raw), importer.VegetaOptions{ReadBody: func(p string) ([]byte, error) {
-					if !filepath.IsAbs(p) {
-						p = filepath.Join(dir, p)
-					}
-					return os.ReadFile(p)
-				}})
-			case "k6":
-				yaml, err = importer.K6(string(raw))
-			case "har":
-				yaml, err = importer.HAR(string(raw), importer.HAROptions{IncludeAssets: assets, KeepPauses: pauses})
-			case "jmeter", "jmx":
-				yaml, err = importer.JMeter(string(raw))
-			case "postman":
-				yaml, err = importer.Postman(string(raw))
-			case "openapi", "oas", "swagger":
-				yaml, err = importer.OpenAPI(string(raw))
-			default:
-				return &ExitError{Code: 3, Err: fmt.Errorf("import: unknown format %s (want %s)", args[0], strings.Join(importFormats, ", "))}
-			}
+			yaml, err := convertImport(args[0], args[1], raw, importer.HAROptions{IncludeAssets: assets, KeepPauses: pauses})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}

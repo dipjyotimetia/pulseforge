@@ -170,9 +170,18 @@ func (b *GCPBackend) call(ctx context.Context, path string, body, out any) error
 	return json.Unmarshal(respBody, out)
 }
 
+// metadataTokenURL is the GCE/GKE metadata server's token endpoint.
+const metadataTokenURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+
 // metadataToken fetches and caches access tokens from the GCE/GKE metadata
 // server.
 func metadataToken(hc *http.Client) func(context.Context) (string, error) {
+	return metadataTokenFrom(hc, metadataTokenURL, time.Now)
+}
+
+// metadataTokenFrom fetches tokens from endpoint and reuses one until it is
+// within a minute of expiry by now.
+func metadataTokenFrom(hc *http.Client, endpoint string, now func() time.Time) func(context.Context) (string, error) {
 	var (
 		mu      sync.Mutex
 		tok     string
@@ -181,11 +190,10 @@ func metadataToken(hc *http.Client) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if tok != "" && time.Until(expires) > time.Minute {
+		if tok != "" && expires.Sub(now()) > time.Minute {
 			return tok, nil
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-			"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return "", err
 		}
@@ -205,7 +213,7 @@ func metadataToken(hc *http.Client) func(context.Context) (string, error) {
 		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 			return "", err
 		}
-		tok, expires = out.AccessToken, time.Now().Add(time.Duration(out.ExpiresIn)*time.Second)
+		tok, expires = out.AccessToken, now().Add(time.Duration(out.ExpiresIn)*time.Second)
 		return tok, nil
 	}
 }

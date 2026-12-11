@@ -108,7 +108,10 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if err := checkWorkerID(id, workerID); err != nil {
 		return nil, err
 	}
-	now := time.Now()
+	now := m.now()
+	if m.finishing {
+		return nil, status.Error(codes.FailedPrecondition, "run is "+string(PhaseFinalizing))
+	}
 	if m.phase == PhaseFinalizing || m.phase == PhaseCompleted || m.phase == PhaseAborted {
 		// Nothing left to run: a worker that joins now could only upload an
 		// empty bundle that would count as its slot's evidence.
@@ -146,17 +149,13 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 		return nil, status.Error(codes.ResourceExhausted, "controller: no expected worker count is set, so only one worker may run; set the worker count (controller --workers N)")
 	}
 	if !w.bound {
-		slot, shards, aerr := m.assignLocked(workerID, now)
+		slot, b, aerr := m.assignLocked(workerID, now)
 		if aerr != nil {
 			return nil, status.Error(codes.ResourceExhausted, "expected workers already registered")
 		}
 		w.evicted = false
 		w.slot = slot
-		w.shards = shards
-		w.scenario = shards[0].scenario
-		w.shard = shards[0].shard
-		w.count = shards[0].count
-		w.bound = true
+		w.bind(b)
 	}
 	if fresh {
 		m.workers[workerID] = w
@@ -181,13 +180,6 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 			w.inbox.push(pause)
 		}
 	}
-	var indices []uint32
-	if m.expected > 1 {
-		indices = make([]uint32, len(w.shards))
-		for i, s := range w.shards {
-			indices[i] = s.scenario
-		}
-	}
 	return &workerv0.RegisterResponse{
 		WorkerId:            workerID,
 		SessionToken:        sessionToken,
@@ -199,7 +191,9 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 			ScenarioIndex:         w.scenario,
 			ShardId:               w.shard,
 			ShardCount:            w.count,
-			ScenarioIndices:       indices,
+			ScenarioIndices:       append([]uint32(nil), w.scenarios...),
+			VuShardId:             w.vuShard,
+			VuShardCount:          w.vuCount,
 			HeartbeatIntervalNano: int64(m.hbEvery),
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
 		},
@@ -340,7 +334,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 				continue
 			}
 			select {
-			case hbCh <- stampedHeartbeat{hb, time.Now()}:
+			case hbCh <- stampedHeartbeat{hb, m.now()}:
 			default:
 			}
 		}
@@ -378,7 +372,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 				w.clockMeasured = true
 			}
 			m.mu.Unlock()
-			exp, rerr := m.Renew(workerID, token, time.Now())
+			exp, rerr := m.Renew(workerID, token, m.now())
 			if rerr != nil {
 				return status.Error(codes.Aborted, "lease rejected")
 			}
@@ -484,7 +478,12 @@ func (m *Manager) uploadRejectionLocked(req *workerv0.UploadEvidenceRequest) str
 	if m.runID != "" && req.GetRunId() != "" && req.GetRunId() != m.runID {
 		return "unknown run"
 	}
-	return m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), time.Now())
+	// Finish is reading the uploads without mu; a write now could change
+	// a file under the merge.
+	if m.finishing {
+		return "run is finalizing"
+	}
+	return m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), m.now())
 }
 
 func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, error) {
@@ -547,13 +546,28 @@ func (m *Manager) lookupWorkerLocked(id Identity, md metadata.MD) *workerState {
 	return m.workers[id.Subject]
 }
 
+// bind records what the worker runs, from its slot's binding.
+func (w *workerState) bind(b slotBinding) {
+	w.scenarios = b.scenarios
+	w.scenario = b.scenario
+	w.shard = b.shard
+	w.count = b.count
+	w.vuShard = b.vuShard
+	w.vuCount = b.vuCount
+	w.bound = true
+}
+
+// wholePlan is the binding of a worker that runs the plan unsharded.
+func wholePlan() slotBinding { return slotBinding{scenario: 0, shard: 0, count: 1} }
+
 // assignLocked picks a slot for workerID. A never-filled slot comes first.
 // Otherwise, while the run can still use load, a slot whose holder's lease
 // has lapsed before it uploaded is taken over: the old holder is evicted, and
 // its late upload fails the lease check because the fencing token moved on.
-func (m *Manager) assignLocked(workerID string, now time.Time) (int, []boundShard, error) {
+// The new holder gets the slot's binding whole, closed-loop share included.
+func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding, error) {
 	if len(m.slots) == 0 {
-		return -1, []boundShard{{scenario: 0, shard: 0, count: 1}}, nil
+		return -1, wholePlan(), nil
 	}
 	pick := -1
 	for i, sl := range m.slots {
@@ -578,27 +592,26 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, []boundShar
 		}
 	}
 	if pick < 0 {
-		return -1, nil, errExpectedFull
+		return -1, slotBinding{}, errExpectedFull
 	}
-	shards := m.slotShardsLocked(pick)
-	if len(shards) == 0 {
-		return -1, nil, errExpectedFull
+	b, ok := m.slotBindingLocked(pick)
+	if !ok {
+		return -1, slotBinding{}, errExpectedFull
 	}
 	m.slots[pick].holder = workerID
-	return pick, shards, nil
+	return pick, b, nil
 }
 
-func (m *Manager) slotShardsLocked(slot int) []boundShard {
+// slotBindingLocked is what slot runs. With at most one expected worker
+// that is the whole plan.
+func (m *Manager) slotBindingLocked(slot int) (slotBinding, bool) {
 	if m.expected <= 1 {
-		return []boundShard{{scenario: 0, shard: 0, count: 1}}
+		return wholePlan(), true
 	}
-	var out []boundShard
-	for _, a := range m.assignments {
-		if a.WorkerSlot == uint32(slot) {
-			out = append(out, boundShard{scenario: a.ScenarioIndex, shard: a.ShardID, count: a.ShardCount})
-		}
+	if slot < 0 || slot >= len(m.bindings) || len(m.bindings[slot].scenarios) == 0 {
+		return slotBinding{}, false
 	}
-	return out
+	return m.bindings[slot], true
 }
 
 // otherLiveWorkerLocked reports whether a worker other than workerID holds

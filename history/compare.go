@@ -8,6 +8,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 )
 
@@ -64,24 +65,8 @@ var comparedPercentiles = []struct {
 // metric, error rate, throughput and objective verdicts. Differences inside
 // the tolerances are reported but are not regressions.
 func CompareRuns(baseline, candidate Run, opt Options) Comparison {
-	if opt.Tolerance <= 0 {
-		opt.Tolerance = 0.10
-	}
-	if opt.MinDelta <= 0 {
-		opt.MinDelta = time.Millisecond
-	}
-	if opt.ErrorTolerance <= 0 {
-		opt.ErrorTolerance = 0.01
-	}
+	opt = opt.withDefaults()
 	var c Comparison
-	add := func(regress bool, format string, args ...any) {
-		line := fmt.Sprintf(format, args...)
-		if regress {
-			line += "  REGRESSION"
-			c.Regression = true
-		}
-		c.Lines = append(c.Lines, line)
-	}
 	if baseline.Report.Invalid {
 		c.Invalid = true
 		c.Lines = append(c.Lines, "baseline run is invalid: its numbers cannot be compared")
@@ -90,21 +75,59 @@ func CompareRuns(baseline, candidate Run, opt Options) Comparison {
 		c.Invalid = true
 		c.Lines = append(c.Lines, "candidate run is invalid: its numbers cannot be compared")
 	}
+	c.compareLatency(baseline.Histograms, candidate.Histograms, opt)
+	c.compareErrorRate(baseline.Counters, candidate.Counters, opt)
+	c.compareThroughput(baseline, candidate, opt)
+	c.compareObjectives(baseline.Report.Objectives, candidate.Report.Objectives)
+	return c
+}
 
-	series := make([]string, 0, len(baseline.Histograms))
-	for k := range baseline.Histograms {
+func (o Options) withDefaults() Options {
+	if o.Tolerance <= 0 {
+		o.Tolerance = 0.10
+	}
+	if o.MinDelta <= 0 {
+		o.MinDelta = time.Millisecond
+	}
+	if o.ErrorTolerance <= 0 {
+		o.ErrorTolerance = 0.01
+	}
+	return o
+}
+
+// add appends a line, marking it and the comparison when regress is set.
+func (c *Comparison) add(regress bool, format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	if regress {
+		line += "  REGRESSION"
+		c.Regression = true
+	}
+	c.Lines = append(c.Lines, line)
+}
+
+// latencySeries are the baseline's latency histogram keys, sorted.
+func latencySeries(h map[string]*hdr.Histogram) []string {
+	series := make([]string, 0, len(h))
+	for k := range h {
 		if strings.HasSuffix(k, "_nano") || strings.Contains(k, "_nano@") {
 			series = append(series, k)
 		}
 	}
 	sort.Strings(series)
-	for _, k := range series {
-		bh, ch := baseline.Histograms[k], candidate.Histograms[k]
+	return series
+}
+
+// compareLatency compares each latency percentile the baseline has. The
+// scheduler's own lag is reported but never a regression.
+func (c *Comparison) compareLatency(baseline, candidate map[string]*hdr.Histogram, opt Options) {
+	for _, k := range latencySeries(baseline) {
+		bh, ch := baseline[k], candidate[k]
 		if bh == nil || bh.TotalCount() == 0 {
 			continue
 		}
+		counts := k != "scheduler_lag_nano"
 		if ch == nil || ch.TotalCount() == 0 {
-			add(k != "scheduler_lag_nano", "%s: no samples in the candidate", k)
+			c.add(counts, "%s: no samples in the candidate", k)
 			continue
 		}
 		for _, p := range comparedPercentiles {
@@ -113,35 +136,44 @@ func CompareRuns(baseline, candidate Run, opt Options) Comparison {
 			if b > 0 {
 				change = float64(cv-b) / float64(b)
 			}
-			regress := k != "scheduler_lag_nano" && change > opt.Tolerance && time.Duration(cv-b) > opt.MinDelta
-			add(regress, "%s %s %s -> %s (%+.1f%%)", k, p.name, time.Duration(b), time.Duration(cv), 100*change)
+			regress := counts && change > opt.Tolerance && time.Duration(cv-b) > opt.MinDelta
+			c.add(regress, "%s %s %s -> %s (%+.1f%%)", k, p.name, time.Duration(b), time.Duration(cv), 100*change)
 		}
 	}
+}
 
-	bRate, bOK := errorRate(baseline.Counters)
-	cRate, cOK := errorRate(candidate.Counters)
+func (c *Comparison) compareErrorRate(baseline, candidate map[string]uint64, opt Options) {
+	bRate, bOK := errorRate(baseline)
+	cRate, cOK := errorRate(candidate)
 	if bOK && cOK {
-		add(cRate > bRate+opt.ErrorTolerance, "error rate %.2f%% -> %.2f%%", 100*bRate, 100*cRate)
+		c.add(cRate > bRate+opt.ErrorTolerance, "error rate %.2f%% -> %.2f%%", 100*bRate, 100*cRate)
 	}
-	if baseline.Duration > 0 && candidate.Duration > 0 && baseline.Counters["ops.total"] > 0 {
-		bt := float64(baseline.Counters["ops.total"]) / baseline.Duration.Seconds()
-		ct := float64(candidate.Counters["ops.total"]) / candidate.Duration.Seconds()
-		add(ct < bt*(1-opt.Tolerance), "throughput %.1f/s -> %.1f/s (%+.1f%%)", bt, ct, 100*(ct-bt)/bt)
-	}
+}
 
-	bObj := map[string]bool{}
-	for i := range baseline.Report.Objectives {
-		o := &baseline.Report.Objectives[i]
-		bObj[o.GetMetricKey()+" "+o.GetStatistic()] = o.GetPassed()
+func (c *Comparison) compareThroughput(baseline, candidate Run, opt Options) {
+	if baseline.Duration <= 0 || candidate.Duration <= 0 || baseline.Counters["ops.total"] == 0 {
+		return
 	}
-	for i := range candidate.Report.Objectives {
-		o := &candidate.Report.Objectives[i]
+	bt := float64(baseline.Counters["ops.total"]) / baseline.Duration.Seconds()
+	ct := float64(candidate.Counters["ops.total"]) / candidate.Duration.Seconds()
+	c.add(ct < bt*(1-opt.Tolerance), "throughput %.1f/s -> %.1f/s (%+.1f%%)", bt, ct, 100*(ct-bt)/bt)
+}
+
+// compareObjectives flags each objective the baseline passed and the
+// candidate fails.
+func (c *Comparison) compareObjectives(baseline, candidate []evidencev0.ObjectiveRecord) {
+	passed := map[string]bool{}
+	for i := range baseline {
+		o := &baseline[i]
+		passed[o.GetMetricKey()+" "+o.GetStatistic()] = o.GetPassed()
+	}
+	for i := range candidate {
+		o := &candidate[i]
 		key := o.GetMetricKey() + " " + o.GetStatistic()
-		if was, ok := bObj[key]; ok && was && !o.GetPassed() {
-			add(true, "objective %s now fails (observed %g, limit %g)", key, o.GetObserved(), o.GetLimit())
+		if was, ok := passed[key]; ok && was && !o.GetPassed() {
+			c.add(true, "objective %s now fails (observed %g, limit %g)", key, o.GetObserved(), o.GetLimit())
 		}
 	}
-	return c
 }
 
 func errorRate(c map[string]uint64) (float64, bool) {

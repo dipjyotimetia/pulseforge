@@ -166,30 +166,15 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	return out, nil
 }
 
-// mergedWindowLocked is the fleet's collection window in unix nanoseconds:
-// the shared start and the start plus the merged span. Zeros when the run
-// never started.
-func (m *Manager) mergedWindowLocked() [2]int64 {
-	if m.startAt.IsZero() {
-		return [2]int64{}
-	}
-	start := m.startAt.UnixNano()
-	return [2]int64{start, start + int64(m.mergedSpan)}
-}
-
-// writeMergedBundleLocked writes the merged directory's single-run-format
+// writeMergedBundle writes the merged directory's single-run-format
 // files: intervals/NNN.pb (the fleet time series), counters.pb,
-// validity.json, objectives.json and run.json. The caller holds m.mu.
-func (m *Manager) writeMergedBundleLocked(dir string, ids []string, counters map[string]uint64, report verdict.Report, span [2]int64) error {
-	parts := make([]IntervalPart, 0, len(ids))
-	for _, id := range ids {
-		p := IntervalPart{Snapshots: m.bundles[id].intervals, Worker: id}
-		if w := m.workers[id]; w != nil && w.clockMeasured {
-			p.Offset = w.clockOffset
-		}
-		parts = append(parts, p)
+// validity.json, objectives.json and run.json.
+func writeMergedBundle(dir string, in *finishInput, counters map[string]uint64, report verdict.Report) error {
+	parts := make([]IntervalPart, len(in.ids))
+	for i, id := range in.ids {
+		parts[i] = IntervalPart{Snapshots: in.bundles[i].intervals, Worker: id, Offset: in.offsets[i]}
 	}
-	ivs, err := MergeIntervals(parts, span[0])
+	ivs, err := MergeIntervals(parts, in.window[0])
 	if err != nil {
 		return err
 	}
@@ -234,16 +219,16 @@ func (m *Manager) writeMergedBundleLocked(dir string, ids []string, counters map
 		}
 	}
 	info := map[string]any{
-		"run_id":     m.runID,
+		"run_id":     in.runID,
 		"exit_code":  report.ExitCode,
-		"worker_ids": ids,
+		"worker_ids": in.ids,
 	}
-	if EngineVersion != "" {
-		info["pulseforge_version"] = EngineVersion
+	if in.engineVersion != "" {
+		info["pulseforge_version"] = in.engineVersion
 	}
-	if span[0] > 0 {
-		info["start_unix_nano"] = span[0]
-		info["end_unix_nano"] = span[1]
+	if in.window[0] > 0 {
+		info["start_unix_nano"] = in.window[0]
+		info["end_unix_nano"] = in.window[1]
 	}
 	raw, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {

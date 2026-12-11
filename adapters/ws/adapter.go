@@ -200,7 +200,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
 		d, err := time.ParseDuration(raw)
 		if err != nil || d < 0 {
-			return fmt.Errorf("default_timeout: invalid")
+			return errors.New("default_timeout: invalid")
 		}
 		timeout = d
 	}
@@ -208,7 +208,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if raw := strings.TrimSpace(config["max_message"]); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || n <= 0 {
-			return fmt.Errorf("max_message: invalid")
+			return errors.New("max_message: invalid")
 		}
 		maxMsg = n
 	}
@@ -367,6 +367,8 @@ func (a *Adapter) connect(ctx context.Context, key string, op *adapterv0.Operati
 		return a.failed(ctx, op, dispatched, err)
 	}
 	handshake := mono() - start
+	// The reader outlives this op: it belongs to the session and stops
+	// in session.close, so it does not derive from ctx.
 	rctx, stop := context.WithCancel(context.Background())
 	s := &session{c: conn, inbox: make(chan inbound, inboxSize), done: make(chan struct{}), stop: stop}
 	go s.read(rctx)
@@ -529,11 +531,12 @@ func (s *session) read(ctx context.Context) {
 	}
 }
 
-// close runs the close handshake (bounded by the library's own timeout)
-// and stops the reader.
+// close runs the close handshake (bounded by the library's own timeout),
+// stops the reader and waits for it to return.
 func (s *session) close(code websocket.StatusCode, reason string) {
 	_ = s.c.Close(code, reason)
 	s.stop()
+	<-s.done
 }
 
 // Shutdown closes open websocket connections. A second call is a no-op.

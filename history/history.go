@@ -4,7 +4,10 @@ package history
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -63,7 +66,7 @@ type Report struct {
 }
 
 // Append writes rec as one JSON line at dir/history.jsonl.
-func Append(dir string, rec Record) error {
+func Append(dir string, rec Record) (err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -71,7 +74,11 @@ func Append(dir string, rec Record) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() {
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 	enc := json.NewEncoder(f)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(rec)
@@ -90,13 +97,18 @@ func List(dir string) ([]Record, error) {
 	}
 	f, err := os.Open(filepath.Join(dir, "history.jsonl"))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
+	return readRecords(f)
+}
+
+// readRecords decodes one Record per non-blank line.
+func readRecords(r io.Reader) ([]Record, error) {
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 10<<20)
 	var out []Record
 	for sc.Scan() {
@@ -135,18 +147,7 @@ func Compare(baseline, candidate Record, threshold float64) Report {
 	if threshold == 0 {
 		threshold = 0.10
 	}
-	delta := map[string]int64{}
-	seen := map[string]struct{}{}
-	for k := range baseline.Counters {
-		seen[k] = struct{}{}
-	}
-	for k := range candidate.Counters {
-		seen[k] = struct{}{}
-	}
-	for k := range seen {
-		delta[k] = int64(candidate.Counters[k]) - int64(baseline.Counters[k])
-	}
-	rep := Report{CounterDelta: delta}
+	rep := Report{CounterDelta: counterDelta(baseline.Counters, candidate.Counters)}
 	if len(baseline.Metrics) > 0 && len(candidate.Metrics) > 0 {
 		rep.MetricRatios = map[string]float64{}
 		for k, b := range baseline.Metrics {
@@ -176,6 +177,20 @@ func Compare(baseline, candidate Record, threshold float64) Report {
 	}
 	rep.U, rep.PValue, rep.Ranked = mannWhitney(candidate.Samples, baseline.Samples)
 	return rep
+}
+
+// counterDelta is candidate minus baseline for every counter either has.
+func counterDelta(baseline, candidate map[string]uint64) map[string]int64 {
+	delta := make(map[string]int64, max(len(baseline), len(candidate)))
+	for k, b := range baseline {
+		delta[k] = int64(candidate[k]) - int64(b)
+	}
+	for k, c := range candidate {
+		if _, ok := baseline[k]; !ok {
+			delta[k] = int64(c)
+		}
+	}
+	return delta
 }
 
 // mannWhitney scores candidate observations against baseline.

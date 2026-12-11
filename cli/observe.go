@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -55,7 +56,7 @@ func (f *observeFlags) observe(otelEndpoint string) (run.Observe, error) {
 		SampleRate:    f.sampleRate,
 	}
 	if f.linger < 0 {
-		return o, fmt.Errorf("--metrics-linger must not be negative")
+		return o, errors.New("--metrics-linger must not be negative")
 	}
 	if f.sampleRate < 0 || f.sampleRate > 1 {
 		return o, fmt.Errorf("--sample-rate %g: must be between 0 and 1", f.sampleRate)
@@ -67,7 +68,7 @@ func (f *observeFlags) observe(otelEndpoint string) (run.Observe, error) {
 		}
 		o.RemoteWrite = &export.RemoteWriteConfig{URL: f.rwURL, Headers: h, Interval: f.rwInterval}
 	} else if len(f.rwHeaders) > 0 {
-		return o, fmt.Errorf("--prom-remote-write-header needs --prom-remote-write")
+		return o, errors.New("--prom-remote-write-header needs --prom-remote-write")
 	}
 	return o, nil
 }

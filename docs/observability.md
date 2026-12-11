@@ -70,6 +70,12 @@ dashboard and rules, which read the `_bucket` series.
 `deploy/grafana` has a Grafana dashboard built on these metrics, its
 provisioning files and a Docker Compose demo stack; see
 [deploy/grafana/README.md](../deploy/grafana/README.md).
+The tests in `deploy/` gather a fed `engine/export` registry and check every
+dashboard and rule expression against it: each `pulseforge_*` series and
+label must be one the registry emits, `rate()` and `increase()` read only
+counters (or a histogram's `_bucket`, `_sum` and `_count`),
+`histogram_quantile` reads only `_bucket` series aggregated by `le`, and every
+dashboard variable is defined and used.
 
 ### Endpoint lifetime
 

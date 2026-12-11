@@ -47,6 +47,8 @@ type memoryBroker struct {
 	topics map[string][]Record
 	cursor map[cursorKey]int
 	closed bool
+	// done is closed by Close, to free deliveries blocked on a reader.
+	done chan struct{}
 }
 
 // NewMemory returns a process-local broker. Offsets start at 0 on partition 0.
@@ -55,6 +57,7 @@ func NewMemory() Broker {
 	m := &memoryBroker{
 		topics: make(map[string][]Record),
 		cursor: make(map[cursorKey]int),
+		done:   make(chan struct{}),
 	}
 	m.cond = sync.NewCond(&m.mu)
 	return m
@@ -126,6 +129,8 @@ func (m *memoryBroker) deliver(ctx context.Context, key cursorKey, out chan<- Re
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.done:
+			return
 		case out <- rec:
 		}
 	}
@@ -138,6 +143,7 @@ func (m *memoryBroker) Close() error {
 		return nil
 	}
 	m.closed = true
+	close(m.done)
 	m.cond.Broadcast()
 	return nil
 }

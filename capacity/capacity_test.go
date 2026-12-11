@@ -107,3 +107,52 @@ func TestAtRateOverridesEveryScenario(t *testing.T) {
 		t.Fatal("nil plan")
 	}
 }
+
+func TestArrivals(t *testing.T) {
+	tests := []struct {
+		name   string
+		rate   float64
+		window time.Duration
+		want   uint64
+	}{
+		{"exact", 50, time.Second, 50},
+		{"truncates", 2.5, 3 * time.Second, 7},
+		{"floor of one", 0.1, time.Millisecond, 1},
+		{"zero", 0, time.Minute, 1},
+		{"negative", -5, time.Minute, 1},
+		{"nan", math.NaN(), time.Second, 1},
+		{"inf", math.Inf(1), time.Second, 1},
+		{"saturates", 1e30, time.Second, math.MaxUint64},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Arrivals(tt.rate, tt.window); got != tt.want {
+				t.Fatalf("Arrivals(%v, %v) = %d, want %d", tt.rate, tt.window, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDiscoverNilProbe(t *testing.T) {
+	if _, err := Discover(t.Context(), 0, 10, 2, nil); err == nil {
+		t.Fatal("nil probe: want an error")
+	}
+}
+
+func TestDiscoverCanceledDuringProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	calls := 0
+	res, err := Discover(ctx, 0, 100, 10, func(context.Context, float64) (bool, string) {
+		calls++
+		if calls == 2 {
+			cancel()
+		}
+		return true, ""
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if len(res.Steps) != 1 || res.Knee != 50 {
+		t.Fatalf("result %+v: want the one step taken before the cancel", res)
+	}
+}

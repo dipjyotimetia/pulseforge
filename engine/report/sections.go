@@ -11,6 +11,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/report/reasons"
 )
 
@@ -54,21 +55,8 @@ func timeCharts(ev *Evidence, tl *timeline, cs *chartSet, steps []stepStat, all 
 			Desc: "Failed requests per second, stacked by error class.",
 			SVG:  cs.time(timeSpec{ID: "errors-svg", Label: "Errors by class over time", Size: sizeFull, Kind: yRate, Stacked: true, Series: stackSeries(tl, "ops.failed.", classes)})})
 	}
-	codes := tl.keys("ops.status.")
-	var bad []string
-	for _, code := range codes {
-		if n, err := strconv.Atoi(code); err != nil || n >= 400 || n < 100 {
-			bad = append(bad, code)
-		}
-	}
-	if len(bad) > 0 {
-		out = append(out, chartCard{ID: "status", Title: "Error responses by status",
-			Desc: "Responses per second with a status of 400 or above, stacked by code.",
-			SVG:  cs.time(timeSpec{ID: "status-svg", Label: "Error status codes over time", Size: sizeFull, Kind: yRate, Stacked: true, Series: stackSeries(tl, "ops.status.", bad)})})
-	} else if len(codes) > 0 {
-		out = append(out, chartCard{ID: "status", Title: "Responses by status",
-			Desc: "Responses per second, stacked by status code. No error statuses were returned.",
-			SVG:  cs.time(timeSpec{ID: "status-svg", Label: "Status codes over time", Size: sizeFull, Kind: yRate, Stacked: true, Series: stackSeries(tl, "ops.status.", codes)})})
+	if card, ok := statusChart(tl, cs); ok {
+		out = append(out, card)
 	}
 	if done, failed := tl.journeyRates(); done != nil {
 		out = append(out, chartCard{ID: "journeys", Title: "Journeys",
@@ -91,6 +79,29 @@ func timeCharts(ev *Evidence, tl *timeline, cs *chartSet, steps []stepStat, all 
 			}})})
 	}
 	return out
+}
+
+// statusChart stacks responses per second by status code: only the error
+// codes (400 and above, or not a number) when there are any, otherwise all.
+func statusChart(tl *timeline, cs *chartSet) (chartCard, bool) {
+	codes := tl.keys("ops.status.")
+	var bad []string
+	for _, code := range codes {
+		if n, err := strconv.Atoi(code); err != nil || n >= 400 || n < 100 {
+			bad = append(bad, code)
+		}
+	}
+	switch {
+	case len(bad) > 0:
+		return chartCard{ID: "status", Title: "Error responses by status",
+			Desc: "Responses per second with a status of 400 or above, stacked by code.",
+			SVG:  cs.time(timeSpec{ID: "status-svg", Label: "Error status codes over time", Size: sizeFull, Kind: yRate, Stacked: true, Series: stackSeries(tl, "ops.status.", bad)})}, true
+	case len(codes) > 0:
+		return chartCard{ID: "status", Title: "Responses by status",
+			Desc: "Responses per second, stacked by status code. No error statuses were returned.",
+			SVG:  cs.time(timeSpec{ID: "status-svg", Label: "Status codes over time", Size: sizeFull, Kind: yRate, Stacked: true, Series: stackSeries(tl, "ops.status.", codes)})}, true
+	}
+	return chartCard{}, false
 }
 
 // journeyRates sums journeys.<scenario>.completed and .failed per second;
@@ -286,7 +297,7 @@ func distPanels(all *hdr.Histogram, steps []stepStat, limits []objectiveLimit) [
 func scenarioTable(ev *Evidence, tl *timeline, scen []scenarioStat) table {
 	t := table{ID: "scenarios", Cols: []col{
 		{Label: "Scenario", Left: true}, {Label: "Journeys", Title: "completed + failed + interrupted"}, {Label: "Completed"}, {Label: "Failed"},
-		{Label: "Cut off", Title: "interrupted at the hard end"}, {Label: "Failure %"}, {Label: "Rate"}, {Label: "Duration p50"}, {Label: "p95"}, {Label: "p99"}, {Label: "Max"},
+		{Label: "Cut off", Title: "interrupted at the hard end"}, {Label: "Failure %"}, {Label: "Rate"}, {Label: "Duration p50"}, {Label: "p90"}, {Label: "p95"}, {Label: "p99"}, {Label: "Max"},
 		{Label: "Requests"}, {Label: "Req errors"}, {Label: "Trend", Title: "journeys finished per second", NoSort: true},
 	}}
 	secs := ev.Duration().Seconds()
@@ -306,7 +317,7 @@ func scenarioTable(ev *Evidence, tl *timeline, scen []scenarioStat) table {
 				r.Cells = append(r.Cells, cell{Text: "—"})
 			}
 		}
-		r.Cells = append(r.Cells, msCell(s.Duration, 50), msCell(s.Duration, 95), msCell(s.Duration, 99), msCell(s.Duration, 100),
+		r.Cells = append(r.Cells, msCell(s.Duration, 50), msCell(s.Duration, 90), msCell(s.Duration, 95), msCell(s.Duration, 99), msCell(s.Duration, 100),
 			countCell(s.Requests, ""), countCell(s.Errors, errClass(s.Errors, 1)))
 		jr := tl.sumRate(func(k string) bool {
 			return k == "journeys."+s.Name+".completed" || k == "journeys."+s.Name+".failed"
@@ -412,19 +423,22 @@ func errorSections(v *view, ev *Evidence, steps []stepStat) {
 		}
 	}
 	v.ErrorsByStep = rows
-	fs := reasons.Failures(c)
-	var jf uint64
+	v.Failures = failureRows(reasons.Failures(c))
+	v.Checks, v.ChecksSummary = checkRows(c)
+}
+
+// failureRows are journey failures by reason at a step, or by reason alone
+// when no failure names a step.
+func failureRows(fs []reasons.Failure) []barRow {
+	var jf, most uint64
 	for _, f := range fs {
 		if f.Step == "" {
 			jf += f.Count
-		}
-	}
-	var most uint64
-	for _, f := range fs {
-		if f.Step != "" {
+		} else {
 			most = max(most, f.Count)
 		}
 	}
+	var out []barRow
 	for _, f := range fs {
 		if f.Step == "" {
 			continue
@@ -433,13 +447,18 @@ func errorSections(v *view, ev *Evidence, steps []stepStat) {
 		if most > 0 {
 			r.Bar = math.Round(1000*float64(f.Count)/float64(most)) / 10
 		}
-		v.Failures = append(v.Failures, r)
+		out = append(out, r)
 	}
-	if len(v.Failures) == 0 {
+	if len(out) == 0 {
 		for _, f := range fs {
-			v.Failures = append(v.Failures, barRow{Name: f.Reason, Count: fmtCount(f.Count), Share: pctOrDash(f.Count, jf), Class: "bad", Bar: 100 * float64(f.Count) / float64(max(fs[0].Count, 1))})
+			out = append(out, barRow{Name: f.Reason, Count: fmtCount(f.Count), Share: pctOrDash(f.Count, jf), Class: "bad", Bar: 100 * float64(f.Count) / float64(max(fs[0].Count, 1))})
 		}
 	}
+	return out
+}
+
+// checkRows are the per-check pass bars and the all-checks summary line.
+func checkRows(c map[string]uint64) (rows []barRow, summary string) {
 	all, each := checkStats(c)
 	for _, ch := range each {
 		r := barRow{Name: ch.Name, Count: fmtCount(ch.Pass) + " / " + fmtCount(ch.Total), Share: pctOrDash(ch.Pass, ch.Total), Detail: fmtCount(ch.failed()) + " failed"}
@@ -452,11 +471,12 @@ func errorSections(v *view, ev *Evidence, steps []stepStat) {
 		} else {
 			r.Class = "ok"
 		}
-		v.Checks = append(v.Checks, r)
+		rows = append(rows, r)
 	}
 	if all.Total > 0 {
-		v.ChecksSummary = fmtCount(all.Pass) + " of " + fmtCount(all.Total) + " checks passed (" + pctOrDash(all.Pass, all.Total) + ")."
+		summary = fmtCount(all.Pass) + " of " + fmtCount(all.Total) + " checks passed (" + pctOrDash(all.Pass, all.Total) + ")."
 	}
+	return rows, summary
 }
 
 // correctness is the coordinated-omission and generator-health panel.
@@ -481,24 +501,41 @@ func correctnessView(ev *Evidence, tl *timeline, cs *chartSet) correctness {
 	var k correctness
 	k.Open = c["scheduled"] > 0
 	k.Closed = c["vu_iterations"] > 0
+	k.Trust, k.TrustTitle, k.TrustText = trustVerdict(ev.Report.Validity)
+	k.Arrivals = arrivalRows(c)
+	k.Lag, k.LagMeter = lagStats(ev)
+	if h := ev.Histograms[queueWait]; h != nil && h.TotalCount() > 0 {
+		k.Queue = []metaItem{{Label: "p50", Value: pctl(h, 50)}, {Label: "p99", Value: pctl(h, 99)}, {Label: "max", Value: fmtMs(float64(h.Max()))}}
+	}
+	causes := prefixed(c, "missed_arrival.")
+	k.Causes = barRows(sortedByCount(causes), causes, c["missed"], func(string) string { return "bad" })
+	k.Charts = generatorCharts(ev, tl, cs)
+	return k
+}
+
+// trustVerdict says whether the generator kept its own promises, from the
+// validity gates.
+func trustVerdict(validity []evidencev0.ValidityRecord) (trust, title string, text []string) {
 	var failedSignals []string
-	for i := range ev.Report.Validity {
-		r := &ev.Report.Validity[i]
+	for i := range validity {
+		r := &validity[i]
 		if !r.GetPassed() {
 			failedSignals = append(failedSignals, signalLabel(r.GetSignal()))
 		}
 	}
 	switch {
-	case len(ev.Report.Validity) == 0:
-		k.Trust, k.TrustTitle = "unknown", "Not verified"
-		k.TrustText = []string{"This evidence records no validity gates, so the generator's own health was not checked."}
+	case len(validity) == 0:
+		return "unknown", "Not verified", []string{"This evidence records no validity gates, so the generator's own health was not checked."}
 	case len(failedSignals) > 0:
-		k.Trust, k.TrustTitle = "no", "Not trustworthy"
-		k.TrustText = []string{"The generator missed its own promises (" + strings.Join(failedSignals, ", ") + "). Latency and throughput may describe the load generator rather than the target; fix the generator side (more workers, lower rate, higher in-flight ceiling) and run again."}
+		return "no", "Not trustworthy", []string{"The generator missed its own promises (" + strings.Join(failedSignals, ", ") + "). Latency and throughput may describe the load generator rather than the target; fix the generator side (more workers, lower rate, higher in-flight ceiling) and run again."}
 	default:
-		k.Trust, k.TrustTitle = "yes", "Trustworthy"
-		k.TrustText = []string{"Every validity gate passed: arrivals left on schedule and none were silently skipped, so the latency figures describe the target."}
+		return "yes", "Trustworthy", []string{"Every validity gate passed: arrivals left on schedule and none were silently skipped, so the latency figures describe the target."}
 	}
+}
+
+// arrivalRows account for every scheduled arrival, as shares of scheduled.
+func arrivalRows(c map[string]uint64) []barRow {
+	var out []barRow
 	sched := c["scheduled"]
 	add := func(key, label string, bad bool) {
 		v, ok := c[key]
@@ -514,7 +551,7 @@ func correctnessView(ev *Evidence, tl *timeline, cs *chartSet) correctness {
 			r.Share = pctOrDash(v, sched)
 			r.Bar = math.Min(100, math.Round(1000*float64(v)/float64(sched))/10)
 		}
-		k.Arrivals = append(k.Arrivals, r)
+		out = append(out, r)
 	}
 	add("scheduled", "Arrivals scheduled", false)
 	add("dispatched", "Arrivals dispatched", false)
@@ -524,31 +561,45 @@ func correctnessView(ev *Evidence, tl *timeline, cs *chartSet) correctness {
 	add("arrivals.truncated", "Never scheduled (arrival cap)", true)
 	add("paused", "Skipped while paused", false)
 	if v := c["vu_iterations"]; v > 0 {
-		k.Arrivals = append(k.Arrivals, barRow{Name: "Closed-loop iterations", Count: fmtCount(v), Plain: true})
+		out = append(out, barRow{Name: "Closed-loop iterations", Count: fmtCount(v), Plain: true})
 	}
-	if h := ev.Histograms[schedulerLag]; h != nil && h.TotalCount() > 0 {
-		k.Lag = []metaItem{{Label: "p50", Value: pctl(h, 50)}, {Label: "p99", Value: pctl(h, 99)}, {Label: "max", Value: fmtMs(float64(h.Max()))}}
-		for i := range ev.Report.Validity {
-			r := &ev.Report.Validity[i]
-			if r.GetSignal() == "p99_scheduler_lag" && r.GetLimit() > 0 {
-				p99 := float64(h.ValueAtPercentile(99))
-				m := &meter{Pct: math.Min(100, 100*p99/r.GetLimit()), Class: "ok"}
-				if !r.GetPassed() {
-					m.Class = "bad"
-				} else if p99 > 0.7*r.GetLimit() {
-					m.Class = "warn"
-				}
-				m.Label = "p99 " + pctl(h, 99) + " of a " + fmtMs(r.GetLimit()) + " gate"
-				k.LagMeter = m
+	return out
+}
+
+// lagStats are the scheduler-lag percentiles and, when a p99 lag gate is
+// declared, a meter of p99 against it.
+func lagStats(ev *Evidence) ([]metaItem, *meter) {
+	h := ev.Histograms[schedulerLag]
+	if h == nil || h.TotalCount() == 0 {
+		return nil, nil
+	}
+	stats := []metaItem{{Label: "p50", Value: pctl(h, 50)}, {Label: "p99", Value: pctl(h, 99)}, {Label: "max", Value: fmtMs(float64(h.Max()))}}
+	var m *meter
+	for i := range ev.Report.Validity {
+		r := &ev.Report.Validity[i]
+		if r.GetSignal() == "p99_scheduler_lag" && r.GetLimit() > 0 {
+			p99 := float64(h.ValueAtPercentile(99))
+			m = &meter{Pct: math.Min(100, 100*p99/r.GetLimit()), Class: "ok"}
+			if !r.GetPassed() {
+				m.Class = "bad"
+			} else if p99 > 0.7*r.GetLimit() {
+				m.Class = "warn"
 			}
+			m.Label = "p99 " + pctl(h, 99) + " of a " + fmtMs(r.GetLimit()) + " gate"
 		}
 	}
-	if h := ev.Histograms[queueWait]; h != nil && h.TotalCount() > 0 {
-		k.Queue = []metaItem{{Label: "p50", Value: pctl(h, 50)}, {Label: "p99", Value: pctl(h, 99)}, {Label: "max", Value: fmtMs(float64(h.Max()))}}
+	return stats, m
+}
+
+// generatorCharts are scheduler lag and queue wait over time, and missed
+// and dropped arrivals over time when there were any.
+func generatorCharts(ev *Evidence, tl *timeline, cs *chartSet) []chartCard {
+	if tl.len() < 2 {
+		return nil
 	}
-	causes := prefixed(c, "missed_arrival.")
-	k.Causes = barRows(sortedByCount(causes), causes, c["missed"], func(string) string { return "bad" })
-	if tl.len() >= 2 && (ev.Histograms[schedulerLag] != nil || ev.Histograms[queueWait] != nil) {
+	c := ev.Counters
+	var out []chartCard
+	if ev.Histograms[schedulerLag] != nil || ev.Histograms[queueWait] != nil {
 		var ss []tseries
 		if ev.Histograms[schedulerLag] != nil {
 			ss = append(ss, tseries{Name: "scheduler lag p99", Slot: 1, Values: tl.pct(tl.histKey(schedulerLag), 99)})
@@ -563,19 +614,19 @@ func correctnessView(ev *Evidence, tl *timeline, cs *chartSet) correctness {
 				refs = append(refs, refLine{Y: r.GetLimit() / 1e6, Label: "lag gate " + fmtMs(r.GetLimit())})
 			}
 		}
-		k.Charts = append(k.Charts, chartCard{ID: "lag", Title: "Scheduler lag and queue wait",
+		out = append(out, chartCard{ID: "lag", Title: "Scheduler lag and queue wait",
 			Desc: "How late arrivals left the scheduler, and how long they queued for an executor (p99 per interval).",
 			SVG:  cs.time(timeSpec{ID: "lag-svg", Label: "Scheduler lag over time", Size: sizeFull, Kind: yMs, Series: ss, Limits: refs})})
 	}
-	if tl.len() >= 2 && c["missed"]+c["dropped"] > 0 {
-		k.Charts = append(k.Charts, chartCard{ID: "missed", Title: "Missed and dropped arrivals",
+	if c["missed"]+c["dropped"] > 0 {
+		out = append(out, chartCard{ID: "missed", Title: "Missed and dropped arrivals",
 			Desc: "Arrivals per second the generator could not send on time.",
 			SVG: cs.time(timeSpec{ID: "missed-svg", Label: "Missed arrivals over time", Size: sizeFull, Kind: yRate, Series: []tseries{
 				{Name: "missed/s", Slot: 1, Values: tl.rate("missed")},
 				{Name: "dropped/s", Slot: 2, Values: tl.rate("dropped")},
 			}})})
 	}
-	return k
+	return out
 }
 
 func workerSlot(i int) string {

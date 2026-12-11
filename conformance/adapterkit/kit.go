@@ -107,7 +107,11 @@ func executeCases(ctx context.Context, cli adapterv0.AdapterClient, cases []Case
 		defer close(recv)
 		for {
 			frame, err := stream.Recv()
-			recv <- recvd{frame, err}
+			select {
+			case recv <- recvd{frame, err}:
+			case <-ctx.Done():
+				return
+			}
 			if err != nil {
 				return
 			}

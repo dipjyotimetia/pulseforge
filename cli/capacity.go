@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,14 +41,8 @@ was invalid (the generator could not offer the rate, so the knee says
 nothing about the target), 3 on a tool or configuration error.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if low < 0 || high <= low {
-				return &ExitError{Code: 3, Err: errors.New("capacity: need 0 <= --low < --high")}
-			}
-			if window <= 0 {
-				return &ExitError{Code: 3, Err: errors.New("capacity: --window must be positive")}
-			}
-			if n := capacity.Arrivals(high, window); n > 10000 && !highLoad {
-				return &ExitError{Code: 3, Err: fmt.Errorf("capacity: a probe near --high schedules up to %d arrivals; pass --allow-high-load to permit more than 10000", n)}
+			if err := checkCapacityRange(low, high, window, highLoad); err != nil {
+				return &ExitError{Code: 3, Err: err}
 			}
 			if err := checkOutDir(outDir, force); err != nil {
 				return err
@@ -61,7 +56,7 @@ nothing about the target), 3 on a tool or configuration error.`,
 				return err
 			}
 			base := filepath.Dir(args[0])
-			ctx, cancel := context.WithCancel(cmdContext(cmd))
+			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
 			out := cmd.OutOrStdout()
 			var (
@@ -80,20 +75,13 @@ nothing about the target), 3 on a tool or configuration error.`,
 			}, window, capacity.ProbeOptions{
 				OutDir: probeDir,
 				Observe: func(p capacity.ProbeRun) {
-					verdict := "PASS"
+					verdict, perr := probeVerdict(p)
 					switch {
-					case p.Summary.ExitCode == 3 || (p.Err != nil && p.Summary.ExitCode != 1 && p.Summary.ExitCode != 2):
-						toolErr = p.Err
-						if toolErr == nil {
-							toolErr = errors.New("probe ended with a tool error")
-						}
-						verdict = "ERROR " + toolErr.Error()
+					case perr != nil:
+						toolErr = perr
 						cancel()
 					case p.Summary.ExitCode == 2:
-						verdict = "INVALID (generator could not keep up)"
 						invalid = true
-					case p.Summary.ExitCode != 0:
-						verdict = "FAIL"
 					}
 					fmt.Fprintf(out, "probe %d  %10.2f/s  %s  (%s)\n", p.Index+1, p.Rate, verdict, probeDir(p.Index, p.Rate))
 				},
@@ -105,11 +93,7 @@ nothing about the target), 3 on a tool or configuration error.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			if res.Knee > 0 {
-				fmt.Fprintf(out, "knee         %.2f/s passes; %.2f/s fails\n", res.Low, res.High)
-			} else {
-				fmt.Fprintf(out, "knee         none: no probe passed (lowest probed %.2f/s)\n", res.High)
-			}
+			writeKnee(out, res)
 			switch {
 			case invalid:
 				fmt.Fprintln(out, "verdict      INVALID: a probe could not offer its rate; raise resources or use `pulseforge local`")
@@ -133,11 +117,46 @@ nothing about the target), 3 on a tool or configuration error.`,
 	return cmd
 }
 
-func cmdContext(cmd *cobra.Command) context.Context {
-	if ctx := cmd.Context(); ctx != nil {
-		return ctx
+// checkCapacityRange checks the search interval, the probe window, and
+// that a probe near high stays under the high-load guard unless allowed.
+func checkCapacityRange(low, high float64, window time.Duration, highLoad bool) error {
+	if low < 0 || high <= low {
+		return errors.New("capacity: need 0 <= --low < --high")
 	}
-	return context.Background()
+	if window <= 0 {
+		return errors.New("capacity: --window must be positive")
+	}
+	if n := capacity.Arrivals(high, window); n > 10000 && !highLoad {
+		return fmt.Errorf("capacity: a probe near --high schedules up to %d arrivals; pass --allow-high-load to permit more than 10000", n)
+	}
+	return nil
+}
+
+// probeVerdict is the word printed for a probe and, for a probe that ended
+// with a tool error, that error. A tool error stops the search.
+func probeVerdict(p capacity.ProbeRun) (string, error) {
+	switch {
+	case p.Summary.ExitCode == 3 || (p.Err != nil && p.Summary.ExitCode != 1 && p.Summary.ExitCode != 2):
+		err := p.Err
+		if err == nil {
+			err = errors.New("probe ended with a tool error")
+		}
+		return "ERROR " + err.Error(), err
+	case p.Summary.ExitCode == 2:
+		return "INVALID (generator could not keep up)", nil
+	case p.Summary.ExitCode != 0:
+		return "FAIL", nil
+	}
+	return "PASS", nil
+}
+
+// writeKnee prints the search's outcome.
+func writeKnee(w io.Writer, res capacity.Result) {
+	if res.Knee > 0 {
+		fmt.Fprintf(w, "knee         %.2f/s passes; %.2f/s fails\n", res.Low, res.High)
+	} else {
+		fmt.Fprintf(w, "knee         none: no probe passed (lowest probed %.2f/s)\n", res.High)
+	}
 }
 
 // checkOutDir refuses to write evidence into a directory that already holds

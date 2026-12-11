@@ -252,50 +252,8 @@ func (cs *chartSet) time(sp timeSpec) template.HTML {
 	if span <= 0 {
 		span = 1
 	}
-	// Values to plot: cumulative when stacked.
-	plot := make([][]float64, len(sp.Series))
-	for i, s := range sp.Series {
-		plot[i] = make([]float64, len(xs))
-		for j := range xs {
-			v := math.NaN()
-			if j < len(s.Values) {
-				v = s.Values[j]
-			}
-			if sp.Stacked {
-				if math.IsNaN(v) {
-					v = 0
-				}
-				if i > 0 {
-					v += plot[i-1][j]
-				}
-			}
-			plot[i][j] = v
-		}
-	}
-	ymax := 0.0
-	for i := range plot {
-		if sp.ClipSeries > 0 && i == sp.ClipSeries {
-			continue
-		}
-		if p := peak(plot[i]); p > ymax {
-			ymax = p
-		}
-	}
-	clipped := false
-	if sp.ClipSeries > 0 && sp.ClipSeries < len(plot) {
-		if p := peak(plot[sp.ClipSeries]); p > ymax*2.5 {
-			ymax *= 1.35
-			clipped = true
-		} else if p > ymax {
-			ymax = p
-		}
-	}
-	ymax = math.Max(ymax, sp.YMax)
-	for _, l := range sp.Limits {
-		if l.Y > ymax && l.Y < ymax*4 {
-			ymax = l.Y * 1.08
-		}
-	}
+	plot := plotValues(sp, len(xs))
+	ymax, clipped := yExtent(sp, plot)
 	ticks := 4
 	if c.compact || c.h < 160 {
 		ticks = 3
@@ -366,39 +324,103 @@ func (cs *chartSet) time(sp timeSpec) template.HTML {
 	fmt.Fprintf(&b, `<line class="xh" x1="0" x2="0" y1="%g" y2="%g"/><g class="xh-dots"></g>`, c.t, c.t+c.plotH())
 	b.WriteString(`</svg>`)
 	if !sp.NoLegend && (len(sp.Series) > 1 || clipped || sp.Stacked || len(sp.Limits) > 0) {
-		b.WriteString(`<ul class="legend">`)
-		for i, s := range sp.Series {
-			name := s.Name
-			if clipped && i == sp.ClipSeries {
-				name += " (clipped at the top)"
-			}
-			key := "key"
-			if sp.Stacked {
-				key = "key sq"
-			}
-			fmt.Fprintf(&b, `<li><span class="%s %s"></span>%s</li>`, key, slotClass(s.Slot), html.EscapeString(name))
-		}
-		for _, l := range sp.Limits {
-			fmt.Fprintf(&b, `<li><span class="key ref"></span>%s</li>`, html.EscapeString(l.Label))
-		}
-		b.WriteString(`</ul>`)
+		timeLegend(&b, sp, clipped)
 	}
+	cs.data[sp.ID] = timeChartData(sp, plot, top, len(xs))
+	return template.HTML(b.String())
+}
+
+// plotValues are the y values to draw, one per x: cumulative when the
+// chart is stacked (a missing value then counts as zero).
+func plotValues(sp timeSpec, n int) [][]float64 {
+	plot := make([][]float64, len(sp.Series))
+	for i, s := range sp.Series {
+		plot[i] = make([]float64, n)
+		for j := range n {
+			v := math.NaN()
+			if j < len(s.Values) {
+				v = s.Values[j]
+			}
+			if sp.Stacked {
+				if math.IsNaN(v) {
+					v = 0
+				}
+				if i > 0 {
+					v += plot[i-1][j]
+				}
+			}
+			plot[i][j] = v
+		}
+	}
+	return plot
+}
+
+// yExtent is the largest value the y axis must show. A ClipSeries that
+// would flatten the rest is left out and reported as clipped; a limit
+// line a little above the data stretches the axis to show it.
+func yExtent(sp timeSpec, plot [][]float64) (ymax float64, clipped bool) {
+	for i := range plot {
+		if sp.ClipSeries > 0 && i == sp.ClipSeries {
+			continue
+		}
+		if p := peak(plot[i]); p > ymax {
+			ymax = p
+		}
+	}
+	if sp.ClipSeries > 0 && sp.ClipSeries < len(plot) {
+		if p := peak(plot[sp.ClipSeries]); p > ymax*2.5 {
+			ymax *= 1.35
+			clipped = true
+		} else if p > ymax {
+			ymax = p
+		}
+	}
+	ymax = math.Max(ymax, sp.YMax)
+	for _, l := range sp.Limits {
+		if l.Y > ymax && l.Y < ymax*4 {
+			ymax = l.Y * 1.08
+		}
+	}
+	return ymax, clipped
+}
+
+// timeLegend writes a time chart's legend: its series, then its limits.
+func timeLegend(b *strings.Builder, sp timeSpec, clipped bool) {
+	b.WriteString(`<ul class="legend">`)
+	for i, s := range sp.Series {
+		name := s.Name
+		if clipped && i == sp.ClipSeries {
+			name += " (clipped at the top)"
+		}
+		key := "key"
+		if sp.Stacked {
+			key = "key sq"
+		}
+		fmt.Fprintf(b, `<li><span class="%s %s"></span>%s</li>`, key, slotClass(s.Slot), html.EscapeString(name))
+	}
+	for _, l := range sp.Limits {
+		fmt.Fprintf(b, `<li><span class="key ref"></span>%s</li>`, html.EscapeString(l.Label))
+	}
+	b.WriteString(`</ul>`)
+}
+
+// timeChartData is what the page script reads to show a time chart's
+// values on hover; n is the number of x points.
+func timeChartData(sp timeSpec, plot [][]float64, top float64, n int) chartData {
+	c := sp.Size
 	cd := chartData{Unit: sp.Kind.code(), Stacked: sp.Stacked, Top: top, Pad: []float64{c.l, c.r, c.t, c.b}, W: c.w, H: c.h}
-	for _, s := range sp.Series {
+	for i, s := range sp.Series {
 		vals := s.Values
-		if len(vals) > len(xs) {
-			vals = vals[:len(xs)]
+		if len(vals) > n {
+			vals = vals[:n]
+		}
+		if sp.Stacked {
+			// The script draws dots at the stacked heights.
+			vals = plot[i]
 		}
 		cd.Series = append(cd.Series, seriesJ{Name: s.Name, Slot: s.Slot, V: nums(vals)})
 	}
-	if sp.Stacked {
-		// The script draws dots at the stacked heights.
-		for i := range cd.Series {
-			cd.Series[i].V = nums(plot[i])
-		}
-	}
-	cs.data[sp.ID] = cd
-	return template.HTML(b.String())
+	return cd
 }
 
 // gridAndAxes draws the horizontal grid, y ticks, x axis and time ticks.
@@ -740,13 +762,13 @@ func logTicks(lo, hi float64) []float64 {
 	return out
 }
 
-// jsonData marshals the chart data for the page script.
+// jsonData marshals the chart data for the page script. json.Marshal
+// escapes <, > and & (and U+2028, U+2029) as \u escapes, so a series
+// name such as "</script>" cannot end the script element.
 func jsonData(v any) template.JS {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return "{}"
 	}
-	// Keep "</script>" and friends out of the script element.
-	s := strings.NewReplacer("<", `<`, ">", `>`, "&", `&`).Replace(string(raw))
-	return template.JS(s)
+	return template.JS(raw)
 }

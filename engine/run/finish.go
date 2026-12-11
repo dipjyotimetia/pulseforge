@@ -1,0 +1,146 @@
+package run
+
+import (
+	"context"
+	"time"
+
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/bundle"
+	"github.com/dipjyotimetia/pulseforge/engine/interp"
+	"github.com/dipjyotimetia/pulseforge/engine/verdict"
+)
+
+// finish judges the run and writes its evidence bundle and summary.json.
+// schedErr is the scheduler's error: it fails the run only when nothing
+// started and nothing else (an abort or the caller) ended it.
+func (r *runner) finish(schedErr error) (Summary, error) {
+	cfg := r.cfg
+	rec := r.rec
+	rec.SampleCPU()
+	metricsDone := r.obs.finish(context.Background(), rec)
+	r.mu.Lock()
+	traceCopy := append([]interp.StepTrace(nil), r.traces...)
+	r.mu.Unlock()
+	// Latency samples went to OTel as they were observed; only the
+	// counters are pushed at the end.
+	r.pipe.RecordCounters(r.ctx, rec.Counters())
+	r.progress(time.Now(), true)
+	if schedErr != nil && r.started.Load() == 0 && !r.aborted.Load() && r.parent.Err() == nil {
+		return Summary{ExitCode: 3}, schedErr
+	}
+
+	gates := cfg.Gates
+	if gates == nil {
+		gates = verdict.DefaultGates()
+	}
+	report := verdict.Evaluate(verdict.Input{
+		Plan:       cfg.Plan,
+		Counters:   rec.Counters(),
+		Histograms: rec.Histograms(),
+		Gates:      gates,
+	})
+	report = judgeRun(report, r.aborted.Load(), r.failed.Load(), r.parent.Err() != nil)
+
+	endUnix := clampEnd(time.Now().UnixNano(), r.hardEndUnix, r.lastSnap)
+	r.intervals = append(r.intervals, rec.SnapshotWith(r.lastSnap, endUnix, r.sampleGauges()))
+	if err := bundle.Write(cfg.OutDir, r.bundleFiles(report, endUnix)); err != nil {
+		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, err
+	}
+	writeSummaryJSON(cfg.OutDir, cfg.Status)
+	return Summary{
+		RunID:       cfg.RunID,
+		Histograms:  rec.Histograms(),
+		Duration:    time.Duration(endUnix - r.wallStart.UnixNano()),
+		Counters:    rec.Counters(),
+		ExitCode:    report.ExitCode,
+		Report:      report,
+		BundleDir:   cfg.OutDir,
+		Dispatched:  r.started.Load(),
+		Misses:      r.misses,
+		Failed:      r.failed.Load(),
+		Interrupted: r.interrupted.Load(),
+		Completed:   r.done.Load(),
+		Trace:       traceCopy,
+		StartedAt:   r.wallStart,
+		MetricsDone: metricsDone,
+	}, nil
+}
+
+// judgeRun folds how the run ended into the gate verdict. An overload
+// abort is invalid (exit 2); otherwise a failed journey fails a passing
+// run (exit 1). A run the caller cut short (a signal, an operator abort)
+// did not send the plan's load, so it is invalid whatever else happened.
+func judgeRun(report verdict.Report, aborted bool, failed uint64, interrupted bool) verdict.Report {
+	if aborted {
+		report.Invalid = true
+		report.ExitCode = 2
+		report.Validity = append(report.Validity, failedSignal("overload_abort"))
+	} else if report.ExitCode == 0 && failed > 0 {
+		report.ExitCode = 1
+		report.ObjectiveFail = true
+	}
+	if interrupted {
+		report.Invalid = true
+		report.ExitCode = 2
+		report.ObjectiveFail = false
+		report.Validity = append(report.Validity, failedSignal("run_interrupted"))
+	}
+	return report
+}
+
+// failedSignal is a validity record for a run-level signal that fired.
+func failedSignal(name string) evidencev0.ValidityRecord {
+	return evidencev0.ValidityRecord{
+		Signal:     name,
+		Observed:   1,
+		Limit:      0,
+		Comparison: "eq",
+		Passed:     false,
+	}
+}
+
+// clampEnd is the collection window's end: now, but never past the hard
+// end and never before the last interval snapshot.
+func clampEnd(now, hardEndUnix, lastSnap int64) int64 {
+	end := min(now, hardEndUnix)
+	return max(end, lastSnap)
+}
+
+// bundleFiles is the evidence bundle for a judged run.
+func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files {
+	cfg := r.cfg
+	rec := r.rec
+	return bundle.Files{
+		RunID:         cfg.RunID,
+		Plan:          cfg.Plan,
+		StartUnixNano: r.wallStart.UnixNano(),
+		EndUnixNano:   endUnix,
+		Intervals:     r.intervals,
+		RunInfo: map[string]any{
+			"exit_code":            report.ExitCode,
+			"hard_end_unix_nano":   r.hardEndUnix,
+			"graceful_stop_nano":   int64(r.grace),
+			"journeys_started":     r.started.Load(),
+			"journeys_completed":   r.done.Load(),
+			"journeys_failed":      r.failed.Load(),
+			"journeys_interrupted": r.interrupted.Load(),
+			"pulseforge_version":   cfg.Observe.Version,
+		},
+		WorkerIDs:  []string{"local"},
+		Counters:   rec.Counters(),
+		Histograms: rec.Histograms(),
+		Journeys: &evidencev0.JourneyOutcomes{
+			JourneysStarted:     r.started.Load(),
+			JourneysCompleted:   r.done.Load(),
+			JourneysFailed:      r.failed.Load(),
+			JourneysInterrupted: r.interrupted.Load(),
+		},
+		Validity:    report.Validity,
+		Objectives:  report.Objectives,
+		Environment: map[string]any{"go": "standalone", "hard_end_unix_nano": r.hardEndUnix},
+		Shards:      map[string]any{"shard": cfg.ShardID, "count": cfg.ShardCount},
+		Adapters:    map[string]any{"http": "builtin", "grpc": "builtin"},
+		Samples:     []string{},
+		Ambiguous:   []string{},
+	}
+}

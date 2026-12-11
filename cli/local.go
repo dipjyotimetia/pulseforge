@@ -132,6 +132,7 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: --tls-cert applies to the --listen address (or --remote); without either the controller is loopback only")}
 			}
 			mgr := controller.New(controller.Options{
+				EngineVersion:   engineVersion(),
 				Dir:             evidenceDir,
 				Secret:          secret,
 				ExpectedWorkers: processes + remote,
@@ -171,7 +172,12 @@ printed at the start.`,
 
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
-			go tickManager(ctx, mgr, managerTickEvery)
+			var ticker sync.WaitGroup
+			ticker.Go(func() { tickManager(ctx, mgr, managerTickEvery) })
+			defer func() {
+				cancel()
+				ticker.Wait()
+			}()
 
 			local := loopLis.Addr().String()
 			dash, scheme := local, "http"
