@@ -34,9 +34,11 @@ go install github.com/dipjyotimetia/pulseforge/cmd/pulseforge@latest
 # or: docker run --rm ghcr.io/dipjyotimetia/pulseforge:latest version
 pulseforge init demo && cd demo
 pulseforge run scenario.yaml --html report.html
+# the same test spread over 4 worker processes, with one merged verdict
+pulseforge local scenario.yaml --processes 4
 ```
 
-The [user guide](docs/guide.md) covers load models (constant, Poisson, staged ramps, closed-loop users), verdicts and exit codes, and distributed runs on Kubernetes.
+The [user guide](docs/guide.md) covers load models (constant, Poisson, staged ramps, closed-loop users), secrets, verdicts and exit codes, and distributed runs: on one machine or a few with `pulseforge local`, or on Kubernetes.
 
 ## Documentation
 

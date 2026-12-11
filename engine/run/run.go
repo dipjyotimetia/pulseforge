@@ -105,9 +105,9 @@ type Config struct {
 	// SecretsDir is where secret://file/NAME reads NAME from. Empty uses
 	// $PULSEFORGE_SECRETS_DIR, then BaseDir.
 	SecretsDir string
-	Debug       bool
-	ShardID     uint32
-	ShardCount  uint32
+	Debug      bool
+	ShardID    uint32
+	ShardCount uint32
 	// Scenarios limits execution to these scenario indexes.
 	// Empty runs every scenario in the plan.
 	Scenarios []uint32
