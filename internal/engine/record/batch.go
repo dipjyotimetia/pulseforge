@@ -25,6 +25,9 @@ func (t Tx) Observe(series string, nanos int64) {
 	t.r.observeLocked(series, nanos)
 }
 
+// NoteSocketError records a transport failure in the same batch as the operation.
+func (t Tx) NoteSocketError() { t.Add(counterSocketErrors, 1) }
+
 // NoteLag records scheduler lag like Recorder.NoteLag.
 func (t Tx) NoteLag(nanos int64) {
 	t.r.observeLocked(seriesSchedulerLag, nanos)

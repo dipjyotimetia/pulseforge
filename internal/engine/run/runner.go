@@ -67,6 +67,7 @@ type runner struct {
 	// WebSocket connections).
 	closeJourney func(key string)
 	correlator   *correlator.Engine
+	pressure     creditWaits
 	keys         metricRouter
 	// opKeys are each op step's phase and byte evidence keys; phaseNames
 	// caps the distinct phase names of the run.
@@ -242,7 +243,8 @@ func (r *runner) startAdapters() error {
 		// more: the credit window must not be the run's concurrency limit.
 		CreditWindow:   max(256, 4*cfg.Executors),
 		Clock:          r.clock,
-		OnCreditStarve: func() { rec.NoteCreditStarvation() },
+		OnCreditResume: func() { r.pressure.change(-1, r.clock.Mono) },
+		OnCreditStarve: func() { r.pressure.change(1, r.clock.Mono); rec.NoteCreditStarvation() },
 	})
 	httpAd := httpadapter.New()
 	setHTTPDebug(httpAd, cfg, r.secrets)
@@ -432,4 +434,26 @@ func (r *runner) sampleGauges() map[string]uint64 {
 		g["active."+r.scenNames[i]] = uint64(max(r.active[i].Load(), 0))
 	}
 	return g
+}
+
+// creditWaits measures the union of blocked intervals across all adapters.
+// Only contended requests take this lock. Read the clock inside it so that
+// concurrent transitions cannot be recorded out of order.
+type creditWaits struct {
+	mu      sync.Mutex
+	pending int
+	since   int64
+	elapsed uint64
+}
+
+func (w *creditWaits) change(delta int, now func() int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pending == 0 {
+		w.since = now()
+	}
+	w.pending += delta
+	if w.pending == 0 {
+		w.elapsed += uint64(now() - w.since)
+	}
 }

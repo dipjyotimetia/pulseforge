@@ -231,6 +231,9 @@ it prints a warning so a skipped setup step is never silent.
 in the run summary. Use the `checks` metric (all checks) or `checks.<name>`
 (one named check) in thresholds, with `statistic: rate` (pass fraction) or
 `count`. A run whose `checks` threshold is not met exits 1.
+A window such as `window: '30s..'` selects checks by their journey's intended
+start time. Named checks store counts in `checks.<name>.total` and successes in
+`checks.<name>.pass`. The names `pass` and `total` are safe to use.
 
 ## Other protocols
 
@@ -519,6 +522,18 @@ counts failed requests, including ones a step allowed with
 | `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `pulseforge history list DIR` prints them. |
 | `--out DIR` | Evidence directory. A directory that is not empty is refused unless `--force`, so earlier evidence is never mixed in. |
 | `--http-debug[=N]` | Print the first N (default 10) HTTP exchanges to stderr, with secrets, credential headers, query parameters and JSON or form fields redacted and bodies cut at 2 KiB. |
+
+Gate limits must be finite. Use `ops.status.<code>` with a nonzero native
+status code, `ops.failed.<class>` with a known error class, or
+`missed_arrival.<cause>` with a known miss cause. Custom sidecar error classes
+outside the built-in list remain in evidence but cannot be used as gates.
+`socket_errors` counts failures classified as `transport`, `socket` or
+`generator_fault`. The backpressure gate measures the fraction of worker time
+spent waiting for adapter credits. Overlapping waits on a worker count once.
+
+Use a dedicated evidence directory. With `--force`, PulseForge checks the
+previous bundle's file digests and refuses unrelated files. Keep custom reports
+outside that directory.
 
 `run`, `validate`, `plan` and `capacity` also accept a compiled `plan.pb`
 (from `pulseforge compile`); its digest is checked before it runs, and it

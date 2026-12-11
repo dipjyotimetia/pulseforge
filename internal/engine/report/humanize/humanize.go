@@ -240,7 +240,7 @@ var signalLabels = map[string]string{
 	"missed_arrival_rate":                "Missed arrivals (share of scheduled)",
 	"p99_scheduler_lag":                  "Scheduler lag p99",
 	"in_flight_ceiling_hit":              "Arrivals refused at the in-flight ceiling",
-	"adapter_backpressure_time_fraction": "Adapter backpressure (share of arrivals)",
+	"adapter_backpressure_time_fraction": "Adapter backpressure (share of worker time)",
 	"clock_skew_uncertainty_ms":          "Clock skew uncertainty",
 	"missing_worker_evidence":            "Worker slots with no evidence",
 	"worker_failover":                    "Worker failovers",

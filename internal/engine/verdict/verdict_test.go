@@ -217,7 +217,7 @@ func TestLagGateOnFewSamples(t *testing.T) {
 }
 
 func TestKnownSignal(t *testing.T) {
-	for _, s := range []string{"p99_scheduler_lag", "missed_arrival_rate", "in_flight_ceiling_hit", "ops.failed.timeout", "missed_arrival.dropped"} {
+	for _, s := range []string{"p99_scheduler_lag", "missed_arrival_rate", "in_flight_ceiling_hit", "ops.failed.timeout", "missed_arrival.drop_policy"} {
 		if !KnownSignal(s) {
 			t.Errorf("%s unknown", s)
 		}
@@ -225,6 +225,15 @@ func TestKnownSignal(t *testing.T) {
 	for _, s := range []string{"p99_schedulr_lag", "ops.failed.", "nope"} {
 		if KnownSignal(s) {
 			t.Errorf("%s accepted", s)
+		}
+	}
+}
+
+func TestCreditWaitTimeIncludesClosedLoop(t *testing.T) {
+	for _, scheduled := range []uint64{0, 1, 200} {
+		in := Input{Counters: map[string]uint64{"credit_window_nano": 10, "credit_wait_nano": 2, "scheduled": scheduled}}
+		if got := gateObserved("adapter_backpressure_time_fraction", in); got != 0.2 {
+			t.Errorf("scheduled=%d got %v", scheduled, got)
 		}
 	}
 }

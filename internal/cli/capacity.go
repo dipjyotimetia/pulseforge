@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/internal/capacity"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/bundle"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/spf13/cobra"
 )
@@ -203,14 +205,14 @@ func checkOutDir(dir string, force bool) error {
 }
 
 func isEvidenceDir(dir string, entries []os.DirEntry) bool {
-	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
+	if bundle.Owned(dir) {
 		return true
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			return false
 		}
-		if _, err := os.Stat(filepath.Join(dir, e.Name(), "manifest.json")); err != nil {
+		if !strings.HasPrefix(e.Name(), "probe-") || !bundle.Owned(filepath.Join(dir, e.Name())) {
 			return false
 		}
 	}

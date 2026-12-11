@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,10 +39,8 @@ type Report struct {
 	ObjectiveFail bool
 }
 
-// DefaultGates are the TIMING.md starting limits. Rates are fractions of
-// scheduled, except interrupted_journey_rate, which is a fraction of the
-// journeys started: a run whose journeys were mostly cut off by the hard end
-// (a target that never answers) measured nothing and cannot pass.
+// DefaultGates are the TIMING.md starting limits. Misses are per arrival,
+// interruptions per started journey, and backpressure per worker runtime.
 func DefaultGates() map[string]Gate {
 	return map[string]Gate{
 		"missed_arrival_rate":                {Comparison: "lte", Limit: 0.001},
@@ -109,7 +108,15 @@ func Evaluate(in Input) Report {
 			continue
 		}
 		series := SeriesName(key, th.GetWindow())
-		observed, known, empty := statistic(stat, series, in)
+		counter := series
+		if m := in.Plan.Metrics[th.GetMetricId()]; m.GetMeasure() == "checks" {
+			series = CheckSeries(m.GetStep(), th.GetWindow())
+			counter = series
+			if stat == "count" {
+				counter += ".total"
+			}
+		}
+		observed, known, empty := statistic(stat, counter, in)
 		if _, werr := ParseWindow(th.GetWindow()); werr != nil {
 			known = false
 		}
@@ -202,6 +209,18 @@ func SeriesName(key, window string) string {
 	return key + "@" + window
 }
 
+// CheckSeries keeps windowed checks outside the namespace of arbitrary check names.
+func CheckSeries(name, window string) string {
+	key := "checks"
+	if window != "" {
+		key = "window." + window + ".checks"
+	}
+	if name != "" {
+		key += "." + name
+	}
+	return key
+}
+
 var percentiles = map[string]float64{"p50": 50, "p75": 75, "p90": 90, "p95": 95, "p99": 99, "p999": 99.9}
 
 // statistic computes stat over series. known is false for an unsupported
@@ -263,10 +282,15 @@ func KnownSignal(sig string) bool {
 	if slices.Contains(gateCounters, sig) {
 		return true
 	}
-	for _, p := range gateCounterPrefixes {
-		if strings.HasPrefix(sig, p) && len(sig) > len(p) {
-			return true
-		}
+	if code, ok := strings.CutPrefix(sig, "ops.status."); ok {
+		n, err := strconv.ParseInt(code, 10, 32)
+		return err == nil && n != 0 && strconv.FormatInt(n, 10) == code
+	}
+	if cause, ok := strings.CutPrefix(sig, "missed_arrival."); ok {
+		return slices.Contains([]string{"hard_end", "cancelled", "queue_full", "drop_policy", "executor_stalled", "in_flight_ceiling", "queue_blocked"}, cause)
+	}
+	if class, ok := strings.CutPrefix(sig, "ops.failed."); ok {
+		return slices.Contains(failureClasses, class)
 	}
 	return false
 }
@@ -278,7 +302,7 @@ var gateCounters = []string{
 	"scheduled", "dispatched", "completed",
 }
 
-var gateCounterPrefixes = []string{"missed_arrival.", "ops.failed.", "ops.status."}
+var failureClasses = []string{"adapter_fault", "cancelled", "closed", "empty", "no_connection", "error", "generator_fault", "http_status", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
 
 // MinLagSamples is the sample count from which the p99 scheduler lag is a
 // real 99th percentile. Below it the nearest-rank p99 is the largest sample,
@@ -371,6 +395,10 @@ func gateObserved(sig string, in Input) float64 {
 		}
 		return float64(in.Counters["interrupted"]) / float64(started)
 	case "adapter_backpressure_time_fraction":
+		if elapsed := in.Counters["credit_window_nano"]; elapsed > 0 {
+			return float64(in.Counters["credit_wait_nano"]) / float64(elapsed)
+		}
+		// Older bundles only tracked starvation events.
 		sched := in.Counters["scheduled"]
 		if sched == 0 {
 			return 0

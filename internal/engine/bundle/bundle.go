@@ -81,7 +81,7 @@ var protoMarshal = proto.MarshalOptions{Deterministic: true}
 // Write returns an error and does not leave dir in place.
 //
 // An existing dir is replaced only when it is empty or is itself a bundle
-// (it has manifest.json): pointing --out at a source tree must not delete
+// (its manifest matches the directory): pointing --out at a source tree must not delete
 // it. The old bundle is moved aside and removed only after the new one is
 // in place, so a failed rename leaves the old bundle where it was.
 func Write(dir string, f Files) error {
@@ -127,14 +127,11 @@ func replaceable(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("bundle: %s exists and is not a directory", dir)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
-		return nil
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
-	if len(entries) > 0 {
+	if len(entries) > 0 && !Owned(dir) {
 		return fmt.Errorf("bundle: %s is not empty and holds no evidence bundle; refusing to replace it", dir)
 	}
 	return nil

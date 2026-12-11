@@ -153,8 +153,8 @@ func TestCheckOutDir(t *testing.T) {
 		{"empty", func(t *testing.T) string { return mk(t) }, false, ""},
 		{"a file", func(t *testing.T) string { return filepath.Join(mk(t, "f"), "f") }, false, "exists and is not a directory"},
 		{"not empty", func(t *testing.T) string { return mk(t, "x") }, false, "is not empty; pass --force"},
-		{"bundle with force", func(t *testing.T) string { return mk(t, "manifest.json", "counters.bin") }, true, ""},
-		{"probe bundles with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "probe-02/manifest.json") }, true, ""},
+		{"empty manifest with force", func(t *testing.T) string { return mk(t, "manifest.json", "counters.bin") }, true, "not pulseforge evidence"},
+		{"empty probe manifests with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "probe-02/manifest.json") }, true, "not pulseforge evidence"},
 		{"user files with force", func(t *testing.T) string { return mk(t, "notes.txt") }, true, "not pulseforge evidence"},
 		{"dir without manifest with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "other/x") }, true, "not pulseforge evidence"},
 	}
@@ -209,5 +209,13 @@ func TestReportCommandMissingBundle(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := execute(t.Context(), []string{"report", filepath.Join(t.TempDir(), "missing")}, &out, &errb); code != 3 {
 		t.Fatalf("code %d", code)
+	}
+}
+
+func TestInvalidGateArguments(t *testing.T) {
+	for _, arg := range []string{"started=lte:NaN", "started=lt:+Inf", "started=gt:-Inf", "ops.status.abc=lte:0", "ops.failed.timout=lte:0", "missed_arrival.dropp=lte:0"} {
+		if _, err := parseGates([]string{arg}); err == nil {
+			t.Errorf("accepted %s", arg)
+		}
 	}
 }
