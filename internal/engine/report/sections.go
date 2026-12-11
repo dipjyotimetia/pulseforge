@@ -235,9 +235,6 @@ func stepCharts(tl *timeline, cs *chartSet, steps []stepStat, limits []objective
 }
 
 func distPanels(all *hdr.Histogram, steps []stepStat, limits []objectiveLimit) []distPanel {
-	if all == nil {
-		return nil
-	}
 	panel := func(id, name string, h *hdr.Histogram, marks []specMark, slot int) distPanel {
 		spec := []spectrumSeries{{Name: name, Slot: slot, Points: spectrumPoints(h, 160), Max: float64(h.Max()) / 1e6}}
 		p := distPanel{ID: id, Name: name,
@@ -266,12 +263,15 @@ func distPanels(all *hdr.Histogram, steps []stepStat, limits []objectiveLimit) [
 		}
 		cmp = append(cmp, spectrumSeries{Name: s.label(), Slot: i + 1, Points: spectrumPoints(s.h, 120), Max: float64(s.h.Max()) / 1e6})
 	}
-	first := panel("dist-all", "All requests", all, nil, 1)
-	first.Selected = true
-	if len(cmp) > 1 {
-		first.Spectrum = spectrumChart("dist-all-spectrum", "Latency by percentile, every step", append([]spectrumSeries{{Name: "all requests", Slot: 0, Points: spectrumPoints(all, 160), Max: float64(all.Max()) / 1e6}}, cmp...), nil)
+	var out []distPanel
+	if all != nil {
+		first := panel("dist-all", "All requests", all, nil, 1)
+		first.Selected = true
+		if len(cmp) > 1 {
+			first.Spectrum = spectrumChart("dist-all-spectrum", "Latency by percentile, every step", append([]spectrumSeries{{Name: "all requests", Slot: 0, Points: spectrumPoints(all, 160), Max: float64(all.Max()) / 1e6}}, cmp...), nil)
+		}
+		out = append(out, first)
 	}
-	out := []distPanel{first}
 	for i, s := range steps {
 		if s.h == nil {
 			continue
@@ -287,6 +287,9 @@ func distPanels(all *hdr.Histogram, steps []stepStat, limits []objectiveLimit) [
 			slot = 1
 		}
 		out = append(out, panel("dist-"+strconv.Itoa(i), s.label(), s.h, marks, slot))
+	}
+	if len(out) > 0 {
+		out[0].Selected = true
 	}
 	if len(out) == 1 {
 		out[0].NoSelect = true

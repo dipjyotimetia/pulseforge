@@ -3,9 +3,11 @@ package run
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 )
 
 // CheckMeasure is the MetricDef measure of a soft-check metric. A metric
@@ -37,10 +39,7 @@ func FailureCounter(reason, step string) string {
 // CheckSeries is the series of one named check, or of all checks when name
 // is empty.
 func CheckSeries(name string) string {
-	if name == "" {
-		return ChecksSeries
-	}
-	return ChecksSeries + "." + name
+	return verdict.CheckSeries(name, "")
 }
 
 // failureReason maps the interpreter's failure detail onto a stable reason.
@@ -84,16 +83,27 @@ func recordFailure(rec counterAdder, plan *planv0.Plan, res interp.Result, err e
 	}
 }
 
-// recordChecks counts each soft check's outcome.
-func recordChecks(rec counterAdder, checks []interp.CheckSample) {
+// recordChecks uses the same intended-start offset as operation thresholds.
+// Named series only emit suffixed counters. A bare checks.pass or checks.total
+// would overwrite the aggregate when a check is named pass or total.
+func (r *runner) recordChecks(rec counterAdder, checks []interp.CheckSample, offset time.Duration) {
 	for _, c := range checks {
-		for _, series := range [2]string{CheckSeries(""), CheckSeries(c.Name)} {
-			rec.Add(series, 1)
-			rec.Add(series+".total", 1)
-			if c.Pass {
-				rec.Add(series+".pass", 1)
+		rec.Add(ChecksSeries, 1)
+		for _, name := range [2]string{"", c.Name} {
+			addCheck(rec, CheckSeries(name), c.Pass)
+			for _, w := range r.keys.checkWindows[name] {
+				if w.win.Contains(offset) {
+					addCheck(rec, w.series, c.Pass)
+				}
 			}
 		}
+	}
+}
+
+func addCheck(rec counterAdder, series string, pass bool) {
+	rec.Add(series+".total", 1)
+	if pass {
+		rec.Add(series+".pass", 1)
 	}
 }
 

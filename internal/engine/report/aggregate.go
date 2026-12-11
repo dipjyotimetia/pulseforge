@@ -133,21 +133,13 @@ func countedSteps(steps []stepStat) []stepStat {
 	return out
 }
 
-// mergeSteps merges the per-step latency histograms (latency_nano
-// measures, or every measure when none is latency).
+// mergeSteps merges intended-to-completion latency only. Service and TTFB
+// are different measurements of the same operations, never extra requests.
 func mergeSteps(hists map[string]*hdr.Histogram, steps []stepSeries) *hdr.Histogram {
 	var out *hdr.Histogram
-	use := func(s stepSeries) bool { return s.measure == "latency_nano" }
-	anyLat := false
-	for _, s := range steps {
-		anyLat = anyLat || use(s)
-	}
-	if !anyLat {
-		use = func(stepSeries) bool { return true }
-	}
 	for _, s := range steps {
 		h := hists[s.key]
-		if !use(s) || h == nil || h.TotalCount() == 0 {
+		if s.measure != "latency_nano" || h == nil || h.TotalCount() == 0 {
 			continue
 		}
 		if out == nil {

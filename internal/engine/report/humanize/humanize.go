@@ -240,7 +240,7 @@ var signalLabels = map[string]string{
 	"missed_arrival_rate":                "Missed arrivals (share of scheduled)",
 	"p99_scheduler_lag":                  "Scheduler lag p99",
 	"in_flight_ceiling_hit":              "Arrivals refused at the in-flight ceiling",
-	"adapter_backpressure_time_fraction": "Adapter backpressure (share of arrivals)",
+	"adapter_backpressure_time_fraction": "Adapter backpressure (share of worker time)",
 	"clock_skew_uncertainty_ms":          "Clock skew uncertainty",
 	"missing_worker_evidence":            "Worker slots with no evidence",
 	"worker_failover":                    "Worker failovers",
@@ -309,11 +309,20 @@ func Series(key string) string {
 	if sc, ok := strings.CutPrefix(key, "journey_nano:"); ok {
 		return sc + " journey"
 	}
+	// A check name can contain dots and @. Its window precedes the name.
+	if key == "checks" || strings.HasPrefix(key, "checks.") {
+		return key
+	}
 	base, window, _ := strings.Cut(key, "@")
+	if rest, ok := strings.CutPrefix(key, "window."); ok {
+		if w, name, found := strings.Cut(rest, ".checks"); found && strings.Contains(w, "..") {
+			base, window = "checks"+name, w
+		}
+	}
 	s := base
 	first := strings.Index(base, ".")
 	last := strings.LastIndex(base, ".")
-	if first >= 0 && last > first {
+	if first >= 0 && last > first && !strings.HasPrefix(base, "checks.") {
 		s = base[:first] + " / " + base[first+1:last]
 		if m := base[last+1:]; m != "latency_nano" {
 			s += " (" + strings.TrimSuffix(m, "_nano") + ")"

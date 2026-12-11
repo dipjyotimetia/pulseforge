@@ -16,6 +16,10 @@ import (
 func (r *runner) finish(schedErr error) (Summary, error) {
 	cfg := r.cfg
 	rec := r.rec
+	// All journeys have drained. Keep additive durations so a fleet verdict
+	// is weighted by worker runtime, never by the number of scheduled arrivals.
+	rec.Add("credit_window_nano", uint64(max(1, r.clock.Mono()-max(r.start, r.skipBefore))))
+	rec.Add("credit_wait_nano", r.pressure.elapsed)
 	rec.SampleCPU()
 	metricsDone := r.obs.finish(context.Background(), rec)
 	r.mu.Lock()

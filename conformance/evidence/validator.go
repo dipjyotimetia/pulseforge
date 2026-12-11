@@ -239,6 +239,9 @@ func validityObserved(dir, signal string, counters map[string]uint64) (float64, 
 		}
 		return float64(iev.Percentile(h, 99)), nil
 	case "adapter_backpressure_time_fraction":
+		if elapsed := counters["credit_window_nano"]; elapsed > 0 {
+			return float64(counters["credit_wait_nano"]) / float64(elapsed), nil
+		}
 		sched := counters["scheduled"]
 		if sched == 0 {
 			return 0, nil
@@ -256,6 +259,18 @@ func rederiveObjectives(dir string, counters map[string]uint64, records []eviden
 		switch r.Statistic {
 		case "count":
 			observed = float64(counters[r.MetricKey])
+			if r.MetricKey == "checks" || strings.HasPrefix(r.MetricKey, "checks.") || (strings.HasPrefix(r.MetricKey, "window.") && strings.Contains(r.MetricKey, ".checks")) {
+				observed = float64(counters[r.MetricKey+".total"])
+			}
+		case "rate":
+			total := counters[r.MetricKey+".total"]
+			if total == 0 {
+				if r.Passed || r.Observed != 0 {
+					return fmt.Errorf("empty check rate %s", r.MetricKey)
+				}
+				continue
+			}
+			observed = float64(counters[r.MetricKey+".pass"]) / float64(total)
 		case "p99":
 			h, err := loadHistogram(dir, r.MetricKey)
 			if err != nil {

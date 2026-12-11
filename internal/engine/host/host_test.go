@@ -472,8 +472,8 @@ func livePIDs(socketPath string) []int {
 }
 
 func TestCreditStarvationNotified(t *testing.T) {
-	var starved atomic.Int32
-	h := host.New(host.Options{CreditWindow: 1, OnCreditStarve: func() { starved.Add(1) }})
+	var starved, resumed atomic.Int32
+	h := host.New(host.Options{CreditWindow: 1, OnCreditResume: func() { resumed.Add(1) }, OnCreditStarve: func() { starved.Add(1) }})
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
 	h.Register("gate", &gateBuiltin{release: release, started: started})
@@ -509,6 +509,9 @@ func TestCreditStarvationNotified(t *testing.T) {
 		if err := <-errCh; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if resumed.Load() != starved.Load() {
+		t.Fatal("unbalanced wait notifications")
 	}
 }
 

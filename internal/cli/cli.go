@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -611,6 +612,9 @@ func parseGates(raw []string) (map[string]verdict.Gate, error) {
 		n, err := strconv.ParseFloat(lim, 64)
 		if err != nil {
 			return nil, fmt.Errorf("gate %q: %w", item, err)
+		}
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, fmt.Errorf("gate %q requires a finite limit", item)
 		}
 		out[name] = verdict.Gate{Comparison: cmp, Limit: n}
 	}

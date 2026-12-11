@@ -57,15 +57,21 @@ func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
 		t.Fatalf("a refused --out must be refused before the run starts, but --evidence-dir was written")
 	}
 
-	// With --force the earlier evidence is replaced, not merged into.
+	// A stray manifest does not authorize deleting unrelated files.
+	if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--out", out, "--force", scenario}); code != 3 {
+		t.Fatalf("invalid manifest: exit %d", code)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatal(err)
+	}
+	out = filepath.Join(dir, "fresh")
+
 	code = cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
 		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, "--force", scenario})
 	if code != 0 {
 		t.Fatalf("local --force exit %d, want 0", code)
 	}
-	if _, err := os.Stat(stale); err == nil {
-		t.Fatalf("local --force left the earlier run's %s in --out %s", filepath.Base(stale), out)
-	}
+
 	if _, err := os.Stat(filepath.Join(out, "fleet.json")); err != nil {
 		t.Fatalf("local --force did not copy the merged evidence to --out: %v", err)
 	}
@@ -75,6 +81,16 @@ func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
 	if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
 		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, "--force", scenario}); code != 0 {
 		t.Fatalf("local --force over an earlier local --out: exit %d, want 0", code)
+	}
+	notes := filepath.Join(out, "notes.txt")
+	if err := os.WriteFile(notes, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--out", out, "--force", scenario}); code != 3 {
+		t.Fatalf("mixed fleet output: exit %d", code)
+	}
+	if _, err := os.Stat(notes); err != nil {
+		t.Fatal(err)
 	}
 }
 

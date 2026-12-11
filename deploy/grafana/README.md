@@ -109,3 +109,31 @@ Each run's start is an annotation, from
 The metrics are described in [docs/observability.md](../../docs/observability.md).
 `deploy/deploy_test.go` checks that every query uses metrics and labels that
 `internal/engine/export` exports.
+
+## Regenerate and test
+
+The checked-in Grafana export owns the layout, panel IDs and formatting.
+Run these commands from the repository root after changing the queries in
+`generate.py`. The generator updates all 67 panel targets by panel ID and
+query letter, retaining the dashboard UID and provisioning paths.
+
+```sh
+python3 deploy/grafana/generate.py
+python3 deploy/grafana/generate.py --check
+python3 deploy/grafana/test_queries.py
+go test ./deploy
+```
+
+The query tests require Prometheus 3's `promtool` on PATH. They parse the
+main and mock-truth panel queries and evaluate selected results against two
+unequal workers and an idle interval. The Go tests check the exporter metric
+and label contract.
+
+Use the same run, workers and steps when comparing Grafana with evidence.
+SLO tiles show **NO DATA** without observations. Apdex weights the latency
+score by the successful request fraction, following the HTML report. Set
+`apdex_f` to four times `apdex_t` and use the same T as `--apdex-t`.
+The two thresholds must be available bucket bounds. Prometheus extrapolates
+counter increases between scrapes and interpolates quantiles within buckets.
+Use the recorded verdict for CI decisions, especially for short runs and
+runs with few scheduler samples.

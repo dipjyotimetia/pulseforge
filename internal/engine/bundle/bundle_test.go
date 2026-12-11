@@ -262,11 +262,14 @@ func TestWriteRefusesForeignDirectory(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := Write(dir, files); err == nil {
+		t.Fatal("replaced unrelated file")
+	}
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
 	if err := Write(dir, files); err != nil {
 		t.Fatalf("over an old bundle: %v", err)
-	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Fatal("old bundle contents survived the replace")
 	}
 	if err := ce.ValidateBundleDir(dir); err != nil {
 		t.Fatal(err)

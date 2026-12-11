@@ -15,6 +15,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/compiler"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	"github.com/dipjyotimetia/pulseforge/internal/history"
 )
 
 func TestWriteHuman(t *testing.T) {
@@ -153,8 +154,8 @@ func TestCheckOutDir(t *testing.T) {
 		{"empty", func(t *testing.T) string { return mk(t) }, false, ""},
 		{"a file", func(t *testing.T) string { return filepath.Join(mk(t, "f"), "f") }, false, "exists and is not a directory"},
 		{"not empty", func(t *testing.T) string { return mk(t, "x") }, false, "is not empty; pass --force"},
-		{"bundle with force", func(t *testing.T) string { return mk(t, "manifest.json", "counters.bin") }, true, ""},
-		{"probe bundles with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "probe-02/manifest.json") }, true, ""},
+		{"empty manifest with force", func(t *testing.T) string { return mk(t, "manifest.json", "counters.bin") }, true, "not pulseforge evidence"},
+		{"empty probe manifests with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "probe-02/manifest.json") }, true, "not pulseforge evidence"},
 		{"user files with force", func(t *testing.T) string { return mk(t, "notes.txt") }, true, "not pulseforge evidence"},
 		{"dir without manifest with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "other/x") }, true, "not pulseforge evidence"},
 	}
@@ -209,5 +210,41 @@ func TestReportCommandMissingBundle(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := execute(t.Context(), []string{"report", filepath.Join(t.TempDir(), "missing")}, &out, &errb); code != 3 {
 		t.Fatalf("code %d", code)
+	}
+}
+
+func TestInvalidGateArguments(t *testing.T) {
+	for _, arg := range []string{"started=lte:NaN", "started=lt:+Inf", "started=gt:-Inf", "ops.status.abc=lte:0", "ops.failed.timout=lte:0", "missed_arrival.dropp=lte:0"} {
+		if _, err := parseGates([]string{arg}); err == nil {
+			t.Errorf("accepted %s", arg)
+		}
+	}
+}
+
+func TestHistoryWorstStepIgnoresGeneratorTiming(t *testing.T) {
+	dir := t.TempDir()
+	s := run.Summary{RunID: "deterministic", Duration: 2 * time.Second, Histograms: map[string]*hdr.Histogram{}, Counters: map[string]uint64{"s.pay.ttfb_nano.total": 6, "s.pay.ttfb_nano.errors": 6}}
+	for key, ms := range map[string]int64{"s.alpha.latency_nano": 2, "s.zulu.latency_nano": 30, "queue_wait_nano": 100, "scheduler_lag_nano": 120} {
+		h := hdr.New(1, int64(time.Hour), 3)
+		if err := h.RecordValue(ms * int64(time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		s.Histograms[key] = h
+	}
+	if err := appendHistory(dir, &planv0.Plan{}, s); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := history.List(dir)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("history %v %v", recs, err)
+	}
+	rec := recs[0]
+	m := rec.Metrics["s.pay.ttfb_nano"]
+	if len(rec.Metrics) != 3 || rec.P99Nanos != s.Histograms["s.zulu.latency_nano"].ValueAtPercentile(99) || !m.NoSamples || m.Count != 6 || m.Errors != 6 || m.RatePerS != 3 {
+		t.Fatalf("unexpected history %+v", rec)
+	}
+	var out bytes.Buffer
+	if err := listHistory(&out, dir); err != nil || !strings.Contains(out.String(), "no latency samples") {
+		t.Fatalf("list: %s %v", out.String(), err)
 	}
 }

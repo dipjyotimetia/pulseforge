@@ -13,7 +13,7 @@
   "liveNow": false,
   "refresh": "10s",
   "schemaVersion": 41,
-  "version": 1,
+  "version": 2,
   "time": {
     "from": "now-30m",
     "to": "now"
@@ -462,7 +462,7 @@
       "id": 3,
       "type": "stat",
       "title": "p95 SLO",
-      "description": "PASS when p95 latency of the selected steps over the time range is at most the $slo_p95 ms objective (dashboard variable).",
+      "description": "PASS when p95 latency of the selected steps over the time range is at most the $slo_p95 ms objective (dashboard variable). No observations show NO DATA.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -473,7 +473,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) <= bool ($slo_p95 / 1000)",
+          "expr": "(histogram_quantile(0.95, sum by (le) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) <= bool ($slo_p95 / 1000)) and (sum(increase(pulseforge_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -555,7 +555,7 @@
       "id": 4,
       "type": "stat",
       "title": "Error SLO",
-      "description": "PASS when the share of failed operations over the time range is at most the $slo_error % objective (dashboard variable).",
+      "description": "PASS when the share of failed operations over the time range is at most the $slo_error % objective (dashboard variable). No observations show NO DATA.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -566,7 +566,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "((sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) <= bool ($slo_error / 100)",
+          "expr": "((sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)) <= bool ($slo_error / 100)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -725,7 +725,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))",
+          "expr": "(sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -959,7 +959,7 @@
       "id": 9,
       "type": "stat",
       "title": "Apdex",
-      "description": "Apdex over the time range: (satisfied + tolerating / 2) / total, where satisfied is latency <= $apdex_t s and tolerating is <= $apdex_f s. Computed from the latency buckets, so both thresholds are bucket bounds.",
+      "description": "Latency score from cumulative buckets at $apdex_t and $apdex_f seconds, multiplied by the successful request fraction as in the HTML report. Choose F = 4T for comparable scores. F below T yields no data.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -970,7 +970,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t|$apdex_t.0\"}[$__range])) + sum(increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f|$apdex_f.0\"}[$__range]))) / 2 / sum(increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=\"+Inf\"}[$__range]))",
+          "expr": "(sum(increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t(\\\\.0)?\"}[$__range])) + sum(increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f(\\\\.0)?\"}[$__range]))) / 2 / (sum(increase(pulseforge_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0) * (1 - ((sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0))) and on() (vector($apdex_f) >= $apdex_t)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1195,7 +1195,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) / sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))",
+          "expr": "(sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) or 0 * sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1410,7 +1410,7 @@
       "id": 15,
       "type": "stat",
       "title": "Scheduler lag p99",
-      "description": "99th percentile of how late open-loop arrivals were dispatched over the time range. The default validity gate fails a run above 2 ms.",
+      "description": "Estimated p99 of scheduler lag. The 2 ms reference is the default gate. The run verdict uses recorded samples, configured limits and small-sample allowances.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1758,7 +1758,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "(sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,
@@ -2569,7 +2569,7 @@
       "id": 27,
       "type": "timeseries",
       "title": "Apdex",
-      "description": "Apdex score over time by scenario: (satisfied <= $apdex_t s + tolerating <= $apdex_f s / 2) / total. 1 is every user satisfied; below 0.7 is poor.",
+      "description": "Latency score from cumulative buckets at $apdex_t and $apdex_f seconds, multiplied by the successful request fraction as in the HTML report. Choose F = 4T for comparable scores. F below T yields no data.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2580,7 +2580,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t|$apdex_t.0\"}[$__rate_interval])) + sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f|$apdex_f.0\"}[$__rate_interval]))) / 2 / sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=\"+Inf\"}[$__rate_interval]))",
+          "expr": "(sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t(\\\\.0)?\"}[$__rate_interval])) + sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f(\\\\.0)?\"}[$__rate_interval]))) / 2 / (sum by (scenario) (rate(pulseforge_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0) * (1 - ((sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0))) and on() (vector($apdex_f) >= $apdex_t)",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,
@@ -3258,7 +3258,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) / sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))",
+          "expr": "(sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) or 0 * sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))) / (sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "{{scenario}}: {{check}}",
           "refId": "A",
           "range": false,
@@ -3733,7 +3733,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (worker) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / scalar(sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
+          "expr": "sum by (worker) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / scalar(sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": false,
@@ -3895,7 +3895,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "(sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": true,
@@ -3989,7 +3989,7 @@
       "id": 42,
       "type": "timeseries",
       "title": "Scheduler lag p99 vs 2 ms gate",
-      "description": "99th percentile of how late each worker dispatched open-loop arrivals. Above the red 2 ms line the default validity gate fails the run: the generator, not the target, was the bottleneck.",
+      "description": "Estimated p99 of scheduler lag. The 2 ms reference is the default gate. The run verdict uses recorded samples, configured limits and small-sample allowances.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -4574,7 +4574,7 @@
       "id": 48,
       "type": "table",
       "title": "Steps",
-      "description": "One row per scenario and step over the time range. Requests and errors are counts; RPS is the mean rate while the step was active; latencies are histogram percentiles. Colours: error % against 1% / 5%, p95 and p99 against the $slo_p95 ms objective bands.",
+      "description": "One row per scenario and step. Requests are estimated counts, RPS averages active samples, and Error % is the share of failed operations. Fixed colour bands start at 0.1%, 1%, 5% for errors and 250, 500, 1000 ms for p95 and p99.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -4611,7 +4611,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))",
+          "expr": "(sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "C",
           "range": false,

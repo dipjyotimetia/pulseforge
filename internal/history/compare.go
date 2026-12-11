@@ -125,13 +125,17 @@ func (c *Comparison) compareLatency(baseline, candidate map[string]*hdr.Histogra
 		if bh == nil || bh.TotalCount() == 0 {
 			continue
 		}
-		counts := k != "scheduler_lag_nano"
+		counts := k != "scheduler_lag_nano" && k != "queue_wait_nano"
 		if ch == nil || ch.TotalCount() == 0 {
 			c.add(counts, "%s: no samples in the candidate", k)
 			continue
 		}
 		for _, p := range comparedPercentiles {
 			b, cv := bh.ValueAtPercentile(p.q), ch.ValueAtPercentile(p.q)
+			if b == 0 && cv > 0 {
+				c.add(counts && time.Duration(cv) > opt.MinDelta, "%s %s 0s -> %s (no relative baseline)", k, p.name, time.Duration(cv))
+				continue
+			}
 			change := 0.0
 			if b > 0 {
 				change = float64(cv-b) / float64(b)

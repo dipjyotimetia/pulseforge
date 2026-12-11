@@ -38,3 +38,15 @@ func TestScenarioRequestsDoubleCountedWithSecondMeasure(t *testing.T) {
 		t.Fatalf("scenario browse: requests %d, errors %d, steps %d; want 100, 4, 1 (one step, ops.total 100)", s.Requests, s.Errors, s.Steps)
 	}
 }
+
+func TestNoSyntheticLatencyFromOtherMeasures(t *testing.T) {
+	ev := &Evidence{Histograms: map[string]*hdr.Histogram{"s.get.service_nano": hist(2e6), "s.get.ttfb_nano": hist(1e6)}}
+	series := stepKeys(ev)
+	if mergeSteps(ev.Histograms, series) != nil {
+		t.Fatal("mixed two distinct measures into request latency")
+	}
+	panels := distPanels(nil, stepStats(ev, series), nil)
+	if len(panels) != 2 || !panels[0].Selected {
+		t.Fatal("expected both measured distributions")
+	}
+}

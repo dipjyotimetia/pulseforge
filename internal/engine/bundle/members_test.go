@@ -107,7 +107,7 @@ func TestReplaceable(t *testing.T) {
 		name, dir, want string
 	}{
 		{"missing", filepath.Join(root, "missing"), ""},
-		{"earlier bundle", bundleDir, ""},
+		{"empty manifest", bundleDir, "holds no evidence bundle"},
 		{"plain file", filepath.Join(root, "file"), "exists and is not a directory"},
 		{"foreign directory", root, "holds no evidence bundle"},
 	}

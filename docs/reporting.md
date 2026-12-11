@@ -194,7 +194,22 @@ each worker's clock offset.
 | History | `--history DIR`, `history list DIR` | Per-metric p50/p95/p99, rate and errors per run |
 | Compare | `compare BASE CANDIDATE` | Per-metric regressions with tolerances |
 
-### summary.json: phases and data per scenario
+### Missing samples and verdict recovery
+
+A metric with operations but no latency observations retains its count,
+error count and rate. When `no_samples` is true in `summary.json`, ignore
+the numeric latency fields. History displays “no latency samples”.
+Scheduler lag and queue wait are generator diagnostics and do not contribute
+to the worst step p99 or target latency regressions. The all-request latency
+distribution uses only intended-to-completion measurements. Service time
+and time to first byte retain their own distributions.
+
+When regenerating a verdict, PulseForge reads validity and objective records
+independently. A missing set can be recovered from the corresponding
+`summary/v1` or `evidence/v0` summary. Failed validity gates take precedence
+over failed objectives, and failed journeys prevent a passing verdict.
+
+### Phases and data per scenario in summary.json
 
 Both are additive within `summary/v1`: readers of older files see them
 absent, and no existing field changed. `phases` is present when the run

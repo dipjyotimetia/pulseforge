@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -102,17 +104,54 @@ func fleetSummary(mgr *controller.Manager, runID string) (run.Summary, bool) {
 }
 
 // checkFleetOutDir is checkOutDir for a fleet's --out. Merged evidence has
-// no manifest.json, so with force a directory holding fleet.json (an earlier
-// fleet --out copy) is accepted too.
+// no manifest.json, so --force also recognizes a previous merged output.
 func checkFleetOutDir(dir string, force bool) error {
 	err := checkOutDir(dir, force)
 	if err == nil || !force {
 		return err
 	}
-	if fi, serr := os.Stat(filepath.Join(dir, "fleet.json")); serr == nil && fi.Mode().IsRegular() {
+	if fleetOutput(dir) {
 		return nil
 	}
 	return err
+}
+
+// Merged output predates manifests. Require matching run identifiers and
+// the merged layout before allowing replacement.
+func fleetOutput(dir string) bool {
+	var runID string
+	for _, name := range []string{"fleet.json", "run.json"} {
+		var meta struct {
+			ID string `json:"run_id"`
+		}
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || json.Unmarshal(b, &meta) != nil || meta.ID == "" || (runID != "" && meta.ID != runID) {
+			return false
+		}
+		runID = meta.ID
+	}
+	return fs.WalkDir(os.DirFS(dir), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name == "." || name == "histograms" || name == "intervals" {
+				return nil
+			}
+			return fs.ErrInvalid
+		}
+		if !d.Type().IsRegular() {
+			return fs.ErrInvalid
+		}
+		switch name {
+		case "fleet.json", "run.json", "counters.pb", "counters.json", "latency.json", "validity.json", "objectives.json", "summary.json":
+			return nil
+		}
+		if (strings.HasPrefix(name, "intervals/") || strings.HasPrefix(name, "histograms/")) && strings.HasSuffix(name, ".pb") {
+			return nil
+		}
+		return fs.ErrInvalid
+	}) == nil
 }
 
 // replaceDir makes dst a copy of src: it copies src into a new directory

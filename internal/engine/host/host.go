@@ -43,6 +43,8 @@ var (
 type Options struct {
 	CreditWindow int
 	Grace        time.Duration
+	// OnCreditResume ends a credit wait, including cancellation.
+	OnCreditResume func()
 	// OnCreditStarve is called when an execute must wait for a credit.
 	OnCreditStarve func()
 	Clock          port.Clock

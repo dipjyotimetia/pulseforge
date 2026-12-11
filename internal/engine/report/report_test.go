@@ -14,6 +14,7 @@ import (
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/bundle"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 	"google.golang.org/protobuf/proto"
 )
@@ -276,5 +277,48 @@ func TestApdex(t *testing.T) {
 	}
 	if got := apdex(h, 500*time.Millisecond, 2, 4); got < 0.31 || got > 0.32 {
 		t.Errorf("apdex with half failed = %v, want 0.3125", got)
+	}
+}
+
+// A previous summary/v1 uses thresholds, whereas evidence/v0 uses objectives.
+// A partial set of raw records must not erase the other set during regeneration.
+func TestRegeneratedReportsAgree(t *testing.T) {
+	dir := t.TempDir()
+	for name, doc := range map[string]string{
+		"summary.json":  `{"schema_version":"summary/v1","run":"checkout","exit_code":0,"duration_s":2,"thresholds":[{"metric_key":"checks.payment","statistic":"rate","observed":0.5,"comparison":"gte","limit":1,"passed":false}]}`,
+		"validity.json": `[{"signal":"socket_errors","comparison":"lte","limit":0,"observed":1,"passed":false}]`,
+		"counters.json": `{"ops.total":4,"ops.failed":4,"shop.pay.ttfb_nano.total":4,"shop.pay.ttfb_nano.errors":4,"checks.payment.total":4,"checks.payment.pass":2}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := LoadVerdict(dir)
+	if err != nil || rep.ExitCode != 2 || !rep.Invalid || !rep.ObjectiveFail || len(rep.Objectives) != 1 {
+		t.Fatalf("report %v, err %v", rep, err)
+	}
+	s, err := summary.FromEvidenceDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := s.Metrics["shop.pay.ttfb_nano"]
+	if !m.NoSamples || m.Count != 4 || m.Errors != 4 || m.RatePerS != 2 || len(s.Metrics) != 1 || s.ExitCode != rep.ExitCode || len(s.Thresholds) != 1 {
+		t.Fatalf("summary %+v", s)
+	}
+	xml, err := summary.JUnit(s)
+	if err != nil || !bytes.Contains(xml, []byte(`failures="3"`)) {
+		t.Fatalf("JUnit %s %v", xml, err)
+	}
+	var text, html bytes.Buffer
+	if err := WriteTextDir(dir, &text, TextOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHTML(dir, &html, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{text.String(), html.String()} {
+		if !strings.Contains(output, "payment") || !strings.Contains(output, "INVALID") {
+			t.Errorf("missing threshold or invalid verdict in report")
+		}
 	}
 }

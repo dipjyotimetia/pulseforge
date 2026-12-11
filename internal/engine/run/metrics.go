@@ -1,6 +1,8 @@
 package run
 
 import (
+	"slices"
+
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
@@ -16,9 +18,10 @@ import (
 // built by hand) fall back to recording every op into every metric, which
 // is only correct for single-metric plans.
 type metricRouter struct {
-	all    []*metricSeries
-	byStep map[uint32][]*metricSeries
-	legacy bool
+	all          []*metricSeries
+	byStep       map[uint32][]*metricSeries
+	legacy       bool
+	checkWindows map[string][]windowSeries
 }
 
 // metricSeries is one plan metric: its key, what it measures and the time
@@ -91,11 +94,25 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 	}
 	for _, th := range plan.GetThresholds() {
 		id := th.GetMetricId()
-		if th.GetWindow() == "" || int(id) >= len(series) || series[id] == nil {
+		if th.GetWindow() == "" || int(id) >= len(series) {
 			continue
 		}
 		w, err := verdict.ParseWindow(th.GetWindow())
 		if err != nil {
+			continue
+		}
+		if series[id] == nil {
+			if metrics[id].GetMeasure() != CheckMeasure {
+				continue
+			}
+			if r.checkWindows == nil {
+				r.checkWindows = make(map[string][]windowSeries)
+			}
+			check := metrics[id].GetStep()
+			name := verdict.CheckSeries(check, th.GetWindow())
+			if !slices.ContainsFunc(r.checkWindows[check], func(x windowSeries) bool { return x.series == name }) {
+				r.checkWindows[check] = append(r.checkWindows[check], windowSeries{series: name, win: w})
+			}
 			continue
 		}
 		ms := series[id]

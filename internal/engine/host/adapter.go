@@ -54,6 +54,7 @@ type adapter struct {
 	opSeq   atomic.Uint64
 
 	sem      chan struct{}
+	onResume func()
 	onStarve func()
 
 	// orphans counts built-in calls whose caller gave up (its context
@@ -96,6 +97,7 @@ func newAdapter(name string, opt Options) *adapter {
 		clock:    opt.Clock,
 		sem:      make(chan struct{}, opt.CreditWindow),
 		pending:  make(map[uint64]chan *adapterv0.Outcome),
+		onResume: opt.OnCreditResume,
 		onStarve: opt.OnCreditStarve,
 		stderr:   newTailWriter(name, opt.AdapterLog),
 	}
@@ -110,6 +112,9 @@ func (a *adapter) acquire(ctx context.Context) error {
 	}
 	if a.onStarve != nil {
 		a.onStarve()
+	}
+	if a.onResume != nil {
+		defer a.onResume()
 	}
 	select {
 	case a.sem <- struct{}{}:

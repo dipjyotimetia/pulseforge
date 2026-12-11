@@ -84,8 +84,8 @@ func TestHistoryStoresEveryMetricAndListsHumanUnits(t *testing.T) {
 	if slow.P99Nanos < int64(40*time.Millisecond) || slow.P50Nanos > slow.P95Nanos || slow.P95Nanos > slow.P99Nanos || slow.RatePerS <= 0 {
 		t.Fatalf("slow metric %+v", slow)
 	}
-	if rec.P99Nanos != slow.P99Nanos {
-		t.Fatalf("record p99 %d is not the worst metric's %d (alphabetical-first bug)", rec.P99Nanos, slow.P99Nanos)
+	if worst := max(fast.P99Nanos, slow.P99Nanos); rec.P99Nanos != worst {
+		t.Fatalf("record p99 %d is not the worst metric's %d", rec.P99Nanos, worst)
 	}
 	if rec.Scenario != "hist" || rec.Verdict == "" || rec.RunID == "" || rec.AtUnixNano == 0 {
 		t.Fatalf("record header %+v", rec)

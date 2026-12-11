@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	ce "github.com/dipjyotimetia/pulseforge/conformance/evidence"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 )
 
@@ -90,5 +91,71 @@ func TestJourneyFailureReasonsCounted(t *testing.T) {
 	}
 	if c["journey.failed.assert"]+c["journey.failed.capture_missing"] != sum.Failed {
 		t.Fatalf("reasons %v do not add up to %d failed journeys", c, sum.Failed)
+	}
+}
+
+// The named counters used to overwrite both operands of the global rate.
+func TestCheckCounterIsolationAndWindows(t *testing.T) {
+	plan := compileYAML(t, `name: checkcounts
+hardEnd: 1s
+scenarios:
+  - name: s
+    workload: constant:4/s
+    slots: 1
+    steps:
+      - name: pass
+        check: 'false'
+      - name: total
+        check: 'true'
+      - end: true
+thresholds:
+  - {metric: checks, statistic: rate, comparison: gte, limit: 99%}
+  - {metric: checks.total, statistic: rate, comparison: gte, limit: 100%}
+  - {metric: checks, statistic: rate, comparison: gte, limit: 50%, window: '0s..'}
+  - {metric: checks.total, statistic: count, comparison: gte, limit: 1, window: '0s..'}
+  - {metric: checks.total, statistic: count, comparison: lt, limit: 1, window: '2s..'}
+  - {metric: checks.pass, statistic: count, comparison: gte, limit: 1}
+`)
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"), Gates: map[string]verdict.Gate{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ce.ValidateBundleDir(sum.BundleDir); err != nil {
+		t.Fatal(err)
+	}
+	if sum.ExitCode != 1 || len(sum.Report.Objectives) != 6 || sum.Report.Objectives[0].Observed != 0.5 {
+		t.Fatalf("unexpected verdict %+v", sum.Report)
+	}
+	for i := range sum.Report.Objectives {
+		o := &sum.Report.Objectives[i]
+		if o.Passed != (i != 0) {
+			t.Errorf("objective %d: %v", i, o)
+		}
+	}
+}
+
+func TestSocketErrorGate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }))
+	defer srv.Close()
+	plan := compileYAML(t, "name: socket\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n  - name: s\n    workload: constant:4/s\n    slots: 1\n    steps:\n      - op: http\n        kind: get\n        url: "+srv.URL+"/\n      - end: true\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"), AllowHosts: []string{"127.0.0.1"}, Gates: map[string]verdict.Gate{"socket_errors": {Comparison: "lte", Limit: 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Counters["credit_window_nano"] == 0 {
+		t.Fatal("missing credit observation window")
+	}
+	if sum.ExitCode != 2 || sum.Counters["socket_errors"] == 0 {
+		t.Fatalf("exit %d counters %v", sum.ExitCode, sum.Counters)
+	}
+}
+
+func TestOverlappingCreditWaits(t *testing.T) {
+	var w creditWaits
+	for i, delta := range []int{1, 1, -1, -1, 1, -1} {
+		w.change(delta, func() int64 { return int64(i) })
+	}
+	if w.elapsed != 4 {
+		t.Fatalf("blocked for %d, want 4", w.elapsed)
 	}
 }

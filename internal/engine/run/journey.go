@@ -151,7 +151,7 @@ func (r *runner) recordJourney(ctx context.Context, scenario uint32, res interp.
 		if !interrupted {
 			tx.Observe("journey_nano:"+name, journeyNanos)
 		}
-		recordChecks(tx, res.Checks)
+		r.recordChecks(tx, res.Checks, time.Duration(intended-r.start))
 	})
 	r.obs.journey(ctx, scenario, outcome, journeyNanos)
 	r.obs.checks(scenario, res.Checks)
@@ -224,6 +224,10 @@ func (r *runner) countOpTx(tx record.Tx, scenario uint32, op *interp.OpSample) {
 		if !op.OK {
 			tx.Add("ops.failed", 1)
 			tx.Add(failedKey(op.ErrorClass), 1)
+			switch op.ErrorClass {
+			case "transport", "socket", "generator_fault":
+				tx.NoteSocketError()
+			}
 		}
 		if op.NativeCode != 0 {
 			tx.Add(statusKey(op.NativeCode), 1)

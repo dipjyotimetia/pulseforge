@@ -576,7 +576,14 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 		report.Invalid = true
 	}
 	sigs := make([]string, 0, len(workerFailed))
+	// Workers evaluate the default gates locally. The fleet either
+	// re-evaluates each default over merged data or explicitly disables it.
+	// Only independent failures such as overload_abort must carry through.
+	defaults := verdict.DefaultGates()
 	for sig := range workerFailed {
+		if _, isDefault := defaults[sig]; isDefault {
+			continue
+		}
 		if _, recomputed := gates[sig]; !recomputed {
 			sigs = append(sigs, sig)
 		}
