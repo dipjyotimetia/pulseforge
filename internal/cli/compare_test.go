@@ -6,22 +6,54 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/bundle"
+	"github.com/dipjyotimetia/pulseforge/internal/evidence"
 	"github.com/dipjyotimetia/pulseforge/internal/history"
 )
 
-// Two runs against the same server compare clean; a slower candidate is a
-// regression. Each run is recorded with --history.
+// With 40 requests a single OS scheduling pause can change p99. Use
+// independently sealed bundles with known timings to test the CLI limits.
 func TestCompareFlagsRegressionsOnly(t *testing.T) {
-	var delay atomic.Int64
-	delay.Store(int64(2 * time.Millisecond))
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		time.Sleep(time.Duration(delay.Load()))
-	}))
+	dir := t.TempDir()
+	write := func(name string, latency time.Duration) string {
+		t.Helper()
+		h := evidence.NewLatencyHistogram()
+		for range 40 {
+			if err := h.RecordValue(int64(latency)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := filepath.Join(dir, name)
+		if err := bundle.Write(out, bundle.Files{
+			RunID: name, StartUnixNano: 1, EndUnixNano: 1 + int64(time.Second),
+			Counters:   map[string]uint64{"ops.total": 40},
+			Histograms: map[string]*hdr.Histogram{"s.get.latency_nano": h},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	a := write("baseline", 2*time.Millisecond)
+	b := write("small", 5*time.Millisecond)
+	c := write("slow", 60*time.Millisecond)
+	for _, tc := range []struct {
+		candidate string
+		want      int
+	}{{b, 0}, {c, 1}} {
+		if code := cli.Execute([]string{"compare", a, tc.candidate, "--min-delta", "20ms"}); code != tc.want {
+			t.Errorf("compare %s: exit %d, want %d", tc.candidate, code, tc.want)
+		}
+	}
+}
+
+// Keep real server, evidence and history integration coverage separate.
+func TestCompareLiveRunHistory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	plan := filepath.Join(dir, "p.yaml")
@@ -32,23 +64,19 @@ func TestCompareFlagsRegressionsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	hist := filepath.Join(dir, "hist")
-	runOnce := func(name string) string {
+	runOnce := func(name string) {
 		out := filepath.Join(dir, name)
-		// Exit 2 (lag on a busy machine) still leaves a bundle; the
-		// comparison below treats it as invalid, which the test allows.
-		_ = cli.Execute([]string{"run", plan, "--out", out, "--history", hist, "--quiet"})
-		return out
+		code := cli.Execute([]string{"run", plan, "--out", out, "--history", hist, "--quiet"})
+		if code != 0 && code != 2 {
+			t.Fatalf("run exit %d", code)
+		}
+		if got := cli.Execute([]string{"compare", out, out}); got != code {
+			t.Fatalf("self comparison exit %d, want %d", got, code)
+		}
 	}
-	a := runOnce("a")
-	b := runOnce("b")
-	if code := cli.Execute([]string{"compare", a, b, "--min-delta", "20ms"}); code != 0 && code != 2 {
-		t.Fatalf("same server compared with exit %d", code)
-	}
-	delay.Store(int64(60 * time.Millisecond))
-	c := runOnce("c")
-	if code := cli.Execute([]string{"compare", a, c}); code != 1 && code != 2 {
-		t.Fatalf("60ms vs 2ms compared with exit %d, want a regression", code)
-	}
+	runOnce("a")
+	runOnce("b")
+	runOnce("c")
 	recs, err := history.List(hist)
 	if err != nil || len(recs) != 3 {
 		t.Fatalf("history %d records %v", len(recs), err)

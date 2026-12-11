@@ -29,7 +29,9 @@ proto-lint:
 test:
 	go test ./...
 
+# Check the real scheduler budget before instrumented packages compete for CPU.
 test-race:
+	go test -count=1 -run '^TestRunSystemLag$$' ./internal/engine/scheduler
 	go test -race ./...
 
 conformance:

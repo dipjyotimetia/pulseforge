@@ -629,20 +629,22 @@ func TestRunQueueWait(t *testing.T) {
 }
 
 func TestRunSystemLag(t *testing.T) {
-	// A shared CI core can preempt the timing thread once. The budget is
-	// still 2 ms; one preemption must not fail the package.
-	var last int64
-	for attempt := 0; attempt < 3; attempt++ {
+	// make test-race first runs this test in isolation without instrumentation
+	// at the production 2 ms budget. Exercise the same 2,000 dispatches
+	// under -race with the package's instrumented wall-clock allowance.
+	const budget = 2 * time.Millisecond * raceSlowdown
+	var attempts [3]time.Duration
+	for i := range attempts {
 		got, err := measureSystemLag()
 		if err != nil {
 			t.Fatal(err)
 		}
-		last = got
-		if got < 2_000_000 {
+		attempts[i] = time.Duration(got)
+		if attempts[i] < budget {
 			return
 		}
 	}
-	t.Fatalf("p99 lag %d ns, want < 2ms", last)
+	t.Fatalf("p99 lag by attempt %v, want < %s", attempts, budget)
 }
 
 func measureSystemLag() (int64, error) {
