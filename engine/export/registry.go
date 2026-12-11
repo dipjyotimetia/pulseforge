@@ -7,17 +7,24 @@
 //
 //	pulseforge_requests_total{run,scenario,step,status,error_class,worker}  counter
 //	pulseforge_request_duration_seconds{run,scenario,step,worker}           histogram
+//	pulseforge_request_phase_seconds{run,scenario,step,phase,worker}        histogram
 //	pulseforge_journeys_total{run,scenario,outcome,worker}                  counter
 //	pulseforge_vus{run,scenario,worker}                                     gauge
 //	pulseforge_in_flight{run,worker}                                        gauge
-//	pulseforge_data_sent_bytes_total{run,worker}                            counter
-//	pulseforge_data_received_bytes_total{run,worker}                        counter
+//	pulseforge_data_sent_bytes_total{run,scenario,worker}                   counter
+//	pulseforge_data_received_bytes_total{run,scenario,worker}               counter
 //	pulseforge_dropped_arrivals_total{run,scenario,worker}                  counter
 //	pulseforge_scheduler_lag_seconds{run,worker}                            histogram
 //	pulseforge_journey_duration_seconds{run,scenario,worker}                histogram
 //	pulseforge_checks_total{run,scenario,check,result,worker}               counter
 //	pulseforge_run_info{run,plan,version,worker}                            gauge (1)
 //	pulseforge_run_start_timestamp_seconds{run,worker}                      gauge
+//
+// The phase label takes the canonical phase names (engine/opmeta.Phases)
+// plus at most opmeta.MaxPhaseNames distinct names in all; the run enforces
+// the cap before it feeds the registry. With tracing on, the request
+// duration buckets carry trace_id exemplars, exposed only when a scrape
+// negotiates OpenMetrics (see Handler).
 package export
 
 import (
@@ -27,6 +34,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 )
 
 // DurationBuckets are the request-duration histogram's upper bounds in
@@ -35,6 +44,15 @@ var DurationBuckets = []float64{
 	0.001, 0.0025, 0.005, 0.0075, 0.01, 0.025, 0.05, 0.075,
 	0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60,
 }
+
+// PhaseBuckets are the request-phase histogram's upper bounds in seconds.
+// Connection setup and pool waits are usually well under a millisecond,
+// and a phase reused from a warm connection is 0, so they start at 10us
+// before joining DurationBuckets: with a 1ms first bound,
+// histogram_quantile would put every sub-millisecond p95 near 1ms.
+var PhaseBuckets = append([]float64{
+	0.00001, 0.000025, 0.00005, 0.0001, 0.00025, 0.0005,
+}, DurationBuckets...)
 
 // LagBuckets are the scheduler-lag histogram's upper bounds in seconds.
 // Lag is normally well under a millisecond, so they start at 50us. The
@@ -84,6 +102,7 @@ var Outcomes = []string{OutcomeCompleted, OutcomeFailed, OutcomeInterrupted, Out
 const (
 	NameRequests      = "pulseforge_requests_total"
 	NameDuration      = "pulseforge_request_duration_seconds"
+	NamePhase         = "pulseforge_request_phase_seconds"
 	NameJourneys      = "pulseforge_journeys_total"
 	NameVUs           = "pulseforge_vus"
 	NameInFlight      = "pulseforge_in_flight"
@@ -100,14 +119,14 @@ const (
 // Names lists every metric family the registry exports, in exposition
 // order. Monitoring assets are checked against it.
 var Names = []string{
-	NameRequests, NameDuration, NameJourneys, NameJourneyDur, NameChecks,
+	NameRequests, NameDuration, NamePhase, NameJourneys, NameJourneyDur, NameChecks,
 	NameVUs, NameInFlight, NameBytesSent, NameBytesReceived, NameDropped,
 	NameSchedulerLag, NameRunInfo, NameRunStart,
 }
 
 // Histograms names the families that are histograms (exported as _bucket,
 // _sum and _count series).
-var Histograms = map[string]bool{NameDuration: true, NameJourneyDur: true, NameSchedulerLag: true}
+var Histograms = map[string]bool{NameDuration: true, NamePhase: true, NameJourneyDur: true, NameSchedulerLag: true}
 
 // LocalWorker is the worker label of a standalone run.
 const LocalWorker = "local"
@@ -123,6 +142,13 @@ type Request struct {
 	LatencyNanos int64
 	BytesSent    int64
 	BytesRecv    int64
+	// Phases, when not nil, are recorded like ObservePhases. The run's hot
+	// path calls ObservePhases instead: a pointer held here makes the
+	// caller's value escape to the heap.
+	Phases *opmeta.PhaseSet
+	// TraceID is the op's trace, kept as the exemplar of its latency
+	// bucket. All zero (tracing off) records no exemplar.
+	TraceID [16]byte
 }
 
 type reqKey struct{ scenario, step, status, errClass string }
@@ -158,6 +184,8 @@ type Registry struct {
 	duration sync.Map // stepKey -> *Histogram
 	journeys sync.Map // journeyKey -> *atomic.Uint64
 	vus      sync.Map // scenario -> *atomic.Int64
+	phases   sync.Map // stepKey -> *stepPhases
+	bytes    sync.Map // scenario -> *byteCounters
 	dropped  sync.Map // scenario -> *atomic.Uint64
 	jdur     sync.Map // scenario -> *Histogram
 	checks   sync.Map // checkKey -> *atomic.Uint64
@@ -212,8 +240,8 @@ func (r *Registry) SetLabels(run, worker string) {
 }
 
 // Declare pre-creates the zero-valued per-scenario series (journeys by
-// outcome, vus, dropped arrivals) so dashboards see them before the first
-// event.
+// outcome, vus, dropped arrivals, bytes) so dashboards see them before the
+// first event.
 func (r *Registry) Declare(scenarios ...string) {
 	if r == nil {
 		return
@@ -224,6 +252,7 @@ func (r *Registry) Declare(scenarios ...string) {
 		}
 		r.vuGauge(s)
 		r.droppedCounter(s)
+		r.byteCounter(s)
 	}
 }
 
@@ -251,27 +280,113 @@ func (r *Registry) droppedCounter(scenario string) *atomic.Uint64 {
 	return loadOr(&r.dropped, scenario, newU64)
 }
 
-// ObserveRequest counts one operation, records its latency and its bytes.
+// byteCounters are one scenario's data sent and received.
+type byteCounters struct{ sent, recv atomic.Uint64 }
+
+func newByteCounters() *byteCounters { return new(byteCounters) }
+
+func (r *Registry) byteCounter(scenario string) *byteCounters {
+	return loadOr(&r.bytes, scenario, newByteCounters)
+}
+
+// stepPhases are one step's phase histograms: canonical phases by index,
+// created on first use, and extra names in a small locked map.
+type stepPhases struct {
+	canon [opmeta.NumPhases]atomic.Pointer[Histogram]
+	mu    sync.Mutex
+	extra map[string]*Histogram
+}
+
+func newStepPhases() *stepPhases { return new(stepPhases) }
+
+func (p *stepPhases) observe(ps *opmeta.PhaseSet) {
+	for i := range opmeta.NumPhases {
+		if !ps.Has(i) {
+			continue
+		}
+		h := p.canon[i].Load()
+		if h == nil {
+			p.canon[i].CompareAndSwap(nil, NewHistogram(PhaseBuckets))
+			h = p.canon[i].Load()
+		}
+		h.Observe(ps.Nanos[i])
+	}
+	if len(ps.Extra) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.extra == nil {
+		p.extra = map[string]*Histogram{}
+	}
+	for _, x := range ps.Extra {
+		h := p.extra[x.Name]
+		if h == nil {
+			h = NewHistogram(PhaseBuckets)
+			p.extra[x.Name] = h
+		}
+		h.Observe(x.Nanos)
+	}
+}
+
+// each calls fn for every phase histogram of the step.
+func (p *stepPhases) each(fn func(phase string, h *Histogram)) {
+	for i := range opmeta.NumPhases {
+		if h := p.canon[i].Load(); h != nil {
+			fn(opmeta.Phases[i], h)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for name, h := range p.extra {
+		fn(name, h)
+	}
+}
+
+func newDurationHist() *Histogram { return NewHistogram(DurationBuckets).withExemplars() }
+
+// ObserveRequest counts one operation, records its latency (with its trace
+// as the bucket's exemplar) and its bytes.
 func (r *Registry) ObserveRequest(q Request) {
 	if r == nil {
 		return
 	}
 	loadOr(&r.requests, reqKey{q.Scenario, q.Step, q.Status, q.ErrorClass}, newU64).Add(1)
 	if q.LatencyNanos >= 0 {
-		loadOr(&r.duration, stepKey{q.Scenario, q.Step}, func() *Histogram { return NewHistogram(DurationBuckets) }).Observe(q.LatencyNanos)
+		h := loadOr(&r.duration, stepKey{q.Scenario, q.Step}, newDurationHist)
+		if q.TraceID != ([16]byte{}) {
+			h.ObserveExemplar(q.LatencyNanos, q.TraceID, time.Now())
+		} else {
+			h.Observe(q.LatencyNanos)
+		}
 	}
-	r.AddBytes(q.BytesSent, q.BytesRecv)
+	if q.Phases != nil {
+		r.ObservePhases(q.Scenario, q.Step, q.Phases)
+	}
+	r.AddBytes(q.Scenario, q.BytesSent, q.BytesRecv)
 }
 
-// AddBytes adds to the data sent and received counters.
-func (r *Registry) AddBytes(sent, recv int64) {
-	if r == nil {
+// ObservePhases records one operation's phases in
+// pulseforge_request_phase_seconds. A nil or empty set records nothing.
+func (r *Registry) ObservePhases(scenario, step string, ps *opmeta.PhaseSet) {
+	if r == nil || ps == nil || ps.Empty() {
 		return
 	}
+	loadOr(&r.phases, stepKey{scenario, step}, newStepPhases).observe(ps)
+}
+
+// AddBytes adds to a scenario's data sent and received counters.
+func (r *Registry) AddBytes(scenario string, sent, recv int64) {
+	if r == nil || (sent <= 0 && recv <= 0) {
+		return
+	}
+	c := r.byteCounter(scenario)
 	if sent > 0 {
+		c.sent.Add(uint64(sent))
 		r.sent.Add(uint64(sent))
 	}
 	if recv > 0 {
+		c.recv.Add(uint64(recv))
 		r.recv.Add(uint64(recv))
 	}
 }
@@ -376,7 +491,7 @@ func (r *Registry) SchedulerLag(nanos int64) {
 	r.lag.Observe(nanos)
 }
 
-// Bytes reports the data sent and received so far.
+// Bytes reports the data sent and received so far, over every scenario.
 func (r *Registry) Bytes() (sent, recv uint64) {
 	if r == nil {
 		return 0, 0
@@ -391,6 +506,22 @@ type Histogram struct {
 	nanos  []int64         // bounds in nanoseconds, for the hot path
 	counts []atomic.Uint64 // per bucket, not cumulative; last is +Inf
 	sum    atomic.Int64    // nanoseconds
+	// exemplars holds the latest exemplar of each bucket (same indexing as
+	// counts); nil for a histogram that keeps none.
+	exemplars []atomic.Pointer[Exemplar]
+}
+
+// Exemplar is the trace of one observation, shown next to the bucket it
+// fell in when the scrape negotiates OpenMetrics.
+type Exemplar struct {
+	TraceID [16]byte
+	Value   float64 // seconds
+	Time    time.Time
+}
+
+func (h *Histogram) withExemplars() *Histogram {
+	h.exemplars = make([]atomic.Pointer[Exemplar], len(h.counts))
+	return h
 }
 
 // NewHistogram returns a histogram with the given upper bounds in seconds.
@@ -404,12 +535,28 @@ func NewHistogram(bounds []float64) *Histogram {
 
 // Observe records one value in nanoseconds. Negative values count as zero.
 func (h *Histogram) Observe(nanos int64) {
+	h.observe(nanos)
+}
+
+func (h *Histogram) observe(nanos int64) (bucket int, clamped int64) {
 	if nanos < 0 {
 		nanos = 0
 	}
 	i := sort.Search(len(h.nanos), func(i int) bool { return h.nanos[i] >= nanos })
 	h.counts[i].Add(1)
 	h.sum.Add(nanos)
+	return i, nanos
+}
+
+// ObserveExemplar records one value like Observe and, on a histogram that
+// keeps exemplars, makes traceID the exemplar of its bucket (the latest
+// observation wins).
+func (h *Histogram) ObserveExemplar(nanos int64, traceID [16]byte, at time.Time) {
+	i, v := h.observe(nanos)
+	if h.exemplars == nil {
+		return
+	}
+	h.exemplars[i].Store(&Exemplar{TraceID: traceID, Value: float64(v) / 1e9, Time: at})
 }
 
 // HistSnapshot is a consistent-enough read of a histogram: Cumulative[i]
@@ -419,6 +566,9 @@ type HistSnapshot struct {
 	Cumulative []uint64
 	Count      uint64
 	Sum        float64 // seconds
+	// Exemplars, when not nil, has one entry per bucket (the last one is
+	// +Inf); an entry is nil when its bucket has none.
+	Exemplars []*Exemplar
 }
 
 // Snapshot reads the histogram. Count is derived from the buckets so the
@@ -433,6 +583,12 @@ func (h *Histogram) Snapshot() HistSnapshot {
 	acc += h.counts[len(h.bounds)].Load()
 	s.Count = acc
 	s.Sum = float64(h.sum.Load()) / 1e9
+	if h.exemplars != nil {
+		s.Exemplars = make([]*Exemplar, len(h.exemplars))
+		for i := range h.exemplars {
+			s.Exemplars[i] = h.exemplars[i].Load()
+		}
+	}
 	return s
 }
 
@@ -498,6 +654,20 @@ func (r *Registry) Gather() []Family {
 	sort.Slice(dur.Hists, func(i, j int) bool { return labelsLess(dur.Hists[i].Labels, dur.Hists[j].Labels) })
 	fams = append(fams, dur)
 
+	ph := Family{Name: NamePhase, Type: "histogram", Help: "Time an operation spent in each phase (blocked, dns, connect, tls, sending, waiting, receiving, or a protocol-specific name), in seconds, as reported by the adapter."}
+	r.phases.Range(func(k, v any) bool {
+		key := k.(stepKey)
+		v.(*stepPhases).each(func(phase string, h *Histogram) {
+			ph.Hists = append(ph.Hists, HistSample{
+				Labels:       base(Label{"scenario", key.scenario}, Label{"step", key.step}, Label{"phase", phase}),
+				HistSnapshot: h.Snapshot(),
+			})
+		})
+		return true
+	})
+	sort.Slice(ph.Hists, func(i, j int) bool { return labelsLess(ph.Hists[i].Labels, ph.Hists[j].Labels) })
+	fams = append(fams, ph)
+
 	jr := Family{Name: NameJourneys, Type: "counter", Help: "Journeys by outcome: completed, failed, interrupted (cut by the hard end), missed (never started), paused (skipped while paused)."}
 	r.journeys.Range(func(k, v any) bool {
 		key := k.(journeyKey)
@@ -536,11 +706,18 @@ func (r *Registry) Gather() []Family {
 	sortSamples(vu.Samples)
 	fams = append(fams, vu)
 
-	fams = append(fams,
-		Family{Name: NameInFlight, Type: "gauge", Help: "Operations sent and awaiting a response.", Samples: []Sample{{Labels: base(), Value: float64(r.inFlight.Load())}}},
-		Family{Name: NameBytesSent, Type: "counter", Help: "Request bytes sent (headers and body, as reported by the adapter).", Samples: []Sample{{Labels: base(), Value: float64(r.sent.Load())}}},
-		Family{Name: NameBytesReceived, Type: "counter", Help: "Response bytes received (headers and body, as reported by the adapter).", Samples: []Sample{{Labels: base(), Value: float64(r.recv.Load())}}},
-	)
+	fams = append(fams, Family{Name: NameInFlight, Type: "gauge", Help: "Operations sent and awaiting a response.", Samples: []Sample{{Labels: base(), Value: float64(r.inFlight.Load())}}})
+	bs := Family{Name: NameBytesSent, Type: "counter", Help: "Request bytes sent (headers and body, as reported by the adapter), by scenario."}
+	br := Family{Name: NameBytesReceived, Type: "counter", Help: "Response bytes received (headers and body, as reported by the adapter), by scenario."}
+	r.bytes.Range(func(k, v any) bool {
+		c := v.(*byteCounters)
+		bs.Samples = append(bs.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(c.sent.Load())})
+		br.Samples = append(br.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(c.recv.Load())})
+		return true
+	})
+	sortSamples(bs.Samples)
+	sortSamples(br.Samples)
+	fams = append(fams, bs, br)
 
 	dr := Family{Name: NameDropped, Type: "counter", Help: "Arrivals due inside the window that were never started (queue full, in-flight ceiling, cancelled)."}
 	r.dropped.Range(func(k, v any) bool {

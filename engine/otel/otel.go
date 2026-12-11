@@ -1,15 +1,17 @@
 // Package otel exports run metrics and request spans through OpenTelemetry.
 //
-// Metrics: per-op counters and a latency histogram are recorded as each op
-// completes and pushed by a periodic reader every Config.Interval (5s by
-// default), so a collector sees the run while it is in progress, not only at
-// the end. An empty endpoint keeps export inside the process so tests never
-// dial a collector.
+// Metrics: per-op counters, a latency histogram and, when the adapter
+// reports them, per-phase durations (pulseforge.request.phase) are recorded
+// as each op completes and pushed by a periodic reader every
+// Config.Interval (5s by default), so a collector sees the run while it is
+// in progress, not only at the end. An empty endpoint keeps export inside
+// the process so tests never dial a collector.
 //
 // Traces: with Config.Tracing set, each journey is a span and each adapter
 // request is a child span; the request span's W3C traceparent is what the
-// adapters send to the target. With tracing off no spans are created and no
-// traceparent is sent.
+// adapters send to the target. A request span carries the adapter's phase
+// durations as pulseforge.phase.<phase>_ms attributes. With tracing off no
+// spans are created and no traceparent is sent.
 package otel
 
 import (
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/engine/export"
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -66,6 +69,7 @@ type Pipeline struct {
 	latency  metric.Int64Histogram
 	requests metric.Int64Counter
 	duration metric.Float64Histogram
+	phase    metric.Float64Histogram
 	journeys metric.Int64Counter
 
 	mu   sync.Mutex
@@ -175,6 +179,13 @@ func (p *Pipeline) instruments(meter metric.Meter) error {
 	); err != nil {
 		return err
 	}
+	if p.phase, err = meter.Float64Histogram("pulseforge.request.phase",
+		metric.WithDescription("Time an operation spent in each phase reported by the adapter (blocked, dns, connect, tls, sending, waiting, receiving, or protocol-specific)."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(export.PhaseBuckets...),
+	); err != nil {
+		return err
+	}
 	if p.journeys, err = meter.Int64Counter("pulseforge.journeys",
 		metric.WithDescription("Journeys by scenario and outcome.")); err != nil {
 		return err
@@ -275,6 +286,59 @@ func (p *Pipeline) RecordOp(ctx context.Context, scenario, step, status, errClas
 	}
 }
 
+// RecordPhases records each phase of one operation in the
+// pulseforge.request.phase histogram, in seconds, with the scenario, step
+// and phase attributes.
+func (p *Pipeline) RecordPhases(ctx context.Context, scenario, step string, phases *opmeta.PhaseSet) {
+	if p == nil || p.phase == nil || phases == nil || phases.Empty() {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sc, st := attribute.String("scenario", scenario), attribute.String("step", step)
+	phases.Each(func(name string, nanos int64) {
+		p.phase.Record(ctx, float64(nanos)/1e9, metric.WithAttributes(sc, st, attribute.String("phase", name)))
+	})
+}
+
+// phaseAttrKeys are the span attribute keys of the canonical phases.
+var phaseAttrKeys = func() []attribute.Key {
+	out := make([]attribute.Key, len(opmeta.Phases))
+	for i, name := range opmeta.Phases {
+		out[i] = phaseAttrKey(name)
+	}
+	return out
+}()
+
+func phaseAttrKey(phase string) attribute.Key {
+	return attribute.Key("pulseforge.phase." + phase + "_ms")
+}
+
+// PhaseAttrKey is the request span attribute of a phase:
+// pulseforge.phase.<phase>_ms.
+func PhaseAttrKey(phase string) attribute.Key {
+	if i := opmeta.PhaseIndex(phase); i >= 0 {
+		return phaseAttrKeys[i]
+	}
+	return phaseAttrKey(phase)
+}
+
+// PhaseAttributes are an outcome's phases as request span attributes,
+// pulseforge.phase.<phase>_ms (float milliseconds). Invalid names are
+// skipped, and at most opmeta.MaxPhaseNames are kept.
+func PhaseAttributes(phasesNano map[string]int64) []attribute.KeyValue {
+	if len(phasesNano) == 0 {
+		return nil
+	}
+	ps := opmeta.PhasesFrom(phasesNano)
+	out := make([]attribute.KeyValue, 0, len(phasesNano))
+	ps.Each(func(name string, nanos int64) {
+		out = append(out, PhaseAttrKey(name).Float64(float64(nanos)/1e6))
+	})
+	return out
+}
+
 // RecordJourney counts one journey outcome.
 func (p *Pipeline) RecordJourney(ctx context.Context, scenario, outcome string) {
 	if p == nil || p.journeys == nil {
@@ -299,8 +363,9 @@ func (p *Pipeline) StartSession(ctx context.Context, name string, attrs ...attri
 	return ctx, func() { span.End() }
 }
 
-// RequestEnd finishes a request span with the op's status.
-type RequestEnd func(status, errClass string, ok bool)
+// RequestEnd finishes a request span with the op's status and any extra
+// attributes (the op's phases).
+type RequestEnd func(status, errClass string, ok bool, attrs ...attribute.KeyValue)
 
 // StartRequest starts a client span for one adapter request, a child of
 // the journey span in ctx. With tracing off it returns ctx unchanged.
@@ -309,10 +374,13 @@ func (p *Pipeline) StartRequest(ctx context.Context, name string, attrs ...attri
 		ctx = context.Background()
 	}
 	if p == nil || !p.tracing || p.tracer == nil {
-		return ctx, func(string, string, bool) {}
+		return ctx, func(string, string, bool, ...attribute.KeyValue) {}
 	}
 	ctx, span := p.tracer.Start(ctx, name, oteltrace.WithSpanKind(oteltrace.SpanKindClient), oteltrace.WithAttributes(attrs...))
-	return ctx, func(status, errClass string, ok bool) {
+	return ctx, func(status, errClass string, ok bool, extra ...attribute.KeyValue) {
+		if len(extra) > 0 {
+			span.SetAttributes(extra...)
+		}
 		span.SetAttributes(attribute.String("pulseforge.status", status))
 		if errClass != "" {
 			span.SetAttributes(attribute.String("pulseforge.error_class", errClass))

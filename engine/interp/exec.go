@@ -436,7 +436,11 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		MetricID:       step.MetricId,
 		PlanStep:       step,
 	})
-	s.samples[len(s.samples)-1].BytesSent, s.samples[len(s.samples)-1].BytesRecv = meta.Bytes()
+	sample := &s.samples[len(s.samples)-1]
+	sample.BytesSent, sample.BytesRecv = opBytes(meta, out)
+	if len(out.PhasesNano) > 0 {
+		sample.Phases = opmeta.PhasesFrom(out.PhasesNano)
+	}
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
 		return res, ferr, true
@@ -703,4 +707,18 @@ func errorClass(out *adapterv0.Outcome) string {
 		return c
 	}
 	return strings.ToLower(out.Status.String())
+}
+
+// opBytes is an op's bytes: what the adapter reported through
+// opmeta.AddBytes, or, for a direction it reported nothing there, the
+// Outcome's own fields (out-of-process adapters cannot reach opmeta).
+func opBytes(meta *opmeta.Op, out *adapterv0.Outcome) (sent, recv int64) {
+	sent, recv = meta.Bytes()
+	if sent == 0 {
+		sent = max(out.GetBytesSent(), 0)
+	}
+	if recv == 0 {
+		recv = max(out.GetBytesReceived(), 0)
+	}
+	return sent, recv
 }

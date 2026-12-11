@@ -42,7 +42,7 @@ The descriptor publishes the JSON schema used by compile-time validation. The pa
 
 - One pooled `grpc.ClientConn` per `target` + TLS mode. Connections are closed on `Shutdown`.
 - The host-applied context deadline is the RPC deadline. `codes.DeadlineExceeded` maps to `TIMEOUT`, `codes.Canceled` to `CANCELLED`, `codes.Unavailable` to `ADAPTER_FAULT`, other non-OK codes to `ERROR`.
-- Phase timings on the outcome: `connect`, `ttfb` (nanoseconds).
+- Phase timings on the outcome: `blocked`, `connect`, `sending`, `waiting`, `receiving` (nanoseconds; see `docs/observability-adapters.md`).
 - `captures_json` is `{"grpc_code":"...","body":"...","message_b64":"..."}`. `body` is protobuf field 1 when that field is a length-delimited blob; otherwise empty. `message_b64` is the raw response.
 - Loopback targets are allowed. Link-local and the metadata address `169.254.169.254` are rejected unless `lab` is set and the host is allowlisted. Other hosts must appear in `allow_hosts`.
 - `traceparent` from `Operation.trace_context` is copied into outgoing metadata when present. Secret material from `Prepare` is not stored on the outcome and is not logged.

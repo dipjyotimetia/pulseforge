@@ -167,6 +167,12 @@ message Outcome {
   map<string, int64> phases_nano = 8;
   string error_class = 9;
   string error_message = 10;
+  // Application-level bytes the adapter put on and took off the wire for
+  // this op (payload plus the protocol headers it can see). The engine uses
+  // a field for a direction only when the in-process byte hook reported 0
+  // for it. 0 means not reported.
+  int64 bytes_sent = 11;
+  int64 bytes_received = 12;
 }
 
 message AdapterStats {

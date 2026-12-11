@@ -40,6 +40,53 @@ All deltas are signed monotonic nanoseconds; negative samples indicate clock bug
 
 Percentiles (p50, p95, p99, …) are taken over the population named by the threshold denominator (below).
 
+## Phases (per-operation breakdown)
+
+Besides the four timestamps, an adapter may report where an operation's time went, as named durations in
+`adapterv0.Outcome.phases_nano` (nanoseconds). The canonical names are k6-aligned and defined in
+`engine/opmeta` (`opmeta.Phases`, in this order):
+
+| Phase | Time spent |
+| --- | --- |
+| `blocked` | Waiting for a connection or stream slot before the request could start (HTTP connection-pool wait, gRPC connection ready) |
+| `dns` | Resolving the target's name for a new connection; 0 when the connection was reused |
+| `connect` | TCP connect of a new connection; 0 when reused |
+| `tls` | TLS handshake of a new connection; 0 when reused |
+| `sending` | Writing the request (headers and body) onto the wire |
+| `waiting` | Request fully written to the first response byte (TTFB) |
+| `receiving` | First response byte to the last byte read |
+
+Rules:
+
+- An adapter reports every canonical phase that applies to its protocol, **zeros included**, so a phase's mean is
+  over all requests (k6 parity). Phases that do not apply to a protocol are left out, not sent as 0.
+- Protocol-specific extra names are allowed when they match `^[a-z][a-z0-9_]{0,31}$` (for example WebSocket
+  `handshake`). Other names are dropped. A negative duration is recorded as 0.
+- The engine keeps at most **16 distinct phase names per run** (`opmeta.MaxPhaseNames`): the 7 canonical names
+  always, plus the first 9 extra names it sees. Later extra names are ignored everywhere (evidence, metrics, OTLP).
+  The cap is per process: a fleet whose workers see different extras can merge more.
+- Phases are adapter measurements and are informative: they need not add up to the service latency
+  (`completed − dispatched`). Adapter overhead outside every phase is not attributed, and the headline arrival
+  latency also holds scheduler lag.
+- Phases are recorded for every operation not cut off by the hard end, the same population as the `ops.total`
+  counter, so failed operations are included.
+
+Evidence (nanosecond HDR histograms; values below the 1 µs floor are recorded as 1 µs and render as 0 ms):
+
+| Series | Population |
+| --- | --- |
+| `phase_nano:<phase>` | Every operation of the run |
+| `phase_nano:<phase>:<scenario>.<step>` | Operations of one step, named like the metric labels (`step_<index>` / `scenario_<index>` when the plan has no metric for them) |
+
+The per-step key joins scenario and step with `.`, like plan metric keys: a run-total histogram is stored as
+`histograms/<series>.pb`, so a series key cannot contain `/`. A per-step key longer than 252 bytes is not recorded
+(the run-wide series still is). Phase histograms merge across workers like every other histogram.
+
+**Bytes.** Built-in adapters report application-level bytes (payload plus the protocol headers they can see)
+through `opmeta.AddBytes`; out-of-process adapters set `Outcome.bytes_sent` / `bytes_received`. For each direction
+the engine uses the Outcome field only when `opmeta` reported 0. Counters: `bytes.sent` and `bytes.received`
+(run-wide) and `bytes.<scenario>.sent` / `bytes.<scenario>.received`, recorded for the same population as phases.
+
 ## Objective accounting (ADR-010)
 
 Percentage and rate thresholds apply to **scheduled** operations—the count of operations with a recorded `intended` timestamp in the measurement window—not to attempted-after-drop or completed-only counts.

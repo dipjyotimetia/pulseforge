@@ -13,10 +13,26 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/dipjyotimetia/pulseforge/engine/opmeta"
 )
 
-// RawColumns are the per-request output's columns, in CSV order.
-var RawColumns = []string{"ts", "scenario", "step", "vu", "status", "error_class", "latency_ms", "bytes_sent", "bytes_recv", "worker"}
+// RawColumns are the per-request output's columns, in CSV order: the
+// request columns, then one <phase>_ms column per canonical phase
+// (opmeta.Phases order), empty when the adapter did not report the phase.
+var RawColumns = append([]string{"ts", "scenario", "step", "vu", "status", "error_class", "latency_ms", "bytes_sent", "bytes_recv", "worker"}, rawPhaseColumns...)
+
+// rawPhaseColumns are the phase columns: blocked_ms, dns_ms, ... receiving_ms.
+var rawPhaseColumns = func() []string {
+	out := make([]string, len(opmeta.Phases))
+	for i, p := range opmeta.Phases {
+		out[i] = p + "_ms"
+	}
+	return out
+}()
+
+// rawFixed is the number of columns before the phase columns.
+const rawFixed = 10
 
 // RawRecord is one row of the per-request output.
 type RawRecord struct {
@@ -30,6 +46,9 @@ type RawRecord struct {
 	BytesSent  int64
 	BytesRecv  int64
 	Worker     string
+	// Phases are the op's canonical phase durations; extras are not
+	// written. Only the phases set in Phases.Mask have a value.
+	Phases opmeta.PhaseSet
 }
 
 // RawWriter streams per-request rows to a CSV or JSONL file off the hot path:
@@ -152,11 +171,20 @@ func (w *RawWriter) loop(jsonl bool) {
 	for rec := range w.ch {
 		var err error
 		if jsonl {
-			err = enc.Encode(rawJSON{
+			j := rawJSON{
 				TS: rec.TS.UTC().Format(time.RFC3339Nano), Scenario: rec.Scenario, Step: rec.Step, VU: rec.VU,
 				Status: rec.Status, ErrorClass: rec.ErrorClass, LatencyMs: latencyOrNil(rec.LatencyMs),
 				BytesSent: rec.BytesSent, BytesRecv: rec.BytesRecv, Worker: rec.Worker,
-			})
+			}
+			var ms [opmeta.NumPhases]float64
+			ptrs := [opmeta.NumPhases]**float64{&j.BlockedMs, &j.DNSMs, &j.ConnectMs, &j.TLSMs, &j.SendingMs, &j.WaitingMs, &j.ReceivingMs}
+			for i := range opmeta.NumPhases {
+				if rec.Phases.Has(i) {
+					ms[i] = phaseMs(rec.Phases.Nanos[i])
+					*ptrs[i] = &ms[i]
+				}
+			}
+			err = enc.Encode(j)
 		} else {
 			row[0] = rec.TS.UTC().Format(time.RFC3339Nano)
 			row[1] = rec.Scenario
@@ -171,6 +199,12 @@ func (w *RawWriter) loop(jsonl bool) {
 			row[7] = strconv.FormatInt(rec.BytesSent, 10)
 			row[8] = strconv.FormatInt(rec.BytesRecv, 10)
 			row[9] = rec.Worker
+			for i := range opmeta.NumPhases {
+				row[rawFixed+i] = ""
+				if rec.Phases.Has(i) {
+					row[rawFixed+i] = strconv.FormatFloat(phaseMs(rec.Phases.Nanos[i]), 'f', 3, 64)
+				}
+			}
 			err = cw.Write(row)
 		}
 		if err != nil && w.err == nil {
@@ -200,6 +234,19 @@ type rawJSON struct {
 	BytesSent  int64    `json:"bytes_sent"`
 	BytesRecv  int64    `json:"bytes_recv"`
 	Worker     string   `json:"worker"`
+	// Phase durations in ms; omitted when the adapter did not report them.
+	BlockedMs   *float64 `json:"blocked_ms,omitempty"`
+	DNSMs       *float64 `json:"dns_ms,omitempty"`
+	ConnectMs   *float64 `json:"connect_ms,omitempty"`
+	TLSMs       *float64 `json:"tls_ms,omitempty"`
+	SendingMs   *float64 `json:"sending_ms,omitempty"`
+	WaitingMs   *float64 `json:"waiting_ms,omitempty"`
+	ReceivingMs *float64 `json:"receiving_ms,omitempty"`
+}
+
+// phaseMs is a phase duration in milliseconds, rounded to the microsecond.
+func phaseMs(nanos int64) float64 {
+	return float64((max(nanos, 0)+500)/1000) / 1000
 }
 
 func latencyOrNil(ms float64) *float64 {
