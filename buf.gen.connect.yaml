@@ -1,0 +1,11 @@
+# ConnectRPC handlers and clients for WorkerControl only. The adapter contract
+# stays on grpc-go over Unix sockets. Run by `make proto`.
+version: v2
+inputs:
+  - directory: .
+    paths:
+      - contracts/worker/v0
+plugins:
+  - local: ["go", "tool", "protoc-gen-connect-go"]
+    out: .
+    opt: module=github.com/dipjyotimetia/pulseforge

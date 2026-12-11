@@ -27,10 +27,22 @@ YAML / SDK → Compiler → Plan (digest) → Controller → Workers
 
 See [docs/architecture.md](docs/architecture.md) for components, state machines, and repository layout.
 
+## Quick start
+
+```bash
+go install github.com/dipjyotimetia/pulseforge/cmd/pulseforge@latest
+# or: docker run --rm ghcr.io/dipjyotimetia/pulseforge:latest version
+pulseforge init demo && cd demo
+pulseforge run scenario.yaml --html report.html
+```
+
+The [user guide](docs/guide.md) covers load models (constant, Poisson, staged ramps, closed-loop users), verdicts and exit codes, and distributed runs on Kubernetes.
+
 ## Documentation
 
 | Area | Location |
 | --- | --- |
+| User guide | [docs/guide.md](docs/guide.md) |
 | Architecture | [docs/architecture.md](docs/architecture.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
 | Milestone specs | [docs/specs/](docs/specs/) (start with [SPEC-01](docs/specs/SPEC-01.md)) |
@@ -65,7 +77,8 @@ M1 CLI enforces these; M0 documents the intent here and in specs.
 ## Development
 
 ```bash
-make proto        # compile contracts (protoc + go generate)
+make proto        # regenerate Go code from contracts with Buf
+make proto-lint   # buf lint, format and breaking checks
 make test         # go test ./...
 make conformance  # contract conformance suites
 make lint         # go vet ./...

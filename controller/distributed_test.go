@@ -107,7 +107,7 @@ func TestWorkerCannotActAsAnotherWorker(t *testing.T) {
 	// The victim's lease survived the attempts.
 	up, err := m.UploadEvidence(incomingAuth(victim), &workerv0.UploadEvidenceRequest{
 		RunId: "demo", WorkerId: "b", FencingToken: reg.GetFencingToken(),
-		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: []byte("x")},
+		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: minimalBundle(t)},
 	})
 	if err != nil || !up.GetAccepted() {
 		t.Fatalf("victim upload %+v %v", up, err)
@@ -335,4 +335,103 @@ func zipWithHistogram(t *testing.T, series string, h *hdr.Histogram) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestStartFrameCarriesArrivalBudget(t *testing.T) {
+	m := New(Options{MaxArrivals: 50_000})
+	f := startFrame(0, time.Unix(100, 0), time.Minute, m.budget)
+	if got := f.GetScenarioCommand().GetStart().GetMaxArrivals(); got != 50_000 {
+		t.Fatalf("max arrivals %d", got)
+	}
+}
+
+func TestUploadRequiresZipWithCounters(t *testing.T) {
+	for name, body := range map[string][]byte{
+		"raw bytes":   []byte("not a zip"),
+		"no counters": zipFiles(t, map[string][]byte{"plan.pb": []byte("p")}),
+		"nested only": zipFiles(t, map[string][]byte{"x/counters.pb": nil}),
+	} {
+		if _, err := inspectBundle(body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := inspectBundle(minimalBundle(t)); err != nil {
+		t.Fatalf("minimal bundle: %v", err)
+	}
+}
+
+func zipFiles(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// A reconnecting worker's newer Session stream replaces the older one, so
+// commands are never split between two streams.
+func TestNewSessionSupersedesOld(t *testing.T) {
+	op := operator()
+	m := New(Options{Secret: testSecret, Dir: t.TempDir()})
+	plan := testPlan("demo", int64(time.Minute), 1)
+	if err := m.Open(op, plan); err != nil {
+		t.Fatal(err)
+	}
+	sum, _ := canonical.Digest(plan)
+	client := bufClient(t, m)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	auth := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+IssueToken(testSecret, RoleWorker, "w"), "worker-id", "w")
+	if _, err := client.Register(auth, &workerv0.RegisterRequest{
+		RunId: "demo", WorkerInstanceId: "w", PlanContentDigest: sum[:],
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitGen := func(want uint64) {
+		t.Helper()
+		for i := 0; i < 500; i++ {
+			m.mu.Lock()
+			got := m.workers["w"].sessGen
+			m.mu.Unlock()
+			if got >= want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("session %d never attached", want)
+	}
+	old, err := client.Session(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGen(1)
+	fresh, err := client.Session(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitGen(2)
+	if _, err := old.Recv(); status.Code(err) != codes.Aborted {
+		t.Fatalf("old session: %v", err)
+	}
+	if err := m.Start(op, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := fresh.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.GetScenarioCommand().GetStart() == nil {
+		t.Fatalf("new session frame %+v", frame)
+	}
 }

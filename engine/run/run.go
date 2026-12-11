@@ -42,14 +42,21 @@ import (
 const (
 	defaultHardEnd     = 30 * time.Second
 	defaultMaxArrivals = 10_000
-	safetyCap          = 10_000
 )
+
+// SafetyCap is the arrival count above which a run needs an explicit
+// high-load opt-in.
+const SafetyCap = safetyCap
+
+const safetyCap = 10_000
 
 // Config is one standalone run.
 type Config struct {
-	Plan        *planv0.Plan
-	AllowHosts  []string
-	Lab         bool
+	Plan       *planv0.Plan
+	AllowHosts []string
+	Lab        bool
+	// Executors is how many journeys may run at once. Non-positive sizes the
+	// pool from the active scenarios' in-flight ceilings (see DefaultExecutors).
 	Executors   int
 	MaxArrivals uint64
 	HardEnd     time.Duration
@@ -83,6 +90,9 @@ type Config struct {
 	// OTELEndpoint is an OTLP HTTP host:port. Empty keeps metrics in-process.
 	OTELEndpoint string
 	OTELInsecure bool
+	// MetricsListen serves live Prometheus metrics at http://<addr>/metrics
+	// for the length of the run. Empty disables it.
+	MetricsListen string
 	// Correlator is the process-wide mailbox. Nil selects a new engine.
 	Correlator *correlator.Engine
 	// Hook runs a plan hook command. Nil records the command and succeeds.
@@ -98,7 +108,11 @@ type Summary struct {
 	Dispatched uint64
 	Misses     int
 	Failed     uint64
-	Trace      []interp.StepTrace
+	// Completed counts journeys that finished with every op OK.
+	Completed uint64
+	// Interrupted counts journeys the hard end cut off.
+	Interrupted uint64
+	Trace       []interp.StepTrace
 }
 
 // Execute runs the plan to a hard end and writes an evidence bundle.
@@ -110,7 +124,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		ctx = context.Background()
 	}
 	if cfg.Executors <= 0 {
-		cfg.Executors = 1
+		cfg.Executors = DefaultExecutors(cfg.Plan, cfg.Scenarios)
 	}
 	if cfg.RunID == "" {
 		cfg.RunID = fmt.Sprintf("run-%d", time.Now().UnixNano())
@@ -178,6 +192,15 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	defer tables.Close()
 
 	rec := record.New()
+	if cfg.MetricsListen != "" {
+		addr, merr := serveMetrics(ctx, cfg.MetricsListen, cfg.RunID, rec)
+		if merr != nil {
+			return Summary{ExitCode: 3}, merr
+		}
+		if cfg.Status != nil {
+			fmt.Fprintf(cfg.Status, "metrics: http://%s/metrics\n", addr)
+		}
+	}
 	clock := port.NewSystem()
 	h := host.New(host.Options{
 		Clock:          clock,
@@ -189,8 +212,12 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	h.Register("grpc", grpcadapter.New())
 	h.Register("grpcstream", grpcstream.New())
 	h.Register("websocket", ws.New())
-	h.Register("pubsub", pubsub.New())
-	h.Register("temporal", temporal.New(nil))
+	ps, tc, err := realBackends(allow)
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	h.Register("pubsub", ps)
+	h.Register("temporal", tc)
 	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
 		return "", errors.New("driver: no step handler configured")
 	}))
@@ -266,15 +293,16 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		engine = correlator.New()
 	}
 
-	keys := metricKeys(cfg.Plan)
+	keys := newMetricRouter(cfg.Plan)
 	var (
-		mu      sync.Mutex
-		traces  []interp.StepTrace
-		lag     []int64
-		failed  atomic.Uint64
-		started atomic.Uint64
-		doneN   atomic.Uint64
-		missN   atomic.Uint64
+		mu     sync.Mutex
+		traces []interp.StepTrace
+		failed atomic.Uint64
+		// interruptedN counts journeys the hard end cut off.
+		interruptedN atomic.Uint64
+		started      atomic.Uint64
+		doneN        atomic.Uint64
+		missN        atomic.Uint64
 	)
 	var aborted atomic.Bool
 
@@ -282,12 +310,92 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if queueCap <= 0 {
 		queueCap = 64
 	}
-	jobs := make([]chan scheduler.Dispatch, cfg.Executors)
-	for i := range jobs {
-		jobs[i] = make(chan scheduler.Dispatch, queueCap)
-	}
+	// One shared queue feeds every executor, so a slow journey never strands
+	// arrivals behind it while other executors sit idle. The scheduler still
+	// bounds admission per lane (QueueCap) and per scenario (in-flight
+	// ceiling), so the queue never holds more than Executors*QueueCap.
+	jobs := make(chan scheduler.Dispatch, cfg.Executors*queueCap)
 	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
 	start := clock.Mono()
+
+	// runJourney runs one session of scenario. openLoop journeys come from
+	// the arrival scheduler and feed the scheduler-lag series; closed-loop
+	// (vus) iterations start when the user is ready, so they have no lag.
+	runJourney := func(scenario uint32, index uint64, intended int64, openLoop bool) {
+		if cfg.Hold != nil {
+			cfg.Hold(ctx)
+		}
+		_ = hooks.SessionAll(ctx)
+		slots := rowSlots(tables)
+		sctx, endSpan := pipe.StartSession(ctx, "session")
+		defer endSpan()
+		res, err := interp.Execute(sctx, interp.Request{
+			Plan:         cfg.Plan,
+			Scenario:     scenario,
+			Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
+			Shard:        int64(cfg.ShardID),
+			ArrivalIndex: int64(index),
+			SessionKey:   fmt.Sprintf("%s-%d-%d", cfg.RunID, scenario, index),
+			Clock:        clock,
+			Adapter:      wrapped,
+			Correlator:   engine,
+			Debug:        cfg.Debug,
+			InitialSlots: slots,
+			IntendedMono: intended,
+			Pool:         pool,
+		})
+		started.Add(1)
+		ok := err == nil && res.Status == interp.StatusCompleted
+		for _, op := range res.Ops {
+			if !op.OK {
+				ok = false
+			}
+		}
+		// A journey cut off by the hard end (or a cancelled run)
+		// is interrupted, not failed: the target did nothing
+		// wrong. Its unfinished ops carry no latency.
+		interrupted := !ok && ctx.Err() != nil
+		switch {
+		case ok:
+			doneN.Add(1)
+			rec.Add("ops.completed", 1)
+			rec.Add("completed", 1)
+		case interrupted:
+			interruptedN.Add(1)
+			rec.Add("interrupted", 1)
+		default:
+			failed.Add(1)
+			rec.Add("ops.errors", 1)
+		}
+		for _, op := range res.Ops {
+			if op.Intended <= 0 || op.Completed < op.Intended {
+				continue
+			}
+			if interrupted && !op.OK {
+				continue
+			}
+			lat := op.Completed - op.Intended
+			for _, key := range keys.forOp(op.MetricID) {
+				rec.Add(key, 1)
+				rec.Observe(key, lat)
+				pipe.RecordLatency(sctx, key, lat)
+			}
+			// Scheduler lag belongs to the op the scheduler
+			// dispatched, not to later steps of the journey.
+			if openLoop && op.FirstOfJourney && op.Dispatched > 0 {
+				delta := op.Dispatched - op.Intended
+				if delta < 0 {
+					delta = 0
+				}
+				rec.NoteLag(delta)
+			}
+		}
+		if cfg.Debug && len(res.Trace) > 0 {
+			mu.Lock()
+			traces = append(traces, res.Trace...)
+			mu.Unlock()
+		}
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < cfg.Executors; i++ {
@@ -297,72 +405,53 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			for d := range ch {
 				func() {
 					defer d.Done()
-					if cfg.Hold != nil {
-						cfg.Hold(ctx)
-					}
-					_ = hooks.SessionAll(ctx)
-					slots := rowSlots(tables)
-					sctx, endSpan := pipe.StartSession(ctx, "session")
-					defer endSpan()
-					res, err := interp.Execute(sctx, interp.Request{
-						Plan:         cfg.Plan,
-						Scenario:     d.Arrival.Scenario,
-						Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
-						Shard:        int64(cfg.ShardID),
-						ArrivalIndex: int64(d.Arrival.Index),
-						SessionKey:   fmt.Sprintf("%s-%d-%d", cfg.RunID, d.Arrival.Scenario, d.Arrival.Index),
-						Clock:        clock,
-						Adapter:      wrapped,
-						Correlator:   engine,
-						Debug:        cfg.Debug,
-						InitialSlots: slots,
-						IntendedMono: d.Arrival.IntendedMono,
-						Pool:         pool,
-					})
-					started.Add(1)
-					ok := err == nil && res.Status == interp.StatusCompleted
-					for _, op := range res.Ops {
-						if !op.OK {
-							ok = false
-						}
-					}
-					if ok {
-						doneN.Add(1)
-						rec.Add("ops.completed", 1)
-						rec.Add("completed", 1)
-					} else {
-						failed.Add(1)
-						rec.Add("ops.errors", 1)
-					}
-					for _, op := range res.Ops {
-						if op.Intended <= 0 || op.Completed < op.Intended {
-							continue
-						}
-						lat := op.Completed - op.Intended
-						for _, key := range keys {
-							rec.Add(key, 1)
-							rec.Observe(key, lat)
-							pipe.RecordLatency(sctx, key, lat)
-						}
-						if op.Dispatched > 0 {
-							delta := op.Dispatched - op.Intended
-							if delta < 0 {
-								delta = 0
-							}
-							rec.NoteLag(delta)
-							mu.Lock()
-							lag = append(lag, delta)
-							mu.Unlock()
-						}
-					}
-					if cfg.Debug && len(res.Trace) > 0 {
-						mu.Lock()
-						traces = append(traces, res.Trace...)
-						mu.Unlock()
-					}
+					runJourney(d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono, true)
 				}()
 			}
-		}(jobs[i])
+		}(jobs)
+	}
+
+	// Closed-loop scenarios: each virtual user runs the journey back to back
+	// (with its think time between iterations) until the hard end.
+	var vuWG sync.WaitGroup
+	shards := uint64(cfg.ShardCount)
+	if shards == 0 {
+		shards = 1
+	}
+	for si, sc := range cfg.Plan.GetScenarios() {
+		if !scenarioActive(cfg.Scenarios, uint32(si)) {
+			continue
+		}
+		vus, ok, verr := scheduler.ParseVUs(sc.GetWorkloadModel())
+		if !ok || verr != nil {
+			continue
+		}
+		users := scheduler.ShardUsers(vus.Users, cfg.ShardID, cfg.ShardCount)
+		if users == 0 {
+			continue
+		}
+		stride := uint64(users)
+		for u := 0; u < users; u++ {
+			vuWG.Add(1)
+			go func(scenario uint32, user uint64, think time.Duration) {
+				defer vuWG.Done()
+				for iter := uint64(0); ctx.Err() == nil; iter++ {
+					if cfg.Pause != nil && cfg.Pause() {
+						if clock.Sleep(ctx, 10*time.Millisecond) != nil {
+							return
+						}
+						continue
+					}
+					// Unique per scenario across users and shards.
+					index := (iter*stride+user)*shards + uint64(cfg.ShardID)
+					rec.Add("vu_iterations", 1)
+					runJourney(scenario, index, clock.Mono(), false)
+					if think > 0 && clock.Sleep(ctx, think) != nil {
+						return
+					}
+				}
+			}(uint32(si), uint64(u), vus.Think)
+		}
 	}
 
 	stopStatus := make(chan struct{})
@@ -374,10 +463,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			case <-stopStatus:
 				return
 			case <-t.C:
-				mu.Lock()
-				lagCopy := append([]int64(nil), lag...)
-				mu.Unlock()
-				writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), lagCopy)
+				writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
 			}
 		}
 	}()
@@ -394,9 +480,8 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		OnlyScenarios: cfg.Scenarios,
 		Paused:        cfg.Pause,
 	}, clock, func(d scheduler.Dispatch) {
-		ch := jobs[d.Executor]
 		select {
-		case ch <- d:
+		case jobs <- d:
 			rec.Add("scheduled", 1)
 			rec.Add("dispatched", 1)
 		case <-ctx.Done():
@@ -406,9 +491,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			missN.Add(1)
 			rec.NoteMiss("cancelled")
 		default:
+			// The executor queue is full: the arrival is dropped. A drop is
+			// a missed arrival for the open-loop gate; "dropped" keeps the
+			// breakdown.
 			d.Done()
 			rec.Add("scheduled", 1)
 			rec.Add("dropped", 1)
+			rec.Add("missed", 1)
+			missN.Add(1)
 			rec.NoteMiss("queue_full")
 		}
 	})
@@ -417,10 +507,9 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		cancel()
 		err = nil
 	}
-	for _, ch := range jobs {
-		close(ch)
-	}
+	close(jobs)
 	wg.Wait()
+	vuWG.Wait()
 	close(stopStatus)
 
 	for _, m := range misses {
@@ -439,19 +528,20 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		default:
 			rec.Add("scheduled", 1)
 			rec.Add("dropped", 1)
+			rec.Add("missed", 1)
+			missN.Add(1)
 			rec.NoteMiss(string(m.Cause))
 		}
 	}
 	rec.SampleCPU()
 	mu.Lock()
-	lagCopy := append([]int64(nil), lag...)
 	traceCopy := append([]interp.StepTrace(nil), traces...)
 	mu.Unlock()
 	pipe.RecordCounters(ctx, rec.Counters())
 	for series, hist := range rec.Histograms() {
 		pipe.RecordLatency(ctx, series, histogramP99(hist))
 	}
-	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), lagCopy)
+	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
 	if err != nil && started.Load() == 0 && !aborted.Load() {
 		return Summary{ExitCode: 3}, err
 	}
@@ -482,9 +572,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 
 	journeys := &evidencev0.JourneyOutcomes{
-		JourneysStarted:   started.Load(),
-		JourneysCompleted: doneN.Load(),
-		JourneysFailed:    failed.Load(),
+		JourneysStarted:     started.Load(),
+		JourneysCompleted:   doneN.Load(),
+		JourneysFailed:      failed.Load(),
+		JourneysInterrupted: interruptedN.Load(),
 	}
 	if werr := bundle.Write(cfg.OutDir, bundle.Files{
 		RunID:         cfg.RunID,
@@ -506,14 +597,69 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, werr
 	}
 	return Summary{
-		ExitCode:   report.ExitCode,
-		Report:     report,
-		BundleDir:  cfg.OutDir,
-		Dispatched: started.Load(),
-		Misses:     len(misses),
-		Failed:     failed.Load(),
-		Trace:      traceCopy,
+		ExitCode:    report.ExitCode,
+		Report:      report,
+		BundleDir:   cfg.OutDir,
+		Dispatched:  started.Load(),
+		Misses:      len(misses),
+		Failed:      failed.Load(),
+		Interrupted: interruptedN.Load(),
+		Completed:   doneN.Load(),
+		Trace:       traceCopy,
 	}, nil
+}
+
+// Executor pool bounds for DefaultExecutors.
+const (
+	// unboundedScenarioExecutors sizes a scenario that sets no in-flight
+	// ceiling.
+	unboundedScenarioExecutors = 256
+	maxDefaultExecutors        = 4096
+)
+
+// DefaultExecutors sizes the executor pool so every active scenario can
+// reach its in-flight ceiling: the sum of the ceilings, with 256 for a
+// scenario that sets none, capped at 4096. Only listed scenarios count when
+// only is non-empty. Closed-loop (vus) scenarios do not use the pool.
+func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
+	want := make(map[uint32]bool, len(only))
+	for _, s := range only {
+		want[s] = true
+	}
+	n := 0
+	for i, sc := range plan.GetScenarios() {
+		if sc == nil || (len(want) > 0 && !want[uint32(i)]) {
+			continue
+		}
+		// Closed-loop users run on their own goroutines.
+		if _, vu, _ := scheduler.ParseVUs(sc.GetWorkloadModel()); vu {
+			continue
+		}
+		c := int(sc.GetInFlightCeiling())
+		if c <= 0 {
+			c = unboundedScenarioExecutors
+		}
+		n += c
+		if n >= maxDefaultExecutors {
+			return maxDefaultExecutors
+		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+func scenarioActive(only []uint32, index uint32) bool {
+	if len(only) == 0 {
+		return true
+	}
+	for _, s := range only {
+		if s == index {
+			return true
+		}
+	}
+	return false
 }
 
 func sessionSlots(plan *planv0.Plan) int {
@@ -579,11 +725,13 @@ func appendAllow(path, host string) error {
 	return err
 }
 
-func writeStatus(w io.Writer, started, done, failed uint64, misses int, lag []int64) {
+// schedulerLagSeries is the recorder's scheduler-lag histogram.
+const schedulerLagSeries = "scheduler_lag_nano"
+
+func writeStatus(w io.Writer, started, done, failed uint64, misses int, p99 int64) {
 	if w == nil {
 		return
 	}
-	p99 := scheduler.P99(lag)
 	fmt.Fprintf(w, "arrivals %d completed %d failed %d missed %d p99_sched_lag_ns %d\n",
 		started, done, failed, misses, p99)
 }
@@ -608,15 +756,59 @@ func rowSlots(set *data.Set) []string {
 	return out
 }
 
-func metricKeys(plan *planv0.Plan) []string {
-	var keys []string
-	for _, m := range plan.GetMetrics() {
+// metricRouter maps an operation to the metric series it feeds.
+//
+// The compiler binds each metric to the step it names through the step's
+// 1-based metric_id. An op feeds every metric that names the same scenario
+// and step as its step's metric (one step can carry several measures).
+// Plans with metrics but no bound step (compiled before binding existed, or
+// built by hand) fall back to recording every op into every metric, which
+// is only correct for single-metric plans.
+type metricRouter struct {
+	all    []string
+	byStep map[uint32][]string
+	legacy bool
+}
+
+func newMetricRouter(plan *planv0.Plan) metricRouter {
+	r := metricRouter{byStep: map[uint32][]string{}}
+	metrics := plan.GetMetrics()
+	for _, m := range metrics {
 		if m == nil {
 			continue
 		}
-		keys = append(keys, m.GetScenario()+"."+m.GetStep()+"."+m.GetMeasure())
+		r.all = append(r.all, metricKey(m))
 	}
-	return keys
+	bound := false
+	for _, st := range plan.GetSteps() {
+		id := st.GetMetricId()
+		if id == 0 || int(id) > len(metrics) || metrics[id-1] == nil {
+			continue
+		}
+		bound = true
+		if _, done := r.byStep[id]; done {
+			continue
+		}
+		head := metrics[id-1]
+		for _, m := range metrics {
+			if m != nil && m.GetScenario() == head.GetScenario() && m.GetStep() == head.GetStep() {
+				r.byStep[id] = append(r.byStep[id], metricKey(m))
+			}
+		}
+	}
+	r.legacy = !bound && len(r.all) > 0
+	return r
+}
+
+func (r metricRouter) forOp(metricID uint32) []string {
+	if r.legacy {
+		return r.all
+	}
+	return r.byStep[metricID]
+}
+
+func metricKey(m *planv0.MetricDef) string {
+	return m.GetScenario() + "." + m.GetStep() + "." + m.GetMeasure()
 }
 
 func allowSet(plan *planv0.Plan, extra []string) map[string]struct{} {
@@ -733,4 +925,33 @@ func LoadSummary(dir string) (verdict.Report, error) {
 		rep.ExitCode = 0
 	}
 	return rep, nil
+}
+
+// realBackends picks the Pub/Sub and Temporal backends. With
+// PULSEFORGE_PUBSUB_PROJECT or PULSEFORGE_TEMPORAL_HTTP set the adapters talk
+// to the real service, whose host must be allowlisted like any target;
+// otherwise they use their in-memory stand-ins.
+func realBackends(allow map[string]struct{}) (*pubsub.Adapter, *temporal.Adapter, error) {
+	ps := pubsub.New()
+	gcp, err := pubsub.FromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
+	if gcp != nil {
+		if _, ok := allow[strings.ToLower(gcp.Host())]; !ok {
+			return nil, nil, fmt.Errorf("run: Pub/Sub host %s is not allowlisted", gcp.Host())
+		}
+		ps.SetBackend(gcp)
+	}
+	tc, err := temporal.FromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
+	if tc == nil {
+		return ps, temporal.New(nil), nil
+	}
+	if _, ok := allow[strings.ToLower(tc.Host())]; !ok {
+		return nil, nil, fmt.Errorf("run: Temporal host %s is not allowlisted", tc.Host())
+	}
+	return ps, temporal.New(tc), nil
 }

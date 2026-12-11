@@ -369,7 +369,7 @@ func TestRunWorkerPauseResume(t *testing.T) {
 		if !waitFor(func() bool { return !cfg.Pause() }) {
 			t.Error("resume never reached the engine")
 		}
-		return run.Summary{BundleDir: t.TempDir()}, nil
+		return run.Summary{BundleDir: bundleDir(t)}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

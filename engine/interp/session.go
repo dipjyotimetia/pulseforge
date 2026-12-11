@@ -37,7 +37,11 @@ type Session struct {
 	outcome  *adapterv0.Outcome
 	detail   string
 	intended int64
-	samples  []OpSample
+	// opsStarted is set once the journey has issued its first op.
+	opsStarted bool
+	// forked marks a branch session started by FORK.
+	forked  bool
+	samples []OpSample
 }
 
 type forkFrame struct {
@@ -72,6 +76,8 @@ func (s *Session) reset() {
 	s.detail = ""
 	s.outcome = nil
 	s.intended = 0
+	s.opsStarted = false
+	s.forked = false
 	s.samples = s.samples[:0]
 	s.detach()
 }

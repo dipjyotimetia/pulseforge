@@ -1,0 +1,203 @@
+# PulseForge user guide
+
+This guide covers installing PulseForge, writing a scenario, choosing a load
+model, reading the verdict, and running distributed. For internals see
+[architecture.md](architecture.md).
+
+## Install
+
+- **Binary:** download an archive for your platform from the GitHub release
+  page, or `go install github.com/dipjyotimetia/pulseforge/cmd/pulseforge@latest`.
+- **Container:** `docker run --rm ghcr.io/dipjyotimetia/pulseforge:latest version`.
+  The image is distroless, runs as nonroot, and its entrypoint is `pulseforge`.
+
+`pulseforge version` prints the build.
+
+## A first scenario
+
+```yaml
+name: checkout
+seed: 1
+hardEnd: 60s
+allowHosts: [api.example.test]
+scenarios:
+  - name: browse
+    workload: constant:50/s
+    overload: Drop          # Drop (default), Queue or Abort
+    inFlight: 64            # concurrent journeys this scenario may have
+    slots: 2
+    steps:
+      - name: list
+        op: http
+        kind: get
+        url: https://api.example.test/items
+        timeout: 2s
+      - end: true
+metrics:
+  - {scenario: browse, step: list, measure: latency_nano}
+thresholds:
+  # metric is the index into metrics; limits are in nanoseconds.
+  - {metric: 0, statistic: p99, comparison: lte, limit: 250000000, window: steady}
+```
+
+```bash
+pulseforge validate checkout.yaml
+pulseforge run checkout.yaml --out evidence --html report.html
+```
+
+Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops at
+`hardEnd`.
+
+### Requests with headers and bodies
+
+```yaml
+      - name: add_to_cart
+        op: http
+        kind: post            # get, post, put, patch, delete, or request + method
+        url: https://api.example.test/cart
+        headers:
+          Content-Type: application/json
+          Authorization: "Bearer {{0}}"
+        body: '{"sku": "{{1}}", "qty": 1}'
+        timeout: 2s
+```
+
+`{{N}}` inserts session slot N (set by `set` steps, captures or data
+sources). Every request also carries an `Idempotency-Key` header unique to
+the run and operation.
+
+## Other protocols
+
+| Op | Kinds | Backend |
+| --- | --- | --- |
+| `http` | get, post, put, patch, delete, request | HTTP/1.1 and HTTP/2 |
+| `grpc` | unary | gRPC unary calls |
+| `grpcstream` | bidi | gRPC bidirectional streams |
+| `websocket` | websocket | WebSocket |
+| `kafka` (sidecar) | produce, consume | Kafka (`adapters/kafka`) |
+| `pubsub` | publish, pull | In memory; Google Cloud Pub/Sub when `PULSEFORGE_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `PULSEFORGE_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
+| `temporal` | start_workflow, signal, query | In memory; a real cluster's HTTP API when `PULSEFORGE_TEMPORAL_HTTP` is set (with `PULSEFORGE_TEMPORAL_NAMESPACE`, `PULSEFORGE_TEMPORAL_TASK_QUEUE`, `PULSEFORGE_TEMPORAL_API_KEY`) |
+
+The Pub/Sub and Temporal hosts must be in `allowHosts` like any target.
+
+## Load models
+
+| Workload | Model | Like |
+| --- | --- | --- |
+| `constant:N/s` | Open loop, evenly spaced arrivals | k6 constant-arrival-rate, JMeter Throughput Shaping |
+| `poisson:N/s` | Open loop, random (seeded) gaps | Realistic independent users |
+| `ramp:A-B/s` | Open loop, rate moves from A to B across the arrival budget | |
+| `stages:` | Open loop, rate follows a piecewise-linear curve over time | k6 ramping-arrival-rate |
+| `vus:N[,think=DUR]` | Closed loop: N users repeat the journey | Locust users, JMeter thread groups, k6 constant-vus |
+| `closed:N` | N arrivals at once (or spaced by the think time) | k6 shared-iterations |
+
+Any open-loop workload takes `,weight=W` to scale its rate.
+
+Staged profile: ramp from 0 to 200/s over 2 minutes, hold for 10 minutes,
+ramp down over 1 minute.
+
+```yaml
+scenarios:
+  - name: peak
+    startRate: 0/s
+    stages:
+      - duration: 2m
+        target: 200/s
+      - duration: 10m
+        target: 200/s
+      - duration: 1m
+        target: 0/s
+    inFlight: 512
+    steps: [...]
+```
+
+Open-loop arrivals are scheduled whether or not earlier ones finished, so a
+slow target shows up as latency and missed arrivals instead of quietly
+lowering the load (no coordinated omission). Closed-loop users measure what N
+concurrent users experience; their iterations do not count toward the
+missed-arrival or scheduler-lag gates.
+
+### Concurrency
+
+Journeys run on an executor pool sized from the scenarios' `inFlight`
+ceilings (256 for a scenario without one, at most 4096). Override it with
+`run --executors N`. A journey still running at the hard end is counted as
+`interrupted`, not failed.
+
+### Live metrics
+
+`run --metrics-listen 127.0.0.1:9464` (and `worker --metrics-listen`) serves
+Prometheus metrics for the length of the run: every counter as
+`pulseforge_<name>_total` and each latency series as the
+`pulseforge_latency_seconds` summary (p50 to p99.9).
+
+### Arrival cap
+
+A single run is capped at 10,000 arrivals per scenario unless you pass
+`--max-arrivals N --allow-high-load`. The cap guards against typos like
+`constant:50000/s`.
+
+## Verdicts and exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Valid run, every objective passed |
+| 1 | Valid run, an objective (threshold) failed or journeys failed |
+| 2 | Invalid run: the generator could not keep its promises (missed arrivals over 0.1%, p99 scheduler lag over 2 ms, a worker lost, and so on) |
+| 3 | Tool or configuration error |
+
+The evidence directory holds the plan, counters, HDR histograms per metric,
+`validity.json`, `objectives.json` and `summary.json`. `pulseforge report
+<dir>` recomputes the summary from it.
+
+## Distributed runs
+
+One controller shards the plan across workers; each worker runs its shard
+and uploads evidence; the controller merges histograms and computes one
+fleet verdict.
+
+```bash
+export PULSEFORGE_SECRET=$(openssl rand -hex 32)
+pulseforge controller checkout.yaml --workers 4 --auto \
+  --max-arrivals 200000 --allow-high-load \
+  --tls-cert server.crt --tls-key server.key
+# on each worker host
+PULSEFORGE_SUBJECT=$(hostname) pulseforge worker checkout.yaml \
+  --controller ctrl:9090 --tls-ca ca.crt
+```
+
+On Kubernetes, render Jobs instead:
+
+```bash
+kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
+pulseforge provision checkout.yaml --image ghcr.io/dipjyotimetia/pulseforge:latest \
+  --workers 4 --namespace load --tls-secret pulseforge-tls | kubectl apply -f -
+```
+
+While a run is live, the controller's address also serves a dashboard at
+`/` (paste a token from `pulseforge token --role viewer --subject you`), `GET /api/status` as JSON, and Prometheus gauges at
+`/metrics`. Operators can stream the same status with the `Watch` RPC from
+any Connect or gRPC client, for example:
+
+```bash
+buf curl --protocol grpc --header "Authorization: Bearer $TOKEN" \
+  http://ctrl:9090/pulseforge.worker.v0.WorkerControl/Watch
+```
+
+The controller Job exits with the fleet verdict code. A worker that dies
+mid-run is replaced, but the run is judged invalid (exit 2), because part of
+the load was not offered as planned.
+
+## Coming from other tools
+
+`pulseforge import <format> <file>` writes a scenario to stdout:
+
+| Format | Input | Notes |
+| --- | --- | --- |
+| `jmeter` | JMeter `.jmx` | Thread groups become `vus` scenarios with the scheduler duration as the hard end; HTTP samplers keep defaults, header managers in scope, query/form arguments or raw bodies; timers become pauses or think time. Assertions, extractors, `${...}` variables and other unmapped elements are listed as comments. |
+| `har` | Browser HAR capture | Replays document and API calls with methods, headers and bodies. `--include-assets` keeps images, CSS, fonts and scripts; `--keep-pauses` replays recorded gaps. Cookies and pseudo-headers are dropped. |
+| `k6` | k6 script | `http.get/post/put/patch/del` calls, plus `vus` and `duration` options. |
+| `vegeta` | Vegeta targets | `METHOD url` lines. |
+
+Review imported files before running them: recorded auth headers are copied
+as-is.

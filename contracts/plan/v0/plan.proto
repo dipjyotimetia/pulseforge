@@ -50,6 +50,8 @@ message Step {
   uint32 template_id = 4;
   repeated uint32 capture_ids = 5;
   int64 timeout_nano = 6;
+  // 1-based index into Plan.metrics of the metric this step's operations
+  // feed; 0 means none.
   uint32 metric_id = 7;
   uint32 subscription_id = 8;
   uint32 key_expr_id = 9;
@@ -95,6 +97,10 @@ message TemplateSegment {
     bytes literal = 1;
     uint32 slot = 2;
   }
+  // When set on a slot segment, the slot value is escaped for the inside of
+  // a JSON string. The compiler sets it for slots placed in a JSON payload
+  // (HTTP headers and bodies) so a value holding a quote cannot break it.
+  bool json_escape = 3;
 }
 
 message Expression {

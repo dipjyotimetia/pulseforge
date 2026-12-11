@@ -1,7 +1,9 @@
 package compiler
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"math"
 	"regexp"
 	"strconv"
@@ -17,7 +19,17 @@ import (
 // with an optional ,weight=N suffix. The whole token is preserved on the plan.
 var workloadRe = regexp.MustCompile(`^(constant:\d+/s|poisson:\d+/s|ramp:\d+-\d+/s|closed:\d+)(,weight=\d+)?$`)
 
-func validWorkload(s string) bool { return workloadRe.MatchString(s) }
+// validWorkload also accepts the staged ("stages:...") and closed-loop
+// ("vus:N[,think=DUR]") forms, which the scheduler parses.
+func validWorkload(s string) bool {
+	if workloadRe.MatchString(s) {
+		return true
+	}
+	if strings.HasPrefix(s, "stages:") || strings.HasPrefix(s, "vus:") {
+		return scheduler.ValidateWorkload(s) == nil
+	}
+	return false
+}
 
 func validOverload(s string) bool {
 	switch s {
@@ -253,18 +265,34 @@ func slotSegment(slot uint32) *planv0.TemplateSegment {
 // splitTemplate splits url on {{N}} / {{slotN}} spans. Non-slot substitutions are diagnostics.
 // An empty url still yields a template so template_id can be set.
 func (b *builder) splitTemplate(raw string, slots uint32, n *yNode, field string) uint32 {
+	segs := b.templateSegments(raw, slots, n, field, false)
+	id := uint32(len(b.plan.Templates))
+	b.plan.Templates = append(b.plan.Templates, &planv0.Template{Segments: segs})
+	return id
+}
+
+// templateSegments splits raw on {{N}} / {{slotN}} spans. With jsonEscape,
+// literals are escaped for the inside of a JSON string and slot segments
+// are marked so the interpreter escapes their values too.
+func (b *builder) templateSegments(raw string, slots uint32, n *yNode, field string, jsonEscape bool) []*planv0.TemplateSegment {
 	var segs []*planv0.TemplateSegment
+	lit := func(s string) *planv0.TemplateSegment {
+		if jsonEscape {
+			s = jsonInner(s)
+		}
+		return literalSegment(s)
+	}
 	rest := raw
 	for {
 		i := strings.Index(rest, "{{")
 		if i < 0 {
 			if rest != "" {
-				segs = append(segs, literalSegment(rest))
+				segs = append(segs, lit(rest))
 			}
 			break
 		}
 		if i > 0 {
-			segs = append(segs, literalSegment(rest[:i]))
+			segs = append(segs, lit(rest[:i]))
 		}
 		jrel := strings.Index(rest[i+2:], "}}")
 		if jrel < 0 {
@@ -275,9 +303,20 @@ func (b *builder) splitTemplate(raw string, slots uint32, n *yNode, field string
 		rest = rest[i+2+jrel+2:]
 		b.appendTemplateSlot(inner, slots, n, field, &segs)
 	}
-	id := uint32(len(b.plan.Templates))
-	b.plan.Templates = append(b.plan.Templates, &planv0.Template{Segments: segs})
-	return id
+	if jsonEscape {
+		for _, sg := range segs {
+			if _, ok := sg.GetPart().(*planv0.TemplateSegment_Slot); ok {
+				sg.JsonEscape = true
+			}
+		}
+	}
+	return segs
+}
+
+// jsonInner is s encoded as a JSON string, without the surrounding quotes.
+func jsonInner(s string) string {
+	raw, _ := json.Marshal(s)
+	return string(raw[1 : len(raw)-1])
 }
 
 func (b *builder) appendTemplateSlot(inner string, slots uint32, n *yNode, field string, segs *[]*planv0.TemplateSegment) {

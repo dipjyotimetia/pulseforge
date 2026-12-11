@@ -2,20 +2,28 @@ package compiler
 
 import (
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"sort"
 	"strconv"
+	"strings"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
 )
 
 type builder struct {
-	plan        *planv0.Plan
-	env         *pfcel.Env
-	diags       []Diagnostic
-	rootFile    string
-	emitted     []emitted
-	names       map[string]int
-	ranges      []scenRange
+	plan     *planv0.Plan
+	env      *pfcel.Env
+	diags    []Diagnostic
+	rootFile string
+	emitted  []emitted
+	names    map[string]int
+	ranges   []scenRange
+	// curScenario is the name of the scenario whose steps are being emitted.
+	curScenario string
+	// stepByName maps a (scenario, step) name pair to its emitted index, so
+	// metrics can be bound to the step they measure.
+	stepByName  map[[2]string]int
 	cardinality uint32
 }
 
@@ -238,6 +246,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 	allowed := map[string]bool{
 		"name": true, "workload": true, "overload": true, "slots": true,
 		"inFlight": true, "phases": true, "entry": true, "steps": true,
+		"stages": true, "startRate": true,
 	}
 	seen := map[string]bool{}
 	for i, item := range n.items {
@@ -265,12 +274,23 @@ func (b *builder) buildScenarios(doc *yNode) {
 			}
 			seen[name] = true
 		}
+		b.curScenario = name
 		b.buildScenario(item, i, field)
 	}
 }
 
 func (b *builder) buildScenario(item *yNode, index int, field string) {
 	scen := &planv0.Scenario{}
+	if n := item.get("stages"); n != nil {
+		if item.get("workload") != nil {
+			b.diagf(n, "PF016", field+".stages", "set either workload or stages, not both")
+		}
+		if s, ok := b.stagesWorkload(item, n, field); ok {
+			scen.WorkloadModel = s
+		}
+	} else if n := item.get("startRate"); n != nil {
+		b.diagf(n, "PF016", field+".startRate", "startRate needs stages")
+	}
 	if n := item.get("workload"); n != nil {
 		s, ok := n.str()
 		if !ok || !validWorkload(s) {
@@ -294,6 +314,11 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 		} else {
 			scen.OverloadPolicy = s
 		}
+	} else {
+		// Without a policy the scheduler would refuse the plan at run
+		// time. Drop is the open-loop default: an arrival that cannot be
+		// admitted is counted as missed, never queued behind the target.
+		scen.OverloadPolicy = "Drop"
 	}
 	var slots uint32
 	if n := item.get("slots"); n != nil {
@@ -430,6 +455,10 @@ func (b *builder) addStep(st *planv0.Step, n *yNode, field, name string) int {
 			b.diagf(n, "PF009", field+".name", "duplicate step name %q", name)
 		} else {
 			b.names[name] = len(b.emitted)
+			if b.stepByName == nil {
+				b.stepByName = map[[2]string]int{}
+			}
+			b.stepByName[[2]string{b.curScenario, name}] = len(b.emitted)
 		}
 	}
 	b.emitted = append(b.emitted, e)
@@ -485,6 +514,7 @@ var stepVerbs = map[string]bool{
 
 var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
+	"method": true, "headers": true, "body": true,
 }
 
 func (b *builder) emitStep(n *yNode, field string, slots uint32) {
@@ -622,7 +652,13 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if urlNode == nil {
 		urlNode = n
 	}
-	st.TemplateId = b.splitTemplate(url, slots, urlNode, field+".url")
+	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil {
+		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
+	} else {
+		// A bare URL keeps its original one-template form, so plans that
+		// set no headers or body keep their digest.
+		st.TemplateId = b.splitTemplate(url, slots, urlNode, field+".url")
+	}
 	if t := n.get("timeout"); t != nil && t.kind != yNull {
 		d, ok := durationNanos(t)
 		if !ok {
@@ -1084,6 +1120,15 @@ func (b *builder) buildMetrics(doc *yNode) {
 			continue
 		}
 		b.plan.Metrics = append(b.plan.Metrics, m)
+		// Bind the metric to the step it names. Step.metric_id is 1-based so
+		// that 0 keeps meaning "no metric". The first metric naming a step
+		// wins; the runtime records into every metric with the same
+		// scenario and step.
+		if idx, ok := b.stepByName[[2]string{m.Scenario, m.Step}]; ok && idx < len(b.emitted) {
+			if st := b.emitted[idx].step; st != nil && st.MetricId == 0 {
+				st.MetricId = uint32(len(b.plan.Metrics))
+			}
+		}
 	}
 }
 
@@ -1272,4 +1317,130 @@ func (b *builder) buildAllowHosts(doc *yNode) {
 			Format:   "allow",
 		})
 	}
+}
+
+// stagesWorkload lowers a stages list into the scheduler's
+// "stages:<start>/s,<dur>:<target>/s,..." workload token.
+//
+//	startRate: 0/s        # optional
+//	stages:
+//	  - duration: 30s
+//	    target: 100/s
+func (b *builder) stagesWorkload(item, n *yNode, field string) (string, bool) {
+	if n.kind != ySeq || len(n.items) == 0 {
+		b.diagf(n, "PF009", field+".stages", "stages must be a non-empty sequence")
+		return "", false
+	}
+	start := "0/s"
+	if sr := item.get("startRate"); sr != nil {
+		s, ok := sr.str()
+		if !ok {
+			b.diagf(sr, "PF009", field+".startRate", "startRate must be a rate like 10/s")
+			return "", false
+		}
+		start = s
+	}
+	parts := []string{"stages:" + start}
+	for j, st := range n.items {
+		at := fmt.Sprintf("%s.stages[%d]", field, j)
+		if st == nil || st.kind != yMap {
+			b.diagf(st, "PF009", at, "stage must be a mapping with duration and target")
+			return "", false
+		}
+		b.unknownKeys(st, at, map[string]bool{"duration": true, "target": true})
+		dn, tn := st.get("duration"), st.get("target")
+		if dn == nil || tn == nil {
+			b.diagf(st, "PF009", at, "stage needs duration and target")
+			return "", false
+		}
+		d, ok1 := dn.str()
+		t, ok2 := tn.str()
+		if !ok1 || !ok2 {
+			b.diagf(st, "PF009", at, "stage duration and target must be strings like 30s and 100/s")
+			return "", false
+		}
+		parts = append(parts, d+":"+t)
+	}
+	s := strings.Join(parts, ",")
+	if err := scheduler.ValidateWorkload(s); err != nil {
+		b.diagf(n, "PF016", field+".stages", "%v", err)
+		return "", false
+	}
+	return s, true
+}
+
+// requestTemplate builds a JSON request payload template,
+// {"url":...,"method":...,"headers":{...},"body":...}, for an op that sets a
+// method, headers or a body. Every string may hold {{slot}} substitutions;
+// the slot values are JSON-escaped when rendered.
+func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *yNode, field string) uint32 {
+	var segs []*planv0.TemplateSegment
+	add := func(s string) { segs = append(segs, literalSegment(s)) }
+	str := func(raw string, at *yNode, f string) {
+		add(`"`)
+		segs = append(segs, b.templateSegments(raw, slots, at, f, true)...)
+		add(`"`)
+	}
+	add(`{"url":`)
+	str(url, urlNode, field+".url")
+	if mn := n.get("method"); mn != nil {
+		m, ok := mn.str()
+		if !ok || m == "" {
+			b.diagf(mn, "PF009", field+".method", "method must be a non-empty string")
+		} else {
+			add(`,"method":`)
+			add(`"` + jsonInner(strings.ToUpper(m)) + `"`)
+		}
+	}
+	if hn := n.get("headers"); hn != nil {
+		if hn.kind != yMap {
+			b.diagf(hn, "PF009", field+".headers", "headers must be a mapping of name to value")
+		} else {
+			add(`,"headers":{`)
+			keys := append([]string(nil), hn.keys...)
+			sort.Strings(keys)
+			for i, k := range keys {
+				v, ok := hn.vals[k].str()
+				if !ok {
+					b.diagf(hn.vals[k], "PF009", field+".headers."+k, "header value must be a string")
+					continue
+				}
+				if i > 0 {
+					add(",")
+				}
+				add(`"` + jsonInner(k) + `":`)
+				str(v, hn.vals[k], field+".headers."+k)
+			}
+			add("}")
+		}
+	}
+	if bn := n.get("body"); bn != nil {
+		v, ok := bn.str()
+		if !ok {
+			b.diagf(bn, "PF009", field+".body", "body must be a string (use a YAML block scalar for JSON)")
+		} else {
+			add(`,"body":`)
+			str(v, bn, field+".body")
+		}
+	}
+	add("}")
+	id := uint32(len(b.plan.Templates))
+	b.plan.Templates = append(b.plan.Templates, &planv0.Template{Segments: mergeLiterals(segs)})
+	return id
+}
+
+// mergeLiterals joins adjacent literal segments.
+func mergeLiterals(segs []*planv0.TemplateSegment) []*planv0.TemplateSegment {
+	out := segs[:0:0]
+	for _, s := range segs {
+		if l, ok := s.GetPart().(*planv0.TemplateSegment_Literal); ok && len(out) > 0 {
+			if prev, ok := out[len(out)-1].GetPart().(*planv0.TemplateSegment_Literal); ok {
+				joined := append(append([]byte(nil), prev.Literal...), l.Literal...)
+				out[len(out)-1] = literalSegment(string(joined))
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out
 }

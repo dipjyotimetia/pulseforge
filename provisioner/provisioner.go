@@ -25,6 +25,7 @@ const (
 	controllerPort = 9090
 	scenarioMount  = "/etc/pulseforge/scenarios"
 	evidenceMount  = "/var/lib/pulseforge/evidence"
+	tlsMount       = "/etc/pulseforge/tls"
 	// minHardEnd and defaultHardEnd mirror the controller's reading of
 	// Header.hard_end_unix_nano as a duration.
 	minHardEnd     = time.Second
@@ -69,6 +70,11 @@ type RenderInput struct {
 	EvidenceClaim string
 	// Correlator also renders the standalone correlator Deployment.
 	Correlator bool
+	// TLSSecret is an existing Secret holding tls.crt, tls.key and ca.crt
+	// (the cert-manager layout). When set, the controller serves TLS with
+	// it and workers verify the controller against ca.crt. The certificate
+	// must name pulseforge-controller.<namespace>.svc.
+	TLSSecret string
 }
 
 // Calibrate estimates per-worker CPU and memory, and the worker replica count.
@@ -163,13 +169,30 @@ func Render(in RenderInput) ([]byte, error) {
 	small := resourceReqs{Requests: requests{CPU: "250m", Memory: "128Mi"}}
 	workerReq := resourceReqs{Requests: requests{CPU: fmt.Sprintf("%dm", res.CPUMillis), Memory: fmt.Sprintf("%dMi", res.MemoryMi)}}
 
-	ctrlArgs := append([]string{
+	ctrlArgs := []string{
 		"controller", "--auto",
 		"--listen", fmt.Sprintf("0.0.0.0:%d", controllerPort),
 		"--workers", strconv.Itoa(res.Replicas),
 		"--evidence-dir", evidenceMount,
-	}, paths...)
-	workerArgs := append([]string{"worker", "--controller", addr}, paths...)
+	}
+	workerArgs := []string{"worker", "--controller", addr}
+	ctrlMounts := []volumeMount{scenarioMnt, {Name: "evidence", MountPath: evidenceMount}}
+	ctrlVols := []volume{scenarioVol, evidenceVol}
+	workerMounts := []volumeMount{scenarioMnt}
+	workerVols := []volume{scenarioVol}
+	if in.TLSSecret != "" {
+		tlsVol := volume{Name: "tls", Secret: &secretVol{SecretName: in.TLSSecret}}
+		tlsMnt := volumeMount{Name: "tls", MountPath: tlsMount, ReadOnly: true}
+		ctrlMounts = append(ctrlMounts, tlsMnt)
+		ctrlVols = append(ctrlVols, tlsVol)
+		workerMounts = append(workerMounts, tlsMnt)
+		workerVols = append(workerVols, tlsVol)
+		ctrlArgs = append(ctrlArgs, "--tls-cert", tlsMount+"/tls.crt", "--tls-key", tlsMount+"/tls.key")
+		workerArgs = append(workerArgs, "--tls-ca", tlsMount+"/ca.crt",
+			"--tls-server-name", fmt.Sprintf("%s.%s.svc", ctrlName, ns))
+	}
+	ctrlArgs = append(ctrlArgs, paths...)
+	workerArgs = append(workerArgs, paths...)
 
 	deadline := int64((hardEnd(in.Plan) + deadlineSlack) / time.Second)
 	zero := 0
@@ -204,10 +227,10 @@ func Render(in RenderInput) ([]byte, error) {
 							Command: []string{bin}, Args: ctrlArgs,
 							Env:          []envVar{secretEnv},
 							Ports:        []containerPort{{Name: "grpc", ContainerPort: controllerPort}},
-							VolumeMounts: []volumeMount{scenarioMnt, {Name: "evidence", MountPath: evidenceMount}},
+							VolumeMounts: ctrlMounts,
 							Resources:    small,
 						}},
-						Volumes: []volume{scenarioVol, evidenceVol},
+						Volumes: ctrlVols,
 					},
 				},
 			},
@@ -233,10 +256,10 @@ func Render(in RenderInput) ([]byte, error) {
 								// identity and a replacement pod gets a new one.
 								{Name: "PULSEFORGE_SUBJECT", ValueFrom: &envSource{FieldRef: &fieldRef{FieldPath: "metadata.name"}}},
 							},
-							VolumeMounts: []volumeMount{scenarioMnt},
+							VolumeMounts: workerMounts,
 							Resources:    workerReq,
 						}},
-						Volumes: []volume{scenarioVol},
+						Volumes: workerVols,
 					},
 				},
 			},
@@ -399,6 +422,11 @@ type volume struct {
 	ConfigMap             *configMapVol `yaml:"configMap,omitempty"`
 	EmptyDir              *struct{}     `yaml:"emptyDir,omitempty"`
 	PersistentVolumeClaim *claimVol     `yaml:"persistentVolumeClaim,omitempty"`
+	Secret                *secretVol    `yaml:"secret,omitempty"`
+}
+
+type secretVol struct {
+	SecretName string `yaml:"secretName"`
 }
 
 type configMapVol struct {

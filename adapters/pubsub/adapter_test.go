@@ -10,16 +10,16 @@ import (
 
 func TestPublishPullIndependentGroups(t *testing.T) {
 	b := NewBroker()
-	b.Publish("orders", "hello")
-	got, ok := b.Pull("orders", "g1")
+	b.Append("orders", "hello")
+	got, ok := b.Next("orders", "g1")
 	if !ok || got != "hello" {
 		t.Fatalf("g1 %q ok=%v", got, ok)
 	}
-	got, ok = b.Pull("orders", "g2")
+	got, ok = b.Next("orders", "g2")
 	if !ok || got != "hello" {
 		t.Fatalf("g2 %q ok=%v", got, ok)
 	}
-	if _, ok = b.Pull("orders", "g1"); ok {
+	if _, ok = b.Next("orders", "g1"); ok {
 		t.Fatal("g1 cursor did not advance")
 	}
 

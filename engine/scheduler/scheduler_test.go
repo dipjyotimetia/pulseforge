@@ -53,7 +53,7 @@ func TestAccountTenMillion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if elapsed > 10*time.Second {
+	if elapsed > 10*time.Second*raceSlowdown {
 		t.Fatalf("Account took %s for 10M arrivals", elapsed)
 	}
 	got := acc.Dispatched + sumMissed(acc.Missed)

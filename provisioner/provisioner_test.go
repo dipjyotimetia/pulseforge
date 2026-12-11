@@ -196,3 +196,34 @@ func TestRenderCorrelatorAndClaim(t *testing.T) {
 		t.Fatal("secret name")
 	}
 }
+
+func TestRenderTLS(t *testing.T) {
+	docs := renderDocs(t, RenderInput{
+		Image: "img", Plan: &planv0.Plan{}, Workers: 1, RunID: "r", Namespace: "load",
+		Scenarios: []ScenarioFile{{Name: "s.yaml", Content: []byte("x: 1\n")}},
+		TLSSecret: "pf-tls",
+	})
+	ctrl := docs[2].Spec.Template.Spec
+	args := strings.Join(ctrl.Containers[0].Args, " ")
+	if !strings.Contains(args, "--tls-cert /etc/pulseforge/tls/tls.crt --tls-key /etc/pulseforge/tls/tls.key") {
+		t.Fatalf("controller args %s", args)
+	}
+	if last := ctrl.Containers[0].Args[len(ctrl.Containers[0].Args)-1]; !strings.HasSuffix(last, "s.yaml") {
+		t.Fatalf("scenario path must stay last: %s", args)
+	}
+	wargs := strings.Join(docs[3].Spec.Template.Spec.Containers[0].Args, " ")
+	if !strings.Contains(wargs, "--tls-ca /etc/pulseforge/tls/ca.crt --tls-server-name pulseforge-controller.load.svc") {
+		t.Fatalf("worker args %s", wargs)
+	}
+	for _, d := range docs[2:4] {
+		found := false
+		for _, v := range d.Spec.Template.Spec.Volumes {
+			if v.Secret != nil && v.Secret.SecretName == "pf-tls" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s has no TLS volume", d.Metadata.Name)
+		}
+	}
+}

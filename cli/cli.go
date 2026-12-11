@@ -70,8 +70,10 @@ func newRoot() *cobra.Command {
 		Short:         "Plan-driven load and journey engine",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Version:       version(),
 	}
 	root.AddCommand(
+		newVersion(),
 		newInit(),
 		newValidate(),
 		newCompile(),
@@ -82,6 +84,7 @@ func newRoot() *cobra.Command {
 		newCompare(),
 		newAdapters(),
 		newController(),
+		newToken(),
 		newWorker(),
 		newCorrelator(),
 		newProvision(),
@@ -220,6 +223,8 @@ func newRun(debug bool) *cobra.Command {
 		outDir    string
 		allows    []string
 		maxN      uint64
+		executors int
+		metricsAt string
 		lab       bool
 		high      bool
 		gates     []string
@@ -262,6 +267,8 @@ func newRun(debug bool) *cobra.Command {
 				AllowHosts:    append(fileAllows, allows...),
 				Lab:           lab,
 				MaxArrivals:   maxN,
+				Executors:     executors,
+				MetricsListen: metricsAt,
 				OutDir:        outDir,
 				BaseDir:       base,
 				Debug:         debug,
@@ -304,6 +311,8 @@ func newRun(debug bool) *cobra.Command {
 	cmd.Flags().StringVar(&outDir, "out", "evidence", "evidence directory")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
 	cmd.Flags().Uint64Var(&maxN, "max-arrivals", 0, "cap arrivals (0 uses the default cap)")
+	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
+	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow more than 10000 arrivals")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "validity gate signal=lte:1")

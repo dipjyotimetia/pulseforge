@@ -131,6 +131,18 @@ func (r *Recorder) Snapshot(startUnix, endUnix int64) *evidencev0.IntervalSnapsh
 	}
 }
 
+// Percentile returns the value at percentile p (0-100) of a run-total
+// series, or 0 when the series is empty. It does not copy the histogram.
+func (r *Recorder) Percentile(series string, p float64) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h := r.histograms[series]
+	if h == nil || h.TotalCount() == 0 {
+		return 0
+	}
+	return h.ValueAtPercentile(p)
+}
+
 // Counters returns a copy of the run-total counters.
 func (r *Recorder) Counters() map[string]uint64 {
 	r.mu.Lock()
@@ -263,4 +275,27 @@ func (r *Recorder) SampleCPU() {
 	if delta > 0 {
 		r.addLocked(counterCPUNanos, delta)
 	}
+}
+
+// SeriesQuantiles is one histogram's count and values at requested
+// percentiles, in nanoseconds.
+type SeriesQuantiles struct {
+	Count  int64
+	Values []int64
+}
+
+// Quantiles reads every histogram under the lock, so it is safe while the
+// run is still observing.
+func (r *Recorder) Quantiles(percentiles ...float64) map[string]SeriesQuantiles {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]SeriesQuantiles, len(r.histograms))
+	for k, h := range r.histograms {
+		q := SeriesQuantiles{Count: h.TotalCount(), Values: make([]int64, len(percentiles))}
+		for i, p := range percentiles {
+			q.Values[i] = h.ValueAtPercentile(p)
+		}
+		out[k] = q
+	}
+	return out
 }

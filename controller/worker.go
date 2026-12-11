@@ -19,6 +19,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -35,6 +36,18 @@ func WithDialer(ctx context.Context, dial DialFunc) context.Context {
 		ctx = context.Background()
 	}
 	return context.WithValue(ctx, dialCtxKey{}, dial)
+}
+
+type runOptsCtxKey struct{}
+
+// WithRunOptions returns a context whose RunWorker applies tune to the
+// engine config after the controller's binding is filled in, for local
+// settings such as the executor pool or a metrics listener.
+func WithRunOptions(ctx context.Context, tune func(*run.Config)) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, runOptsCtxKey{}, tune)
 }
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
@@ -55,7 +68,14 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	if exec == nil {
 		exec = run.Execute
 	}
-	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	creds, _ := ctx.Value(credsCtxKey{}).(credentials.TransportCredentials)
+	if creds == nil {
+		creds = insecure.NewCredentials()
+	}
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(DefaultMaxUploadBytes)),
+	}
 	if dial, _ := ctx.Value(dialCtxKey{}).(DialFunc); dial != nil {
 		opts = append(opts, grpc.WithContextDialer(dial))
 	}
@@ -197,18 +217,23 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			return ctx.Err()
 		}
 	}
-	summary, err := exec(execCtx, run.Config{
+	cfg := run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
 		Scenarios:     scenarios,
 		OutDir:        outDir,
-		AllowHighLoad: false,
+		MaxArrivals:   start.GetMaxArrivals(),
+		AllowHighLoad: start.GetMaxArrivals() > 0,
 		HardEnd:       hard,
 		HardEndUnix:   start.GetHardEndUnixNano(),
 		Pause:         paused.Load,
 		RunID:         planRunID(plan),
-	})
+	}
+	if tune, _ := ctx.Value(runOptsCtxKey{}).(func(*run.Config)); tune != nil {
+		tune(&cfg)
+	}
+	summary, err := exec(execCtx, cfg)
 	if err != nil {
 		return fmt.Errorf("controller: execute: %w", err)
 	}
@@ -219,6 +244,9 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	zipped, err := zipDir(bundleDir)
 	if err != nil {
 		return fmt.Errorf("controller: zip bundle: %w", err)
+	}
+	if len(zipped) > DefaultMaxUploadBytes {
+		return fmt.Errorf("controller: evidence bundle is %d bytes, over the %d byte upload limit", len(zipped), DefaultMaxUploadBytes)
 	}
 	up, err := client.UploadEvidence(sessCtx, &workerv0.UploadEvidenceRequest{
 		RunId:        reg.GetBinding().GetRunId(),

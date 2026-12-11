@@ -2,7 +2,11 @@ package controller
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"net/http"
 	"sync"
 	"time"
 
@@ -55,6 +59,14 @@ type Options struct {
 	// 2s when more than one worker is expected and no delay otherwise. A
 	// negative value disables the delay.
 	StartLead time.Duration
+	// MaxArrivals is the per-scenario arrival budget for the fleet, sent to
+	// every worker with StartScenario. Zero keeps the workers' default cap.
+	MaxArrivals uint64
+	// TLS serves WorkerControl over TLS. Nil serves plaintext.
+	TLS *tls.Config
+	// MaxUploadBytes bounds one evidence upload. Zero uses
+	// DefaultMaxUploadBytes.
+	MaxUploadBytes int
 }
 
 // Manager owns one run, its worker leases, and the WorkerControl server.
@@ -70,6 +82,9 @@ type Manager struct {
 	leaseTTL time.Duration
 	hbEvery  time.Duration
 	lead     time.Duration
+	budget   uint64
+	tlsCfg   *tls.Config
+	maxUp    int
 
 	runID    string
 	phase    Phase
@@ -80,7 +95,7 @@ type Manager struct {
 	// deadline counts from it, not from Open.
 	startAt time.Time
 	hardEnd time.Duration
-	grpcSrv stopServer
+	httpSrv *http.Server
 
 	workers     map[string]*workerState
 	bySubject   map[string]string
@@ -126,16 +141,23 @@ type workerState struct {
 	token    uint64
 	expiry   time.Time
 	inbox    chan *workerv0.SessionFrame
+	// One Session stream serves a worker at a time. A newer stream cancels
+	// the older one through sessCancel; sessGen tells them apart.
+	sessGen    uint64
+	sessCancel context.CancelFunc
+	// redeliver holds frames a failed Send took off the inbox. The next
+	// session sends them before anything else.
+	redeliver []*workerv0.SessionFrame
+	// Last heartbeat and what it reported, for Status.
+	lastHeartbeat time.Time
+	inFlight      uint32
+	cpu           float64
 }
 
 type delivery struct {
 	inbox chan *workerv0.SessionFrame
 	id    string
 	frame *workerv0.SessionFrame
-}
-
-type stopServer interface {
-	Stop()
 }
 
 // New returns a manager in the created phase.
@@ -159,6 +181,9 @@ func New(opts Options) *Manager {
 		leaseTTL:  ttl,
 		hbEvery:   defaultHeartbeat,
 		lead:      lead,
+		budget:    opts.MaxArrivals,
+		tlsCfg:    opts.TLS,
+		maxUp:     opts.MaxUploadBytes,
 		phase:     PhaseCreated,
 		workers:   make(map[string]*workerState),
 		bySubject: make(map[string]string),
@@ -193,6 +218,10 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	}
 	var vu uint64
 	for _, sc := range plan.GetScenarios() {
+		if v, ok, _ := scheduler.ParseVUs(sc.GetWorkloadModel()); ok {
+			vu += uint64(v.Users)
+			continue
+		}
 		vu += uint64(sc.GetInFlightCeiling())
 	}
 	hard := hardEndDuration(plan)
@@ -248,7 +277,7 @@ func (m *Manager) Start(id Identity, runID string) error {
 	err := m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = time.Now().Add(m.lead)
 		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-			return startFrame(w.scenario, at, m.hardEnd)
+			return startFrame(w.scenario, at, m.hardEnd, m.budget)
 		})
 	})
 	if err != nil {
@@ -581,13 +610,14 @@ func hardEndDuration(plan *planv0.Plan) time.Duration {
 
 // startFrame carries the shared start instant and the absolute hard end, so a
 // worker that joins late (a replacement, say) runs only the time that is left.
-func startFrame(scenario uint32, when time.Time, hardEnd time.Duration) *workerv0.SessionFrame {
+func startFrame(scenario uint32, when time.Time, hardEnd time.Duration, budget uint64) *workerv0.SessionFrame {
 	return scenarioFrame(&workerv0.ScenarioCommand{
 		Command: &workerv0.ScenarioCommand_Start{
 			Start: &workerv0.StartScenario{
 				ScenarioIndex:          scenario,
 				ScheduledStartUnixNano: when.UnixNano(),
 				HardEndUnixNano:        when.Add(hardEnd).UnixNano(),
+				MaxArrivals:            budget,
 			},
 		},
 	})

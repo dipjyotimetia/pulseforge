@@ -27,10 +27,20 @@ func mono() int64 {
 	return d.Nanoseconds()
 }
 
-// Adapter publishes and pulls against an in-memory Broker.
+// Backend is where messages go: the in-memory Broker, or Google Cloud
+// Pub/Sub through GCPBackend.
+type Backend interface {
+	Publish(ctx context.Context, topic, body string) error
+	// Pull returns the next message for group (a subscription) on topic, or
+	// ok false when none is waiting.
+	Pull(ctx context.Context, topic, group string) (body string, ok bool, err error)
+}
+
+// Adapter publishes and pulls against a Backend (an in-memory Broker by
+// default).
 type Adapter struct {
 	mu       sync.Mutex
-	broker   *Broker
+	broker   Backend
 	sessions map[string]struct{}
 	shut     bool
 }
@@ -56,6 +66,14 @@ func New() *Adapter {
 // SetBroker replaces the adapter broker. A nil broker installs a fresh one.
 // Tests use this to share a board with the adapter.
 func (a *Adapter) SetBroker(b *Broker) {
+	if b == nil {
+		b = NewBroker()
+	}
+	a.SetBackend(b)
+}
+
+// SetBackend replaces where messages go.
+func (a *Adapter) SetBackend(b Backend) {
 	if b == nil {
 		b = NewBroker()
 	}
@@ -142,10 +160,17 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	switch kind {
 	case "publish":
-		b.Publish(payload.Topic, payload.Body)
+		if err := b.Publish(ctx, payload.Topic, payload.Body); err != nil {
+			st, class, msg := classify(ctx, err)
+			return finish(op, dispatched, st, nil, class, msg), nil
+		}
 		return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: payload.Body}), "", ""), nil
 	default:
-		body, _ := b.Pull(payload.Topic, payload.Group)
+		body, _, err := b.Pull(ctx, payload.Topic, payload.Group)
+		if err != nil {
+			st, class, msg := classify(ctx, err)
+			return finish(op, dispatched, st, nil, class, msg), nil
+		}
 		return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body}), "", ""), nil
 	}
 }
@@ -158,7 +183,7 @@ func (a *Adapter) Shutdown(context.Context) error {
 	return nil
 }
 
-func (a *Adapter) current() *Broker {
+func (a *Adapter) current() Backend {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.broker

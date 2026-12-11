@@ -28,19 +28,22 @@ flowchart LR
 | --- | --- | --- |
 | Compiler | `compiler/` | YAML/SDK → validated Plan protobuf + digest + source map |
 | Controller | `controller/` | Run lifecycle, policy, leases (M3), worker assignment |
-| Worker | `engine/` | Scheduler + interpreter + adapter host + local recorder |
+| Worker run loop | `engine/run` | Wires scheduler, executor pool, closed-loop users, adapters, recorder and bundle for one shard |
+| Scheduler | `engine/scheduler` | Open-loop arrival generation (constant, Poisson, ramp, stages) and overload policy |
+| Interpreter | `engine/interp` | Opcode VM over the Plan's step table, FORK/JOIN, captures |
 | Correlator | `engine/correlator` | Match async events to open `AWAIT` handles via capture keys |
-| Adapter host | `engine/adapterhost` | Sessions, credits, Execute/Subscribe framing |
+| Adapter host | `engine/host` | Sessions, credits, Execute/Subscribe framing |
 | Built-in adapters | `adapters/http`, `adapters/grpc` | In-process shim implementing Adapter contract |
 | Sidecar adapters | `adapters/kafka`, user binaries | Out-of-process gRPC over Unix socket ([ADR-003](adr/ADR-003.md)) |
-| Recorder | `engine/recorder` | Timestamps, HDR histograms, validity counters |
-| Verdict engine | `engine/verdicts` | Recompute objectives from evidence ([SPEC-14](specs/SPEC-14.md)) |
+| Recorder | `engine/record` | Timestamps, HDR histograms, validity counters |
+| Evidence bundle | `engine/bundle` | Writes the evidence directory ([SPEC-14](specs/SPEC-14.md)) |
+| Verdict engine | `engine/verdict` | Validity gates and objectives from counters and histograms ([SPEC-14](specs/SPEC-14.md)) |
 | CLI | `cli/` | `pulseforge run`, plan validate, bundle inspect |
 | Provisioner | `provisioner/` | Kubernetes manifests/jobs for distributed runs (M3) |
 | refserver | `refserver/` | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)) |
 | Contracts | `contracts/` | Plan, Adapter, Evidence, Worker v0 protos + TIMING.md |
 | Conformance | `conformance/` | Cross-language contract tests |
-| SDK | `sdk/typescript/` | Plan authoring with digest parity (M6) |
+| SDK | `sdk/plan` | Go plan authoring with digest parity (a TypeScript SDK is not started) |
 
 ### Dependency rules (enforced in build)
 
@@ -73,7 +76,9 @@ One worker process (or goroutine pool) per assigned scenario shard:
 └─────────────────────────────────────────────────────────┘
 ```
 
-**Scheduler:** priority queue of intended arrival times; supports constant rate and Poisson processes; applies scenario `OverloadPolicy` when queue or in-flight limits hit ([ADR-011](adr/ADR-011.md)). Starting defaults: scheduler queue 1024 slots, global in-flight ceiling per scenario capabilities.
+**Scheduler:** priority queue of intended arrival times; supports constant rate, Poisson, index ramps and time-based `stages`; applies scenario `OverloadPolicy` when queue or in-flight limits hit ([ADR-011](adr/ADR-011.md)). Dispatched arrivals go to one shared queue served by an executor pool sized from the scenarios' `inFlight` ceilings (`run --executors` overrides it), so journeys run concurrently. Journeys the hard end cuts off count as `interrupted`, not failed.
+
+**Closed-loop users:** a `vus:N[,think=DUR]` scenario bypasses the arrival scheduler. N users (split across shards) each run the journey back to back until the hard end. Their iterations are counted as `vu_iterations` and stay out of the open-loop missed-arrival and scheduler-lag signals.
 
 **Interpreter:** deterministic opcode loop over `Steps` table; manipulates session registers, captures, and fork/join trees; evaluates CEL subset expressions between steps ([ADR-006](adr/ADR-006.md)).
 
@@ -231,6 +236,10 @@ In a distributed run the controller's `Finish` merges every worker upload into `
 
 **Unattended runs.** `pulseforge controller --auto` waits for every slot to register, starts, waits for the hard end and all uploads (finishing partially after `--finish-grace`), and exits with the fleet verdict code. `pulseforge provision` renders a scenario ConfigMap, a controller Service and Job running `--auto`, and a worker Job whose failed pods are replaced; each worker's identity is its pod name and the secret comes from an existing Secret via `PULSEFORGE_SECRET`.
 
+**Transport.** The controller serves WorkerControl with ConnectRPC handlers on one HTTP port, so the same endpoint answers Connect, gRPC and gRPC-Web clients (workers use grpc-go; adapters stay on grpc-go over Unix sockets). The same port serves `GET /api/status` (RunStatus as JSON, viewer or operator token), `GET /metrics` (Prometheus fleet gauges) and a live dashboard at `/`. Operators can also stream status with the `Watch` RPC. WorkerControl is plaintext (HTTP/1.1 and h2c) unless the controller gets `--tls-cert/--tls-key`; `--tls-client-ca` also requires worker certificates (mutual TLS). Bearer tokens are always checked. `provision --tls-secret` mounts a cert-manager style Secret (`tls.crt`, `tls.key`, `ca.crt`) into both Jobs. Uploads may be up to 256 MiB and must be a zip with `counters.pb` at the root. A worker's newer Session stream replaces its older one, and frames a failed send took are redelivered.
+
+**Arrival budget.** Each worker's local safety cap is 10,000 arrivals per scenario. `controller --max-arrivals N --allow-high-load` sends a fleet-wide budget with `StartScenario` that lifts it.
+
 ## Lease state machine (worker, M3)
 
 ```
@@ -250,14 +259,14 @@ pulseforge/
   contracts/{plan,adapter,worker,evidence}/v0/
   contracts/schemas/
   contracts/TIMING.md
-  engine/                 # language set by SPEC-07
-  compiler/ controller/ provisioner/ cli/
-  adapters/{echo,http,kafka,...}/
-  adapter-sdk/ sdk/typescript/
+  engine/{run,scheduler,interp,host,record,bundle,verdict,correlator,data,otel,port}/
+  compiler/ controller/ provisioner/ cli/ cmd/pulseforge/
+  adapters/{echo,http,grpc,grpcstream,ws,kafka,pubsub,temporal,driver}/
+  adapter-sdk/ sdk/plan/
   conformance/{plan,adapter,worker,evidence}/
-  refserver/ bench/ deploy/
+  refserver/ bench/ capacity/ history/ importer/ mcp/
   prototypes/{go,rust}/   # throwaway SPEC-07
-  docs/{adr,specs}/ examples/
+  docs/{adr,specs}/ Dockerfile .goreleaser.yaml
 ```
 
 ## Test layers
@@ -270,6 +279,6 @@ pulseforge/
 | Competitor compare | `bench/compare` | Black-box CLIs, same scenarios |
 | Language gate | `make gate` | SPEC-07 prototypes |
 | Integration (M1+) | `examples/` + CLI | End-to-end scenarios |
-| Distributed (M3+) | `deploy/` + k8s | Leases, multi-worker |
+| Distributed (M3+) | `controller/` tests + `pulseforge provision` | Leases, failover, TLS, multi-worker |
 
 CI runs proto compile, unit, conformance, and lint on every PR ([SPEC-01](specs/SPEC-01.md)).

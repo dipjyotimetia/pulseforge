@@ -7,13 +7,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -24,23 +24,46 @@ var _ workerv0.WorkerControlServer = (*Manager)(nil)
 
 var errExpectedFull = errors.New("controller: expected workers already registered")
 
-// Serve registers WorkerControl on lis and blocks until the server stops.
+// Serve answers WorkerControl on lis until Stop: ConnectRPC handlers that
+// also speak gRPC and gRPC-Web, next to the status API, Prometheus metrics
+// and the dashboard (see Handler). Plaintext serves HTTP/1.1 and h2c; with
+// Options.TLS it serves HTTPS with HTTP/2.
 func (m *Manager) Serve(lis net.Listener) error {
-	s := grpc.NewServer()
-	workerv0.RegisterWorkerControlServer(s, m)
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	srv := &http.Server{
+		Handler:           m.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		Protocols:         protocols,
+	}
+	if m.tlsCfg != nil {
+		protocols.SetHTTP2(true)
+		srv.TLSConfig = m.tlsCfg.Clone()
+	} else {
+		protocols.SetUnencryptedHTTP2(true)
+	}
 	m.mu.Lock()
-	m.grpcSrv = s
+	m.httpSrv = srv
 	m.mu.Unlock()
-	return s.Serve(lis)
+	var err error
+	if m.tlsCfg != nil {
+		err = srv.ServeTLS(lis, "", "")
+	} else {
+		err = srv.Serve(lis)
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
-// Stop unblocks Serve.
+// Stop closes the listener and every open stream, unblocking Serve.
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	s := m.grpcSrv
+	s := m.httpSrv
 	m.mu.Unlock()
 	if s != nil {
-		s.Stop()
+		_ = s.Close()
 	}
 }
 
@@ -108,7 +131,7 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// otherwise wait forever for a StartScenario that was only queued to
 		// workers known at Start time. A paused run pauses it straight away.
 		select {
-		case w.inbox <- startFrame(w.scenario, m.startAt, m.hardEnd):
+		case w.inbox <- startFrame(w.scenario, m.startAt, m.hardEnd, m.budget):
 		default:
 		}
 		if m.phase == PhasePaused {
@@ -164,7 +187,40 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	inbox := w.inbox
 	workerID := w.id
 	token := w.token
+	// A worker that reconnects while its old stream lingers would otherwise
+	// have two streams draining one inbox, each frame reaching only one of
+	// them. The newest stream wins; the older one ends.
+	if w.sessCancel != nil {
+		w.sessCancel()
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	w.sessGen++
+	gen := w.sessGen
+	w.sessCancel = cancel
+	pending := w.redeliver
+	w.redeliver = nil
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		if w.sessGen == gen {
+			w.sessCancel = nil
+		}
+		m.mu.Unlock()
+		cancel()
+	}()
+	// keep puts frames back for the next session when this one cannot
+	// deliver them, so a broken stream does not lose Start or Pause.
+	keep := func(frames ...*workerv0.SessionFrame) {
+		m.mu.Lock()
+		w.redeliver = append(frames, w.redeliver...)
+		m.mu.Unlock()
+	}
+	for i, frame := range pending {
+		if err := stream.Send(frame); err != nil {
+			keep(pending[i:]...)
+			return err
+		}
+	}
 
 	hbCh := make(chan *workerv0.WorkerHeartbeat, 8)
 	errCh := make(chan error, 1)
@@ -188,7 +244,10 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-sctx.Done():
+			if ctx.Err() == nil {
+				return status.Error(codes.Aborted, "superseded by a newer session")
+			}
 			return status.FromContextError(ctx.Err()).Err()
 		case err := <-errCh:
 			if errors.Is(err, io.EOF) {
@@ -196,7 +255,13 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			}
 			return err
 		case hb := <-hbCh:
-			exp, rerr := m.Renew(workerID, token, time.Now())
+			now := time.Now()
+			m.mu.Lock()
+			w.lastHeartbeat = now
+			w.inFlight = hb.GetInFlightOps()
+			w.cpu = hb.GetCpuUtilization()
+			m.mu.Unlock()
+			exp, rerr := m.Renew(workerID, token, now)
 			if rerr != nil {
 				return status.Error(codes.Aborted, "lease rejected")
 			}
@@ -207,7 +272,12 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			if frame == nil {
 				continue
 			}
+			if sctx.Err() != nil {
+				keep(frame)
+				continue
+			}
 			if err := stream.Send(frame); err != nil {
+				keep(frame)
 				return err
 			}
 		}

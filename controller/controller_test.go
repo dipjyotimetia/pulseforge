@@ -370,7 +370,7 @@ func TestLeases(t *testing.T) {
 	ctxB := incomingAuth(IssueToken(testSecret, RoleWorker, "b"))
 	fresh, err := m.UploadEvidence(ctxB, &workerv0.UploadEvidenceRequest{
 		RunId: "r", WorkerId: "b", FencingToken: tokB,
-		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: []byte("new")},
+		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: minimalBundle(t)},
 	})
 	if err != nil || !fresh.GetAccepted() {
 		t.Fatalf("new grant upload %+v %v", fresh, err)
@@ -608,7 +608,7 @@ func TestUploadAndRevoke(t *testing.T) {
 	if err != nil || uri.GetAccepted() {
 		t.Fatalf("uri %+v %v", uri, err)
 	}
-	payload := []byte("bundle-bytes")
+	payload := minimalBundle(t)
 	up, err := client.UploadEvidence(auth, &workerv0.UploadEvidenceRequest{
 		RunId: "demo", WorkerId: "w1", FencingToken: reg.GetFencingToken(),
 		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: payload},
@@ -706,7 +706,7 @@ func TestRunWorkerBufconn(t *testing.T) {
 	var saw run.Config
 	exec := func(ctx context.Context, cfg run.Config) (run.Summary, error) {
 		saw = cfg
-		bundle := t.TempDir()
+		bundle := bundleDir(t)
 		if err := os.WriteFile(filepath.Join(bundle, "note.txt"), []byte("hi"), 0o644); err != nil {
 			return run.Summary{}, err
 		}
@@ -884,7 +884,7 @@ func TestRunWorkerUsesBinding(t *testing.T) {
 	var saw run.Config
 	exec := func(ctx context.Context, cfg run.Config) (run.Summary, error) {
 		saw = cfg
-		return run.Summary{BundleDir: t.TempDir()}, nil
+		return run.Summary{BundleDir: bundleDir(t)}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -922,7 +922,7 @@ func TestStaleFencingTokenRejected(t *testing.T) {
 	}
 	ok, err := m.UploadEvidence(ctx, &workerv0.UploadEvidenceRequest{
 		RunId: "r", WorkerId: "w", FencingToken: tok,
-		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: []byte("yes")},
+		Payload: &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: minimalBundle(t)},
 	})
 	if err != nil || !ok.GetAccepted() {
 		t.Fatalf("current token %+v %v", ok, err)
@@ -1078,4 +1078,26 @@ func zipBundle(t *testing.T, counters map[string]uint64, plan []byte) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// minimalBundle is the smallest upload the controller accepts: a zip with
+// counters.pb at its root.
+func minimalBundle(t *testing.T) []byte {
+	t.Helper()
+	return zipBundle(t, map[string]uint64{"completed": 1}, []byte("plan"))
+}
+
+// bundleDir is an evidence directory holding only counters.pb, for fake
+// executors.
+func bundleDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	raw, err := proto.Marshal(&evidencev0.Counters{Values: map[string]uint64{"completed": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "counters.pb"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
