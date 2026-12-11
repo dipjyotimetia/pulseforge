@@ -621,3 +621,66 @@ func TestForeignClockStampsAreRebased(t *testing.T) {
 		t.Fatalf("first byte offset %d, want 1.499ms", fb-d)
 	}
 }
+
+// cancelServer reads frames and reports the op ids it is told to cancel.
+type cancelServer struct {
+	adapterv0.UnimplementedAdapterServer
+	cancels chan uint64
+}
+
+func (cancelServer) Describe(context.Context, *adapterv0.DescribeRequest) (*adapterv0.AdapterDescriptor, error) {
+	return &adapterv0.AdapterDescriptor{Name: "slow", ContractVersion: "0.1.0"}, nil
+}
+
+func (c cancelServer) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame, adapterv0.OutcomeFrame]) error {
+	for {
+		f, err := stream.Recv()
+		if err != nil {
+			return nil
+		}
+		if cn := f.GetCancel(); cn != nil {
+			c.cancels <- cn.GetOpId()
+		}
+	}
+}
+
+// An operation the engine stops waiting for is cancelled in the sidecar
+// too, so it does not keep running and holding a credit.
+func TestAbandonedSidecarOpIsCancelled(t *testing.T) {
+	sock := shortSock("cancel")
+	defer os.Remove(sock)
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	cs := cancelServer{cancels: make(chan uint64, 4)}
+	adapterv0.RegisterAdapterServer(srv, cs)
+	go srv.Serve(lis)
+	t.Cleanup(srv.Stop)
+
+	h := host.New(host.Options{})
+	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dcancel()
+	if err := h.Dial(dctx, "slow", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	p, err := h.Port("slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := p.Execute(ctx, port.ExecuteRequest{OpID: 7, Kind: "echo"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-cs.cancels:
+		if id == 0 {
+			t.Fatal("cancel for op 0")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the sidecar never got a Cancel frame")
+	}
+}

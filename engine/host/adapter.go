@@ -317,6 +317,9 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 		default:
 		}
 		a.dropPending(wire)
+		// Tell the sidecar, so it stops work nobody waits for and frees
+		// its credit and connections for live operations.
+		a.sendCancel(sendCh, sctx, wire)
 		return outcomeFromCtx(ctx, req, a.clock), nil
 	case <-sctx.Done():
 		select {
@@ -326,6 +329,20 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 		}
 		a.dropPending(wire)
 		return faultOutcome(req, "execute stream closed", a.clock), nil
+	}
+}
+
+// sendCancel queues a Cancel frame for wire without blocking the caller
+// for long: a full send queue gives up after a short wait, since the
+// sidecar's own deadline backstop ends the operation anyway.
+func (a *adapter) sendCancel(sendCh chan<- *adapterv0.ExecuteFrame, sctx context.Context, wire uint64) {
+	frame := &adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Cancel{Cancel: &adapterv0.Cancel{OpId: wire}}}
+	t := time.NewTimer(50 * time.Millisecond)
+	defer t.Stop()
+	select {
+	case sendCh <- frame:
+	case <-sctx.Done():
+	case <-t.C:
 	}
 }
 

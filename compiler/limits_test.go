@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,5 +38,35 @@ func TestCompileRefusesDeepAndHugeYAML(t *testing.T) {
 	}
 	if _, _, err := Compile([]string{huge}, Options{}); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("oversized YAML: %v", err)
+	}
+}
+
+// The same scenario compiled through different paths has one digest, so a
+// remote worker in another directory joins the same run.
+func TestDigestIndependentOfPath(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "name: p\nseed: 1\nhardEnd: 2s\nallowHosts: [x.test]\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - name: get\n        op: http\n        kind: get\n        url: https://x.test/\n      - end: true\n"
+	one, two := filepath.Join(dir, "p.yaml"), filepath.Join(sub, "p.yaml")
+	for _, p := range []string{one, two} {
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p1, _, err := Compile([]string{one}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, _, err := Compile([]string{two}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, _ := canonical.Digest(p1)
+	d2, _ := canonical.Digest(p2)
+	if d1 != d2 {
+		t.Fatalf("digests differ by path: %x %x (%v vs %v)", d1, d2, p1.GetSourceMap(), p2.GetSourceMap())
 	}
 }

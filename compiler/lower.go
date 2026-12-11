@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -435,6 +436,10 @@ func (b *builder) finishSteps() {
 		if file == "" {
 			file = b.rootFile
 		}
+		// Source map paths are relative to the first scenario's directory,
+		// so the plan, and its digest, are the same wherever it is compiled
+		// from: a remote worker in another directory, or a pod's mount.
+		file = relToRoot(file, b.rootFile)
 		b.plan.SourceMap = append(b.plan.SourceMap, &planv0.SourceMapEntry{
 			StepId: uint32(i),
 			File:   file,
@@ -1763,4 +1768,15 @@ func mergeLiterals(segs []*planv0.TemplateSegment) []*planv0.TemplateSegment {
 		out = append(out, s)
 	}
 	return out
+}
+
+// relToRoot writes file relative to the directory of root. Both are
+// slash-separated display paths.
+func relToRoot(file, root string) string {
+	dir := filepath.Dir(filepath.FromSlash(root))
+	rel, err := filepath.Rel(dir, filepath.FromSlash(file))
+	if err != nil {
+		return file
+	}
+	return filepath.ToSlash(rel)
 }
