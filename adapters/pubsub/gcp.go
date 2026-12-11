@@ -1,0 +1,207 @@
+package pubsub
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// GCPBackend publishes and pulls with the Google Cloud Pub/Sub REST API, or
+// the Pub/Sub emulator when PUBSUB_EMULATOR_HOST is set. A step's topic is
+// the topic ID; for pull, group is the subscription ID. Pulled messages are
+// acknowledged straight away.
+type GCPBackend struct {
+	Project string
+	// Endpoint is the API root: https://pubsub.googleapis.com, or
+	// http://<emulator host> for the emulator.
+	Endpoint string
+	// Token returns an OAuth2 access token. Nil sends no Authorization
+	// header (the emulator needs none).
+	Token func(ctx context.Context) (string, error)
+	HTTP  *http.Client
+}
+
+// Environment variables read by FromEnv.
+const (
+	EnvProject  = "PULSEFORGE_PUBSUB_PROJECT"
+	EnvToken    = "PULSEFORGE_PUBSUB_TOKEN"
+	EnvEmulator = "PUBSUB_EMULATOR_HOST"
+)
+
+// FromEnv returns a GCPBackend when PULSEFORGE_PUBSUB_PROJECT is set, and nil
+// otherwise (the adapter then keeps its in-memory broker). Credentials, in
+// order: none for the emulator, PULSEFORGE_PUBSUB_TOKEN, then the GCE/GKE
+// metadata server (workload identity).
+func FromEnv() (*GCPBackend, error) {
+	project := strings.TrimSpace(os.Getenv(EnvProject))
+	if project == "" {
+		return nil, nil
+	}
+	b := &GCPBackend{
+		Project:  project,
+		Endpoint: "https://pubsub.googleapis.com",
+		HTTP:     &http.Client{Timeout: 60 * time.Second},
+	}
+	if host := strings.TrimSpace(os.Getenv(EnvEmulator)); host != "" {
+		b.Endpoint = "http://" + host
+		return b, nil
+	}
+	if tok := strings.TrimSpace(os.Getenv(EnvToken)); tok != "" {
+		b.Token = func(context.Context) (string, error) { return tok, nil }
+		return b, nil
+	}
+	b.Token = metadataToken(b.HTTP)
+	return b, nil
+}
+
+// Host is the API host, for allowlist checks.
+func (b *GCPBackend) Host() string {
+	u, err := url.Parse(b.Endpoint)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// Publish sends body as one message to topic.
+func (b *GCPBackend) Publish(ctx context.Context, topic, body string) error {
+	req := map[string]any{"messages": []map[string]string{{"data": base64.StdEncoding.EncodeToString([]byte(body))}}}
+	var out struct {
+		MessageIDs []string `json:"messageIds"`
+	}
+	if err := b.call(ctx, "/v1/projects/"+url.PathEscape(b.Project)+"/topics/"+url.PathEscape(topic)+":publish", req, &out); err != nil {
+		return err
+	}
+	if len(out.MessageIDs) != 1 {
+		return errors.New("pubsub: publish returned no message id")
+	}
+	return nil
+}
+
+// Pull takes one message from subscription group and acknowledges it. The
+// topic is not needed by the API; it is accepted for the step contract.
+func (b *GCPBackend) Pull(ctx context.Context, _ string, group string) (string, bool, error) {
+	if group == "" {
+		return "", false, errors.New("pubsub: pull needs group set to a subscription ID")
+	}
+	sub := "/v1/projects/" + url.PathEscape(b.Project) + "/subscriptions/" + url.PathEscape(group)
+	var out struct {
+		Received []struct {
+			AckID   string `json:"ackId"`
+			Message struct {
+				Data string `json:"data"`
+			} `json:"message"`
+		} `json:"receivedMessages"`
+	}
+	if err := b.call(ctx, sub+":pull", map[string]any{"maxMessages": 1}, &out); err != nil {
+		return "", false, err
+	}
+	if len(out.Received) == 0 {
+		return "", false, nil
+	}
+	m := out.Received[0]
+	data, err := base64.StdEncoding.DecodeString(m.Message.Data)
+	if err != nil {
+		return "", false, fmt.Errorf("pubsub: message data: %w", err)
+	}
+	if err := b.call(ctx, sub+":acknowledge", map[string]any{"ackIds": []string{m.AckID}}, nil); err != nil {
+		return "", false, err
+	}
+	return string(data), true, nil
+}
+
+func (b *GCPBackend) call(ctx context.Context, path string, body, out any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(b.Endpoint, "/")+path, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if b.Token != nil {
+		tok, err := b.Token(ctx)
+		if err != nil {
+			return fmt.Errorf("pubsub: credentials: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	hc := b.HTTP
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	res, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	if res.StatusCode/100 != 2 {
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(respBody, &e)
+		msg := e.Error.Message
+		if msg == "" {
+			msg = strings.TrimSpace(string(respBody))
+		}
+		return fmt.Errorf("pubsub: HTTP %d: %s", res.StatusCode, msg)
+	}
+	if out == nil || len(respBody) == 0 {
+		return nil
+	}
+	return json.Unmarshal(respBody, out)
+}
+
+// metadataToken fetches and caches access tokens from the GCE/GKE metadata
+// server.
+func metadataToken(hc *http.Client) func(context.Context) (string, error) {
+	var (
+		mu      sync.Mutex
+		tok     string
+		expires time.Time
+	)
+	return func(ctx context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if tok != "" && time.Until(expires) > time.Minute {
+			return tok, nil
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Metadata-Flavor", "Google")
+		res, err := hc.Do(req)
+		if err != nil {
+			return "", fmt.Errorf("metadata server: %w (set %s outside GCP)", err, EnvToken)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("metadata server: HTTP %d", res.StatusCode)
+		}
+		var out struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int    `json:"expires_in"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			return "", err
+		}
+		tok, expires = out.AccessToken, time.Now().Add(time.Duration(out.ExpiresIn)*time.Second)
+		return tok, nil
+	}
+}

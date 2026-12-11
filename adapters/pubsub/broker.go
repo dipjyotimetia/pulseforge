@@ -1,6 +1,9 @@
 package pubsub
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // Broker is an in-memory topic log. Pull cursors are independent per group.
 type Broker struct {
@@ -18,7 +21,19 @@ func NewBroker() *Broker {
 }
 
 // Publish appends body to topic.
-func (b *Broker) Publish(topic, body string) {
+func (b *Broker) Publish(_ context.Context, topic, body string) error {
+	b.Append(topic, body)
+	return nil
+}
+
+// Pull returns the next message for group on topic.
+func (b *Broker) Pull(_ context.Context, topic, group string) (string, bool, error) {
+	body, ok := b.Next(topic, group)
+	return body, ok, nil
+}
+
+// Append adds body to topic.
+func (b *Broker) Append(topic, body string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.topics == nil {
@@ -27,9 +42,9 @@ func (b *Broker) Publish(topic, body string) {
 	b.topics[topic] = append(b.topics[topic], body)
 }
 
-// Pull returns the next message for group on topic. Each group starts at
+// Next returns the next message for group on topic. Each group starts at
 // offset zero and advances on its own.
-func (b *Broker) Pull(topic, group string) (string, bool) {
+func (b *Broker) Next(topic, group string) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.cursors == nil {

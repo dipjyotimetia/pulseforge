@@ -212,8 +212,12 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	h.Register("grpc", grpcadapter.New())
 	h.Register("grpcstream", grpcstream.New())
 	h.Register("websocket", ws.New())
-	h.Register("pubsub", pubsub.New())
-	h.Register("temporal", temporal.New(nil))
+	ps, tc, err := realBackends(allow)
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	h.Register("pubsub", ps)
+	h.Register("temporal", tc)
 	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
 		return "", errors.New("driver: no step handler configured")
 	}))
@@ -921,4 +925,33 @@ func LoadSummary(dir string) (verdict.Report, error) {
 		rep.ExitCode = 0
 	}
 	return rep, nil
+}
+
+// realBackends picks the Pub/Sub and Temporal backends. With
+// PULSEFORGE_PUBSUB_PROJECT or PULSEFORGE_TEMPORAL_HTTP set the adapters talk
+// to the real service, whose host must be allowlisted like any target;
+// otherwise they use their in-memory stand-ins.
+func realBackends(allow map[string]struct{}) (*pubsub.Adapter, *temporal.Adapter, error) {
+	ps := pubsub.New()
+	gcp, err := pubsub.FromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
+	if gcp != nil {
+		if _, ok := allow[strings.ToLower(gcp.Host())]; !ok {
+			return nil, nil, fmt.Errorf("run: Pub/Sub host %s is not allowlisted", gcp.Host())
+		}
+		ps.SetBackend(gcp)
+	}
+	tc, err := temporal.FromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
+	if tc == nil {
+		return ps, temporal.New(nil), nil
+	}
+	if _, ok := allow[strings.ToLower(tc.Host())]; !ok {
+		return nil, nil, fmt.Errorf("run: Temporal host %s is not allowlisted", tc.Host())
+	}
+	return ps, temporal.New(tc), nil
 }

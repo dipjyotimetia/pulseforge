@@ -48,6 +48,38 @@ pulseforge run checkout.yaml --out evidence --html report.html
 Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops at
 `hardEnd`.
 
+### Requests with headers and bodies
+
+```yaml
+      - name: add_to_cart
+        op: http
+        kind: post            # get, post, put, patch, delete, or request + method
+        url: https://api.example.test/cart
+        headers:
+          Content-Type: application/json
+          Authorization: "Bearer {{0}}"
+        body: '{"sku": "{{1}}", "qty": 1}'
+        timeout: 2s
+```
+
+`{{N}}` inserts session slot N (set by `set` steps, captures or data
+sources). Every request also carries an `Idempotency-Key` header unique to
+the run and operation.
+
+## Other protocols
+
+| Op | Kinds | Backend |
+| --- | --- | --- |
+| `http` | get, post, put, patch, delete, request | HTTP/1.1 and HTTP/2 |
+| `grpc` | unary | gRPC unary calls |
+| `grpcstream` | bidi | gRPC bidirectional streams |
+| `websocket` | websocket | WebSocket |
+| `kafka` (sidecar) | produce, consume | Kafka (`adapters/kafka`) |
+| `pubsub` | publish, pull | In memory; Google Cloud Pub/Sub when `PULSEFORGE_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `PULSEFORGE_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
+| `temporal` | start_workflow, signal, query | In memory; a real cluster's HTTP API when `PULSEFORGE_TEMPORAL_HTTP` is set (with `PULSEFORGE_TEMPORAL_NAMESPACE`, `PULSEFORGE_TEMPORAL_TASK_QUEUE`, `PULSEFORGE_TEMPORAL_API_KEY`) |
+
+The Pub/Sub and Temporal hosts must be in `allowHosts` like any target.
+
 ## Load models
 
 | Workload | Model | Like |
@@ -158,5 +190,14 @@ the load was not offered as planned.
 
 ## Coming from other tools
 
-`pulseforge import` converts Vegeta targets and simple k6 scripts into a
-scenario.
+`pulseforge import <format> <file>` writes a scenario to stdout:
+
+| Format | Input | Notes |
+| --- | --- | --- |
+| `jmeter` | JMeter `.jmx` | Thread groups become `vus` scenarios with the scheduler duration as the hard end; HTTP samplers keep defaults, header managers in scope, query/form arguments or raw bodies; timers become pauses or think time. Assertions, extractors, `${...}` variables and other unmapped elements are listed as comments. |
+| `har` | Browser HAR capture | Replays document and API calls with methods, headers and bodies. `--include-assets` keeps images, CSS, fonts and scripts; `--keep-pauses` replays recorded gaps. Cookies and pseudo-headers are dropped. |
+| `k6` | k6 script | `http.get/post/put/patch/del` calls, plus `vus` and `duration` options. |
+| `vegeta` | Vegeta targets | `METHOD url` lines. |
+
+Review imported files before running them: recorded auth headers are copied
+as-is.
