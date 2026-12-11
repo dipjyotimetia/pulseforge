@@ -142,12 +142,21 @@ func loadFile(path, display string, stack []string, root string, visit func(stri
 			return nil, nil, &cycleErr{path: abs}
 		}
 	}
+	if fi, err := os.Stat(path); err == nil && fi.Size() > MaxScenarioBytes {
+		return nil, nil, fmt.Errorf("compiler: %s is %d bytes, over the %d byte limit for a scenario file", path, fi.Size(), MaxScenarioBytes)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("compiler: read %s: %w", path, err)
 	}
+	if len(data) > MaxScenarioBytes {
+		return nil, nil, fmt.Errorf("compiler: %s is over the %d byte limit for a scenario file", path, MaxScenarioBytes)
+	}
 	if visit != nil {
 		visit(path)
+	}
+	if d := flowDepth(data); d > MaxYAMLDepth {
+		return nil, []Diagnostic{{Code: "PF009", Message: fmt.Sprintf("YAML nests %d levels deep, over the limit of %d", d, MaxYAMLDepth), File: display, Field: "document", Line: 1, Column: 1}}, nil
 	}
 	file, err := parser.ParseBytes(data, 0)
 	if err != nil {
@@ -401,7 +410,60 @@ func mergeMap(base, over *yNode) *yNode {
 	return out
 }
 
+// MaxScenarioBytes bounds one scenario or include file, and MaxYAMLDepth
+// how deeply its collections may nest, so a hostile file (through the MCP
+// server, say) cannot exhaust memory or the parser's stack.
+const (
+	MaxScenarioBytes = 4 << 20
+	MaxYAMLDepth     = 64
+)
+
+// flowDepth is the deepest nesting of flow collections ([ and {) outside
+// quoted strings and comments. Block nesting costs indentation, which the
+// size cap already bounds.
+func flowDepth(data []byte) int {
+	depth, maxDepth := 0, 0
+	var quote byte
+	comment := false
+	for i, c := range data {
+		switch {
+		case comment:
+			if c == '\n' {
+				comment = false
+			}
+		case quote != 0:
+			if c == quote && (quote == '\'' || i == 0 || data[i-1] != '\\') {
+				quote = 0
+			}
+		case (c == '"' || c == '\'') && (i == 0 || strings.IndexByte(" \t\n:[{,-", data[i-1]) >= 0):
+			// A quoted scalar starts after a separator; an apostrophe
+			// inside a plain scalar (it's) is not a quote.
+			quote = c
+		case c == '#' && (i == 0 || data[i-1] == ' ' || data[i-1] == '\t' || data[i-1] == '\n'):
+			comment = true
+		case c == '[' || c == '{':
+			depth++
+			if depth > maxDepth {
+				maxDepth = depth
+			}
+		case c == ']' || c == '}':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return maxDepth
+}
+
 func convert(n ast.Node, file string) (*yNode, error) {
+	return convertDepth(n, file, 0)
+}
+
+func convertDepth(n ast.Node, file string, depth int) (*yNode, error) {
+	if depth > MaxYAMLDepth {
+		return nil, fmt.Errorf("YAML nests more than %d levels deep", MaxYAMLDepth)
+	}
+	convert := func(n ast.Node, file string) (*yNode, error) { return convertDepth(n, file, depth+1) }
 	if n == nil {
 		return &yNode{kind: yNull, file: file, line: 1, col: 1}, nil
 	}

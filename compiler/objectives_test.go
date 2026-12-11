@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,5 +59,22 @@ func TestThresholdLimitsAndWindows(t *testing.T) {
 	th := plan.GetThresholds()
 	if th[0].GetLimit() != 250e6 || th[0].GetWindow() != "10s.." || th[1].GetLimit() != 0.01 {
 		t.Fatalf("thresholds %v", th)
+	}
+}
+
+func TestMethodConflictsWithKind(t *testing.T) {
+	base := "name: m\nseed: 1\nhardEnd: 2s\nallowHosts: [example.test]\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - name: call\n        op: http\n        kind: %s\n        method: %s\n        url: https://example.test/\n      - end: true\n"
+	for _, c := range []struct {
+		kind, method string
+		bad          bool
+	}{{"get", "POST", true}, {"request", "POST", false}, {"post", "post", false}} {
+		diags, _ := compileDoc(t, fmt.Sprintf(base, c.kind, c.method))
+		got := false
+		for _, d := range diags {
+			got = got || strings.Contains(d.Error(), "conflicts with kind")
+		}
+		if got != c.bad {
+			t.Errorf("kind %s method %s: PF009=%v, want %v (%v)", c.kind, c.method, got, c.bad, diags)
+		}
 	}
 }

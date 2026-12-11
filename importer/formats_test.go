@@ -65,8 +65,7 @@ func TestHAR(t *testing.T) {
 		"url: https://shop.test/api/cart",
 		"kind: post",
 		`body: "{\"sku\":1}"`,
-		"kind: request",
-		"method: OPTIONS",
+		"Skipped 1 OPTIONS (CORS preflight)",
 		"      - pause: 1500ms",
 		"1 skipped",
 	} {
@@ -190,6 +189,63 @@ func TestJMeterNamesCannotInjectKeys(t *testing.T) {
 	}
 	if strings.ContainsAny(y, "\r  ") {
 		t.Fatalf("line break kept:\n%q", y)
+	}
+	mustValidate(t, y)
+}
+
+func TestHARFormParams(t *testing.T) {
+	src := `{"log":{"entries":[{"request":{"method":"POST","url":"https://shop.test/login","headers":[],
+		"postData":{"mimeType":"application/x-www-form-urlencoded","text":"","params":[{"name":"user","value":"a b"},{"name":"pw","value":"x"}]}},
+		"response":{"content":{"mimeType":"text/html"}}}]}}`
+	y, err := HAR(src, HAROptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"body: pw=x&user=a+b", "Content-Type: application/x-www-form-urlencoded"} {
+		if !strings.Contains(y, want) {
+			t.Errorf("missing %q in\n%s", want, y)
+		}
+	}
+	mustValidate(t, y)
+}
+
+func TestK6Notes(t *testing.T) {
+	src := "import http from 'k6/http';\nimport { check, sleep } from 'k6';\nexport const options = { vus: 2, duration: '10s', thresholds: { http_req_duration: ['p(95)<200'] } };\nexport default function () {\n  const r = http.get('https://shop.test/');\n  check(r, { ok: (r) => r.status === 200 });\n  sleep(1);\n}\n"
+	y, err := K6(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"check() calls", "thresholds", "sleep() calls"} {
+		if !strings.Contains(y, want) {
+			t.Errorf("missing note %q in\n%s", want, y)
+		}
+	}
+	mustValidate(t, y)
+}
+
+func TestJMeterHeaderPrecedenceLoopsAndSetup(t *testing.T) {
+	src := `<?xml version="1.0"?><jmeterTestPlan><hashTree><TestPlan testname="p" enabled="true"/><hashTree>
+<HeaderManager testname="outer" enabled="true"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">Accept</stringProp><stringProp name="Header.value">text/html</stringProp></elementProp></collectionProp></HeaderManager><hashTree/>
+<SetupThreadGroup testname="setup" enabled="true"><stringProp name="ThreadGroup.num_threads">1</stringProp></SetupThreadGroup><hashTree>
+<HTTPSamplerProxy testname="seed" enabled="true"><stringProp name="HTTPSampler.domain">shop.test</stringProp><stringProp name="HTTPSampler.path">/seed</stringProp><stringProp name="HTTPSampler.method">POST</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree>
+<ThreadGroup testname="users" enabled="true"><stringProp name="ThreadGroup.num_threads">2</stringProp></ThreadGroup><hashTree>
+<HeaderManager testname="inner" enabled="true"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">accept</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp></collectionProp></HeaderManager><hashTree/>
+<LoopController testname="thrice" enabled="true"><stringProp name="LoopController.loops">3</stringProp></LoopController><hashTree>
+<HTTPSamplerProxy testname="item" enabled="true"><stringProp name="HTTPSampler.domain">shop.test</stringProp><stringProp name="HTTPSampler.path">/item</stringProp><stringProp name="HTTPSampler.method">GET</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>`
+	y, err := JMeter(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(y, "url: http://shop.test/item"); n != 3 {
+		t.Errorf("loop of 3 imported %d times:\n%s", n, y)
+	}
+	if strings.Contains(y, "/seed") || !strings.Contains(y, "setUp/tearDown") {
+		t.Errorf("setUp group imported as load:\n%s", y)
+	}
+	if strings.Contains(y, "text/html") || !strings.Contains(y, "application/json") {
+		t.Errorf("inner header manager must win:\n%s", y)
 	}
 	mustValidate(t, y)
 }

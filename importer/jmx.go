@@ -144,7 +144,12 @@ func JMeter(text string) (string, error) {
 				continue
 			}
 			switch p.el.Name {
-			case "ThreadGroup", "SetupThreadGroup", "PostThreadGroup":
+			case "SetupThreadGroup", "PostThreadGroup":
+				// They run once around the test (log in, seed or clean up
+				// data), not as load; importing them as scenarios would put
+				// their requests under load too.
+				ctx.notes[p.el.Name+" "+strconv.Quote(p.el.Attrs["testname"])+": setUp/tearDown groups are not load; run them separately or as hooks"] = true
+			case "ThreadGroup":
 				sc, d := threadGroup(p, planCtx)
 				if len(sc.Requests) > 0 {
 					doc.Scenarios = append(doc.Scenarios, sc)
@@ -199,13 +204,31 @@ func (c *jmxCtx) scope(tree *xnode) *jmxCtx {
 					name, _ := h.prop("Header.name")
 					value, _ := h.prop("Header.value")
 					if name != "" {
-						next.headers = append(next.headers, [2]string{name, value})
+						// A header manager closer to the sampler wins over
+						// an outer one for the same header, as in JMeter.
+						next.headers = setHeader(next.headers, name, value)
 					}
 				}
 			}
 		}
 	}
 	return next
+}
+
+// maxUnrolledLoops is the largest loop controller count unrolled into
+// repeated steps; a larger one is imported once, with a note.
+const maxUnrolledLoops = 10
+
+// setHeader replaces name (case-insensitively) or appends it.
+func setHeader(h [][2]string, name, value string) [][2]string {
+	for i, kv := range h {
+		if strings.EqualFold(kv[0], name) {
+			out := append([][2]string(nil), h...)
+			out[i] = [2]string{name, value}
+			return out
+		}
+	}
+	return append(h, [2]string{name, value})
 }
 
 func threadGroup(p jmxPair, parent *jmxCtx) (Scenario, time.Duration) {
@@ -275,13 +298,26 @@ func collect(tree *xnode, ctx *jmxCtx, sc *Scenario, think *time.Duration) {
 				ctx.notes["timer "+strconv.Quote(p.el.Attrs["testname"])+": JMeter waits before every sampler; imported as think time between iterations"] = true
 			}
 		case "LoopController", "GenericController", "TransactionController", "SimpleController", "OnceOnlyController":
-			if p.tree != nil {
-				collect(p.tree, ctx.scope(p.tree), sc, think)
+			if p.tree == nil {
+				continue
 			}
-			if p.el.Name == "LoopController" {
-				if v, _ := p.el.prop("LoopController.loops"); v != "" && v != "1" && v != "-1" {
-					ctx.notes["loop controller "+strconv.Quote(p.el.Attrs["testname"])+" (body imported once)"] = true
+			before := len(sc.Requests)
+			collect(p.tree, ctx.scope(p.tree), sc, think)
+			if p.el.Name != "LoopController" {
+				continue
+			}
+			v, _ := p.el.prop("LoopController.loops")
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			switch {
+			case v == "" || v == "1" || v == "-1":
+			case err == nil && n > 1 && n <= maxUnrolledLoops:
+				// Unroll a small loop so each iteration makes its calls.
+				body := append([]Request(nil), sc.Requests[before:]...)
+				for i := 1; i < n; i++ {
+					sc.Requests = append(sc.Requests, body...)
 				}
+			default:
+				ctx.notes["loop controller "+strconv.Quote(p.el.Attrs["testname"])+" with "+strconv.Quote(v)+" loops (body imported once)"] = true
 			}
 		case "ConfigTestElement", "HeaderManager", "CookieManager", "CacheManager", "Arguments":
 		default:

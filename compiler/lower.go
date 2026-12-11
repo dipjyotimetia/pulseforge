@@ -702,6 +702,16 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if urlNode == nil {
 		urlNode = n
 	}
+	if mn := n.get("method"); mn != nil && opName == "http" {
+		// The http adapter takes the method from kind unless kind is
+		// "request"; a method that disagrees would be ignored silently.
+		if m, ok := mn.str(); ok && m != "" {
+			k := strings.ToLower(st.Kind)
+			if k != "" && k != "request" && !strings.EqualFold(m, k) {
+				b.diagf(mn, "PF009", field+".method", "method %s conflicts with kind %s; use kind: request to set the method, or drop method", strings.ToUpper(m), st.Kind)
+			}
+		}
+	}
 	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
 	} else {
