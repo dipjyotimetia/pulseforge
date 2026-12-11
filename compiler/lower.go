@@ -11,6 +11,7 @@ import (
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/data"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
 )
@@ -22,9 +23,12 @@ type builder struct {
 	env           *pfcel.Env
 	diags         []Diagnostic
 	rootFile      string
-	emitted       []emitted
-	names         map[string]int
-	ranges        []scenRange
+	// secrets maps a declared secret's name to its secret:// URI, for
+	// {{secret.NAME}} in templates.
+	secrets map[string]string
+	emitted []emitted
+	names   map[string]int
+	ranges  []scenRange
 	// curScenario is the name of the scenario whose steps are being emitted.
 	curScenario string
 	// stepByName maps a (scenario, step) name pair to its emitted index, so
@@ -97,11 +101,12 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b.unknownKeys(doc, "document", topLevelKeys)
 	b.buildHeader(doc)
 	b.buildCapabilities(doc)
+	// Secrets are declared before the steps that reference them.
+	b.buildSecrets(doc)
 	b.buildScenarios(doc)
 	b.buildMetrics(doc)
 	b.buildThresholds(doc)
 	b.buildDataSources(doc)
-	b.buildSecrets(doc)
 	b.buildHooks(doc)
 	b.buildAllowHosts(doc)
 	if n := labelCombinations(b.plan.Metrics); uint32(n) > b.cardinality {
@@ -1417,7 +1422,25 @@ func (b *builder) buildSecrets(doc *yNode) {
 		}
 		if len(s) < len("secret://") || s[:len("secret://")] != "secret://" {
 			b.diagf(item, "PF011", field, "inline secret must use a secret:// URI")
+			continue
 		}
+		provider, name, err := data.ParseSecretURI(s)
+		if err != nil {
+			b.diagf(item, "PF011", field, "%v", err)
+			continue
+		}
+		if provider != "env" && provider != "file" {
+			b.diagf(item, "PF011", field, "unknown secret provider %q (want env or file)", provider)
+			continue
+		}
+		if b.secrets == nil {
+			b.secrets = map[string]string{}
+		}
+		if prev, dup := b.secrets[name]; dup && prev != s {
+			b.diagf(item, "PF011", field, "secret name %q is declared twice", name)
+			continue
+		}
+		b.secrets[name] = s
 	}
 }
 

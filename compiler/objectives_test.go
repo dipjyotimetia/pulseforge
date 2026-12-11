@@ -78,3 +78,22 @@ func TestMethodConflictsWithKind(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretReferences(t *testing.T) {
+	base := "name: s\nseed: 1\nhardEnd: 2s\nallowHosts: [example.test]\n%sscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - name: call\n        op: http\n        kind: get\n        url: https://example.test/\n        headers:\n          Authorization: \"Bearer {{secret.TOKEN}}\"\n      - end: true\n"
+	diags, _ := compileDoc(t, fmt.Sprintf(base, ""))
+	found := false
+	for _, d := range diags {
+		found = found || strings.Contains(d.Error(), "not declared")
+	}
+	if !found {
+		t.Fatalf("undeclared secret compiled: %v", diags)
+	}
+	if diags, err := compileDoc(t, fmt.Sprintf(base, "secrets: [\"secret://env/TOKEN\"]\n")); err != nil || len(diags) != 0 {
+		t.Fatalf("declared secret: %v %v", diags, err)
+	}
+	diags, _ = compileDoc(t, fmt.Sprintf(base, "secrets: [\"secret://vault/TOKEN\"]\n"))
+	if len(diags) == 0 {
+		t.Fatal("unknown provider accepted")
+	}
+}

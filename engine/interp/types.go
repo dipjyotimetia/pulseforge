@@ -87,6 +87,9 @@ type Request struct {
 	InitialSlots []string
 	// IntendedMono is the scheduler arrival time passed through to each op.
 	IntendedMono int64
+	// Secrets holds the resolved value of each secret:// URI the plan's
+	// templates reference. A template whose secret is missing fails.
+	Secrets map[string]string
 }
 
 // Correlator pairs AWAIT_REG keys with later payloads.

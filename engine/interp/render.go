@@ -45,9 +45,36 @@ func (s *Session) render(id uint32) bool {
 			if !s.appendCaptureStr(v, limit) {
 				return false
 			}
+		case *planv0.TemplateSegment_Secret:
+			v, ok := s.secrets[part.Secret]
+			if !ok {
+				return false
+			}
+			if seg.GetJsonEscape() {
+				v = jsonEscape(v)
+			}
+			if !s.appendCaptureStr(v, limit) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// SecretRefs lists the secret:// URIs the plan's templates reference, in
+// first-use order, for the engine to resolve before the run.
+func SecretRefs(plan *planv0.Plan) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range plan.GetTemplates() {
+		for _, seg := range t.GetSegments() {
+			if uri := seg.GetSecret(); uri != "" && !seen[uri] {
+				seen[uri] = true
+				out = append(out, uri)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Session) appendCapture(b []byte, limit int) bool {

@@ -66,6 +66,29 @@ Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops at
 sources). Every request also carries an `Idempotency-Key` header unique to
 the run and operation.
 
+A status of 400 or above fails the operation (and the journey) unless the
+step lists it, as in `expectStatus: [200, 404]`. `onError: continue` keeps
+the journey going after a failed operation.
+
+### Secrets
+
+Declare secrets once and use them in URLs, headers and bodies with
+`{{secret.NAME}}`. Values are read when the run starts, never stored in the
+plan or the evidence, and a secret that cannot be read stops the run with
+exit 3 before any request is sent.
+
+```yaml
+secrets:
+  - secret://env/API_TOKEN        # from the environment
+  - secret://file/db-password     # from $PULSEFORGE_SECRETS_DIR (default: the scenario's directory)
+...
+        headers:
+          Authorization: "Bearer {{secret.API_TOKEN}}"
+```
+
+In a distributed run each worker reads its own environment or secrets
+directory, so on Kubernetes mount the Secret into the worker pods.
+
 ## Other protocols
 
 | Op | Kinds | Backend |

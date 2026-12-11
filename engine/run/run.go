@@ -102,6 +102,9 @@ type Config struct {
 	OutDir      string
 	RunID       string
 	BaseDir     string
+	// SecretsDir is where secret://file/NAME reads NAME from. Empty uses
+	// $PULSEFORGE_SECRETS_DIR, then BaseDir.
+	SecretsDir string
 	Debug       bool
 	ShardID     uint32
 	ShardCount  uint32
@@ -268,6 +271,11 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		return Summary{ExitCode: 3}, err
 	}
 	defer tables.Close()
+
+	secrets, err := resolveSecrets(ctx, cfg)
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
 
 	rec := record.New()
 	if truncated > 0 {
@@ -486,6 +494,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			InitialSlots: slots,
 			IntendedMono: intended,
 			Pool:         pool,
+			Secrets:      secrets,
 		})
 		started.Add(1)
 		ok := err == nil && res.Status == interp.StatusCompleted
@@ -1283,4 +1292,47 @@ func realBackends(allow map[string]struct{}) (*pubsub.Adapter, *temporal.Adapter
 		return nil, nil, fmt.Errorf("run: Temporal host %s is not allowlisted", tc.Host())
 	}
 	return ps, temporal.New(tc), nil
+}
+
+// resolveSecrets reads every secret the plan's templates reference, once,
+// before any load: secret://env/NAME from the environment and
+// secret://file/NAME from SecretsDir. A secret that cannot be read stops
+// the run, rather than sending requests without it.
+func resolveSecrets(ctx context.Context, cfg Config) (map[string]string, error) {
+	refs := interp.SecretRefs(cfg.Plan)
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	dir := cfg.SecretsDir
+	if dir == "" {
+		dir = os.Getenv("PULSEFORGE_SECRETS_DIR")
+	}
+	if dir == "" {
+		dir = cfg.BaseDir
+	}
+	if dir == "" {
+		dir = "."
+	}
+	out := make(map[string]string, len(refs))
+	for _, uri := range refs {
+		provider, _, err := data.ParseSecretURI(uri)
+		if err != nil {
+			return nil, fmt.Errorf("run: %w", err)
+		}
+		var r data.Resolver
+		switch provider {
+		case "env":
+			r = data.EnvResolver{}
+		case "file":
+			r = data.FileResolver{Dir: dir}
+		default:
+			return nil, fmt.Errorf("run: secret %s: unknown provider %q", uri, provider)
+		}
+		v, err := r.Resolve(ctx, uri)
+		if err != nil {
+			return nil, fmt.Errorf("run: secret %s: %w", uri, err)
+		}
+		out[uri] = v
+	}
+	return out, nil
 }

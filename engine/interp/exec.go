@@ -78,6 +78,7 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	s.corr = req.Correlator
 	s.pool = pool
 	s.sessionKey = req.SessionKey
+	s.secrets = req.Secrets
 	s.seed = req.Seed
 	s.shard = req.Shard
 	s.arrival = req.ArrivalIndex
@@ -472,6 +473,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.ctx = s.ctx
 	child.pool = pool
 	child.sessionKey = s.sessionKey
+	child.secrets = s.secrets
 	child.seed = s.seed
 	child.shard = s.shard
 	child.arrival = s.arrival
