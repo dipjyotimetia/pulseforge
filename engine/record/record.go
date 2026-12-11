@@ -34,6 +34,10 @@ type Recorder struct {
 
 	intervalCounters   map[string]uint64
 	intervalHistograms map[string]*hdr.Histogram
+	// spare holds interval histograms that a snapshot has encoded and
+	// reset, ready for the next interval. A fresh one is a ~200 KB
+	// allocation per series per interval, made under the lock.
+	spare []*hdr.Histogram
 
 	cpuNanos uint64
 }
@@ -77,14 +81,21 @@ func (r *Recorder) Observe(series string, nanos int64) {
 }
 
 func (r *Recorder) observeLocked(series string, nanos int64) {
-	recordHist(r.histograms, series, nanos)
-	recordHist(r.intervalHistograms, series, nanos)
+	recordHist(r.histograms, series, nanos, nil)
+	recordHist(r.intervalHistograms, series, nanos, &r.spare)
 }
 
-func recordHist(m map[string]*hdr.Histogram, series string, nanos int64) {
+func recordHist(m map[string]*hdr.Histogram, series string, nanos int64, spare *[]*hdr.Histogram) {
 	h := m[series]
 	if h == nil {
-		h = iev.NewLatencyHistogram()
+		if spare != nil && len(*spare) > 0 {
+			n := len(*spare) - 1
+			h = (*spare)[n]
+			(*spare)[n] = nil
+			*spare = (*spare)[:n]
+		} else {
+			h = iev.NewLatencyHistogram()
+		}
 		m[series] = h
 	}
 	if nanos < iev.LowestTrackableNano {
@@ -107,31 +118,43 @@ func (r *Recorder) Snapshot(startUnix, endUnix int64) *evidencev0.IntervalSnapsh
 // counters only, never in the run totals. A gauge replaces any interval
 // counter of the same name.
 func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint64) *evidencev0.IntervalSnapshot {
+	// Only the swap happens under the lock. Encoding a histogram costs
+	// ~0.3 ms, so encoding a plan's few hundred series while holding the
+	// lock stalled every executor and the timing thread once an interval:
+	// a scheduler-lag spike and late requests on every snapshot.
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	values := r.intervalCounters
+	hs := r.intervalHistograms
 	r.intervalCounters = map[string]uint64{}
-	maps.Copy(values, gauges)
+	r.intervalHistograms = make(map[string]*hdr.Histogram, len(hs))
+	r.mu.Unlock()
 
-	keys := make([]string, 0, len(r.intervalHistograms))
-	for k := range r.intervalHistograms {
+	maps.Copy(values, gauges)
+	keys := make([]string, 0, len(hs))
+	for k := range hs {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	var hists []*evidencev0.Histogram
+	done := make([]*hdr.Histogram, 0, len(hs))
 	for _, k := range keys {
-		h := r.intervalHistograms[k]
+		h := hs[k]
 		if h == nil {
 			continue
 		}
-		msg, err := iev.ToProto(k, h)
-		if err != nil {
-			continue
+		if msg, err := iev.ToProto(k, h); err == nil {
+			hists = append(hists, msg)
 		}
-		hists = append(hists, msg)
+		h.Reset()
+		done = append(done, h)
 	}
-	r.intervalHistograms = map[string]*hdr.Histogram{}
+	r.mu.Lock()
+	// Keep at most one interval's worth of spares: a series that stops
+	// reporting does not pin its histogram for the rest of the run.
+	if room := len(hs) - len(r.spare); room > 0 {
+		r.spare = append(r.spare, done[:min(room, len(done))]...)
+	}
+	r.mu.Unlock()
 
 	return &evidencev0.IntervalSnapshot{
 		StartUnixNano: startUnix,
