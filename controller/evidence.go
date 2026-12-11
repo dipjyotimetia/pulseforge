@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
@@ -249,6 +250,26 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 	merged := MergeCounters(parts...)
 	hists := MergeHistograms(histParts...)
 	report := fleetVerdict(m.plan, merged, hists, journeys, workerFailed, missing, m.failovers)
+	clocks, worstUncertainty, unmeasured := m.clockReportLocked(ids)
+	if m.maxSkew > 0 {
+		observed := float64(worstUncertainty) / float64(time.Millisecond)
+		passed := unmeasured == 0 && worstUncertainty <= m.maxSkew
+		if unmeasured > 0 {
+			observed = -1
+		}
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal:     "clock_skew_uncertainty_ms",
+			Observed:   observed,
+			Limit:      float64(m.maxSkew) / float64(time.Millisecond),
+			Comparison: "lte",
+			Passed:     passed,
+		})
+		if !passed {
+			report.Invalid = true
+			report.ExitCode = 2
+			report.ObjectiveFail = false
+		}
+	}
 	m.merged = merged
 	m.mergedHists = hists
 	m.report = &report
@@ -305,6 +326,7 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 		"journeys_completed":   journeys.GetJourneysCompleted(),
 		"journeys_failed":      journeys.GetJourneysFailed(),
 		"journeys_interrupted": journeys.GetJourneysInterrupted(),
+		"clock":                clocks,
 	}, "", "  ")
 	if err != nil {
 		return err
@@ -380,4 +402,35 @@ func (m *Manager) MergedLatency() map[string]SeriesSummary {
 		out[k] = summarize(h)
 	}
 	return out
+}
+
+// WorkerClock is one worker's clock measurement as fleet.json records it:
+// the controller's wall clock minus the worker's, and the round trip that
+// bounds it (the true offset is within RTT/2 of OffsetNano).
+type WorkerClock struct {
+	Measured   bool  `json:"measured"`
+	OffsetNano int64 `json:"offset_nano"`
+	RTTNano    int64 `json:"rtt_nano"`
+}
+
+// clockReportLocked collects the clock measurements of the workers whose
+// evidence was merged, the largest remaining uncertainty (RTT/2) among
+// them, and how many never reported one.
+func (m *Manager) clockReportLocked(ids []string) (map[string]WorkerClock, time.Duration, int) {
+	out := make(map[string]WorkerClock, len(ids))
+	var worst time.Duration
+	unmeasured := 0
+	for _, id := range ids {
+		w := m.workers[id]
+		if w == nil || !w.clockMeasured {
+			out[id] = WorkerClock{}
+			unmeasured++
+			continue
+		}
+		out[id] = WorkerClock{Measured: true, OffsetNano: int64(w.clockOffset), RTTNano: int64(w.clockRTT)}
+		if u := w.clockRTT / 2; u > worst {
+			worst = u
+		}
+	}
+	return out, worst, unmeasured
 }

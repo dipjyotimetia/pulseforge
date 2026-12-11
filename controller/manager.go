@@ -24,7 +24,6 @@ const (
 	defaultHardEnd   = 30 * time.Second
 	minHardEndNanos  = int64(time.Second)
 	inboxDepth       = 32
-	pushWait         = 500 * time.Millisecond
 	// defaultStartLead is how far ahead of Start a multi-worker run schedules
 	// its common start instant, so every worker begins its arrival process
 	// together instead of whenever its StartScenario frame happens to arrive.
@@ -67,6 +66,12 @@ type Options struct {
 	// MaxUploadBytes bounds one evidence upload. Zero uses
 	// DefaultMaxUploadBytes.
 	MaxUploadBytes int
+	// MaxClockSkew makes the fleet verdict invalid when any worker's clock
+	// offset from the controller cannot be pinned down tighter than this
+	// (half its best heartbeat round trip), or was never measured. Workers
+	// already shift the scheduled start by the measured offset; this bound
+	// is on what remains. Zero only records the measurements.
+	MaxClockSkew time.Duration
 }
 
 // Manager owns one run, its worker leases, and the WorkerControl server.
@@ -85,6 +90,10 @@ type Manager struct {
 	budget   uint64
 	tlsCfg   *tls.Config
 	maxUp    int
+	maxSkew  time.Duration
+	// stateVersion counts phase changes. Command frames and heartbeat acks
+	// carry it so a worker can tell new state from old.
+	stateVersion uint64
 
 	runID    string
 	phase    Phase
@@ -140,22 +149,23 @@ type workerState struct {
 	bound    bool
 	token    uint64
 	expiry   time.Time
-	inbox    chan *workerv0.SessionFrame
+	inbox    *frameQueue
 	// One Session stream serves a worker at a time. A newer stream cancels
 	// the older one through sessCancel; sessGen tells them apart.
 	sessGen    uint64
 	sessCancel context.CancelFunc
-	// redeliver holds frames a failed Send took off the inbox. The next
-	// session sends them before anything else.
-	redeliver []*workerv0.SessionFrame
 	// Last heartbeat and what it reported, for Status.
 	lastHeartbeat time.Time
 	inFlight      uint32
 	cpu           float64
+	// The worker's latest clock measurement: controller minus worker.
+	clockOffset   time.Duration
+	clockRTT      time.Duration
+	clockMeasured bool
 }
 
 type delivery struct {
-	inbox chan *workerv0.SessionFrame
+	inbox *frameQueue
 	id    string
 	frame *workerv0.SessionFrame
 }
@@ -184,6 +194,7 @@ func New(opts Options) *Manager {
 		budget:    opts.MaxArrivals,
 		tlsCfg:    opts.TLS,
 		maxUp:     opts.MaxUploadBytes,
+		maxSkew:   opts.MaxClockSkew,
 		phase:     PhaseCreated,
 		workers:   make(map[string]*workerState),
 		bySubject: make(map[string]string),
@@ -263,6 +274,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.failovers = 0
 	m.report = nil
 	m.phase = PhaseValidated
+	m.stateVersion++
 	return nil
 }
 
@@ -270,23 +282,17 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 // Every worker gets the same scheduled start instant, now plus the start lead,
 // and the hard end deadline counts from that instant. Workers that register
 // after Start get the same StartScenario on registration.
-// The command is delivered before the phase changes. A full inbox returns an error
-// and leaves the phase validated.
+// Queueing, the start instant and the phase change happen under one lock,
+// so a worker that registers meanwhile gets the frame exactly once. A full
+// inbox returns an error, queues nothing and leaves the phase validated.
 func (m *Manager) Start(id Identity, runID string) error {
 	var at time.Time
-	err := m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
+	return m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = time.Now().Add(m.lead)
 		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return startFrame(w.scenario, at, m.hardEnd, m.budget)
 		})
-	})
-	if err != nil {
-		return err
-	}
-	m.mu.Lock()
-	m.startAt = at
-	m.mu.Unlock()
-	return nil
+	}, func() { m.startAt = at })
 }
 
 // Pause moves running to paused and queues PauseScenario.
@@ -295,7 +301,7 @@ func (m *Manager) Pause(id Identity, runID string) error {
 		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return pauseFrame()
 		})
-	})
+	}, nil)
 }
 
 // Resume moves paused to running and queues ResumeScenario.
@@ -308,7 +314,7 @@ func (m *Manager) Resume(id Identity, runID string) error {
 				},
 			})
 		})
-	})
+	}, nil)
 }
 
 // Abort moves the run to aborted and queues AbortScenario plus StopWorker.
@@ -327,7 +333,7 @@ func (m *Manager) Abort(id Identity, runID string) error {
 			out = append(out, delivery{inbox: w.inbox, id: w.id, frame: stopFrame("abort")})
 		}
 		return out
-	})
+	}, nil)
 }
 
 // Finish merges uploaded worker evidence, moves running, paused, or finalizing
@@ -382,7 +388,7 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 
 // Fail moves the run to failed when that transition is legal.
 func (m *Manager) Fail(id Identity, runID string) error {
-	return m.mutate(id, ActionFail, runID, "", PhaseFailed, nil)
+	return m.mutate(id, ActionFail, runID, "", PhaseFailed, nil, nil)
 }
 
 // MergedCounters is the counter map written by the last successful Finish.
@@ -489,39 +495,60 @@ func (m *Manager) WorkerAssignment(workerID string) (scenario, shard, count uint
 	return w.scenario, w.shard, w.count, true
 }
 
-func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, collect func() []delivery) error {
+// mutate moves the run from one phase to another and queues the frames
+// collect builds, all under the manager lock: either every frame is queued
+// and the phase changes (then commit runs), or nothing changes.
+func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, collect func() []delivery, commit func()) error {
 	if err := Authorize(id, action); err != nil {
 		return err
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := m.gateLocked(runID); err != nil {
-		m.mu.Unlock()
 		return err
 	}
 	if from != "" && m.phase != from {
-		err := transitionError(m.phase, to)
-		m.mu.Unlock()
-		return err
+		return transitionError(m.phase, to)
 	}
 	if !canTransition(m.phase, to) {
-		err := transitionError(m.phase, to)
-		m.mu.Unlock()
-		return err
+		return transitionError(m.phase, to)
 	}
 	var frames []delivery
 	if collect != nil {
 		frames = collect()
 	}
-	m.mu.Unlock()
+	next := m.stateVersion + 1
+	for _, d := range frames {
+		if cmd := d.frame.GetScenarioCommand(); cmd != nil {
+			cmd.StateVersion = next
+		}
+	}
 	if err := pushAll(frames); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if from != "" && m.phase != from {
-		return transitionError(m.phase, to)
+	if err := m.transitionLocked(to); err != nil {
+		return err
 	}
-	return m.transitionLocked(to)
+	if commit != nil {
+		commit()
+	}
+	return nil
+}
+
+// desiredStateLocked is the run state every heartbeat ack repeats for
+// worker w, so a command frame lost with a broken stream still takes
+// effect within one heartbeat.
+func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck) {
+	ack.StateVersion = m.stateVersion
+	switch m.phase {
+	case PhaseRunning, PhasePaused, PhaseFinalizing:
+		if !m.startAt.IsZero() && w.bound && !w.evicted {
+			ack.Start = startFrame(w.scenario, m.startAt, m.hardEnd, m.budget).GetScenarioCommand().GetStart()
+		}
+		ack.Paused = m.phase == PhasePaused
+	case PhaseAborted, PhaseFailed:
+		ack.Stop = true
+	}
 }
 
 func (m *Manager) collectLocked(build func(*workerState) *workerv0.SessionFrame) []delivery {
@@ -536,18 +563,23 @@ func (m *Manager) collectLocked(build func(*workerState) *workerv0.SessionFrame)
 	return out
 }
 
+// pushAll queues every frame or none: it checks each inbox has room for
+// all of its frames before queueing any.
 func pushAll(frames []delivery) error {
+	need := map[*frameQueue]int{}
 	for _, d := range frames {
 		if d.inbox == nil || d.frame == nil {
 			return fmt.Errorf("controller: worker %s has no inbox", d.id)
 		}
-		timer := time.NewTimer(pushWait)
-		select {
-		case d.inbox <- d.frame:
-			timer.Stop()
-		case <-timer.C:
+		need[d.inbox]++
+	}
+	for _, d := range frames {
+		if !d.inbox.room(need[d.inbox]) {
 			return fmt.Errorf("controller: worker %s inbox full", d.id)
 		}
+	}
+	for _, d := range frames {
+		d.inbox.push(d.frame)
 	}
 	return nil
 }
@@ -567,6 +599,7 @@ func (m *Manager) transitionLocked(to Phase) error {
 		return transitionError(m.phase, to)
 	}
 	m.phase = to
+	m.stateVersion++
 	return nil
 }
 
@@ -645,12 +678,13 @@ func stopFrame(reason string) *workerv0.SessionFrame {
 	}
 }
 
-func ackFrame(mono, expiry int64) *workerv0.SessionFrame {
+func ackFrame(mono, expiry, controllerNow int64) *workerv0.SessionFrame {
 	return &workerv0.SessionFrame{
 		Frame: &workerv0.SessionFrame_HeartbeatAck{
 			HeartbeatAck: &workerv0.HeartbeatAck{
 				MonoNano:            mono,
 				LeaseExpiryUnixNano: expiry,
+				ControllerUnixNano:  controllerNow,
 			},
 		},
 	}

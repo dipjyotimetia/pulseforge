@@ -20,12 +20,15 @@ import (
 	"github.com/dipjyotimetia/pulseforge/mcp"
 	"github.com/dipjyotimetia/pulseforge/provisioner"
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc/credentials"
 )
 
 // secretEnv names the environment variable that may carry the auth secret, so
 // it need not appear in process arguments or pod specs.
 const secretEnv = "PULSEFORGE_SECRET"
+
+// tokenEnv carries a pre-issued worker token, so a worker can authenticate
+// without holding the secret that mints operator tokens.
+const tokenEnv = "PULSEFORGE_TOKEN"
 
 func resolveSecret(flag string) string {
 	if flag != "" {
@@ -39,6 +42,7 @@ func newController() *cobra.Command {
 	var workers, maxWorkers int
 	var tlsCert, tlsKey, tlsClientCA string
 	var maxVU, maxArrivals uint64
+	var maxSkew time.Duration
 	var allowHigh bool
 	var maxDur, registerTimeout, finishGrace time.Duration
 	var auto bool
@@ -91,6 +95,7 @@ finished partially and judged invalid.`,
 				Secret:          secret,
 				ExpectedWorkers: workers,
 				MaxArrivals:     maxArrivals,
+				MaxClockSkew:    maxSkew,
 				Limits: controller.Limits{
 					MaxWorkers:      maxWorkers,
 					MaxVirtualUsers: maxVU,
@@ -154,6 +159,7 @@ finished partially and judged invalid.`,
 	cmd.Flags().DurationVar(&maxDur, "max-duration", 0, "cap on hard-end duration")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "per-scenario arrival budget for the whole fleet (0 keeps the workers' 10000 default)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 10000")
+	cmd.Flags().DurationVar(&maxSkew, "max-clock-skew", 0, "mark the fleet verdict invalid when a worker's clock offset is uncertain by more than this (0 only records it in fleet.json)")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve TLS with this PEM certificate")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
 	cmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require worker certificates signed by this PEM CA (mutual TLS)")
@@ -282,7 +288,7 @@ func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
 }
 
 func newWorker() *cobra.Command {
-	var addr, secret, subject string
+	var addr, secret, subject, token string
 	var tlsOn bool
 	var tlsCA, tlsCert, tlsKey, tlsServerName, metricsAt string
 	var executors int
@@ -292,12 +298,18 @@ func newWorker() *cobra.Command {
 		Short: "Register with a controller and execute the assigned shard",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			secret = resolveSecret(secret)
-			if subject == "" {
-				subject = os.Getenv("PULSEFORGE_SUBJECT")
+			if token == "" {
+				token = os.Getenv(tokenEnv)
 			}
-			if secret == "" || subject == "" {
-				return &ExitError{Code: 3, Err: fmt.Errorf("worker: --secret (or %s) and --subject (or PULSEFORGE_SUBJECT) are required", secretEnv)}
+			if token == "" {
+				secret = resolveSecret(secret)
+				if subject == "" {
+					subject = os.Getenv("PULSEFORGE_SUBJECT")
+				}
+				if secret == "" || subject == "" {
+					return &ExitError{Code: 3, Err: fmt.Errorf("worker: pass --token (or %s), or --secret (or %s) with --subject (or PULSEFORGE_SUBJECT)", tokenEnv, secretEnv)}
+				}
+				token = controller.IssueToken(secret, controller.RoleWorker, subject)
 			}
 			plan, diags, err := compiler.Compile(args, compiler.Options{})
 			for _, d := range diags {
@@ -306,7 +318,6 @@ func newWorker() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			token := controller.IssueToken(secret, controller.RoleWorker, subject)
 			if count == 0 {
 				count = 1
 			}
@@ -316,7 +327,7 @@ func newWorker() *cobra.Command {
 				if terr != nil {
 					return &ExitError{Code: 3, Err: terr}
 				}
-				ctx = controller.WithTransportCredentials(ctx, credentials.NewTLS(cfg))
+				ctx = controller.WithClientTLS(ctx, cfg)
 			}
 			if metricsAt != "" || executors > 0 {
 				ctx = controller.WithRunOptions(ctx, func(c *run.Config) {
@@ -332,9 +343,10 @@ func newWorker() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller gRPC address")
-	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+")")
+	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller address: host:port or an http(s):// URL")
+	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+"); prefer --token so workers never hold the secret")
 	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set PULSEFORGE_SUBJECT)")
+	cmd.Flags().StringVar(&token, "token", "", "pre-issued worker token from `pulseforge token --role worker` (or set "+tokenEnv+")")
 	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics while the shard runs")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")

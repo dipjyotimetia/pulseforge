@@ -50,14 +50,17 @@ func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 	for _, id := range ids {
 		w := m.workers[id]
 		ws := &workerv0.WorkerStatus{
-			WorkerId:       id,
-			Slot:           int32(w.slot),
-			ScenarioIndex:  w.scenario,
-			ShardId:        w.shard,
-			ShardCount:     w.count,
-			Evicted:        w.evicted,
-			InFlightOps:    w.inFlight,
-			CpuUtilization: w.cpu,
+			WorkerId:        id,
+			Slot:            int32(w.slot),
+			ScenarioIndex:   w.scenario,
+			ShardId:         w.shard,
+			ShardCount:      w.count,
+			Evicted:         w.evicted,
+			InFlightOps:     w.inFlight,
+			CpuUtilization:  w.cpu,
+			ClockMeasured:   w.clockMeasured,
+			ClockOffsetNano: int64(w.clockOffset),
+			ClockRttNano:    int64(w.clockRTT),
 		}
 		if !w.lastHeartbeat.IsZero() {
 			ws.LastHeartbeatUnixNano = w.lastHeartbeat.UnixNano()
@@ -195,6 +198,20 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 	gauge("pulseforge_controller_slots_uploaded", "Slots whose holder uploaded evidence.", float64(st.GetSlotsUploaded()), "")
 	gauge("pulseforge_controller_workers_active", "Workers holding a live lease.", float64(active), "")
 	gauge("pulseforge_controller_failovers", "Slots handed to a replacement worker.", float64(st.GetFailovers()), "")
+	var worstOffset, worstRTT float64
+	for _, ws := range st.GetWorkers() {
+		if !ws.GetClockMeasured() {
+			continue
+		}
+		off := float64(ws.GetClockOffsetNano()) / 1e9
+		if off < 0 {
+			off = -off
+		}
+		worstOffset = max(worstOffset, off)
+		worstRTT = max(worstRTT, float64(ws.GetClockRttNano())/1e9)
+	}
+	gauge("pulseforge_controller_clock_offset_max_seconds", "Largest |controller minus worker| wall-clock offset any worker measured.", worstOffset, "")
+	gauge("pulseforge_controller_clock_rtt_max_seconds", "Largest heartbeat round trip behind a worker's clock measurement.", worstRTT, "")
 	ready := 0.0
 	if st.GetVerdictReady() {
 		ready = 1

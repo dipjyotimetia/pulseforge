@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-
-	"google.golang.org/grpc/credentials"
 )
 
 // DefaultMaxUploadBytes bounds one UploadEvidence message. gRPC's own default
@@ -76,13 +74,13 @@ func loadPool(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-type credsCtxKey struct{}
+type tlsCtxKey struct{}
 
-// WithTransportCredentials returns a context RunWorker dials with instead of
-// plaintext.
-func WithTransportCredentials(ctx context.Context, creds credentials.TransportCredentials) context.Context {
+// WithClientTLS returns a context RunWorker dials the controller with over
+// TLS (HTTP/2) instead of plaintext h2c. Build cfg with ClientTLS.
+func WithClientTLS(ctx context.Context, cfg *tls.Config) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, credsCtxKey{}, creds)
+	return context.WithValue(ctx, tlsCtxKey{}, cfg)
 }

@@ -199,8 +199,13 @@ type WorkerStatus struct {
 	LastHeartbeatUnixNano int64   `protobuf:"varint,10,opt,name=last_heartbeat_unix_nano,json=lastHeartbeatUnixNano,proto3" json:"last_heartbeat_unix_nano,omitempty"`
 	InFlightOps           uint32  `protobuf:"varint,11,opt,name=in_flight_ops,json=inFlightOps,proto3" json:"in_flight_ops,omitempty"`
 	CpuUtilization        float64 `protobuf:"fixed64,12,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// The controller's wall clock minus the worker's, as the worker last
+	// measured it, and the round trip that bounds the measurement.
+	ClockOffsetNano int64 `protobuf:"varint,13,opt,name=clock_offset_nano,json=clockOffsetNano,proto3" json:"clock_offset_nano,omitempty"`
+	ClockRttNano    int64 `protobuf:"varint,14,opt,name=clock_rtt_nano,json=clockRttNano,proto3" json:"clock_rtt_nano,omitempty"`
+	ClockMeasured   bool  `protobuf:"varint,15,opt,name=clock_measured,json=clockMeasured,proto3" json:"clock_measured,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerStatus) Reset() {
@@ -315,6 +320,27 @@ func (x *WorkerStatus) GetCpuUtilization() float64 {
 		return x.CpuUtilization
 	}
 	return 0
+}
+
+func (x *WorkerStatus) GetClockOffsetNano() int64 {
+	if x != nil {
+		return x.ClockOffsetNano
+	}
+	return 0
+}
+
+func (x *WorkerStatus) GetClockRttNano() int64 {
+	if x != nil {
+		return x.ClockRttNano
+	}
+	return 0
+}
+
+func (x *WorkerStatus) GetClockMeasured() bool {
+	if x != nil {
+		return x.ClockMeasured
+	}
+	return false
 }
 
 type RegisterRequest struct {
@@ -791,8 +817,17 @@ type WorkerHeartbeat struct {
 	InFlightOps    uint32                 `protobuf:"varint,2,opt,name=in_flight_ops,json=inFlightOps,proto3" json:"in_flight_ops,omitempty"`
 	CpuUtilization float64                `protobuf:"fixed64,3,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
 	MemoryBytes    uint64                 `protobuf:"varint,4,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The worker's estimate of the controller's wall clock minus its own,
+	// from the heartbeat round trip with the shortest delay so far. Zero
+	// until the first acknowledgement arrives.
+	ClockOffsetNano int64 `protobuf:"varint,5,opt,name=clock_offset_nano,json=clockOffsetNano,proto3" json:"clock_offset_nano,omitempty"`
+	// The round trip of the sample clock_offset_nano came from. The true
+	// offset lies within half of it.
+	ClockRttNano int64 `protobuf:"varint,6,opt,name=clock_rtt_nano,json=clockRttNano,proto3" json:"clock_rtt_nano,omitempty"`
+	// True once clock_offset_nano holds a measurement.
+	ClockMeasured bool `protobuf:"varint,7,opt,name=clock_measured,json=clockMeasured,proto3" json:"clock_measured,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WorkerHeartbeat) Reset() {
@@ -853,12 +888,49 @@ func (x *WorkerHeartbeat) GetMemoryBytes() uint64 {
 	return 0
 }
 
+func (x *WorkerHeartbeat) GetClockOffsetNano() int64 {
+	if x != nil {
+		return x.ClockOffsetNano
+	}
+	return 0
+}
+
+func (x *WorkerHeartbeat) GetClockRttNano() int64 {
+	if x != nil {
+		return x.ClockRttNano
+	}
+	return 0
+}
+
+func (x *WorkerHeartbeat) GetClockMeasured() bool {
+	if x != nil {
+		return x.ClockMeasured
+	}
+	return false
+}
+
 type HeartbeatAck struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	MonoNano            int64                  `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
-	LeaseExpiryUnixNano int64                  `protobuf:"varint,2,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Echo of WorkerHeartbeat.mono_nano: the worker's wall clock at send.
+	MonoNano            int64 `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
+	LeaseExpiryUnixNano int64 `protobuf:"varint,2,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
+	// The controller's wall clock when the heartbeat arrived, for clock
+	// offset estimation.
+	ControllerUnixNano int64 `protobuf:"varint,3,opt,name=controller_unix_nano,json=controllerUnixNano,proto3" json:"controller_unix_nano,omitempty"`
+	// The run state the worker should be in, repeated on every ack so a
+	// command frame lost with a broken stream is still carried out within
+	// one heartbeat. state_version orders it against ScenarioCommand frames:
+	// the worker ignores state older than what it already applied. Zero
+	// means the controller sends no state.
+	StateVersion uint64 `protobuf:"varint,4,opt,name=state_version,json=stateVersion,proto3" json:"state_version,omitempty"`
+	// Set once the run has started: the same StartScenario the worker's
+	// command frame carried.
+	Start  *StartScenario `protobuf:"bytes,5,opt,name=start,proto3" json:"start,omitempty"`
+	Paused bool           `protobuf:"varint,6,opt,name=paused,proto3" json:"paused,omitempty"`
+	// The run was aborted or failed: stop now.
+	Stop          bool `protobuf:"varint,7,opt,name=stop,proto3" json:"stop,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartbeatAck) Reset() {
@@ -905,6 +977,41 @@ func (x *HeartbeatAck) GetLeaseExpiryUnixNano() int64 {
 	return 0
 }
 
+func (x *HeartbeatAck) GetControllerUnixNano() int64 {
+	if x != nil {
+		return x.ControllerUnixNano
+	}
+	return 0
+}
+
+func (x *HeartbeatAck) GetStateVersion() uint64 {
+	if x != nil {
+		return x.StateVersion
+	}
+	return 0
+}
+
+func (x *HeartbeatAck) GetStart() *StartScenario {
+	if x != nil {
+		return x.Start
+	}
+	return nil
+}
+
+func (x *HeartbeatAck) GetPaused() bool {
+	if x != nil {
+		return x.Paused
+	}
+	return false
+}
+
+func (x *HeartbeatAck) GetStop() bool {
+	if x != nil {
+		return x.Stop
+	}
+	return false
+}
+
 type ScenarioCommand struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Command:
@@ -913,7 +1020,10 @@ type ScenarioCommand struct {
 	//	*ScenarioCommand_Pause
 	//	*ScenarioCommand_Resume
 	//	*ScenarioCommand_Abort
-	Command       isScenarioCommand_Command `protobuf_oneof:"command"`
+	Command isScenarioCommand_Command `protobuf_oneof:"command"`
+	// The controller's state version after this command; see
+	// HeartbeatAck.state_version. Zero from older controllers.
+	StateVersion  uint64 `protobuf:"varint,5,opt,name=state_version,json=stateVersion,proto3" json:"state_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -989,6 +1099,13 @@ func (x *ScenarioCommand) GetAbort() *AbortScenario {
 		}
 	}
 	return nil
+}
+
+func (x *ScenarioCommand) GetStateVersion() uint64 {
+	if x != nil {
+		return x.StateVersion
+	}
+	return 0
 }
 
 type isScenarioCommand_Command interface {
@@ -1642,7 +1759,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\aworkers\x18\b \x03(\v2\".pulseforge.worker.v0.WorkerStatusR\aworkers\x12#\n" +
 	"\rverdict_ready\x18\t \x01(\bR\fverdictReady\x12\x1b\n" +
 	"\texit_code\x18\n" +
-	" \x01(\x05R\bexitCode\"\xa9\x03\n" +
+	" \x01(\x05R\bexitCode\"\xa2\x04\n" +
 	"\fWorkerStatus\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x12\n" +
 	"\x04slot\x18\x02 \x01(\x05R\x04slot\x12%\n" +
@@ -1657,7 +1774,10 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x18last_heartbeat_unix_nano\x18\n" +
 	" \x01(\x03R\x15lastHeartbeatUnixNano\x12\"\n" +
 	"\rin_flight_ops\x18\v \x01(\rR\vinFlightOps\x12'\n" +
-	"\x0fcpu_utilization\x18\f \x01(\x01R\x0ecpuUtilization\"\x99\x02\n" +
+	"\x0fcpu_utilization\x18\f \x01(\x01R\x0ecpuUtilization\x12*\n" +
+	"\x11clock_offset_nano\x18\r \x01(\x03R\x0fclockOffsetNano\x12$\n" +
+	"\x0eclock_rtt_nano\x18\x0e \x01(\x03R\fclockRttNano\x12%\n" +
+	"\x0eclock_measured\x18\x0f \x01(\bR\rclockMeasured\"\x99\x02\n" +
 	"\x0fRegisterRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12,\n" +
 	"\x12worker_instance_id\x18\x02 \x01(\tR\x10workerInstanceId\x12.\n" +
@@ -1692,20 +1812,29 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x04stop\x18\x05 \x01(\v2 .pulseforge.worker.v0.StopWorkerH\x00R\x04stop\x12?\n" +
 	"\astopped\x18\x06 \x01(\v2#.pulseforge.worker.v0.WorkerStoppedH\x00R\astopped\x12B\n" +
 	"\bprogress\x18\a \x01(\v2$.pulseforge.worker.v0.ProgressUpdateH\x00R\bprogressB\a\n" +
-	"\x05frame\"\x9e\x01\n" +
+	"\x05frame\"\x97\x02\n" +
 	"\x0fWorkerHeartbeat\x12\x1b\n" +
 	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\x12\"\n" +
 	"\rin_flight_ops\x18\x02 \x01(\rR\vinFlightOps\x12'\n" +
 	"\x0fcpu_utilization\x18\x03 \x01(\x01R\x0ecpuUtilization\x12!\n" +
-	"\fmemory_bytes\x18\x04 \x01(\x04R\vmemoryBytes\"`\n" +
+	"\fmemory_bytes\x18\x04 \x01(\x04R\vmemoryBytes\x12*\n" +
+	"\x11clock_offset_nano\x18\x05 \x01(\x03R\x0fclockOffsetNano\x12$\n" +
+	"\x0eclock_rtt_nano\x18\x06 \x01(\x03R\fclockRttNano\x12%\n" +
+	"\x0eclock_measured\x18\a \x01(\bR\rclockMeasured\"\x9e\x02\n" +
 	"\fHeartbeatAck\x12\x1b\n" +
 	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\x123\n" +
-	"\x16lease_expiry_unix_nano\x18\x02 \x01(\x03R\x13leaseExpiryUnixNano\"\x93\x02\n" +
+	"\x16lease_expiry_unix_nano\x18\x02 \x01(\x03R\x13leaseExpiryUnixNano\x120\n" +
+	"\x14controller_unix_nano\x18\x03 \x01(\x03R\x12controllerUnixNano\x12#\n" +
+	"\rstate_version\x18\x04 \x01(\x04R\fstateVersion\x129\n" +
+	"\x05start\x18\x05 \x01(\v2#.pulseforge.worker.v0.StartScenarioR\x05start\x12\x16\n" +
+	"\x06paused\x18\x06 \x01(\bR\x06paused\x12\x12\n" +
+	"\x04stop\x18\a \x01(\bR\x04stop\"\xb8\x02\n" +
 	"\x0fScenarioCommand\x12;\n" +
 	"\x05start\x18\x01 \x01(\v2#.pulseforge.worker.v0.StartScenarioH\x00R\x05start\x12;\n" +
 	"\x05pause\x18\x02 \x01(\v2#.pulseforge.worker.v0.PauseScenarioH\x00R\x05pause\x12>\n" +
 	"\x06resume\x18\x03 \x01(\v2$.pulseforge.worker.v0.ResumeScenarioH\x00R\x06resume\x12;\n" +
-	"\x05abort\x18\x04 \x01(\v2#.pulseforge.worker.v0.AbortScenarioH\x00R\x05abortB\t\n" +
+	"\x05abort\x18\x04 \x01(\v2#.pulseforge.worker.v0.AbortScenarioH\x00R\x05abort\x12#\n" +
+	"\rstate_version\x18\x05 \x01(\x04R\fstateVersionB\t\n" +
 	"\acommand\"\xc1\x01\n" +
 	"\rStartScenario\x12%\n" +
 	"\x0escenario_index\x18\x01 \x01(\rR\rscenarioIndex\x129\n" +
@@ -1800,23 +1929,24 @@ var file_contracts_worker_v0_worker_proto_depIdxs = []int32{
 	16, // 7: pulseforge.worker.v0.SessionFrame.stop:type_name -> pulseforge.worker.v0.StopWorker
 	17, // 8: pulseforge.worker.v0.SessionFrame.stopped:type_name -> pulseforge.worker.v0.WorkerStopped
 	18, // 9: pulseforge.worker.v0.SessionFrame.progress:type_name -> pulseforge.worker.v0.ProgressUpdate
-	11, // 10: pulseforge.worker.v0.ScenarioCommand.start:type_name -> pulseforge.worker.v0.StartScenario
-	12, // 11: pulseforge.worker.v0.ScenarioCommand.pause:type_name -> pulseforge.worker.v0.PauseScenario
-	13, // 12: pulseforge.worker.v0.ScenarioCommand.resume:type_name -> pulseforge.worker.v0.ResumeScenario
-	14, // 13: pulseforge.worker.v0.ScenarioCommand.abort:type_name -> pulseforge.worker.v0.AbortScenario
-	3,  // 14: pulseforge.worker.v0.WorkerControl.Register:input_type -> pulseforge.worker.v0.RegisterRequest
-	7,  // 15: pulseforge.worker.v0.WorkerControl.Session:input_type -> pulseforge.worker.v0.SessionFrame
-	19, // 16: pulseforge.worker.v0.WorkerControl.UploadEvidence:input_type -> pulseforge.worker.v0.UploadEvidenceRequest
-	0,  // 17: pulseforge.worker.v0.WorkerControl.Watch:input_type -> pulseforge.worker.v0.WatchRequest
-	5,  // 18: pulseforge.worker.v0.WorkerControl.Register:output_type -> pulseforge.worker.v0.RegisterResponse
-	7,  // 19: pulseforge.worker.v0.WorkerControl.Session:output_type -> pulseforge.worker.v0.SessionFrame
-	20, // 20: pulseforge.worker.v0.WorkerControl.UploadEvidence:output_type -> pulseforge.worker.v0.UploadEvidenceResponse
-	1,  // 21: pulseforge.worker.v0.WorkerControl.Watch:output_type -> pulseforge.worker.v0.RunStatus
-	18, // [18:22] is the sub-list for method output_type
-	14, // [14:18] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	11, // 10: pulseforge.worker.v0.HeartbeatAck.start:type_name -> pulseforge.worker.v0.StartScenario
+	11, // 11: pulseforge.worker.v0.ScenarioCommand.start:type_name -> pulseforge.worker.v0.StartScenario
+	12, // 12: pulseforge.worker.v0.ScenarioCommand.pause:type_name -> pulseforge.worker.v0.PauseScenario
+	13, // 13: pulseforge.worker.v0.ScenarioCommand.resume:type_name -> pulseforge.worker.v0.ResumeScenario
+	14, // 14: pulseforge.worker.v0.ScenarioCommand.abort:type_name -> pulseforge.worker.v0.AbortScenario
+	3,  // 15: pulseforge.worker.v0.WorkerControl.Register:input_type -> pulseforge.worker.v0.RegisterRequest
+	7,  // 16: pulseforge.worker.v0.WorkerControl.Session:input_type -> pulseforge.worker.v0.SessionFrame
+	19, // 17: pulseforge.worker.v0.WorkerControl.UploadEvidence:input_type -> pulseforge.worker.v0.UploadEvidenceRequest
+	0,  // 18: pulseforge.worker.v0.WorkerControl.Watch:input_type -> pulseforge.worker.v0.WatchRequest
+	5,  // 19: pulseforge.worker.v0.WorkerControl.Register:output_type -> pulseforge.worker.v0.RegisterResponse
+	7,  // 20: pulseforge.worker.v0.WorkerControl.Session:output_type -> pulseforge.worker.v0.SessionFrame
+	20, // 21: pulseforge.worker.v0.WorkerControl.UploadEvidence:output_type -> pulseforge.worker.v0.UploadEvidenceResponse
+	1,  // 22: pulseforge.worker.v0.WorkerControl.Watch:output_type -> pulseforge.worker.v0.RunStatus
+	19, // [19:23] is the sub-list for method output_type
+	15, // [15:19] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_contracts_worker_v0_worker_proto_init() }

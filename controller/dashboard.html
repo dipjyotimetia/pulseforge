@@ -38,7 +38,7 @@
   <div class="tile"><div class="k">Verdict</div><div class="v" id="verdict">-</div></div>
 </div>
 <table>
-  <thead><tr><th>Worker</th><th>Slot</th><th>Shard</th><th>Lease</th><th>Last heartbeat</th><th>Uploaded</th></tr></thead>
+  <thead><tr><th>Worker</th><th>Slot</th><th>Shard</th><th>Lease</th><th>Last heartbeat</th><th>Clock offset</th><th>Uploaded</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <script>
@@ -54,6 +54,10 @@
     sessionStorage.setItem("pf-token", token);
     poll();
   });
+  const clock = (off, rtt) => {
+    const ms = (v) => Number(v || 0) / 1e6;
+    return (ms(off) >= 0 ? "+" : "") + ms(off).toFixed(1) + " ms \u00b1" + (ms(rtt) / 2).toFixed(1);
+  };
   const ago = (ns) => {
     if (!ns || ns === "0") return "-";
     const s = (Date.now() - Number(BigInt(ns) / 1000000n)) / 1000;
@@ -82,6 +86,7 @@
         cell((w.shardId || 0) + "/" + (w.shardCount || 1)),
         cell(w.lease || "-", w.lease === "active" ? "ok" : (w.lease ? "warn" : "")),
         cell(ago(w.lastHeartbeatUnixNano)),
+        cell(w.clockMeasured ? clock(w.clockOffsetNano, w.clockRttNano) : "-"),
         cell(w.uploaded ? "yes" : "no", w.uploaded ? "ok" : ""));
       rows.append(tr);
     }

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/engine/run"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/test/bufconn"
 )
 
@@ -117,7 +116,7 @@ func runTLSWorker(t *testing.T, pki testPKI, client *tls.Config) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
-	ctx = WithTransportCredentials(ctx, credentials.NewTLS(client))
+	ctx = WithClientTLS(ctx, client)
 	return RunWorker(ctx, "passthrough:///controller.test", plan, IssueToken(testSecret, RoleWorker, subject), nil, 0, 1, exec)
 }
 
