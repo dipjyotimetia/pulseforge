@@ -1,36 +1,82 @@
 syntax = "proto3";
 
+// Package pulseforge.worker.v0 is the control plane between a distributed
+// run's controller and its load workers.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names, types and RPC paths never change; new fields are added
+// with new numbers, and a field a peer does not send reads as its zero value.
+// Every field documents what that zero value means, because a controller and
+// its workers may run different builds during an upgrade.
+//
+// Units: *_unix_nano is wall-clock time in nanoseconds since the Unix epoch,
+// *_nano without "unix" is a duration in nanoseconds, and *_digest is a raw
+// SHA-256 (32 bytes) unless a field says otherwise.
 package pulseforge.worker.v0;
 
 option go_package = "github.com/dipjyotimetia/pulseforge/contracts/worker/v0;workerv0";
 
-// WorkerControl connects load workers to the controller for a run.
+// WorkerControl connects load workers to the controller for a run. The
+// controller serves it over Connect, gRPC and gRPC-Web on one port. Every
+// call carries a bearer token: a worker or join token for Register, Session
+// and UploadEvidence, and a token with read access for Watch.
 service WorkerControl {
+  // Register binds a worker to the run and grants it a lease. The worker
+  // calls it once at start and again after any lost session; a worker that
+  // registers again with the same instance id keeps its slot while its
+  // lease is live. The controller refuses a worker whose plan digest, engine
+  // version or data digest differs from the fleet's.
   rpc Register(RegisterRequest) returns (RegisterResponse);
+  // Session is the worker's live control stream. The worker sends
+  // heartbeats; the controller answers each with a HeartbeatAck that renews
+  // the lease and repeats the run state, and pushes scenario commands and
+  // stop frames as they happen. The same SessionFrame type flows both ways;
+  // the frame comment says which side sends it.
   rpc Session(stream SessionFrame) returns (stream SessionFrame);
+  // UploadEvidence stores a worker's evidence bundle once its scenarios
+  // have finished. The upload must carry the worker's current fencing token,
+  // so a worker whose lease expired or was replaced cannot overwrite the
+  // replacement's results.
   rpc UploadEvidence(UploadEvidenceRequest) returns (UploadEvidenceResponse);
   // Watch streams the run's status to an operator: once straight away, then
   // at most every interval while it changes, until the run ends.
   rpc Watch(WatchRequest) returns (stream RunStatus);
 }
 
+// WatchRequest opens a Watch stream.
 message WatchRequest {
-  // Minimum gap between updates. Zero uses one second.
+  // Minimum gap between updates. Zero or negative uses one second; values
+  // under 50ms are raised to 50ms.
   int64 interval_nano = 1;
 }
 
+// RunStatus is the controller's view of the run: its phase, its slots and
+// every worker that has registered. GET /api/status serves the same message
+// as JSON.
 message RunStatus {
+  // The run this controller serves.
   string run_id = 1;
-  // created, validated, running, paused, finalizing, completed or aborted.
+  // created, validated, running, paused, finalizing, completed, aborted or
+  // failed.
   string phase = 2;
+  // Wall-clock start shared by every worker. Zero until the run starts.
   int64 start_unix_nano = 3;
+  // Wall-clock hard end shared by every worker. Zero until the run starts.
   int64 hard_end_unix_nano = 4;
+  // Worker slots the run needs. Zero for a single unpartitioned worker.
   uint32 slots = 5;
+  // Slots whose holder has uploaded evidence. Without slots, the number of
+  // bundles received.
   uint32 slots_uploaded = 6;
+  // Times a slot moved to a replacement worker after its holder's lease
+  // expired. Any failover makes the fleet verdict invalid.
   uint32 failovers = 7;
+  // Every worker that has registered, sorted by worker_id.
   repeated WorkerStatus workers = 8;
   // Set once the fleet verdict exists.
   bool verdict_ready = 9;
+  // The fleet verdict's process exit code (0 pass, 1 objectives failed,
+  // 2 invalid, 3 tool error). Meaningful only when verdict_ready is set.
   int32 exit_code = 10;
   // Live load across the workers' latest heartbeats.
   FleetProgress fleet = 11;
@@ -40,69 +86,119 @@ message RunStatus {
 // merged from per-worker percentiles, so p95_max_nano is the slowest
 // worker's last-window p95: an upper bound on the fleet's.
 message FleetProgress {
+  // Operations sent so far across the fleet.
   uint64 requests = 1;
+  // Operations that failed so far across the fleet.
   uint64 errors = 2;
+  // Sum of the workers' last-window operation rates.
   double requests_per_second = 3;
+  // Sum of the workers' last-window failure rates.
   double errors_per_second = 4;
+  // The largest last-window p95 latency any worker reported.
   int64 p95_max_nano = 5;
+  // Journeys running now across the fleet.
   uint32 in_flight = 6;
+  // Closed-loop users active now across the fleet.
   uint32 vus = 7;
+  // Arrivals the fleet could not send on time.
   uint64 missed = 8;
   // Workers whose heartbeat carried a ProgressUpdate.
   uint32 reporting_workers = 9;
+  // When the controller computed this sum.
   int64 updated_unix_nano = 10;
 }
 
+// WorkerStatus is one registered worker as the controller last saw it.
 message WorkerStatus {
+  // The id the controller assigned at Register.
   string worker_id = 1;
+  // The worker's slot, or -1 when it holds none.
   int32 slot = 2;
+  // The first scenario the worker runs (see RunBinding.scenario_index).
   uint32 scenario_index = 3;
+  // The worker's open-loop shard (see RunBinding.shard_id).
   uint32 shard_id = 4;
+  // The number of open-loop shards (see RunBinding.shard_count).
   uint32 shard_count = 5;
-  // Lease state: active, expired, released or revoked.
+  // Lease state: active, expired or released. Empty when the worker has
+  // no lease.
   string lease = 6;
+  // When the lease runs out unless a heartbeat renews it.
   int64 lease_expiry_unix_nano = 7;
+  // The controller has stored this worker's evidence.
   bool uploaded = 8;
+  // The worker lost its slot to a replacement and must stop.
   bool evicted = 9;
+  // When the controller received the worker's latest heartbeat. Zero
+  // before the first.
   int64 last_heartbeat_unix_nano = 10;
+  // Operations in flight at the latest heartbeat.
   uint32 in_flight_ops = 11;
+  // Process CPU use at the latest heartbeat, as a fraction of one core.
   double cpu_utilization = 12;
   // The controller's wall clock minus the worker's, as the worker last
   // measured it, and the round trip that bounds the measurement.
   int64 clock_offset_nano = 13;
+  // The round trip of the sample behind clock_offset_nano.
   int64 clock_rtt_nano = 14;
+  // True once clock_offset_nano holds a measurement.
   bool clock_measured = 15;
   // The worker's latest live progress, from its heartbeat.
   ProgressUpdate progress = 16;
   // The worker's share of every closed-loop (vus) scenario's users; zero
   // count when it runs none.
   uint32 vu_shard_id = 17;
+  // The number of closed-loop shards (see RunBinding.vu_shard_count).
   uint32 vu_shard_count = 18;
 }
 
+// RegisterRequest asks to join the run.
 message RegisterRequest {
+  // The run to join. Must match the controller's run.
   string run_id = 1;
+  // A stable name for this worker process, such as the pod name. It becomes
+  // the worker id. Empty uses the token's subject. With a join token it is
+  // required, and a live worker of the same id cannot be taken over.
   string worker_instance_id = 2;
+  // Header.content_digest of the plan the worker compiled. Must match the
+  // controller's.
   bytes plan_content_digest = 3;
+  // The worker's build version. Every worker must report the same one as
+  // the first worker to register. Empty (older workers) is not checked.
   string engine_version = 4;
+  // What the worker host offers. Informational: the controller does not
+  // schedule by it yet.
   WorkerResources resources = 5;
+  // Sidecar adapter images the worker has. Informational: the controller
+  // does not check it yet.
   repeated string adapter_images = 6;
   // data_digest is a SHA-256 over the plan's data files as this worker
   // loaded them. Workers whose files differ would merge different inputs,
-  // so the controller refuses one that does not match the fleet.
+  // so the controller refuses one that does not match the fleet. Empty
+  // (older workers) is not checked.
   bytes data_digest = 7;
 }
 
+// WorkerResources describes the worker's host.
 message WorkerResources {
+  // CPU cores available to the worker.
   uint32 cpu_cores = 1;
+  // Memory available to the worker.
   uint64 memory_bytes = 2;
+  // The most closed-loop users the worker will run. Zero means no limit.
   uint32 max_virtual_users = 3;
 }
 
+// RegisterResponse grants the worker its id, lease and work.
 message RegisterResponse {
+  // The id to use on Session and UploadEvidence.
   string worker_id = 1;
+  // Identifies this lease. UploadEvidence must echo it; it changes on every
+  // new grant, so a replaced worker's token goes stale.
   uint64 fencing_token = 2;
+  // When the lease runs out unless a heartbeat renews it.
   int64 lease_expiry_unix_nano = 3;
+  // What this worker runs.
   RunBinding binding = 4;
   // session_token is set when the caller registered with a join token: a
   // worker token for worker_id that the worker uses for Session and
@@ -110,17 +206,27 @@ message RegisterResponse {
   string session_token = 5;
 }
 
+// RunBinding is the worker's share of the run.
 message RunBinding {
+  // The run the worker joined.
   string run_id = 1;
+  // The plan digest the fleet runs.
   bytes plan_content_digest = 2;
+  // The first scenario in scenario_indices; the only scenario for workers
+  // from before scenario_indices existed.
   uint32 scenario_index = 3;
+  // How often to send WorkerHeartbeat. The lease lasts several intervals.
   int64 heartbeat_interval_nano = 4;
+  // This worker's shard of the open-loop scenarios' arrivals and of the
+  // plan's data rows, from 0 to shard_count - 1.
   uint32 shard_id = 5;
+  // The number of open-loop shards. Zero or one means unsharded.
   uint32 shard_count = 6;
   // scenario_indices lists every scenario this worker must run.
   // Empty means the whole plan (a single unpartitioned worker).
   repeated uint32 scenario_indices = 7;
   // max_upload_bytes is the largest evidence upload the controller takes.
+  // Zero (older controllers) means the worker does not check before upload.
   int64 max_upload_bytes = 8;
   // vu_shard_id and vu_shard_count split the users of every closed-loop
   // (vus) scenario in scenario_indices across the fleet. shard_id and
@@ -128,25 +234,45 @@ message RunBinding {
   // vu_shard_count (an older controller) means shard_id and shard_count
   // apply to the closed-loop scenarios too.
   uint32 vu_shard_id = 9;
+  // The number of closed-loop shards; see vu_shard_id.
   uint32 vu_shard_count = 10;
 }
 
+// SessionFrame is one message on the Session stream, in either direction.
 message SessionFrame {
+  // The frame's content. Each case names the side that sends it.
   oneof frame {
+    // Worker to controller: liveness, lease renewal and progress.
     WorkerHeartbeat heartbeat = 1;
+    // Controller to worker: the answer to each heartbeat.
     HeartbeatAck heartbeat_ack = 2;
+    // Controller to worker: start, pause, resume or abort.
     ScenarioCommand scenario_command = 3;
+    // Worker to controller: reserved. Current workers do not send it and
+    // the controller ignores it.
     ScenarioStatus scenario_status = 4;
+    // Controller to worker: the run is over; stop and upload.
     StopWorker stop = 5;
+    // Worker to controller: reserved. Current workers do not send it and
+    // the controller ignores it.
     WorkerStopped stopped = 6;
+    // Worker to controller: reserved. Progress travels inside
+    // WorkerHeartbeat.progress; the controller ignores this frame.
     ProgressUpdate progress = 7;
   }
 }
 
+// WorkerHeartbeat proves the worker is alive and renews its lease.
 message WorkerHeartbeat {
+  // The worker's wall clock (Unix nanoseconds) at send. Despite the name it
+  // is not a monotonic reading: the ack echoes it for clock-offset
+  // estimation.
   int64 mono_nano = 1;
+  // Operations in flight now.
   uint32 in_flight_ops = 2;
+  // Process CPU use as a fraction of one core.
   double cpu_utilization = 3;
+  // Process memory in use. Zero when not measured.
   uint64 memory_bytes = 4;
   // The worker's estimate of the controller's wall clock minus its own,
   // from the heartbeat round trip with the shortest delay so far. Zero
@@ -161,9 +287,11 @@ message WorkerHeartbeat {
   ProgressUpdate progress = 8;
 }
 
+// HeartbeatAck answers one heartbeat.
 message HeartbeatAck {
   // Echo of WorkerHeartbeat.mono_nano: the worker's wall clock at send.
   int64 mono_nano = 1;
+  // The renewed lease's expiry.
   int64 lease_expiry_unix_nano = 2;
   // The controller's wall clock when the heartbeat arrived, for clock
   // offset estimation.
@@ -177,16 +305,23 @@ message HeartbeatAck {
   // Set once the run has started: the same StartScenario the worker's
   // command frame carried.
   StartScenario start = 5;
+  // The run is paused: send no new arrivals until it resumes.
   bool paused = 6;
   // The run was aborted or failed: stop now.
   bool stop = 7;
 }
 
+// ScenarioCommand changes the run state on the worker.
 message ScenarioCommand {
+  // The command.
   oneof command {
+    // Start load at the shared start time.
     StartScenario start = 1;
+    // Stop sending new arrivals; journeys in flight finish.
     PauseScenario pause = 2;
+    // Send arrivals again. The hard end does not move.
     ResumeScenario resume = 3;
+    // Stop load now. The worker still uploads what it recorded.
     AbortScenario abort = 4;
   }
   // The controller's state version after this command; see
@@ -194,8 +329,13 @@ message ScenarioCommand {
   uint64 state_version = 5;
 }
 
+// StartScenario starts the worker's scenarios.
 message StartScenario {
+  // The first scenario to run; the worker runs every scenario in its
+  // RunBinding.scenario_indices.
   uint32 scenario_index = 1;
+  // Wall-clock start shared by every worker, on the controller's clock.
+  // Workers shift it by their measured clock offset.
   int64 scheduled_start_unix_nano = 2;
   // Absolute wall-clock barrier shared by every worker. The compiled plan
   // keeps hard_end_unix_nano as a digest-stable duration when it is below
@@ -207,65 +347,105 @@ message StartScenario {
   uint64 max_arrivals = 4;
 }
 
+// PauseScenario pauses arrivals. Arrivals due while paused are skipped and
+// counted as paused, not missed.
 message PauseScenario {
+  // Why, for logs.
   string reason = 1;
 }
 
+// ResumeScenario resumes arrivals after a pause.
 message ResumeScenario {}
 
+// AbortScenario stops load before the hard end.
 message AbortScenario {
+  // Why, for logs: abort or interrupted.
   string reason = 1;
 }
 
+// ScenarioStatus is reserved: no current build sends or reads it.
 message ScenarioStatus {
+  // The scenario the status is about.
   uint32 scenario_index = 1;
+  // Reserved.
   string phase = 2;
+  // Reserved.
   string state = 3;
+  // Reserved.
   string detail = 4;
 }
 
+// StopWorker ends the worker's part in the run. The worker stops load,
+// writes its bundle and uploads it.
 message StopWorker {
+  // Why, for logs.
   string reason = 1;
+  // How long the worker may take to wind down before it must exit.
   int64 grace_nano = 2;
 }
 
+// WorkerStopped is reserved: no current build sends or reads it.
 message WorkerStopped {
+  // Reserved.
   string reason = 1;
+  // Reserved.
   bytes partial_manifest_digest = 2;
 }
 
+// ProgressUpdate is a worker's live load, carried in WorkerHeartbeat.
 message ProgressUpdate {
+  // Arrivals the scheduler has produced so far.
   uint64 scheduled_ops = 1;
   // Operations sent so far, and those that failed.
   uint64 completed_ops = 2;
+  // Operations that failed so far.
   uint64 errors = 3;
   // Arrivals the worker could not send on time.
   uint64 missed = 4;
   // Journeys running now, and closed-loop users active now.
   uint32 in_flight = 5;
+  // Closed-loop users active now.
   uint32 vus = 6;
   // Operations and failures in the last window (about a second), the
   // window's length, and the p95 latency of its operations.
   uint64 window_ops = 7;
+  // Failures in the last window.
   uint64 window_errors = 8;
+  // The last window's length.
   int64 window_nano = 9;
+  // The p95 latency of the last window's operations. Zero when it had none.
   int64 window_p95_nano = 10;
 }
 
+// UploadEvidenceRequest carries one worker's evidence bundle.
 message UploadEvidenceRequest {
+  // The run the bundle belongs to.
   string run_id = 1;
+  // RegisterResponse.worker_id.
   string worker_id = 2;
+  // Reserved: current workers leave it empty and the controller does not
+  // read it. The controller hashes the bytes it stores instead.
   bytes manifest_digest = 3;
+  // The bundle.
   oneof payload {
+    // The bundle directory as a zip archive, at most
+    // RunBinding.max_upload_bytes.
     bytes bundle_bytes = 4;
+    // Reserved: the controller rejects URI uploads.
     string bundle_uri = 5;
   }
   // fencing_token must match the worker's active lease. A stale token is rejected.
   uint64 fencing_token = 6;
 }
 
+// UploadEvidenceResponse says whether the bundle was stored.
 message UploadEvidenceResponse {
+  // The bundle was stored and counts toward its slot.
   bool accepted = 1;
+  // SHA-256 of the stored bundle bytes. Set when accepted.
   bytes stored_manifest_digest = 2;
+  // Why the bundle was refused, such as expired, released or stale fencing
+  // token. Set when not accepted. A malformed bundle is an InvalidArgument
+  // error instead.
   string rejection_reason = 3;
 }

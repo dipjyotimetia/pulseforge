@@ -2,6 +2,18 @@
 //
 // Source: contracts/worker/v0/worker.proto
 
+// Package pulseforge.worker.v0 is the control plane between a distributed
+// run's controller and its load workers.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names, types and RPC paths never change; new fields are added
+// with new numbers, and a field a peer does not send reads as its zero value.
+// Every field documents what that zero value means, because a controller and
+// its workers may run different builds during an upgrade.
+//
+// Units: *_unix_nano is wall-clock time in nanoseconds since the Unix epoch,
+// *_nano without "unix" is a duration in nanoseconds, and *_digest is a raw
+// SHA-256 (32 bytes) unless a field says otherwise.
 package workerv0connect
 
 import (
@@ -68,8 +80,22 @@ var (
 
 // WorkerControlClient is a client for the pulseforge.worker.v0.WorkerControl service.
 type WorkerControlClient interface {
+	// Register binds a worker to the run and grants it a lease. The worker
+	// calls it once at start and again after any lost session; a worker that
+	// registers again with the same instance id keeps its slot while its
+	// lease is live. The controller refuses a worker whose plan digest, engine
+	// version or data digest differs from the fleet's.
 	Register(context.Context, *v0.RegisterRequest) (*v0.RegisterResponse, error)
+	// Session is the worker's live control stream. The worker sends
+	// heartbeats; the controller answers each with a HeartbeatAck that renews
+	// the lease and repeats the run state, and pushes scenario commands and
+	// stop frames as they happen. The same SessionFrame type flows both ways;
+	// the frame comment says which side sends it.
 	Session(context.Context) (WorkerControlSessionClientStream, error)
+	// UploadEvidence stores a worker's evidence bundle once its scenarios
+	// have finished. The upload must carry the worker's current fencing token,
+	// so a worker whose lease expired or was replaced cannot overwrite the
+	// replacement's results.
 	UploadEvidence(context.Context, *v0.UploadEvidenceRequest) (*v0.UploadEvidenceResponse, error)
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.
@@ -140,8 +166,22 @@ func (s WorkerControlWatchClientStream) Close() error {
 
 // WorkerControlHandler is an implementation of the pulseforge.worker.v0.WorkerControl service.
 type WorkerControlHandler interface {
+	// Register binds a worker to the run and grants it a lease. The worker
+	// calls it once at start and again after any lost session; a worker that
+	// registers again with the same instance id keeps its slot while its
+	// lease is live. The controller refuses a worker whose plan digest, engine
+	// version or data digest differs from the fleet's.
 	Register(context.Context, *v0.RegisterRequest) (*v0.RegisterResponse, error)
+	// Session is the worker's live control stream. The worker sends
+	// heartbeats; the controller answers each with a HeartbeatAck that renews
+	// the lease and repeats the run state, and pushes scenario commands and
+	// stop frames as they happen. The same SessionFrame type flows both ways;
+	// the frame comment says which side sends it.
 	Session(context.Context, WorkerControlSessionServerStream) error
+	// UploadEvidence stores a worker's evidence bundle once its scenarios
+	// have finished. The upload must carry the worker's current fencing token,
+	// so a worker whose lease expired or was replaced cannot overwrite the
+	// replacement's results.
 	UploadEvidence(context.Context, *v0.UploadEvidenceRequest) (*v0.UploadEvidenceResponse, error)
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.

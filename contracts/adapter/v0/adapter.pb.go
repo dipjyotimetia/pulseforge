@@ -4,6 +4,20 @@
 // 	protoc        (unknown)
 // source: contracts/adapter/v0/adapter.proto
 
+// Package pulseforge.adapter.v0 is the contract between the engine host and
+// a protocol adapter running as a sidecar process, over gRPC on a Unix
+// socket. Built-in adapters implement the same model in process.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names, types, enum values and RPC paths never change; new fields
+// are added with new numbers. Lifecycle, credits, cancel and deadline rules
+// are in spec.md next to this file.
+//
+// Clocks: *_mono_nano is a monotonic reading in nanoseconds. The host
+// stamps deadlines on its own clock; an adapter may stamp outcome times on
+// its own monotonic clock, and the host maps times that fall outside its
+// own dispatch window back into it.
+
 package adapterv0
 
 import (
@@ -21,16 +35,28 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Status is an operation's result class. The engine counts every status
+// other than OK as a failed operation; error_class says why. OK is the zero
+// value, so an adapter must set an explicit status on every failure.
 type Status int32
 
 const (
-	Status_OK              Status = 0
-	Status_ERROR           Status = 1
-	Status_TIMEOUT         Status = 2
-	Status_CANCELLED       Status = 3
-	Status_REJECTED        Status = 4
+	// The operation succeeded.
+	Status_OK Status = 0
+	// The target answered with an error, or the response failed a check.
+	Status_ERROR Status = 1
+	// The deadline passed before the operation finished.
+	Status_TIMEOUT Status = 2
+	// The host cancelled the operation.
+	Status_CANCELLED Status = 3
+	// The adapter refused the operation before sending it (bad payload,
+	// unknown kind).
+	Status_REJECTED Status = 4
+	// The load generator, not the target, failed the operation (scheduler
+	// lag, resource exhaustion).
 	Status_GENERATOR_FAULT Status = 5
-	Status_ADAPTER_FAULT   Status = 6
+	// The adapter itself failed (crash, broken stream, lost sidecar).
+	Status_ADAPTER_FAULT Status = 6
 )
 
 // Enum value maps for Status.
@@ -82,6 +108,7 @@ func (Status) EnumDescriptor() ([]byte, []int) {
 	return file_contracts_adapter_v0_adapter_proto_rawDescGZIP(), []int{0}
 }
 
+// DescribeRequest asks for the adapter's descriptor.
 type DescribeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -118,15 +145,26 @@ func (*DescribeRequest) Descriptor() ([]byte, []int) {
 	return file_contracts_adapter_v0_adapter_proto_rawDescGZIP(), []int{0}
 }
 
+// AdapterDescriptor describes an adapter.
 type AdapterDescriptor struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Name            string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	ContractVersion string                 `protobuf:"bytes,2,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
-	Kinds           []*OperationKind       `protobuf:"bytes,3,rep,name=kinds,proto3" json:"kinds,omitempty"`
-	SessionModel    string                 `protobuf:"bytes,4,opt,name=session_model,json=sessionModel,proto3" json:"session_model,omitempty"`
-	Limits          map[string]string      `protobuf:"bytes,5,rep,name=limits,proto3" json:"limits,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The adapter's name, as plans refer to it (http, grpc, kafka, ...).
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// The adapter contract version it implements, such as 0.1.0.
+	ContractVersion string `protobuf:"bytes,2,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
+	// The operation kinds it executes. It must not register the reserved
+	// kind "step".
+	Kinds []*OperationKind `protobuf:"bytes,3,rep,name=kinds,proto3" json:"kinds,omitempty"`
+	// "session" when operations run inside sessions opened on Sessions,
+	// "none" when they need none.
+	SessionModel string `protobuf:"bytes,4,opt,name=session_model,json=sessionModel,proto3" json:"session_model,omitempty"`
+	// Advertised limits, as strings. Keys the host reads: credit_window
+	// (starting in-flight window), stats_interval_nano (AdapterStats period)
+	// and deadline_grace_nano (flush grace after a deadline). Adapters may
+	// add their own keys.
+	Limits        map[string]string `protobuf:"bytes,5,rep,name=limits,proto3" json:"limits,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AdapterDescriptor) Reset() {
@@ -194,14 +232,18 @@ func (x *AdapterDescriptor) GetLimits() map[string]string {
 	return nil
 }
 
+// OperationKind is one operation the adapter can execute.
 type OperationKind struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// The kind name a plan step uses, such as http.request.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// Interaction shape: Call | Send | Subscribe | Stream.
 	InteractionShape string `protobuf:"bytes,2,opt,name=interaction_shape,json=interactionShape,proto3" json:"interaction_shape,omitempty"`
-	JsonSchema       string `protobuf:"bytes,3,opt,name=json_schema,json=jsonSchema,proto3" json:"json_schema,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// JSON Schema of the operation payload. Empty when the adapter does not
+	// publish one.
+	JsonSchema    string `protobuf:"bytes,3,opt,name=json_schema,json=jsonSchema,proto3" json:"json_schema,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OperationKind) Reset() {
@@ -255,10 +297,13 @@ func (x *OperationKind) GetJsonSchema() string {
 	return ""
 }
 
+// ValidateRequest asks the adapter to check kinds and a payload.
 type ValidateRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kinds         []*OperationKind       `protobuf:"bytes,1,rep,name=kinds,proto3" json:"kinds,omitempty"`
-	SamplePayload []byte                 `protobuf:"bytes,2,opt,name=sample_payload,json=samplePayload,proto3" json:"sample_payload,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Kinds the caller intends to use.
+	Kinds []*OperationKind `protobuf:"bytes,1,rep,name=kinds,proto3" json:"kinds,omitempty"`
+	// An example operation payload to check.
+	SamplePayload []byte `protobuf:"bytes,2,opt,name=sample_payload,json=samplePayload,proto3" json:"sample_payload,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -307,10 +352,13 @@ func (x *ValidateRequest) GetSamplePayload() []byte {
 	return nil
 }
 
+// ValidateResponse is the result of Validate.
 type ValidateResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ok            bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
-	Errors        []string               `protobuf:"bytes,2,rep,name=errors,proto3" json:"errors,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The kinds and payload are acceptable.
+	Ok bool `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	// Why not, one entry per problem. Empty when ok.
+	Errors        []string `protobuf:"bytes,2,rep,name=errors,proto3" json:"errors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -359,10 +407,14 @@ func (x *ValidateResponse) GetErrors() []string {
 	return nil
 }
 
+// PrepareRequest carries one-time setup.
 type PrepareRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Secrets       map[string]string      `protobuf:"bytes,1,rep,name=secrets,proto3" json:"secrets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Config        map[string]string      `protobuf:"bytes,2,rep,name=config,proto3" json:"config,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Resolved secret values by name. Secrets appear only here, never on
+	// Execute, Sessions or Subscribe.
+	Secrets map[string]string `protobuf:"bytes,1,rep,name=secrets,proto3" json:"secrets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Adapter options from the plan's Capability.options.
+	Config        map[string]string `protobuf:"bytes,2,rep,name=config,proto3" json:"config,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -411,10 +463,13 @@ func (x *PrepareRequest) GetConfig() map[string]string {
 	return nil
 }
 
+// PrepareResponse says whether the adapter is ready.
 type PrepareResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ready         bool                   `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,2,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The adapter can take operations.
+	Ready bool `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
+	// Why not. Set when not ready.
+	ErrorMessage  string `protobuf:"bytes,2,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -463,10 +518,13 @@ func (x *PrepareResponse) GetErrorMessage() string {
 	return ""
 }
 
+// ShutdownRequest asks the adapter to stop.
 type ShutdownRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
-	GraceMonoNano int64                  `protobuf:"varint,2,opt,name=grace_mono_nano,json=graceMonoNano,proto3" json:"grace_mono_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Why, for logs.
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// How long the adapter may take to flush, in nanoseconds.
+	GraceMonoNano int64 `protobuf:"varint,2,opt,name=grace_mono_nano,json=graceMonoNano,proto3" json:"grace_mono_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -515,6 +573,7 @@ func (x *ShutdownRequest) GetGraceMonoNano() int64 {
 	return 0
 }
 
+// ShutdownResponse acknowledges Shutdown.
 type ShutdownResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -551,8 +610,11 @@ func (*ShutdownResponse) Descriptor() ([]byte, []int) {
 	return file_contracts_adapter_v0_adapter_proto_rawDescGZIP(), []int{8}
 }
 
+// SessionCommand is one host-to-adapter message on Sessions.
 type SessionCommand struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// The command.
+	//
 	// Types that are valid to be assigned to Command:
 	//
 	//	*SessionCommand_Open
@@ -632,14 +694,17 @@ type isSessionCommand_Command interface {
 }
 
 type SessionCommand_Open struct {
+	// Open a session.
 	Open *SessionOpen `protobuf:"bytes,1,opt,name=open,proto3,oneof"`
 }
 
 type SessionCommand_Close struct {
+	// Close a session.
 	Close *SessionClose `protobuf:"bytes,2,opt,name=close,proto3,oneof"`
 }
 
 type SessionCommand_Ping struct {
+	// Liveness probe; the adapter answers with SessionPong.
 	Ping *SessionPing `protobuf:"bytes,3,opt,name=ping,proto3,oneof"`
 }
 
@@ -649,10 +714,13 @@ func (*SessionCommand_Close) isSessionCommand_Command() {}
 
 func (*SessionCommand_Ping) isSessionCommand_Command() {}
 
+// SessionOpen opens one session.
 type SessionOpen struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionKey    string                 `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
-	Attributes    map[string]string      `protobuf:"bytes,2,rep,name=attributes,proto3" json:"attributes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The host's key for the session; operations name it.
+	SessionKey string `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
+	// Adapter-specific session settings.
+	Attributes    map[string]string `protobuf:"bytes,2,rep,name=attributes,proto3" json:"attributes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -701,9 +769,11 @@ func (x *SessionOpen) GetAttributes() map[string]string {
 	return nil
 }
 
+// SessionClose closes one session.
 type SessionClose struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionKey    string                 `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The session to close.
+	SessionKey    string `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -745,9 +815,11 @@ func (x *SessionClose) GetSessionKey() string {
 	return ""
 }
 
+// SessionPing probes the Sessions stream.
 type SessionPing struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	MonoNano      int64                  `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The host's monotonic clock at send; echoed in SessionPong.
+	MonoNano      int64 `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -789,8 +861,11 @@ func (x *SessionPing) GetMonoNano() int64 {
 	return 0
 }
 
+// SessionEvent is one adapter-to-host message on Sessions.
 type SessionEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// The event.
+	//
 	// Types that are valid to be assigned to Event:
 	//
 	//	*SessionEvent_Ready
@@ -870,14 +945,17 @@ type isSessionEvent_Event interface {
 }
 
 type SessionEvent_Ready struct {
+	// A session opened.
 	Ready *SessionReady `protobuf:"bytes,1,opt,name=ready,proto3,oneof"`
 }
 
 type SessionEvent_Failed struct {
+	// A session could not open or broke.
 	Failed *SessionFailed `protobuf:"bytes,2,opt,name=failed,proto3,oneof"`
 }
 
 type SessionEvent_Pong struct {
+	// The answer to a SessionPing.
 	Pong *SessionPong `protobuf:"bytes,3,opt,name=pong,proto3,oneof"`
 }
 
@@ -887,9 +965,11 @@ func (*SessionEvent_Failed) isSessionEvent_Event() {}
 
 func (*SessionEvent_Pong) isSessionEvent_Event() {}
 
+// SessionReady reports an open session.
 type SessionReady struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionKey    string                 `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The session that opened.
+	SessionKey    string `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -931,11 +1011,15 @@ func (x *SessionReady) GetSessionKey() string {
 	return ""
 }
 
+// SessionFailed reports a session failure.
 type SessionFailed struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionKey    string                 `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
-	ErrorClass    string                 `protobuf:"bytes,2,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The session that failed.
+	SessionKey string `protobuf:"bytes,1,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
+	// A short, stable failure class for grouping, such as connect or auth.
+	ErrorClass string `protobuf:"bytes,2,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
+	// Human-readable detail.
+	ErrorMessage  string `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -991,9 +1075,11 @@ func (x *SessionFailed) GetErrorMessage() string {
 	return ""
 }
 
+// SessionPong answers a SessionPing.
 type SessionPong struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	MonoNano      int64                  `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Echo of SessionPing.mono_nano.
+	MonoNano      int64 `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1035,8 +1121,11 @@ func (x *SessionPong) GetMonoNano() int64 {
 	return 0
 }
 
+// ExecuteFrame is one host-to-adapter message on Execute.
 type ExecuteFrame struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// The frame's content.
+	//
 	// Types that are valid to be assigned to Frame:
 	//
 	//	*ExecuteFrame_Op
@@ -1116,14 +1205,18 @@ type isExecuteFrame_Frame interface {
 }
 
 type ExecuteFrame_Op struct {
+	// An operation to run.
 	Op *Operation `protobuf:"bytes,1,opt,name=op,proto3,oneof"`
 }
 
 type ExecuteFrame_Cancel struct {
+	// Cancel operations already sent.
 	Cancel *Cancel `protobuf:"bytes,2,opt,name=cancel,proto3,oneof"`
 }
 
 type ExecuteFrame_Credit struct {
+	// More in-flight credit: the host sends the starting window first, then
+	// one credit for each outcome it receives.
 	Credit *Credit `protobuf:"bytes,3,opt,name=credit,proto3,oneof"`
 }
 
@@ -1133,16 +1226,26 @@ func (*ExecuteFrame_Cancel) isExecuteFrame_Frame() {}
 
 func (*ExecuteFrame_Credit) isExecuteFrame_Frame() {}
 
+// Operation is one unit of work for the adapter.
 type Operation struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	OpId             uint64                 `protobuf:"varint,1,opt,name=op_id,json=opId,proto3" json:"op_id,omitempty"`
-	Kind             string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
-	Payload          []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
-	DeadlineMonoNano int64                  `protobuf:"varint,4,opt,name=deadline_mono_nano,json=deadlineMonoNano,proto3" json:"deadline_mono_nano,omitempty"`
-	Captures         []*CaptureRule         `protobuf:"bytes,5,rep,name=captures,proto3" json:"captures,omitempty"`
-	TraceContext     map[string]string      `protobuf:"bytes,6,rep,name=trace_context,json=traceContext,proto3" json:"trace_context,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique on this Execute stream; the outcome echoes it.
+	OpId uint64 `protobuf:"varint,1,opt,name=op_id,json=opId,proto3" json:"op_id,omitempty"`
+	// One of the adapter's OperationKind names.
+	Kind string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	// The rendered payload, as the kind's schema describes it (JSON for the
+	// built-in adapters).
+	Payload []byte `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	// Abort and report TIMEOUT after this host monotonic time. Zero means no
+	// deadline.
+	DeadlineMonoNano int64 `protobuf:"varint,4,opt,name=deadline_mono_nano,json=deadlineMonoNano,proto3" json:"deadline_mono_nano,omitempty"`
+	// Values to extract from the response into Outcome.captures_json.
+	Captures []*CaptureRule `protobuf:"bytes,5,rep,name=captures,proto3" json:"captures,omitempty"`
+	// W3C trace context (traceparent, tracestate) to propagate. Empty when
+	// tracing is off.
+	TraceContext  map[string]string `protobuf:"bytes,6,rep,name=trace_context,json=traceContext,proto3" json:"trace_context,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Operation) Reset() {
@@ -1217,9 +1320,11 @@ func (x *Operation) GetTraceContext() map[string]string {
 	return nil
 }
 
+// Cancel cancels operations in flight.
 type Cancel struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	OpId  uint64                 `protobuf:"varint,1,opt,name=op_id,json=opId,proto3" json:"op_id,omitempty"`
+	// The operation to cancel.
+	OpId uint64 `protobuf:"varint,1,opt,name=op_id,json=opId,proto3" json:"op_id,omitempty"`
 	// cancel_bound limits cancellation to ops with op_id <= bound when non-zero.
 	CancelBound   uint64 `protobuf:"varint,2,opt,name=cancel_bound,json=cancelBound,proto3" json:"cancel_bound,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1270,9 +1375,12 @@ func (x *Cancel) GetCancelBound() uint64 {
 	return 0
 }
 
+// Credit grants in-flight capacity. The adapter must not run more
+// operations at once than the credits it holds.
 type Credit struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WindowOps     uint32                 `protobuf:"varint,1,opt,name=window_ops,json=windowOps,proto3" json:"window_ops,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Operations granted by this frame.
+	WindowOps     uint32 `protobuf:"varint,1,opt,name=window_ops,json=windowOps,proto3" json:"window_ops,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1314,11 +1422,15 @@ func (x *Credit) GetWindowOps() uint32 {
 	return 0
 }
 
+// CaptureRule extracts one value from an operation's response.
 type CaptureRule struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RuleType      string                 `protobuf:"bytes,1,opt,name=rule_type,json=ruleType,proto3" json:"rule_type,omitempty"`
-	Rule          string                 `protobuf:"bytes,2,opt,name=rule,proto3" json:"rule,omitempty"`
-	JsonPointer   string                 `protobuf:"bytes,3,opt,name=json_pointer,json=jsonPointer,proto3" json:"json_pointer,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// json_pointer, header, body or regex.
+	RuleType string `protobuf:"bytes,1,opt,name=rule_type,json=ruleType,proto3" json:"rule_type,omitempty"`
+	// The rule: a JSON pointer, a header name, or a regular expression.
+	Rule string `protobuf:"bytes,2,opt,name=rule,proto3" json:"rule,omitempty"`
+	// The JSON pointer, set when rule_type is json_pointer (same as rule).
+	JsonPointer   string `protobuf:"bytes,3,opt,name=json_pointer,json=jsonPointer,proto3" json:"json_pointer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1374,8 +1486,11 @@ func (x *CaptureRule) GetJsonPointer() string {
 	return ""
 }
 
+// OutcomeFrame is one adapter-to-host message on Execute.
 type OutcomeFrame struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// The frame's content.
+	//
 	// Types that are valid to be assigned to Frame:
 	//
 	//	*OutcomeFrame_Outcome
@@ -1455,14 +1570,18 @@ type isOutcomeFrame_Frame interface {
 }
 
 type OutcomeFrame_Outcome struct {
+	// The result of one operation.
 	Outcome *Outcome `protobuf:"bytes,1,opt,name=outcome,proto3,oneof"`
 }
 
 type OutcomeFrame_Credit struct {
+	// Credit returned to the host; the host does not rely on it.
 	Credit *Credit `protobuf:"bytes,2,opt,name=credit,proto3,oneof"`
 }
 
 type OutcomeFrame_Stats struct {
+	// Periodic adapter health, at least every stats_interval_nano while
+	// operations are outstanding.
 	Stats *AdapterStats `protobuf:"bytes,3,opt,name=stats,proto3,oneof"`
 }
 
@@ -1472,23 +1591,41 @@ func (*OutcomeFrame_Credit) isOutcomeFrame_Frame() {}
 
 func (*OutcomeFrame_Stats) isOutcomeFrame_Frame() {}
 
+// Outcome is the result of one operation.
 type Outcome struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	OpId               uint64                 `protobuf:"varint,1,opt,name=op_id,json=opId,proto3" json:"op_id,omitempty"`
-	Status             Status                 `protobuf:"varint,2,opt,name=status,proto3,enum=pulseforge.adapter.v0.Status" json:"status,omitempty"`
-	NativeCode         int32                  `protobuf:"varint,3,opt,name=native_code,json=nativeCode,proto3" json:"native_code,omitempty"`
-	CapturesJson       []byte                 `protobuf:"bytes,4,opt,name=captures_json,json=capturesJson,proto3" json:"captures_json,omitempty"`
-	DispatchedMonoNano int64                  `protobuf:"varint,5,opt,name=dispatched_mono_nano,json=dispatchedMonoNano,proto3" json:"dispatched_mono_nano,omitempty"`
-	FirstByteMonoNano  int64                  `protobuf:"varint,6,opt,name=first_byte_mono_nano,json=firstByteMonoNano,proto3" json:"first_byte_mono_nano,omitempty"`
-	CompletedMonoNano  int64                  `protobuf:"varint,7,opt,name=completed_mono_nano,json=completedMonoNano,proto3" json:"completed_mono_nano,omitempty"`
-	PhasesNano         map[string]int64       `protobuf:"bytes,8,rep,name=phases_nano,json=phasesNano,proto3" json:"phases_nano,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	ErrorClass         string                 `protobuf:"bytes,9,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
-	ErrorMessage       string                 `protobuf:"bytes,10,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Operation.op_id of the operation.
+	OpId uint64 `protobuf:"varint,1,opt,name=op_id,json=opId,proto3" json:"op_id,omitempty"`
+	// The result class.
+	Status Status `protobuf:"varint,2,opt,name=status,proto3,enum=pulseforge.adapter.v0.Status" json:"status,omitempty"`
+	// The protocol's own code, such as an HTTP status or a gRPC code. Zero
+	// when the protocol has none.
+	NativeCode int32 `protobuf:"varint,3,opt,name=native_code,json=nativeCode,proto3" json:"native_code,omitempty"`
+	// The response as a JSON envelope the plan's captures read, such as
+	// {"status", "headers", "body"} for HTTP. Empty when nothing was
+	// captured.
+	CapturesJson []byte `protobuf:"bytes,4,opt,name=captures_json,json=capturesJson,proto3" json:"captures_json,omitempty"`
+	// When the adapter started sending the operation.
+	DispatchedMonoNano int64 `protobuf:"varint,5,opt,name=dispatched_mono_nano,json=dispatchedMonoNano,proto3" json:"dispatched_mono_nano,omitempty"`
+	// When the first response byte arrived. Zero when unknown.
+	FirstByteMonoNano int64 `protobuf:"varint,6,opt,name=first_byte_mono_nano,json=firstByteMonoNano,proto3" json:"first_byte_mono_nano,omitempty"`
+	// When the operation finished.
+	CompletedMonoNano int64 `protobuf:"varint,7,opt,name=completed_mono_nano,json=completedMonoNano,proto3" json:"completed_mono_nano,omitempty"`
+	// Time spent in each phase, keyed by phase name: blocked, dns, connect,
+	// tls, sending, waiting, receiving, or an adapter's own name. Missing
+	// phases were not measured.
+	PhasesNano map[string]int64 `protobuf:"bytes,8,rep,name=phases_nano,json=phasesNano,proto3" json:"phases_nano,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// A short, stable failure class for grouping, such as timeout,
+	// http_status, rejected or adapter_fault. Empty on success.
+	ErrorClass string `protobuf:"bytes,9,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`
+	// Human-readable detail. Empty on success.
+	ErrorMessage string `protobuf:"bytes,10,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	// Application-level bytes the adapter put on and took off the wire for
 	// this op (payload plus the protocol headers it can see). The engine uses
 	// a field for a direction only when the in-process byte hook reported 0
 	// for it. 0 means not reported.
-	BytesSent     int64 `protobuf:"varint,11,opt,name=bytes_sent,json=bytesSent,proto3" json:"bytes_sent,omitempty"`
+	BytesSent int64 `protobuf:"varint,11,opt,name=bytes_sent,json=bytesSent,proto3" json:"bytes_sent,omitempty"`
+	// See bytes_sent.
 	BytesReceived int64 `protobuf:"varint,12,opt,name=bytes_received,json=bytesReceived,proto3" json:"bytes_received,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1608,11 +1745,15 @@ func (x *Outcome) GetBytesReceived() int64 {
 	return 0
 }
 
+// AdapterStats is the adapter's periodic health report.
 type AdapterStats struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	QueueDepth    uint32                 `protobuf:"varint,1,opt,name=queue_depth,json=queueDepth,proto3" json:"queue_depth,omitempty"`
-	InFlight      uint32                 `protobuf:"varint,2,opt,name=in_flight,json=inFlight,proto3" json:"in_flight,omitempty"`
-	Errors        uint64                 `protobuf:"varint,3,opt,name=errors,proto3" json:"errors,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Operations queued and not yet sent.
+	QueueDepth uint32 `protobuf:"varint,1,opt,name=queue_depth,json=queueDepth,proto3" json:"queue_depth,omitempty"`
+	// Operations sent and not yet answered.
+	InFlight uint32 `protobuf:"varint,2,opt,name=in_flight,json=inFlight,proto3" json:"in_flight,omitempty"`
+	// Failures since the stream opened.
+	Errors        uint64 `protobuf:"varint,3,opt,name=errors,proto3" json:"errors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1668,12 +1809,18 @@ func (x *AdapterStats) GetErrors() uint64 {
 	return 0
 }
 
+// SubscribeRequest opens one subscription.
 type SubscribeRequest struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	SubscriptionId   uint64                 `protobuf:"varint,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
-	Channel          string                 `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
-	FilterJson       []byte                 `protobuf:"bytes,3,opt,name=filter_json,json=filterJson,proto3" json:"filter_json,omitempty"`
-	DeadlineMonoNano int64                  `protobuf:"varint,4,opt,name=deadline_mono_nano,json=deadlineMonoNano,proto3" json:"deadline_mono_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The host's id for this subscription; every EventFrame echoes it.
+	SubscriptionId uint64 `protobuf:"varint,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	// The channel to read, such as kafka:orders.
+	Channel string `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
+	// The subscribe operation's JSON payload (channel or topic, count,
+	// match), for adapters that filter at the source.
+	FilterJson []byte `protobuf:"bytes,3,opt,name=filter_json,json=filterJson,proto3" json:"filter_json,omitempty"`
+	// End the stream at this host monotonic time. Zero means no deadline.
+	DeadlineMonoNano int64 `protobuf:"varint,4,opt,name=deadline_mono_nano,json=deadlineMonoNano,proto3" json:"deadline_mono_nano,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1736,11 +1883,15 @@ func (x *SubscribeRequest) GetDeadlineMonoNano() int64 {
 	return 0
 }
 
+// EventFrame is one event from a subscription.
 type EventFrame struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	SubscriptionId   uint64                 `protobuf:"varint,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
-	Payload          []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
-	ReceivedMonoNano int64                  `protobuf:"varint,3,opt,name=received_mono_nano,json=receivedMonoNano,proto3" json:"received_mono_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// SubscribeRequest.subscription_id.
+	SubscriptionId uint64 `protobuf:"varint,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	// The event body.
+	Payload []byte `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
+	// When the adapter received the event.
+	ReceivedMonoNano int64 `protobuf:"varint,3,opt,name=received_mono_nano,json=receivedMonoNano,proto3" json:"received_mono_nano,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }

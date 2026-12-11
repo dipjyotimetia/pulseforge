@@ -1,17 +1,25 @@
 syntax = "proto3";
 
+// Package pulseforge.refserver.v0 is the reference server's echo service,
+// a gRPC target for the accuracy harness and adapter tests.
 package pulseforge.refserver.v0;
 
 option go_package = "github.com/dipjyotimetia/pulseforge/refserver/gen/v0;refserverv0";
 
+// Echo returns what it is sent.
 service Echo {
+  // Echo answers with the request body.
   rpc Echo(EchoRequest) returns (EchoResponse);
 }
 
+// EchoRequest is the body to echo.
 message EchoRequest {
+  // The bytes to return.
   bytes body = 1;
 }
 
+// EchoResponse is the echoed body.
 message EchoResponse {
+  // The request's bytes.
   bytes body = 1;
 }

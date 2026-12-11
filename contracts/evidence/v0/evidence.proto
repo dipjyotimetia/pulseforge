@@ -1,15 +1,23 @@
 syntax = "proto3";
 
+// Package pulseforge.evidence.v0 holds the protobuf members of a run's
+// evidence bundle. spec.md next to this file gives the bundle layout and
+// digest rules.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names and types never change; bundles written by older builds
+// must still load.
 package pulseforge.evidence.v0;
 
 option go_package = "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0;evidencev0";
 
-// Evidence messages describe aggregated run output in a bundle.
-
+// Counters is counters.pb: the run's counters by name.
 message Counters {
+  // Counter name to value.
   map<string, uint64> values = 1;
 }
 
+// HistogramConfig is the range and precision of an HdrHistogram.
 message HistogramConfig {
   // Lowest trackable value in nanoseconds (ADR-012 default: 1000 = 1 µs).
   int64 lowest_trackable_nano = 1;
@@ -19,62 +27,110 @@ message HistogramConfig {
   int32 significant_figures = 3;
 }
 
+// Histogram is one histograms/<series_key>.pb: a latency series.
 message Histogram {
+  // The histogram's range and precision.
   HistogramConfig config = 1;
+  // HdrHistogram V2 compressed encoding of the values, in nanoseconds.
   bytes hdr_compressed = 2;
+  // The series name, such as a scenario/step metric key.
   string series_key = 3;
 }
 
+// IntervalSnapshot is one intervals/NNN.pb: what happened in one window of
+// the run. The counters of every interval sum to counters.pb.
 message IntervalSnapshot {
+  // The window's start.
   int64 start_unix_nano = 1;
+  // The window's end.
   int64 end_unix_nano = 2;
+  // Counters for the window only.
   Counters counters = 3;
+  // Histograms for the window only.
   repeated Histogram histograms = 4;
 }
 
+// JourneyOutcomes is journeys.pb: how the run's journeys ended.
 message JourneyOutcomes {
+  // Journeys that began.
   uint64 journeys_started = 1;
+  // Journeys that reached END.
   uint64 journeys_completed = 2;
+  // Journeys that failed an operation or assertion.
   uint64 journeys_failed = 3;
+  // Reserved: current builds leave it zero and count cut-off journeys in
+  // journeys_interrupted.
   uint64 journeys_aborted = 4;
+  // Reserved: current builds leave it empty.
   map<string, uint64> failure_class_counts = 5;
   // Journeys still running when the hard end (or a cancel) cut them off.
   // They are neither completed nor failed.
   uint64 journeys_interrupted = 6;
 }
 
+// ValidityRecord is one validity gate's result, in validity.json. A failed
+// gate makes the run's verdict invalid (exit 2).
 message ValidityRecord {
+  // The gate, such as missed_arrival_rate or p99_scheduler_lag.
   string signal = 1;
+  // The value the run measured.
   double observed = 2;
+  // The gate's limit.
   double limit = 3;
+  // lte, lt, gte or gt.
   string comparison = 4;
+  // observed met the limit.
   bool passed = 5;
 }
 
+// ObjectiveRecord is one plan threshold's result, in objectives.json. A
+// failed objective makes the verdict fail (exit 1).
 message ObjectiveRecord {
+  // 0-based index into Plan.thresholds.
   uint32 threshold_id = 1;
+  // The series the threshold read. Empty when its metric was missing.
   string metric_key = 2;
+  // Threshold.statistic.
   string statistic = 3;
+  // The value the run measured.
   double observed = 4;
+  // Threshold.limit.
   double limit = 5;
+  // lte, lt, gte or gt.
   string comparison = 6;
+  // observed met the limit.
   bool passed = 7;
 }
 
+// Manifest is manifest.json: the bundle's index. In manifest.json the
+// bytes fields are lowercase hex, not base64.
 message Manifest {
+  // The evidence contract version, such as 0.1.0.
   string contract_version = 1;
+  // The run that produced the bundle.
   string run_id = 2;
+  // Header.content_digest of plan.pb.
   bytes plan_content_digest = 3;
+  // When recording started.
   int64 collection_start_unix_nano = 4;
+  // When recording ended.
   int64 collection_end_unix_nano = 5;
+  // The workers whose results the bundle holds.
   repeated string worker_ids = 6;
+  // Every other member of the bundle, sorted by path.
   repeated BundleFile files = 7;
+  // SHA-256 over the members' content digests, concatenated in path order.
   bytes bundle_digest = 8;
 }
 
+// BundleFile is one member of the bundle.
 message BundleFile {
+  // The member's path inside the bundle, with forward slashes.
   string path = 1;
+  // The member's media type.
   string media_type = 2;
+  // SHA-256 of the member's bytes.
   bytes content_digest = 3;
+  // The member's size.
   int64 size_bytes = 4;
 }

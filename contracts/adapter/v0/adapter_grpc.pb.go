@@ -4,6 +4,20 @@
 // - protoc             (unknown)
 // source: contracts/adapter/v0/adapter.proto
 
+// Package pulseforge.adapter.v0 is the contract between the engine host and
+// a protocol adapter running as a sidecar process, over gRPC on a Unix
+// socket. Built-in adapters implement the same model in process.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names, types, enum values and RPC paths never change; new fields
+// are added with new numbers. Lifecycle, credits, cancel and deadline rules
+// are in spec.md next to this file.
+//
+// Clocks: *_mono_nano is a monotonic reading in nanoseconds. The host
+// stamps deadlines on its own clock; an adapter may stamp outcome times on
+// its own monotonic clock, and the host maps times that fall outside its
+// own dispatch window back into it.
+
 package adapterv0
 
 import (
@@ -34,12 +48,26 @@ const (
 //
 // Adapter is the host↔sidecar contract for protocol drivers.
 type AdapterClient interface {
+	// Describe returns what the adapter supports. The host calls it first.
 	Describe(ctx context.Context, in *DescribeRequest, opts ...grpc.CallOption) (*AdapterDescriptor, error)
+	// Validate dry-runs operation kinds and a sample payload without sending
+	// anything. Used by the conformance kit; optional for the host.
 	Validate(ctx context.Context, in *ValidateRequest, opts ...grpc.CallOption) (*ValidateResponse, error)
+	// Prepare does one-time setup before any operation. It is the only call
+	// that carries secrets. The host calls it again after a sidecar restart.
 	Prepare(ctx context.Context, in *PrepareRequest, opts ...grpc.CallOption) (*PrepareResponse, error)
+	// Sessions opens and closes adapter sessions (connections, logins) for
+	// adapters whose session_model needs them.
 	Sessions(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SessionCommand, SessionEvent], error)
+	// Execute is the operation stream: the host sends operations, cancels and
+	// credits; the adapter answers with one Outcome per operation, credits
+	// and periodic stats.
 	Execute(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ExecuteFrame, OutcomeFrame], error)
+	// Subscribe streams events from a channel (such as a Kafka topic) until
+	// the host cancels or the deadline passes. The host uses it for
+	// Subscribe-shaped operation kinds.
 	Subscribe(ctx context.Context, in *SubscribeRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[EventFrame], error)
+	// Shutdown tears the adapter down after every stream has closed.
 	Shutdown(ctx context.Context, in *ShutdownRequest, opts ...grpc.CallOption) (*ShutdownResponse, error)
 }
 
@@ -142,12 +170,26 @@ func (c *adapterClient) Shutdown(ctx context.Context, in *ShutdownRequest, opts 
 //
 // Adapter is the host↔sidecar contract for protocol drivers.
 type AdapterServer interface {
+	// Describe returns what the adapter supports. The host calls it first.
 	Describe(context.Context, *DescribeRequest) (*AdapterDescriptor, error)
+	// Validate dry-runs operation kinds and a sample payload without sending
+	// anything. Used by the conformance kit; optional for the host.
 	Validate(context.Context, *ValidateRequest) (*ValidateResponse, error)
+	// Prepare does one-time setup before any operation. It is the only call
+	// that carries secrets. The host calls it again after a sidecar restart.
 	Prepare(context.Context, *PrepareRequest) (*PrepareResponse, error)
+	// Sessions opens and closes adapter sessions (connections, logins) for
+	// adapters whose session_model needs them.
 	Sessions(grpc.BidiStreamingServer[SessionCommand, SessionEvent]) error
+	// Execute is the operation stream: the host sends operations, cancels and
+	// credits; the adapter answers with one Outcome per operation, credits
+	// and periodic stats.
 	Execute(grpc.BidiStreamingServer[ExecuteFrame, OutcomeFrame]) error
+	// Subscribe streams events from a channel (such as a Kafka topic) until
+	// the host cancels or the deadline passes. The host uses it for
+	// Subscribe-shaped operation kinds.
 	Subscribe(*SubscribeRequest, grpc.ServerStreamingServer[EventFrame]) error
+	// Shutdown tears the adapter down after every stream has closed.
 	Shutdown(context.Context, *ShutdownRequest) (*ShutdownResponse, error)
 	mustEmbedUnimplementedAdapterServer()
 }

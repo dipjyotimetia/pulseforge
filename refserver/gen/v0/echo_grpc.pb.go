@@ -4,6 +4,9 @@
 // - protoc             (unknown)
 // source: echo.proto
 
+// Package pulseforge.refserver.v0 is the reference server's echo service,
+// a gRPC target for the accuracy harness and adapter tests.
+
 package refserverv0
 
 import (
@@ -25,7 +28,10 @@ const (
 // EchoClient is the client API for Echo service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Echo returns what it is sent.
 type EchoClient interface {
+	// Echo answers with the request body.
 	Echo(ctx context.Context, in *EchoRequest, opts ...grpc.CallOption) (*EchoResponse, error)
 }
 
@@ -50,7 +56,10 @@ func (c *echoClient) Echo(ctx context.Context, in *EchoRequest, opts ...grpc.Cal
 // EchoServer is the server API for Echo service.
 // All implementations must embed UnimplementedEchoServer
 // for forward compatibility.
+//
+// Echo returns what it is sent.
 type EchoServer interface {
+	// Echo answers with the request body.
 	Echo(context.Context, *EchoRequest) (*EchoResponse, error)
 	mustEmbedUnimplementedEchoServer()
 }

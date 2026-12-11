@@ -4,6 +4,19 @@
 // 	protoc        (unknown)
 // source: contracts/worker/v0/worker.proto
 
+// Package pulseforge.worker.v0 is the control plane between a distributed
+// run's controller and its load workers.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names, types and RPC paths never change; new fields are added
+// with new numbers, and a field a peer does not send reads as its zero value.
+// Every field documents what that zero value means, because a controller and
+// its workers may run different builds during an upgrade.
+//
+// Units: *_unix_nano is wall-clock time in nanoseconds since the Unix epoch,
+// *_nano without "unix" is a duration in nanoseconds, and *_digest is a raw
+// SHA-256 (32 bytes) unless a field says otherwise.
+
 package workerv0
 
 import (
@@ -21,9 +34,11 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// WatchRequest opens a Watch stream.
 type WatchRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Minimum gap between updates. Zero uses one second.
+	// Minimum gap between updates. Zero or negative uses one second; values
+	// under 50ms are raised to 50ms.
 	IntervalNano  int64 `protobuf:"varint,1,opt,name=interval_nano,json=intervalNano,proto3" json:"interval_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -66,20 +81,35 @@ func (x *WatchRequest) GetIntervalNano() int64 {
 	return 0
 }
 
+// RunStatus is the controller's view of the run: its phase, its slots and
+// every worker that has registered. GET /api/status serves the same message
+// as JSON.
 type RunStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	RunId string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	// created, validated, running, paused, finalizing, completed or aborted.
-	Phase           string          `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`
-	StartUnixNano   int64           `protobuf:"varint,3,opt,name=start_unix_nano,json=startUnixNano,proto3" json:"start_unix_nano,omitempty"`
-	HardEndUnixNano int64           `protobuf:"varint,4,opt,name=hard_end_unix_nano,json=hardEndUnixNano,proto3" json:"hard_end_unix_nano,omitempty"`
-	Slots           uint32          `protobuf:"varint,5,opt,name=slots,proto3" json:"slots,omitempty"`
-	SlotsUploaded   uint32          `protobuf:"varint,6,opt,name=slots_uploaded,json=slotsUploaded,proto3" json:"slots_uploaded,omitempty"`
-	Failovers       uint32          `protobuf:"varint,7,opt,name=failovers,proto3" json:"failovers,omitempty"`
-	Workers         []*WorkerStatus `protobuf:"bytes,8,rep,name=workers,proto3" json:"workers,omitempty"`
+	// The run this controller serves.
+	RunId string `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// created, validated, running, paused, finalizing, completed, aborted or
+	// failed.
+	Phase string `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`
+	// Wall-clock start shared by every worker. Zero until the run starts.
+	StartUnixNano int64 `protobuf:"varint,3,opt,name=start_unix_nano,json=startUnixNano,proto3" json:"start_unix_nano,omitempty"`
+	// Wall-clock hard end shared by every worker. Zero until the run starts.
+	HardEndUnixNano int64 `protobuf:"varint,4,opt,name=hard_end_unix_nano,json=hardEndUnixNano,proto3" json:"hard_end_unix_nano,omitempty"`
+	// Worker slots the run needs. Zero for a single unpartitioned worker.
+	Slots uint32 `protobuf:"varint,5,opt,name=slots,proto3" json:"slots,omitempty"`
+	// Slots whose holder has uploaded evidence. Without slots, the number of
+	// bundles received.
+	SlotsUploaded uint32 `protobuf:"varint,6,opt,name=slots_uploaded,json=slotsUploaded,proto3" json:"slots_uploaded,omitempty"`
+	// Times a slot moved to a replacement worker after its holder's lease
+	// expired. Any failover makes the fleet verdict invalid.
+	Failovers uint32 `protobuf:"varint,7,opt,name=failovers,proto3" json:"failovers,omitempty"`
+	// Every worker that has registered, sorted by worker_id.
+	Workers []*WorkerStatus `protobuf:"bytes,8,rep,name=workers,proto3" json:"workers,omitempty"`
 	// Set once the fleet verdict exists.
-	VerdictReady bool  `protobuf:"varint,9,opt,name=verdict_ready,json=verdictReady,proto3" json:"verdict_ready,omitempty"`
-	ExitCode     int32 `protobuf:"varint,10,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	VerdictReady bool `protobuf:"varint,9,opt,name=verdict_ready,json=verdictReady,proto3" json:"verdict_ready,omitempty"`
+	// The fleet verdict's process exit code (0 pass, 1 objectives failed,
+	// 2 invalid, 3 tool error). Meaningful only when verdict_ready is set.
+	ExitCode int32 `protobuf:"varint,10,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
 	// Live load across the workers' latest heartbeats.
 	Fleet         *FleetProgress `protobuf:"bytes,11,opt,name=fleet,proto3" json:"fleet,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -197,20 +227,29 @@ func (x *RunStatus) GetFleet() *FleetProgress {
 // merged from per-worker percentiles, so p95_max_nano is the slowest
 // worker's last-window p95: an upper bound on the fleet's.
 type FleetProgress struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Requests          uint64                 `protobuf:"varint,1,opt,name=requests,proto3" json:"requests,omitempty"`
-	Errors            uint64                 `protobuf:"varint,2,opt,name=errors,proto3" json:"errors,omitempty"`
-	RequestsPerSecond float64                `protobuf:"fixed64,3,opt,name=requests_per_second,json=requestsPerSecond,proto3" json:"requests_per_second,omitempty"`
-	ErrorsPerSecond   float64                `protobuf:"fixed64,4,opt,name=errors_per_second,json=errorsPerSecond,proto3" json:"errors_per_second,omitempty"`
-	P95MaxNano        int64                  `protobuf:"varint,5,opt,name=p95_max_nano,json=p95MaxNano,proto3" json:"p95_max_nano,omitempty"`
-	InFlight          uint32                 `protobuf:"varint,6,opt,name=in_flight,json=inFlight,proto3" json:"in_flight,omitempty"`
-	Vus               uint32                 `protobuf:"varint,7,opt,name=vus,proto3" json:"vus,omitempty"`
-	Missed            uint64                 `protobuf:"varint,8,opt,name=missed,proto3" json:"missed,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Operations sent so far across the fleet.
+	Requests uint64 `protobuf:"varint,1,opt,name=requests,proto3" json:"requests,omitempty"`
+	// Operations that failed so far across the fleet.
+	Errors uint64 `protobuf:"varint,2,opt,name=errors,proto3" json:"errors,omitempty"`
+	// Sum of the workers' last-window operation rates.
+	RequestsPerSecond float64 `protobuf:"fixed64,3,opt,name=requests_per_second,json=requestsPerSecond,proto3" json:"requests_per_second,omitempty"`
+	// Sum of the workers' last-window failure rates.
+	ErrorsPerSecond float64 `protobuf:"fixed64,4,opt,name=errors_per_second,json=errorsPerSecond,proto3" json:"errors_per_second,omitempty"`
+	// The largest last-window p95 latency any worker reported.
+	P95MaxNano int64 `protobuf:"varint,5,opt,name=p95_max_nano,json=p95MaxNano,proto3" json:"p95_max_nano,omitempty"`
+	// Journeys running now across the fleet.
+	InFlight uint32 `protobuf:"varint,6,opt,name=in_flight,json=inFlight,proto3" json:"in_flight,omitempty"`
+	// Closed-loop users active now across the fleet.
+	Vus uint32 `protobuf:"varint,7,opt,name=vus,proto3" json:"vus,omitempty"`
+	// Arrivals the fleet could not send on time.
+	Missed uint64 `protobuf:"varint,8,opt,name=missed,proto3" json:"missed,omitempty"`
 	// Workers whose heartbeat carried a ProgressUpdate.
 	ReportingWorkers uint32 `protobuf:"varint,9,opt,name=reporting_workers,json=reportingWorkers,proto3" json:"reporting_workers,omitempty"`
-	UpdatedUnixNano  int64  `protobuf:"varint,10,opt,name=updated_unix_nano,json=updatedUnixNano,proto3" json:"updated_unix_nano,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// When the controller computed this sum.
+	UpdatedUnixNano int64 `protobuf:"varint,10,opt,name=updated_unix_nano,json=updatedUnixNano,proto3" json:"updated_unix_nano,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *FleetProgress) Reset() {
@@ -313,31 +352,48 @@ func (x *FleetProgress) GetUpdatedUnixNano() int64 {
 	return 0
 }
 
+// WorkerStatus is one registered worker as the controller last saw it.
 type WorkerStatus struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkerId      string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	Slot          int32                  `protobuf:"varint,2,opt,name=slot,proto3" json:"slot,omitempty"`
-	ScenarioIndex uint32                 `protobuf:"varint,3,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
-	ShardId       uint32                 `protobuf:"varint,4,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
-	ShardCount    uint32                 `protobuf:"varint,5,opt,name=shard_count,json=shardCount,proto3" json:"shard_count,omitempty"`
-	// Lease state: active, expired, released or revoked.
-	Lease                 string  `protobuf:"bytes,6,opt,name=lease,proto3" json:"lease,omitempty"`
-	LeaseExpiryUnixNano   int64   `protobuf:"varint,7,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
-	Uploaded              bool    `protobuf:"varint,8,opt,name=uploaded,proto3" json:"uploaded,omitempty"`
-	Evicted               bool    `protobuf:"varint,9,opt,name=evicted,proto3" json:"evicted,omitempty"`
-	LastHeartbeatUnixNano int64   `protobuf:"varint,10,opt,name=last_heartbeat_unix_nano,json=lastHeartbeatUnixNano,proto3" json:"last_heartbeat_unix_nano,omitempty"`
-	InFlightOps           uint32  `protobuf:"varint,11,opt,name=in_flight_ops,json=inFlightOps,proto3" json:"in_flight_ops,omitempty"`
-	CpuUtilization        float64 `protobuf:"fixed64,12,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The id the controller assigned at Register.
+	WorkerId string `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	// The worker's slot, or -1 when it holds none.
+	Slot int32 `protobuf:"varint,2,opt,name=slot,proto3" json:"slot,omitempty"`
+	// The first scenario the worker runs (see RunBinding.scenario_index).
+	ScenarioIndex uint32 `protobuf:"varint,3,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
+	// The worker's open-loop shard (see RunBinding.shard_id).
+	ShardId uint32 `protobuf:"varint,4,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	// The number of open-loop shards (see RunBinding.shard_count).
+	ShardCount uint32 `protobuf:"varint,5,opt,name=shard_count,json=shardCount,proto3" json:"shard_count,omitempty"`
+	// Lease state: active, expired or released. Empty when the worker has
+	// no lease.
+	Lease string `protobuf:"bytes,6,opt,name=lease,proto3" json:"lease,omitempty"`
+	// When the lease runs out unless a heartbeat renews it.
+	LeaseExpiryUnixNano int64 `protobuf:"varint,7,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
+	// The controller has stored this worker's evidence.
+	Uploaded bool `protobuf:"varint,8,opt,name=uploaded,proto3" json:"uploaded,omitempty"`
+	// The worker lost its slot to a replacement and must stop.
+	Evicted bool `protobuf:"varint,9,opt,name=evicted,proto3" json:"evicted,omitempty"`
+	// When the controller received the worker's latest heartbeat. Zero
+	// before the first.
+	LastHeartbeatUnixNano int64 `protobuf:"varint,10,opt,name=last_heartbeat_unix_nano,json=lastHeartbeatUnixNano,proto3" json:"last_heartbeat_unix_nano,omitempty"`
+	// Operations in flight at the latest heartbeat.
+	InFlightOps uint32 `protobuf:"varint,11,opt,name=in_flight_ops,json=inFlightOps,proto3" json:"in_flight_ops,omitempty"`
+	// Process CPU use at the latest heartbeat, as a fraction of one core.
+	CpuUtilization float64 `protobuf:"fixed64,12,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
 	// The controller's wall clock minus the worker's, as the worker last
 	// measured it, and the round trip that bounds the measurement.
 	ClockOffsetNano int64 `protobuf:"varint,13,opt,name=clock_offset_nano,json=clockOffsetNano,proto3" json:"clock_offset_nano,omitempty"`
-	ClockRttNano    int64 `protobuf:"varint,14,opt,name=clock_rtt_nano,json=clockRttNano,proto3" json:"clock_rtt_nano,omitempty"`
-	ClockMeasured   bool  `protobuf:"varint,15,opt,name=clock_measured,json=clockMeasured,proto3" json:"clock_measured,omitempty"`
+	// The round trip of the sample behind clock_offset_nano.
+	ClockRttNano int64 `protobuf:"varint,14,opt,name=clock_rtt_nano,json=clockRttNano,proto3" json:"clock_rtt_nano,omitempty"`
+	// True once clock_offset_nano holds a measurement.
+	ClockMeasured bool `protobuf:"varint,15,opt,name=clock_measured,json=clockMeasured,proto3" json:"clock_measured,omitempty"`
 	// The worker's latest live progress, from its heartbeat.
 	Progress *ProgressUpdate `protobuf:"bytes,16,opt,name=progress,proto3" json:"progress,omitempty"`
 	// The worker's share of every closed-loop (vus) scenario's users; zero
 	// count when it runs none.
-	VuShardId     uint32 `protobuf:"varint,17,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
+	VuShardId uint32 `protobuf:"varint,17,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
+	// The number of closed-loop shards (see RunBinding.vu_shard_count).
 	VuShardCount  uint32 `protobuf:"varint,18,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -499,17 +555,31 @@ func (x *WorkerStatus) GetVuShardCount() uint32 {
 	return 0
 }
 
+// RegisterRequest asks to join the run.
 type RegisterRequest struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	RunId             string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	WorkerInstanceId  string                 `protobuf:"bytes,2,opt,name=worker_instance_id,json=workerInstanceId,proto3" json:"worker_instance_id,omitempty"`
-	PlanContentDigest []byte                 `protobuf:"bytes,3,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
-	EngineVersion     string                 `protobuf:"bytes,4,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
-	Resources         *WorkerResources       `protobuf:"bytes,5,opt,name=resources,proto3" json:"resources,omitempty"`
-	AdapterImages     []string               `protobuf:"bytes,6,rep,name=adapter_images,json=adapterImages,proto3" json:"adapter_images,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The run to join. Must match the controller's run.
+	RunId string `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// A stable name for this worker process, such as the pod name. It becomes
+	// the worker id. Empty uses the token's subject. With a join token it is
+	// required, and a live worker of the same id cannot be taken over.
+	WorkerInstanceId string `protobuf:"bytes,2,opt,name=worker_instance_id,json=workerInstanceId,proto3" json:"worker_instance_id,omitempty"`
+	// Header.content_digest of the plan the worker compiled. Must match the
+	// controller's.
+	PlanContentDigest []byte `protobuf:"bytes,3,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
+	// The worker's build version. Every worker must report the same one as
+	// the first worker to register. Empty (older workers) is not checked.
+	EngineVersion string `protobuf:"bytes,4,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
+	// What the worker host offers. Informational: the controller does not
+	// schedule by it yet.
+	Resources *WorkerResources `protobuf:"bytes,5,opt,name=resources,proto3" json:"resources,omitempty"`
+	// Sidecar adapter images the worker has. Informational: the controller
+	// does not check it yet.
+	AdapterImages []string `protobuf:"bytes,6,rep,name=adapter_images,json=adapterImages,proto3" json:"adapter_images,omitempty"`
 	// data_digest is a SHA-256 over the plan's data files as this worker
 	// loaded them. Workers whose files differ would merge different inputs,
-	// so the controller refuses one that does not match the fleet.
+	// so the controller refuses one that does not match the fleet. Empty
+	// (older workers) is not checked.
 	DataDigest    []byte `protobuf:"bytes,7,opt,name=data_digest,json=dataDigest,proto3" json:"data_digest,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -594,11 +664,15 @@ func (x *RegisterRequest) GetDataDigest() []byte {
 	return nil
 }
 
+// WorkerResources describes the worker's host.
 type WorkerResources struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	CpuCores        uint32                 `protobuf:"varint,1,opt,name=cpu_cores,json=cpuCores,proto3" json:"cpu_cores,omitempty"`
-	MemoryBytes     uint64                 `protobuf:"varint,2,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	MaxVirtualUsers uint32                 `protobuf:"varint,3,opt,name=max_virtual_users,json=maxVirtualUsers,proto3" json:"max_virtual_users,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// CPU cores available to the worker.
+	CpuCores uint32 `protobuf:"varint,1,opt,name=cpu_cores,json=cpuCores,proto3" json:"cpu_cores,omitempty"`
+	// Memory available to the worker.
+	MemoryBytes uint64 `protobuf:"varint,2,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	// The most closed-loop users the worker will run. Zero means no limit.
+	MaxVirtualUsers uint32 `protobuf:"varint,3,opt,name=max_virtual_users,json=maxVirtualUsers,proto3" json:"max_virtual_users,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -654,12 +728,18 @@ func (x *WorkerResources) GetMaxVirtualUsers() uint32 {
 	return 0
 }
 
+// RegisterResponse grants the worker its id, lease and work.
 type RegisterResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	WorkerId            string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	FencingToken        uint64                 `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
-	LeaseExpiryUnixNano int64                  `protobuf:"varint,3,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
-	Binding             *RunBinding            `protobuf:"bytes,4,opt,name=binding,proto3" json:"binding,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The id to use on Session and UploadEvidence.
+	WorkerId string `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	// Identifies this lease. UploadEvidence must echo it; it changes on every
+	// new grant, so a replaced worker's token goes stale.
+	FencingToken uint64 `protobuf:"varint,2,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	// When the lease runs out unless a heartbeat renews it.
+	LeaseExpiryUnixNano int64 `protobuf:"varint,3,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
+	// What this worker runs.
+	Binding *RunBinding `protobuf:"bytes,4,opt,name=binding,proto3" json:"binding,omitempty"`
 	// session_token is set when the caller registered with a join token: a
 	// worker token for worker_id that the worker uses for Session and
 	// UploadEvidence. It is empty for callers that already hold one.
@@ -733,25 +813,36 @@ func (x *RegisterResponse) GetSessionToken() string {
 	return ""
 }
 
+// RunBinding is the worker's share of the run.
 type RunBinding struct {
-	state                 protoimpl.MessageState `protogen:"open.v1"`
-	RunId                 string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	PlanContentDigest     []byte                 `protobuf:"bytes,2,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
-	ScenarioIndex         uint32                 `protobuf:"varint,3,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
-	HeartbeatIntervalNano int64                  `protobuf:"varint,4,opt,name=heartbeat_interval_nano,json=heartbeatIntervalNano,proto3" json:"heartbeat_interval_nano,omitempty"`
-	ShardId               uint32                 `protobuf:"varint,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
-	ShardCount            uint32                 `protobuf:"varint,6,opt,name=shard_count,json=shardCount,proto3" json:"shard_count,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The run the worker joined.
+	RunId string `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// The plan digest the fleet runs.
+	PlanContentDigest []byte `protobuf:"bytes,2,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
+	// The first scenario in scenario_indices; the only scenario for workers
+	// from before scenario_indices existed.
+	ScenarioIndex uint32 `protobuf:"varint,3,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
+	// How often to send WorkerHeartbeat. The lease lasts several intervals.
+	HeartbeatIntervalNano int64 `protobuf:"varint,4,opt,name=heartbeat_interval_nano,json=heartbeatIntervalNano,proto3" json:"heartbeat_interval_nano,omitempty"`
+	// This worker's shard of the open-loop scenarios' arrivals and of the
+	// plan's data rows, from 0 to shard_count - 1.
+	ShardId uint32 `protobuf:"varint,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	// The number of open-loop shards. Zero or one means unsharded.
+	ShardCount uint32 `protobuf:"varint,6,opt,name=shard_count,json=shardCount,proto3" json:"shard_count,omitempty"`
 	// scenario_indices lists every scenario this worker must run.
 	// Empty means the whole plan (a single unpartitioned worker).
 	ScenarioIndices []uint32 `protobuf:"varint,7,rep,packed,name=scenario_indices,json=scenarioIndices,proto3" json:"scenario_indices,omitempty"`
 	// max_upload_bytes is the largest evidence upload the controller takes.
+	// Zero (older controllers) means the worker does not check before upload.
 	MaxUploadBytes int64 `protobuf:"varint,8,opt,name=max_upload_bytes,json=maxUploadBytes,proto3" json:"max_upload_bytes,omitempty"`
 	// vu_shard_id and vu_shard_count split the users of every closed-loop
 	// (vus) scenario in scenario_indices across the fleet. shard_id and
 	// shard_count then apply to the open-loop scenarios and data. A zero
 	// vu_shard_count (an older controller) means shard_id and shard_count
 	// apply to the closed-loop scenarios too.
-	VuShardId     uint32 `protobuf:"varint,9,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
+	VuShardId uint32 `protobuf:"varint,9,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
+	// The number of closed-loop shards; see vu_shard_id.
 	VuShardCount  uint32 `protobuf:"varint,10,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -857,8 +948,11 @@ func (x *RunBinding) GetVuShardCount() uint32 {
 	return 0
 }
 
+// SessionFrame is one message on the Session stream, in either direction.
 type SessionFrame struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// The frame's content. Each case names the side that sends it.
+	//
 	// Types that are valid to be assigned to Frame:
 	//
 	//	*SessionFrame_Heartbeat
@@ -978,30 +1072,40 @@ type isSessionFrame_Frame interface {
 }
 
 type SessionFrame_Heartbeat struct {
+	// Worker to controller: liveness, lease renewal and progress.
 	Heartbeat *WorkerHeartbeat `protobuf:"bytes,1,opt,name=heartbeat,proto3,oneof"`
 }
 
 type SessionFrame_HeartbeatAck struct {
+	// Controller to worker: the answer to each heartbeat.
 	HeartbeatAck *HeartbeatAck `protobuf:"bytes,2,opt,name=heartbeat_ack,json=heartbeatAck,proto3,oneof"`
 }
 
 type SessionFrame_ScenarioCommand struct {
+	// Controller to worker: start, pause, resume or abort.
 	ScenarioCommand *ScenarioCommand `protobuf:"bytes,3,opt,name=scenario_command,json=scenarioCommand,proto3,oneof"`
 }
 
 type SessionFrame_ScenarioStatus struct {
+	// Worker to controller: reserved. Current workers do not send it and
+	// the controller ignores it.
 	ScenarioStatus *ScenarioStatus `protobuf:"bytes,4,opt,name=scenario_status,json=scenarioStatus,proto3,oneof"`
 }
 
 type SessionFrame_Stop struct {
+	// Controller to worker: the run is over; stop and upload.
 	Stop *StopWorker `protobuf:"bytes,5,opt,name=stop,proto3,oneof"`
 }
 
 type SessionFrame_Stopped struct {
+	// Worker to controller: reserved. Current workers do not send it and
+	// the controller ignores it.
 	Stopped *WorkerStopped `protobuf:"bytes,6,opt,name=stopped,proto3,oneof"`
 }
 
 type SessionFrame_Progress struct {
+	// Worker to controller: reserved. Progress travels inside
+	// WorkerHeartbeat.progress; the controller ignores this frame.
 	Progress *ProgressUpdate `protobuf:"bytes,7,opt,name=progress,proto3,oneof"`
 }
 
@@ -1019,12 +1123,19 @@ func (*SessionFrame_Stopped) isSessionFrame_Frame() {}
 
 func (*SessionFrame_Progress) isSessionFrame_Frame() {}
 
+// WorkerHeartbeat proves the worker is alive and renews its lease.
 type WorkerHeartbeat struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	MonoNano       int64                  `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
-	InFlightOps    uint32                 `protobuf:"varint,2,opt,name=in_flight_ops,json=inFlightOps,proto3" json:"in_flight_ops,omitempty"`
-	CpuUtilization float64                `protobuf:"fixed64,3,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
-	MemoryBytes    uint64                 `protobuf:"varint,4,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The worker's wall clock (Unix nanoseconds) at send. Despite the name it
+	// is not a monotonic reading: the ack echoes it for clock-offset
+	// estimation.
+	MonoNano int64 `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
+	// Operations in flight now.
+	InFlightOps uint32 `protobuf:"varint,2,opt,name=in_flight_ops,json=inFlightOps,proto3" json:"in_flight_ops,omitempty"`
+	// Process CPU use as a fraction of one core.
+	CpuUtilization float64 `protobuf:"fixed64,3,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
+	// Process memory in use. Zero when not measured.
+	MemoryBytes uint64 `protobuf:"varint,4,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
 	// The worker's estimate of the controller's wall clock minus its own,
 	// from the heartbeat round trip with the shortest delay so far. Zero
 	// until the first acknowledgement arrives.
@@ -1126,10 +1237,12 @@ func (x *WorkerHeartbeat) GetProgress() *ProgressUpdate {
 	return nil
 }
 
+// HeartbeatAck answers one heartbeat.
 type HeartbeatAck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Echo of WorkerHeartbeat.mono_nano: the worker's wall clock at send.
-	MonoNano            int64 `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
+	MonoNano int64 `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
+	// The renewed lease's expiry.
 	LeaseExpiryUnixNano int64 `protobuf:"varint,2,opt,name=lease_expiry_unix_nano,json=leaseExpiryUnixNano,proto3" json:"lease_expiry_unix_nano,omitempty"`
 	// The controller's wall clock when the heartbeat arrived, for clock
 	// offset estimation.
@@ -1142,8 +1255,9 @@ type HeartbeatAck struct {
 	StateVersion uint64 `protobuf:"varint,4,opt,name=state_version,json=stateVersion,proto3" json:"state_version,omitempty"`
 	// Set once the run has started: the same StartScenario the worker's
 	// command frame carried.
-	Start  *StartScenario `protobuf:"bytes,5,opt,name=start,proto3" json:"start,omitempty"`
-	Paused bool           `protobuf:"varint,6,opt,name=paused,proto3" json:"paused,omitempty"`
+	Start *StartScenario `protobuf:"bytes,5,opt,name=start,proto3" json:"start,omitempty"`
+	// The run is paused: send no new arrivals until it resumes.
+	Paused bool `protobuf:"varint,6,opt,name=paused,proto3" json:"paused,omitempty"`
 	// The run was aborted or failed: stop now.
 	Stop          bool `protobuf:"varint,7,opt,name=stop,proto3" json:"stop,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1229,8 +1343,11 @@ func (x *HeartbeatAck) GetStop() bool {
 	return false
 }
 
+// ScenarioCommand changes the run state on the worker.
 type ScenarioCommand struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// The command.
+	//
 	// Types that are valid to be assigned to Command:
 	//
 	//	*ScenarioCommand_Start
@@ -1330,18 +1447,22 @@ type isScenarioCommand_Command interface {
 }
 
 type ScenarioCommand_Start struct {
+	// Start load at the shared start time.
 	Start *StartScenario `protobuf:"bytes,1,opt,name=start,proto3,oneof"`
 }
 
 type ScenarioCommand_Pause struct {
+	// Stop sending new arrivals; journeys in flight finish.
 	Pause *PauseScenario `protobuf:"bytes,2,opt,name=pause,proto3,oneof"`
 }
 
 type ScenarioCommand_Resume struct {
+	// Send arrivals again. The hard end does not move.
 	Resume *ResumeScenario `protobuf:"bytes,3,opt,name=resume,proto3,oneof"`
 }
 
 type ScenarioCommand_Abort struct {
+	// Stop load now. The worker still uploads what it recorded.
 	Abort *AbortScenario `protobuf:"bytes,4,opt,name=abort,proto3,oneof"`
 }
 
@@ -1353,10 +1474,15 @@ func (*ScenarioCommand_Resume) isScenarioCommand_Command() {}
 
 func (*ScenarioCommand_Abort) isScenarioCommand_Command() {}
 
+// StartScenario starts the worker's scenarios.
 type StartScenario struct {
-	state                  protoimpl.MessageState `protogen:"open.v1"`
-	ScenarioIndex          uint32                 `protobuf:"varint,1,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
-	ScheduledStartUnixNano int64                  `protobuf:"varint,2,opt,name=scheduled_start_unix_nano,json=scheduledStartUnixNano,proto3" json:"scheduled_start_unix_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The first scenario to run; the worker runs every scenario in its
+	// RunBinding.scenario_indices.
+	ScenarioIndex uint32 `protobuf:"varint,1,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
+	// Wall-clock start shared by every worker, on the controller's clock.
+	// Workers shift it by their measured clock offset.
+	ScheduledStartUnixNano int64 `protobuf:"varint,2,opt,name=scheduled_start_unix_nano,json=scheduledStartUnixNano,proto3" json:"scheduled_start_unix_nano,omitempty"`
 	// Absolute wall-clock barrier shared by every worker. The compiled plan
 	// keeps hard_end_unix_nano as a digest-stable duration when it is below
 	// the Unix-nano floor.
@@ -1427,9 +1553,12 @@ func (x *StartScenario) GetMaxArrivals() uint64 {
 	return 0
 }
 
+// PauseScenario pauses arrivals. Arrivals due while paused are skipped and
+// counted as paused, not missed.
 type PauseScenario struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Why, for logs.
+	Reason        string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1471,6 +1600,7 @@ func (x *PauseScenario) GetReason() string {
 	return ""
 }
 
+// ResumeScenario resumes arrivals after a pause.
 type ResumeScenario struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1507,9 +1637,11 @@ func (*ResumeScenario) Descriptor() ([]byte, []int) {
 	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{14}
 }
 
+// AbortScenario stops load before the hard end.
 type AbortScenario struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Why, for logs: abort or interrupted.
+	Reason        string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1551,12 +1683,17 @@ func (x *AbortScenario) GetReason() string {
 	return ""
 }
 
+// ScenarioStatus is reserved: no current build sends or reads it.
 type ScenarioStatus struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ScenarioIndex uint32                 `protobuf:"varint,1,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
-	Phase         string                 `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`
-	State         string                 `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
-	Detail        string                 `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The scenario the status is about.
+	ScenarioIndex uint32 `protobuf:"varint,1,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
+	// Reserved.
+	Phase string `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`
+	// Reserved.
+	State string `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
+	// Reserved.
+	Detail        string `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1619,10 +1756,14 @@ func (x *ScenarioStatus) GetDetail() string {
 	return ""
 }
 
+// StopWorker ends the worker's part in the run. The worker stops load,
+// writes its bundle and uploads it.
 type StopWorker struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
-	GraceNano     int64                  `protobuf:"varint,2,opt,name=grace_nano,json=graceNano,proto3" json:"grace_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Why, for logs.
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// How long the worker may take to wind down before it must exit.
+	GraceNano     int64 `protobuf:"varint,2,opt,name=grace_nano,json=graceNano,proto3" json:"grace_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1671,10 +1812,13 @@ func (x *StopWorker) GetGraceNano() int64 {
 	return 0
 }
 
+// WorkerStopped is reserved: no current build sends or reads it.
 type WorkerStopped struct {
-	state                 protoimpl.MessageState `protogen:"open.v1"`
-	Reason                string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
-	PartialManifestDigest []byte                 `protobuf:"bytes,2,opt,name=partial_manifest_digest,json=partialManifestDigest,proto3" json:"partial_manifest_digest,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Reserved.
+	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	// Reserved.
+	PartialManifestDigest []byte `protobuf:"bytes,2,opt,name=partial_manifest_digest,json=partialManifestDigest,proto3" json:"partial_manifest_digest,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -1723,23 +1867,30 @@ func (x *WorkerStopped) GetPartialManifestDigest() []byte {
 	return nil
 }
 
+// ProgressUpdate is a worker's live load, carried in WorkerHeartbeat.
 type ProgressUpdate struct {
-	state        protoimpl.MessageState `protogen:"open.v1"`
-	ScheduledOps uint64                 `protobuf:"varint,1,opt,name=scheduled_ops,json=scheduledOps,proto3" json:"scheduled_ops,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Arrivals the scheduler has produced so far.
+	ScheduledOps uint64 `protobuf:"varint,1,opt,name=scheduled_ops,json=scheduledOps,proto3" json:"scheduled_ops,omitempty"`
 	// Operations sent so far, and those that failed.
 	CompletedOps uint64 `protobuf:"varint,2,opt,name=completed_ops,json=completedOps,proto3" json:"completed_ops,omitempty"`
-	Errors       uint64 `protobuf:"varint,3,opt,name=errors,proto3" json:"errors,omitempty"`
+	// Operations that failed so far.
+	Errors uint64 `protobuf:"varint,3,opt,name=errors,proto3" json:"errors,omitempty"`
 	// Arrivals the worker could not send on time.
 	Missed uint64 `protobuf:"varint,4,opt,name=missed,proto3" json:"missed,omitempty"`
 	// Journeys running now, and closed-loop users active now.
 	InFlight uint32 `protobuf:"varint,5,opt,name=in_flight,json=inFlight,proto3" json:"in_flight,omitempty"`
-	Vus      uint32 `protobuf:"varint,6,opt,name=vus,proto3" json:"vus,omitempty"`
+	// Closed-loop users active now.
+	Vus uint32 `protobuf:"varint,6,opt,name=vus,proto3" json:"vus,omitempty"`
 	// Operations and failures in the last window (about a second), the
 	// window's length, and the p95 latency of its operations.
-	WindowOps     uint64 `protobuf:"varint,7,opt,name=window_ops,json=windowOps,proto3" json:"window_ops,omitempty"`
-	WindowErrors  uint64 `protobuf:"varint,8,opt,name=window_errors,json=windowErrors,proto3" json:"window_errors,omitempty"`
-	WindowNano    int64  `protobuf:"varint,9,opt,name=window_nano,json=windowNano,proto3" json:"window_nano,omitempty"`
-	WindowP95Nano int64  `protobuf:"varint,10,opt,name=window_p95_nano,json=windowP95Nano,proto3" json:"window_p95_nano,omitempty"`
+	WindowOps uint64 `protobuf:"varint,7,opt,name=window_ops,json=windowOps,proto3" json:"window_ops,omitempty"`
+	// Failures in the last window.
+	WindowErrors uint64 `protobuf:"varint,8,opt,name=window_errors,json=windowErrors,proto3" json:"window_errors,omitempty"`
+	// The last window's length.
+	WindowNano int64 `protobuf:"varint,9,opt,name=window_nano,json=windowNano,proto3" json:"window_nano,omitempty"`
+	// The p95 latency of the last window's operations. Zero when it had none.
+	WindowP95Nano int64 `protobuf:"varint,10,opt,name=window_p95_nano,json=windowP95Nano,proto3" json:"window_p95_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1844,11 +1995,18 @@ func (x *ProgressUpdate) GetWindowP95Nano() int64 {
 	return 0
 }
 
+// UploadEvidenceRequest carries one worker's evidence bundle.
 type UploadEvidenceRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	RunId          string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	WorkerId       string                 `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	ManifestDigest []byte                 `protobuf:"bytes,3,opt,name=manifest_digest,json=manifestDigest,proto3" json:"manifest_digest,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The run the bundle belongs to.
+	RunId string `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// RegisterResponse.worker_id.
+	WorkerId string `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	// Reserved: current workers leave it empty and the controller does not
+	// read it. The controller hashes the bytes it stores instead.
+	ManifestDigest []byte `protobuf:"bytes,3,opt,name=manifest_digest,json=manifestDigest,proto3" json:"manifest_digest,omitempty"`
+	// The bundle.
+	//
 	// Types that are valid to be assigned to Payload:
 	//
 	//	*UploadEvidenceRequest_BundleBytes
@@ -1948,10 +2106,13 @@ type isUploadEvidenceRequest_Payload interface {
 }
 
 type UploadEvidenceRequest_BundleBytes struct {
+	// The bundle directory as a zip archive, at most
+	// RunBinding.max_upload_bytes.
 	BundleBytes []byte `protobuf:"bytes,4,opt,name=bundle_bytes,json=bundleBytes,proto3,oneof"`
 }
 
 type UploadEvidenceRequest_BundleUri struct {
+	// Reserved: the controller rejects URI uploads.
 	BundleUri string `protobuf:"bytes,5,opt,name=bundle_uri,json=bundleUri,proto3,oneof"`
 }
 
@@ -1959,13 +2120,19 @@ func (*UploadEvidenceRequest_BundleBytes) isUploadEvidenceRequest_Payload() {}
 
 func (*UploadEvidenceRequest_BundleUri) isUploadEvidenceRequest_Payload() {}
 
+// UploadEvidenceResponse says whether the bundle was stored.
 type UploadEvidenceResponse struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Accepted             bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
-	StoredManifestDigest []byte                 `protobuf:"bytes,2,opt,name=stored_manifest_digest,json=storedManifestDigest,proto3" json:"stored_manifest_digest,omitempty"`
-	RejectionReason      string                 `protobuf:"bytes,3,opt,name=rejection_reason,json=rejectionReason,proto3" json:"rejection_reason,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The bundle was stored and counts toward its slot.
+	Accepted bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	// SHA-256 of the stored bundle bytes. Set when accepted.
+	StoredManifestDigest []byte `protobuf:"bytes,2,opt,name=stored_manifest_digest,json=storedManifestDigest,proto3" json:"stored_manifest_digest,omitempty"`
+	// Why the bundle was refused, such as expired, released or stale fencing
+	// token. Set when not accepted. A malformed bundle is an InvalidArgument
+	// error instead.
+	RejectionReason string `protobuf:"bytes,3,opt,name=rejection_reason,json=rejectionReason,proto3" json:"rejection_reason,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *UploadEvidenceResponse) Reset() {
