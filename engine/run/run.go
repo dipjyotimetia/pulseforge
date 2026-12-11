@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	"io"
 	"net/url"
 	"os"
@@ -18,7 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	"github.com/dipjyotimetia/pulseforge/adapters/driver"
 	grpcadapter "github.com/dipjyotimetia/pulseforge/adapters/grpc"
 	grpcstream "github.com/dipjyotimetia/pulseforge/adapters/grpcstream"
@@ -41,6 +41,9 @@ import (
 )
 
 const defaultHardEnd = 30 * time.Second
+
+// defaultInterval is how often the bundle's interval snapshots are cut.
+const defaultInterval = 10 * time.Second
 
 // perScenarioCap is each scenario's arrivals under a budget of limit.
 func perScenarioCap(plan *planv0.Plan, window time.Duration, only []uint32, limit uint64) []uint64 {
@@ -78,6 +81,9 @@ type Config struct {
 	Plan       *planv0.Plan
 	AllowHosts []string
 	Lab        bool
+	// Interval is how often a counter and latency snapshot is cut for the
+	// bundle's time series. Zero means 10s.
+	Interval time.Duration
 	// Executors is how many journeys may run at once. Non-positive sizes the
 	// pool from the active scenarios' in-flight ceilings (see DefaultExecutors).
 	Executors   int
@@ -137,6 +143,11 @@ type Summary struct {
 	Interrupted uint64
 	// Counters is the run's counter table, as written to the bundle.
 	Counters map[string]uint64
+	// Histograms are the run-total latency series, as written to the bundle.
+	Histograms map[string]*hdr.Histogram
+	// Duration is the collection window, start to end.
+	Duration time.Duration
+	RunID    string
 	Trace    []interp.StepTrace
 }
 
@@ -626,15 +637,31 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 
 	stopStatus := make(chan struct{})
+	statusDone := make(chan struct{})
+	// Interval snapshots give the bundle a time series: counters and
+	// latency per interval, not only run totals.
+	every := cfg.Interval
+	if every <= 0 {
+		every = defaultInterval
+	}
+	var intervals []*evidencev0.IntervalSnapshot
+	lastSnap := time.Now().UnixNano()
 	go func() {
+		defer close(statusDone)
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
+		snap := time.NewTicker(every)
+		defer snap.Stop()
 		for {
 			select {
 			case <-stopStatus:
 				return
 			case <-t.C:
 				writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
+			case <-snap.C:
+				now := time.Now().UnixNano()
+				intervals = append(intervals, rec.Snapshot(lastSnap, now))
+				lastSnap = now
 			}
 		}
 	}()
@@ -682,6 +709,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	wg.Wait()
 	vuWG.Wait()
 	close(stopStatus)
+	<-statusDone
 
 	for _, m := range misses {
 		switch m.Cause {
@@ -689,14 +717,17 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			// Never offered: kept out of scheduled and missed so a pause
 			// does not count against the arrival-rate gate.
 			rec.Add("paused", 1)
-		case scheduler.CausePastEnd, scheduler.CauseInFlightCeiling:
+		case scheduler.CausePastEnd:
+			// Intended at or after the end: outside the window, so it was
+			// never due. It is neither scheduled nor missed.
+			rec.Add("past_end", 1)
+		case scheduler.CauseInFlightCeiling, scheduler.CauseQueueBlocked:
+			// Intended inside the window, so like any drop it counts as
+			// scheduled (TIMING.md) and keeps the missed rate at or below 1.
 			if m.Cause == scheduler.CauseInFlightCeiling {
-				// The arrival was intended inside the window, so like any
-				// drop it counts as scheduled (TIMING.md); otherwise the
-				// missed rate could exceed 1.
 				rec.Add("in_flight_ceiling_hit", 1)
-				rec.Add("scheduled", 1)
 			}
+			rec.Add("scheduled", 1)
 			rec.Add("missed", 1)
 			missN.Add(1)
 			rec.NoteMiss(string(m.Cause))
@@ -712,10 +743,9 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	mu.Lock()
 	traceCopy := append([]interp.StepTrace(nil), traces...)
 	mu.Unlock()
+	// Latency samples went to OTel as they were observed; only the
+	// counters are pushed at the end.
 	pipe.RecordCounters(ctx, rec.Counters())
-	for series, hist := range rec.Histograms() {
-		pipe.RecordLatency(ctx, series, histogramP99(hist))
-	}
 	writeStatus(cfg.Status, started.Load(), doneN.Load(), failed.Load(), int(missN.Load()), rec.Percentile(schedulerLagSeries, 99))
 	if err != nil && started.Load() == 0 && !aborted.Load() {
 		return Summary{ExitCode: 3}, err
@@ -752,26 +782,46 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		JourneysFailed:      failed.Load(),
 		JourneysInterrupted: interruptedN.Load(),
 	}
+	endUnix := time.Now().UnixNano()
+	if endUnix > hardEndUnix {
+		endUnix = hardEndUnix
+	}
+	if endUnix < lastSnap {
+		endUnix = lastSnap
+	}
+	intervals = append(intervals, rec.Snapshot(lastSnap, endUnix))
 	if werr := bundle.Write(cfg.OutDir, bundle.Files{
 		RunID:         cfg.RunID,
 		Plan:          cfg.Plan,
 		StartUnixNano: wallStart.UnixNano(),
-		EndUnixNano:   hardEndUnix,
-		WorkerIDs:     []string{"local"},
-		Counters:      rec.Counters(),
-		Histograms:    rec.Histograms(),
-		Journeys:      journeys,
-		Validity:      report.Validity,
-		Objectives:    report.Objectives,
-		Environment:   map[string]any{"go": "standalone", "hard_end_unix_nano": hardEndUnix},
-		Shards:        map[string]any{"shard": cfg.ShardID, "count": cfg.ShardCount},
-		Adapters:      map[string]any{"http": "builtin", "grpc": "builtin"},
-		Samples:       []string{},
-		Ambiguous:     []string{},
+		EndUnixNano:   endUnix,
+		Intervals:     intervals,
+		RunInfo: map[string]any{
+			"exit_code":            report.ExitCode,
+			"hard_end_unix_nano":   hardEndUnix,
+			"journeys_started":     started.Load(),
+			"journeys_completed":   doneN.Load(),
+			"journeys_failed":      failed.Load(),
+			"journeys_interrupted": interruptedN.Load(),
+		},
+		WorkerIDs:   []string{"local"},
+		Counters:    rec.Counters(),
+		Histograms:  rec.Histograms(),
+		Journeys:    journeys,
+		Validity:    report.Validity,
+		Objectives:  report.Objectives,
+		Environment: map[string]any{"go": "standalone", "hard_end_unix_nano": hardEndUnix},
+		Shards:      map[string]any{"shard": cfg.ShardID, "count": cfg.ShardCount},
+		Adapters:    map[string]any{"http": "builtin", "grpc": "builtin"},
+		Samples:     []string{},
+		Ambiguous:   []string{},
 	}); werr != nil {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, werr
 	}
 	return Summary{
+		RunID:       cfg.RunID,
+		Histograms:  rec.Histograms(),
+		Duration:    time.Duration(endUnix - wallStart.UnixNano()),
 		Counters:    rec.Counters(),
 		ExitCode:    report.ExitCode,
 		Report:      report,
@@ -849,13 +899,6 @@ func sessionSlots(plan *planv0.Plan) int {
 }
 
 const unixDeadlineFloor int64 = 1_000_000_000_000_000_000
-
-func histogramP99(h *hdr.Histogram) int64 {
-	if h == nil || h.TotalCount() == 0 {
-		return 0
-	}
-	return h.ValueAtQuantile(99)
-}
 
 func resolveAllow(cfg Config, allow map[string]struct{}) error {
 	missing := unlisted(cfg.Plan, allow)
@@ -1171,6 +1214,20 @@ func LoadSummary(dir string) (verdict.Report, error) {
 		rep.ExitCode = 1
 	default:
 		rep.ExitCode = 0
+	}
+	// The run's own exit code also covers what the records do not show:
+	// failed journeys (1) and tool errors (3). Bundles written before it
+	// was recorded fall back to the records.
+	if raw, err := os.ReadFile(dir + "/run.json"); err == nil {
+		var info struct {
+			ExitCode *int `json:"exit_code"`
+		}
+		if json.Unmarshal(raw, &info) == nil && info.ExitCode != nil && *info.ExitCode > rep.ExitCode {
+			rep.ExitCode = *info.ExitCode
+			if rep.ExitCode == 1 {
+				rep.ObjectiveFail = true
+			}
+		}
 	}
 	return rep, nil
 }

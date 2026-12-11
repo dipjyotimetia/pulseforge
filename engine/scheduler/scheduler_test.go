@@ -600,19 +600,28 @@ func TestRunQueueWait(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("dispatched %d, stall should wedge the only slot", n)
 	}
-	var stalled, past uint64
+	var stalled, blocked, past uint64
 	for _, m := range misses {
 		switch m.Cause {
 		case CauseExecutorStalled:
 			stalled++
+		case CauseQueueBlocked:
+			// Due inside the window, still waiting when it closed.
+			if m.Arrival.IntendedMono >= cfg.EndMono {
+				t.Fatalf("queue_blocked arrival intended at %d, past the end", m.Arrival.IntendedMono)
+			}
+			blocked++
 		case CausePastEnd:
+			if m.Arrival.IntendedMono < cfg.EndMono {
+				t.Fatalf("past_end arrival intended at %d, inside the window", m.Arrival.IntendedMono)
+			}
 			past++
 		default:
 			t.Fatalf("unexpected %s", m.Cause)
 		}
 	}
-	if stalled != 1 || past == 0 {
-		t.Fatalf("stalled %d past %d misses %+v", stalled, past, misses)
+	if stalled != 1 || blocked == 0 {
+		t.Fatalf("stalled %d blocked %d past %d misses %+v", stalled, blocked, past, misses)
 	}
 	if clock.Mono() < cfg.EndMono {
 		t.Fatalf("clock %d did not reach end %d", clock.Mono(), cfg.EndMono)
