@@ -109,7 +109,7 @@ func d(ns int64) string { return time.Duration(ns).Round(time.Microsecond).Strin
 // spans every step, so counting it would make the record's worst p99 the
 // journey time rather than the slowest step.
 func historySeries(k string) bool {
-	return k != "scheduler_lag_nano" && !strings.ContainsAny(k, ":@")
+	return k != "scheduler_lag_nano" && k != "queue_wait_nano" && !strings.ContainsAny(k, ":@")
 }
 
 // appendHistory records a run in DIR/history.jsonl for `history list`:
@@ -136,6 +136,16 @@ func appendHistory(dir string, plan *planv0.Plan, s run.Summary) error {
 		if n := s.Counters[k+".total"]; n > m.Count {
 			m.Count = n
 		}
+		if secs > 0 {
+			m.RatePerS = float64(m.Count) / secs
+		}
+		metrics[k] = m
+	}
+	for k := range summary.CounterMetrics(s.Counters) {
+		if _, ok := metrics[k]; ok || !historySeries(k) {
+			continue
+		}
+		m := history.MetricStats{NoSamples: true, Count: s.Counters[k+".total"], Errors: s.Counters[k+".errors"]}
 		if secs > 0 {
 			m.RatePerS = float64(m.Count) / secs
 		}
@@ -189,6 +199,10 @@ func listHistory(w io.Writer, dir string) error {
 		sort.Strings(keys)
 		for _, k := range keys {
 			m := rec.Metrics[k]
+			if m.NoSamples {
+				fmt.Fprintf(w, "    %-32s no latency samples  %.1f/s  n=%d errors=%d\n", k, m.RatePerS, m.Count, m.Errors)
+				continue
+			}
 			fmt.Fprintf(w, "    %-32s p50=%s p95=%s p99=%s  %.1f/s  n=%d errors=%d\n",
 				k, human(m.P50Nanos), human(m.P95Nanos), human(m.P99Nanos), m.RatePerS, m.Count, m.Errors)
 		}

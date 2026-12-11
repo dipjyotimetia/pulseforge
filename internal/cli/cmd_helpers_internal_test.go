@@ -142,7 +142,7 @@ func TestHistorySeries(t *testing.T) {
 	t.Parallel()
 	for k, want := range map[string]bool{
 		"s.get.latency_nano":           true,
-		"queue_wait_nano":              true,
+		"queue_wait_nano":              false,
 		"scheduler_lag_nano":           false,
 		"journey_nano:checkout":        false,
 		"journey.failed.x@label":       false,

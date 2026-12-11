@@ -34,12 +34,13 @@ type Record struct {
 
 // MetricStats is one metric series in a history record.
 type MetricStats struct {
-	P50Nanos int64
-	P95Nanos int64
-	P99Nanos int64
-	Count    uint64
-	Errors   uint64
-	RatePerS float64
+	NoSamples bool `json:",omitempty"`
+	P50Nanos  int64
+	P95Nanos  int64
+	P99Nanos  int64
+	Count     uint64
+	Errors    uint64
+	RatePerS  float64
 }
 
 // WorstP99 is the largest p99 across metrics, or 0.
@@ -152,7 +153,7 @@ func Compare(baseline, candidate Record, threshold float64) Report {
 		rep.MetricRatios = map[string]float64{}
 		for k, b := range baseline.Metrics {
 			c, ok := candidate.Metrics[k]
-			if !ok || b.P99Nanos <= 0 {
+			if !ok || c.NoSamples || b.P99Nanos <= 0 {
 				continue
 			}
 			r := float64(c.P99Nanos) / float64(b.P99Nanos)

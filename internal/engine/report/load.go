@@ -19,6 +19,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 	"google.golang.org/protobuf/proto"
@@ -405,72 +406,5 @@ func loadFleet(dir string, ev *Evidence) error {
 // objectives.json and run.json) or of a merged fleet directory, which may
 // hold only summary.json.
 func LoadVerdict(dir string) (verdict.Report, error) {
-	dir = ResolveDir(dir)
-	var rep verdict.Report
-	v, verr := os.ReadFile(filepath.Join(dir, "validity.json"))
-	o, oerr := os.ReadFile(filepath.Join(dir, "objectives.json"))
-	switch {
-	case verr == nil && oerr == nil:
-		if err := json.Unmarshal(v, &rep.Validity); err != nil {
-			return rep, fmt.Errorf("validity.json: %w", err)
-		}
-		if err := json.Unmarshal(o, &rep.Objectives); err != nil {
-			return rep, fmt.Errorf("objectives.json: %w", err)
-		}
-	default:
-		raw, err := os.ReadFile(filepath.Join(dir, "summary.json"))
-		if err != nil {
-			if verr != nil {
-				return rep, verr
-			}
-			return rep, oerr
-		}
-		var doc struct {
-			ExitCode   *int                         `json:"exit_code"`
-			Validity   []evidencev0.ValidityRecord  `json:"validity"`
-			Objectives []evidencev0.ObjectiveRecord `json:"objectives"`
-		}
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return rep, fmt.Errorf("summary.json: %w", err)
-		}
-		rep.Validity, rep.Objectives = doc.Validity, doc.Objectives
-		if doc.ExitCode != nil {
-			rep.ExitCode = *doc.ExitCode
-		}
-	}
-	for i := range rep.Validity {
-		if !rep.Validity[i].GetPassed() {
-			rep.Invalid = true
-		}
-	}
-	for i := range rep.Objectives {
-		if !rep.Objectives[i].GetPassed() {
-			rep.ObjectiveFail = true
-		}
-	}
-	code := 0
-	switch {
-	case rep.Invalid:
-		code = 2
-	case rep.ObjectiveFail:
-		code = 1
-	}
-	// The recorded exit code also covers what the records do not show:
-	// failed journeys (1) and tool errors (3).
-	if raw, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
-		var info struct {
-			ExitCode *int `json:"exit_code"`
-		}
-		if json.Unmarshal(raw, &info) == nil && info.ExitCode != nil && *info.ExitCode > code {
-			code = *info.ExitCode
-		}
-	}
-	if rep.ExitCode > code {
-		code = rep.ExitCode
-	}
-	rep.ExitCode = code
-	if code == 1 {
-		rep.ObjectiveFail = true
-	}
-	return rep, nil
+	return summary.LoadVerdict(ResolveDir(dir))
 }

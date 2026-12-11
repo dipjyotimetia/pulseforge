@@ -240,3 +240,11 @@ func TestPlural(t *testing.T) {
 		{"many", Plural(2, "step", "steps"), "2 steps"},
 	})
 }
+
+func TestNamedCheckWindows(t *testing.T) {
+	for key, want := range map[string]string{"checks.shop.payment@ok": "checks.shop.payment@ok", "window.5s..10s.checks.shop.payment@ok": "checks.shop.payment@ok, 5s to 10s", "window.5s...checks": "checks, from 5s"} {
+		if got := Series(key); got != want {
+			t.Errorf("%s: got %q, want %q", key, got, want)
+		}
+	}
+}

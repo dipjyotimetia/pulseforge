@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"os"
 	"path/filepath"
@@ -146,17 +147,19 @@ type ScenarioData struct {
 
 // Metric is one latency series' digest. Times are milliseconds.
 type Metric struct {
-	Count    uint64  `json:"count"`
-	Errors   uint64  `json:"errors"`
-	RatePerS float64 `json:"rate_per_s"`
-	MinMs    float64 `json:"min_ms"`
-	MeanMs   float64 `json:"mean_ms"`
-	P50Ms    float64 `json:"p50_ms"`
-	P90Ms    float64 `json:"p90_ms"`
-	P95Ms    float64 `json:"p95_ms"`
-	P99Ms    float64 `json:"p99_ms"`
-	P999Ms   float64 `json:"p999_ms"`
-	MaxMs    float64 `json:"max_ms"`
+	// NoSamples distinguishes operations without latency evidence from zero latency.
+	NoSamples bool    `json:"no_samples,omitempty"`
+	Count     uint64  `json:"count"`
+	Errors    uint64  `json:"errors"`
+	RatePerS  float64 `json:"rate_per_s"`
+	MinMs     float64 `json:"min_ms"`
+	MeanMs    float64 `json:"mean_ms"`
+	P50Ms     float64 `json:"p50_ms"`
+	P90Ms     float64 `json:"p90_ms"`
+	P95Ms     float64 `json:"p95_ms"`
+	P99Ms     float64 `json:"p99_ms"`
+	P999Ms    float64 `json:"p999_ms"`
+	MaxMs     float64 `json:"max_ms"`
 }
 
 // VerdictWord names an exit code.
@@ -229,6 +232,13 @@ func Build(in Input) *Summary {
 		}
 		s.Metrics[k] = digest(h)
 	}
+	// Requests that failed before producing timing samples still count.
+	for key := range CounterMetrics(in.Counters) {
+		if m := s.Metrics[key]; m.Count == 0 {
+			m.NoSamples = true
+			s.Metrics[key] = m
+		}
+	}
 	for k, m := range s.Metrics {
 		// The op count of a plan metric includes ops without a latency
 		// sample (errors before a response); fall back to the samples.
@@ -254,6 +264,22 @@ func Build(in Input) *Summary {
 	s.Data = data(in.Counters, secs)
 	s.Phases = phaseDigest(in.Histograms, scenarioNames(s))
 	return s
+}
+
+// CounterMetrics yields plan measures even if no operation produced a sample.
+func CounterMetrics(counters map[string]uint64) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for k, n := range counters {
+			key, ok := strings.CutSuffix(k, ".total")
+			if !ok || n == 0 || strings.HasPrefix(key, "checks.") || (strings.HasPrefix(key, "window.") && strings.Contains(key, ".checks.")) {
+				continue
+			}
+			base, _, _ := strings.Cut(key, "@")
+			if strings.Count(base, ".") >= 2 && strings.HasSuffix(base, "_nano") && !yield(key) {
+				return
+			}
+		}
+	}
 }
 
 // scenarioNames are the scenarios the counters name exactly
@@ -475,35 +501,9 @@ func Read(path string) (*Summary, error) {
 // fleet directory.
 func FromEvidenceDir(dir string) (*Summary, error) {
 	in := Input{Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{}}
-	exitKnown := false
-
-	// Run identity and window.
-	if raw, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
-		var info struct {
-			RunID    string `json:"run_id"`
-			Start    int64  `json:"start_unix_nano"`
-			End      int64  `json:"end_unix_nano"`
-			ExitCode *int   `json:"exit_code"`
-			Started  uint64 `json:"journeys_started"`
-			Failed   uint64 `json:"journeys_failed"`
-			Intr     uint64 `json:"journeys_interrupted"`
-		}
-		if err := json.Unmarshal(raw, &info); err != nil {
-			return nil, fmt.Errorf("run.json: %w", err)
-		}
-		in.Run = info.RunID
-		if info.Start > 0 {
-			in.StartedAt = time.Unix(0, info.Start)
-		}
-		if info.End > info.Start && info.Start > 0 {
-			in.Duration = time.Duration(info.End - info.Start)
-		}
-		if info.ExitCode != nil {
-			in.ExitCode, exitKnown = *info.ExitCode, true
-		}
-		in.JourneysStarted, in.JourneysFailed, in.JourneysInterrupted = info.Started, info.Failed, info.Intr
+	if err := readMetadata(dir, &in); err != nil {
+		return nil, err
 	}
-
 	// Counters: counters.pb (bundle) or counters.json (merged).
 	if raw, err := os.ReadFile(filepath.Join(dir, "counters.pb")); err == nil {
 		var c evidencev0.Counters
@@ -597,32 +597,103 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		}
 	}
 
-	// Verdict records.
-	haveRecords := false
-	if raw, err := os.ReadFile(filepath.Join(dir, "validity.json")); err == nil {
-		if err := json.Unmarshal(raw, &in.Validity); err != nil {
-			return nil, fmt.Errorf("validity.json: %w", err)
-		}
-		haveRecords = true
+	return Build(in), nil
+}
+
+// LoadVerdict reads the same records used by summary.json and JUnit without
+// loading the histograms. Standalone verdict reports need no counters.
+func LoadVerdict(dir string) (verdict.Report, error) {
+	if _, err := os.Stat(dir); err != nil {
+		return verdict.Report{}, err
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "objectives.json")); err == nil {
-		if err := json.Unmarshal(raw, &in.Objectives); err != nil {
-			return nil, fmt.Errorf("objectives.json: %w", err)
-		}
-		haveRecords = true
+	var in Input
+	if err := readMetadata(dir, &in); err != nil {
+		return verdict.Report{}, err
 	}
+	rep := verdict.Report{ExitCode: in.ExitCode, Validity: in.Validity, Objectives: in.Objectives, Invalid: in.ExitCode == 2, ObjectiveFail: in.ExitCode == 1}
+	for i := range rep.Validity {
+		rep.Invalid = rep.Invalid || !rep.Validity[i].Passed
+	}
+	for i := range rep.Objectives {
+		rep.ObjectiveFail = rep.ObjectiveFail || !rep.Objectives[i].Passed
+	}
+	return rep, nil
+}
+
+func readMetadata(dir string, in *Input) error {
+	exitKnown := false
+
+	// Run identity and window.
+	if raw, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
+		var info struct {
+			RunID    string `json:"run_id"`
+			Start    int64  `json:"start_unix_nano"`
+			End      int64  `json:"end_unix_nano"`
+			ExitCode *int   `json:"exit_code"`
+			Started  uint64 `json:"journeys_started"`
+			Failed   uint64 `json:"journeys_failed"`
+			Intr     uint64 `json:"journeys_interrupted"`
+		}
+		if err := json.Unmarshal(raw, &info); err != nil {
+			return fmt.Errorf("run.json: %w", err)
+		}
+		in.Run = info.RunID
+		if info.Start > 0 {
+			in.StartedAt = time.Unix(0, info.Start)
+		}
+		if info.End > info.Start && info.Start > 0 {
+			in.Duration = time.Duration(info.End - info.Start)
+		}
+		if info.ExitCode != nil {
+			in.ExitCode, exitKnown = *info.ExitCode, true
+		}
+		in.JourneysStarted, in.JourneysFailed, in.JourneysInterrupted = info.Started, info.Failed, info.Intr
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	// Read the two record sets independently. Older merged runs can have
+	// just one of the files and the other set in summary.json.
+	read := func(name string, dst any) (bool, error) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if err = json.Unmarshal(b, dst); err != nil {
+			return false, fmt.Errorf("%s: %w", name, err)
+		}
+		return true, nil
+	}
+	haveV, err := read("validity.json", &in.Validity)
+	if err != nil {
+		return err
+	}
+	haveO, err := read("objectives.json", &in.Objectives)
+	if err != nil {
+		return err
+	}
+	haveRecords := haveV && haveO
 	if raw, err := os.ReadFile(filepath.Join(dir, FileName)); err == nil {
-		prev, perr := parsePrevious(raw)
-		if perr != nil {
-			return nil, perr
+		prev, err := parsePrevious(raw)
+		if err != nil {
+			return err
 		}
-		if !haveRecords {
-			in.Validity, in.Objectives = prev.validity, prev.objectives
+		if !haveV {
+			in.Validity = prev.validity
+		}
+		if !haveO {
+			in.Objectives = prev.objectives
 		}
 		if !exitKnown && prev.exitKnown {
 			in.ExitCode, exitKnown = prev.exit, true
 		}
 		if prev.summary != nil {
+			if in.Run == "" {
+				in.Run = prev.summary.Run
+			}
 			if in.StartedAt.IsZero() && prev.summary.StartedAt != "" {
 				if t, err := time.Parse(time.RFC3339Nano, prev.summary.StartedAt); err == nil {
 					in.StartedAt = t
@@ -632,6 +703,8 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 				in.Duration = time.Duration(prev.summary.DurationS * float64(time.Second))
 			}
 		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	if !exitKnown {
 		// Fail closed: without a recorded exit code, derive it from the
@@ -641,7 +714,11 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 	} else if rec := exitFromRecords(in.Validity, in.Objectives, true); rec > in.ExitCode {
 		in.ExitCode = rec
 	}
-	return Build(in), nil
+
+	if in.JourneysFailed > 0 && in.ExitCode == 0 {
+		in.ExitCode = 1
+	}
+	return nil
 }
 
 func exitFromRecords(val []evidencev0.ValidityRecord, obj []evidencev0.ObjectiveRecord, have bool) int {

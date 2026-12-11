@@ -226,3 +226,14 @@ func TestCompareRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestZeroBaselineAndQueueWait(t *testing.T) {
+	for _, key := range []string{"s.get.latency_nano", "queue_wait_nano"} {
+		base := Run{Histograms: map[string]*hdr.Histogram{key: histOf(t, 0)}}
+		cand := Run{Histograms: map[string]*hdr.Histogram{key: histOf(t, int64(100*time.Millisecond))}}
+		got := CompareRuns(base, cand, Options{})
+		if got.Regression != (key != "queue_wait_nano") {
+			t.Fatalf("%s: %+v", key, got)
+		}
+	}
+}
