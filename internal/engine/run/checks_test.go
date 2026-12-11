@@ -126,7 +126,8 @@ thresholds:
 	if sum.ExitCode != 1 || len(sum.Report.Objectives) != 6 || sum.Report.Objectives[0].Observed != 0.5 {
 		t.Fatalf("unexpected verdict %+v", sum.Report)
 	}
-	for i, o := range sum.Report.Objectives {
+	for i := range sum.Report.Objectives {
+		o := &sum.Report.Objectives[i]
 		if o.Passed != (i != 0) {
 			t.Errorf("objective %d: %v", i, o)
 		}
