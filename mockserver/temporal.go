@@ -87,10 +87,6 @@ func (s *Server) temporalRoutes() http.Handler {
 	return mux
 }
 
-func temporalError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"code": status, "message": msg})
-}
-
 // temporalCall runs ep's service time and, unless it is a scripted error,
 // answers with fn's status and body.
 func (s *Server) temporalCall(w http.ResponseWriter, r *http.Request, ep string, fn func(raw []byte) (int, any)) {

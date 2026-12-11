@@ -127,9 +127,17 @@ scenarios:
 	}
 	// Shared CI machines are noisy, and this runs beside the other
 	// packages' tests: the overhead bounds are looser than the demo's 5ms,
-	// most for the tail, which a few stalled requests decide. The count and
-	// error checks are exact, and the floor (UnderMS) is as tight as ever.
-	tol := mockserver.Tolerance{OverheadMS: 15, TailOverheadMS: 100, UnderMS: 0.25}
+	// most for the tail, which a few stalled requests decide. Latency
+	// counts from each request's intended send time, so a generator that
+	// fell behind (the race detector, a starved CI runner) adds its own
+	// reported lag to every figure: the bounds widen by the worst lag and
+	// queue wait the run itself recorded, and by nothing else. The count
+	// and error checks are exact, and the floor (UnderMS) is as tight as
+	// ever.
+	lag, wait := sum.Metrics["scheduler_lag_nano"], sum.Metrics["queue_wait_nano"]
+	late := lag.MaxMS + wait.MaxMS
+	t.Logf("generator lag p99 %.2fms max %.2fms, queue wait max %.2fms", lag.P99MS, lag.MaxMS, wait.MaxMS)
+	tol := mockserver.Tolerance{OverheadMS: 15 + late, TailOverheadMS: 100 + late, UnderMS: 0.25}
 	rows := mockserver.Compare(sum, srv.Stats().Snapshot(), maps, tol)
 	for _, r := range rows {
 		if !r.OK() {
