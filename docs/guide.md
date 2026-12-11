@@ -218,8 +218,19 @@ of them, create it yourself and leave the flag off:
 
 ```bash
 kubectl create secret generic pulseforge-join \
-  --from-literal=token=$(pulseforge token --role join --subject <scenario name>)
+  --from-literal=token=$(pulseforge token --role join --subject <run id>)
 ```
+
+The run id is the scenario's `name:` field. Object names carry it
+(`pulseforge-<run id>-controller`, `-worker`, `-scenarios`), so several runs
+can share a namespace; with `--tls-secret` the certificate must name
+`pulseforge-<run id>-controller.<namespace>.svc`. Workers mount only `ca.crt`
+from that Secret. Pods run as the image's nonroot user under the
+"restricted" Pod Security Standard with a read-only root filesystem, a
+PodDisruptionBudget holds off node drains while the run is live, worker pods
+lost to a disruption are replaced without using their crash budget, and
+finished Jobs are cleaned up after an hour (workers) or a day (controller;
+copy its evidence before then, or use `--evidence-claim`).
 
 The scenario files ship in a ConfigMap together with the files they
 include and their csv and jsonl data sources, laid out as they are on disk,

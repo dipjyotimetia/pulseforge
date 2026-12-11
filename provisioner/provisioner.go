@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 
 const (
 	controllerPort = 9090
+	correlatorPort = 9091
 	scenarioMount  = "/etc/pulseforge/scenarios"
 	evidenceMount  = "/var/lib/pulseforge/evidence"
 	tlsMount       = "/etc/pulseforge/tls"
@@ -97,6 +99,9 @@ type RenderInput struct {
 	// it and workers verify the controller against ca.crt. The certificate
 	// must name pulseforge-controller.<namespace>.svc.
 	TLSSecret string
+	// CorrelatorSecret is the Secret whose key "token" the correlator
+	// requires as a bearer token. Empty is "pulseforge-correlator".
+	CorrelatorSecret string
 }
 
 // Calibrate estimates per-worker CPU and memory, and the worker replica count.
@@ -179,14 +184,21 @@ func Render(in RenderInput) ([]byte, error) {
 	}
 	paths := layout.args
 	data, binary, items := layout.data, layout.binary, layout.items
-	cmName := "pulseforge-scenarios"
-	ctrlName := "pulseforge-controller"
+	// Object names carry the run id, so two runs can share a namespace
+	// without one's apply replacing the other's ConfigMap or Jobs.
+	cmName := scopedName(runID, "scenarios")
+	ctrlName := scopedName(runID, "controller")
+	workerName := scopedName(runID, "worker")
 	addr := fmt.Sprintf("%s.%s.svc:%d", ctrlName, ns, controllerPort)
 
 	secretEnv := envVar{Name: "PULSEFORGE_SECRET", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: secret, Key: "secret"}}}
 	joinEnv := envVar{Name: "PULSEFORGE_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: joinSecret, Key: "token"}}}
 	scenarioVol := volume{Name: "scenarios", ConfigMap: &configMapVol{Name: cmName, Items: items}}
 	scenarioMnt := volumeMount{Name: "scenarios", MountPath: scenarioMount, ReadOnly: true}
+	// The root filesystem is read-only; the engine's scratch space and
+	// the worker's evidence staging go to /tmp.
+	tmpVol := volume{Name: "tmp", EmptyDir: &struct{}{}}
+	tmpMnt := volumeMount{Name: "tmp", MountPath: "/tmp"}
 	evidenceVol := volume{Name: "evidence", EmptyDir: &struct{}{}}
 	if in.EvidenceClaim != "" {
 		evidenceVol = volume{Name: "evidence", PersistentVolumeClaim: &claimVol{ClaimName: in.EvidenceClaim}}
@@ -202,17 +214,22 @@ func Render(in RenderInput) ([]byte, error) {
 		"--evidence-dir", evidenceMount,
 	}
 	workerArgs := []string{"worker", "--controller", addr}
-	ctrlMounts := []volumeMount{scenarioMnt, {Name: "evidence", MountPath: evidenceMount}}
-	ctrlVols := []volume{scenarioVol, evidenceVol}
-	workerMounts := []volumeMount{scenarioMnt}
-	workerVols := []volume{scenarioVol}
+	ctrlMounts := []volumeMount{scenarioMnt, {Name: "evidence", MountPath: evidenceMount}, tmpMnt}
+	ctrlVols := []volume{scenarioVol, evidenceVol, tmpVol}
+	workerMounts := []volumeMount{scenarioMnt, tmpMnt}
+	workerVols := []volume{scenarioVol, tmpVol}
 	if in.TLSSecret != "" {
 		tlsVol := volume{Name: "tls", Secret: &secretVol{SecretName: in.TLSSecret}}
 		tlsMnt := volumeMount{Name: "tls", MountPath: tlsMount, ReadOnly: true}
 		ctrlMounts = append(ctrlMounts, tlsMnt)
 		ctrlVols = append(ctrlVols, tlsVol)
+		// Workers only verify the controller: they get ca.crt and never
+		// the controller's private key.
 		workerMounts = append(workerMounts, tlsMnt)
-		workerVols = append(workerVols, tlsVol)
+		workerVols = append(workerVols, volume{Name: "tls", Secret: &secretVol{
+			SecretName: in.TLSSecret,
+			Items:      []keyPath{{Key: "ca.crt", Path: "ca.crt"}},
+		}})
 		ctrlArgs = append(ctrlArgs, "--tls-cert", tlsMount+"/tls.crt", "--tls-key", tlsMount+"/tls.key")
 		workerArgs = append(workerArgs, "--tls-ca", tlsMount+"/ca.crt",
 			"--tls-server-name", fmt.Sprintf("%s.%s.svc", ctrlName, ns))
@@ -224,6 +241,14 @@ func Render(in RenderInput) ([]byte, error) {
 	zero := 0
 	one := int32(1)
 	workerBackoff := res.Replicas
+	// Finished Jobs are garbage collected: workers after an hour, the
+	// controller after a day, which leaves time to copy its evidence.
+	workerTTL := 3600
+	ctrlTTL := 86400
+	noToken := false
+	// A pod evicted mid-run costs the run its validity, so the cluster
+	// autoscaler is asked not to move them.
+	podAnn := map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}
 	docs := []any{
 		object{
 			APIVersion: "v1", Kind: "ConfigMap",
@@ -243,19 +268,23 @@ func Render(in RenderInput) ([]byte, error) {
 			APIVersion: "batch/v1", Kind: "Job",
 			Metadata: meta(ctrlName, ns, runID, "controller"),
 			Spec: jobSpec{
-				BackoffLimit:          &zero,
-				ActiveDeadlineSeconds: deadline,
+				BackoffLimit:            &zero,
+				ActiveDeadlineSeconds:   deadline,
+				TTLSecondsAfterFinished: &ctrlTTL,
 				Template: podTemplate{
-					Metadata: podMeta{Labels: selectorLabels(runID, "controller")},
+					Metadata: podMeta{Labels: selectorLabels(runID, "controller"), Annotations: podAnn},
 					Spec: podSpec{
-						RestartPolicy: "Never",
+						RestartPolicy:                "Never",
+						AutomountServiceAccountToken: &noToken,
+						SecurityContext:              restrictedPod(),
 						Containers: []container{{
 							Name: "controller", Image: in.Image,
 							Command: []string{bin}, Args: ctrlArgs,
-							Env:          []envVar{secretEnv},
-							Ports:        []containerPort{{Name: "grpc", ContainerPort: controllerPort}},
-							VolumeMounts: ctrlMounts,
-							Resources:    small,
+							Env:             []envVar{secretEnv},
+							Ports:           []containerPort{{Name: "grpc", ContainerPort: controllerPort}},
+							VolumeMounts:    ctrlMounts,
+							Resources:       small,
+							SecurityContext: restrictedContainer(),
 						}},
 						Volumes: ctrlVols,
 					},
@@ -264,16 +293,33 @@ func Render(in RenderInput) ([]byte, error) {
 		},
 		object{
 			APIVersion: "batch/v1", Kind: "Job",
-			Metadata: meta("pulseforge-worker", ns, runID, "worker"),
+			Metadata: meta(workerName, ns, runID, "worker"),
 			Spec: jobSpec{
-				Parallelism:           &res.Replicas,
-				Completions:           &res.Replicas,
-				BackoffLimit:          &workerBackoff,
-				ActiveDeadlineSeconds: deadline,
+				Parallelism:             &res.Replicas,
+				Completions:             &res.Replicas,
+				BackoffLimit:            &workerBackoff,
+				ActiveDeadlineSeconds:   deadline,
+				TTLSecondsAfterFinished: &workerTTL,
+				// A pod lost to a node drain or preemption is replaced
+				// without using up the backoff budget meant for crashes.
+				PodFailurePolicy: &podFailurePolicy{Rules: []podFailureRule{{
+					Action:          "Ignore",
+					OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}},
+				}}},
 				Template: podTemplate{
-					Metadata: podMeta{Labels: selectorLabels(runID, "worker")},
+					Metadata: podMeta{Labels: selectorLabels(runID, "worker"), Annotations: podAnn},
 					Spec: podSpec{
-						RestartPolicy: "Never",
+						RestartPolicy:                "Never",
+						AutomountServiceAccountToken: &noToken,
+						SecurityContext:              restrictedPod(),
+						// Spread workers over nodes so one node's limits do
+						// not cap the whole fleet.
+						TopologySpreadConstraints: []topologySpread{{
+							MaxSkew:           1,
+							TopologyKey:       "kubernetes.io/hostname",
+							WhenUnsatisfiable: "ScheduleAnyway",
+							LabelSelector:     labelSelector{MatchLabels: selectorLabels(runID, "worker")},
+						}},
 						Containers: []container{{
 							Name: "worker", Image: in.Image,
 							Command: []string{bin}, Args: workerArgs,
@@ -285,29 +331,58 @@ func Render(in RenderInput) ([]byte, error) {
 								// identity and a replacement pod gets a new one.
 								{Name: "PULSEFORGE_SUBJECT", ValueFrom: &envSource{FieldRef: &fieldRef{FieldPath: "metadata.name"}}},
 							},
-							VolumeMounts: workerMounts,
-							Resources:    workerReq,
+							VolumeMounts:    workerMounts,
+							Resources:       workerReq,
+							SecurityContext: restrictedContainer(),
 						}},
 						Volumes: workerVols,
 					},
 				},
 			},
 		},
+		// Voluntary evictions (node drains) wait for the run: an evicted
+		// pod would make the fleet verdict invalid.
+		object{
+			APIVersion: "policy/v1", Kind: "PodDisruptionBudget",
+			Metadata: meta(scopedName(runID, "pdb"), ns, runID, "controller"),
+			Spec: pdbSpec{
+				MaxUnavailable: &zero,
+				Selector:       runSelector{MatchLabels: map[string]string{"pulseforge/run-id": runID, "app.kubernetes.io/name": "pulseforge"}},
+			},
+		},
 	}
 	if in.Correlator {
+		corrName := scopedName(runID, "correlator")
+		corrSecret := in.CorrelatorSecret
+		if corrSecret == "" {
+			corrSecret = "pulseforge-correlator"
+		}
 		docs = append(docs, object{
+			APIVersion: "v1", Kind: "Service",
+			Metadata: meta(corrName, ns, runID, "correlator"),
+			Spec: serviceSpec{
+				Selector: selectorLabels(runID, "correlator"),
+				Ports:    []servicePort{{Name: "http", Port: correlatorPort, TargetPort: correlatorPort}},
+			},
+		}, object{
 			APIVersion: "apps/v1", Kind: "Deployment",
-			Metadata: meta("pulseforge-correlator", ns, runID, "correlator"),
+			Metadata: meta(corrName, ns, runID, "correlator"),
 			Spec: deploySpec{
 				Replicas: &one,
 				Selector: labelSelector{MatchLabels: selectorLabels(runID, "correlator")},
 				Template: podTemplate{
 					Metadata: podMeta{Labels: selectorLabels(runID, "correlator")},
 					Spec: podSpec{
+						AutomountServiceAccountToken: &noToken,
+						SecurityContext:              restrictedPod(),
 						Containers: []container{{
 							Name: "correlator", Image: in.Image,
-							Command: []string{bin}, Args: []string{"correlator", "--listen", "0.0.0.0:9091"},
-							Resources: small,
+							Command: []string{bin}, Args: []string{"correlator", "--listen", fmt.Sprintf("0.0.0.0:%d", correlatorPort)},
+							// Every request needs this bearer token.
+							Env:             []envVar{{Name: "PULSEFORGE_CORRELATOR_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: corrSecret, Key: "token"}}}},
+							Ports:           []containerPort{{Name: "http", ContainerPort: correlatorPort}},
+							Resources:       small,
+							SecurityContext: restrictedContainer(),
 						}},
 					},
 				},
@@ -338,7 +413,7 @@ func Render(in RenderInput) ([]byte, error) {
 // hardEnd reads the plan deadline the way the controller does.
 func hardEnd(plan *planv0.Plan) time.Duration {
 	n := plan.GetHeader().GetHardEndUnixNano()
-	if n >= int64(minHardEnd) && time.Duration(n) <= 7*24*time.Hour {
+	if n >= int64(minHardEnd) {
 		return time.Duration(n)
 	}
 	return defaultHardEnd
@@ -389,11 +464,96 @@ type servicePort struct {
 }
 
 type jobSpec struct {
-	Parallelism           *int        `yaml:"parallelism,omitempty"`
-	Completions           *int        `yaml:"completions,omitempty"`
-	BackoffLimit          *int        `yaml:"backoffLimit"`
-	ActiveDeadlineSeconds int64       `yaml:"activeDeadlineSeconds,omitempty"`
-	Template              podTemplate `yaml:"template"`
+	Parallelism             *int              `yaml:"parallelism,omitempty"`
+	Completions             *int              `yaml:"completions,omitempty"`
+	BackoffLimit            *int              `yaml:"backoffLimit"`
+	ActiveDeadlineSeconds   int64             `yaml:"activeDeadlineSeconds,omitempty"`
+	TTLSecondsAfterFinished *int              `yaml:"ttlSecondsAfterFinished,omitempty"`
+	PodFailurePolicy        *podFailurePolicy `yaml:"podFailurePolicy,omitempty"`
+	Template                podTemplate       `yaml:"template"`
+}
+
+type podFailurePolicy struct {
+	Rules []podFailureRule `yaml:"rules"`
+}
+
+type podFailureRule struct {
+	Action          string                `yaml:"action"`
+	OnPodConditions []podConditionPattern `yaml:"onPodConditions"`
+}
+
+type podConditionPattern struct {
+	Type string `yaml:"type"`
+}
+
+type pdbSpec struct {
+	MaxUnavailable *int        `yaml:"maxUnavailable"`
+	Selector       runSelector `yaml:"selector"`
+}
+
+type runSelector struct {
+	MatchLabels map[string]string `yaml:"matchLabels"`
+}
+
+type topologySpread struct {
+	MaxSkew           int           `yaml:"maxSkew"`
+	TopologyKey       string        `yaml:"topologyKey"`
+	WhenUnsatisfiable string        `yaml:"whenUnsatisfiable"`
+	LabelSelector     labelSelector `yaml:"labelSelector"`
+}
+
+type podSecurity struct {
+	RunAsNonRoot   bool            `yaml:"runAsNonRoot"`
+	RunAsUser      int64           `yaml:"runAsUser"`
+	RunAsGroup     int64           `yaml:"runAsGroup"`
+	FSGroup        int64           `yaml:"fsGroup"`
+	SeccompProfile *seccompProfile `yaml:"seccompProfile"`
+}
+
+type seccompProfile struct {
+	Type string `yaml:"type"`
+}
+
+type containerSecurity struct {
+	AllowPrivilegeEscalation bool         `yaml:"allowPrivilegeEscalation"`
+	ReadOnlyRootFilesystem   bool         `yaml:"readOnlyRootFilesystem"`
+	Capabilities             capabilities `yaml:"capabilities"`
+}
+
+type capabilities struct {
+	Drop []string `yaml:"drop"`
+}
+
+// nonrootUID is the distroless nonroot user the image runs as. It is
+// numeric here because runAsNonRoot cannot verify a named user.
+const nonrootUID = 65532
+
+// restrictedPod and restrictedContainer meet the Kubernetes "restricted"
+// Pod Security Standard.
+func restrictedPod() *podSecurity {
+	return &podSecurity{
+		RunAsNonRoot: true, RunAsUser: nonrootUID, RunAsGroup: nonrootUID, FSGroup: nonrootUID,
+		SeccompProfile: &seccompProfile{Type: "RuntimeDefault"},
+	}
+}
+
+func restrictedContainer() *containerSecurity {
+	return &containerSecurity{ReadOnlyRootFilesystem: true, Capabilities: capabilities{Drop: []string{"ALL"}}}
+}
+
+// scopedName is "pulseforge-<run>-<suffix>", kept within the 63 characters
+// a Service or Job name may have. A run id too long to fit is cut and
+// given a hash of the whole id, so two long ids still get distinct names.
+func scopedName(runID, suffix string) string {
+	name := "pulseforge-" + runID + "-" + suffix
+	if len(name) <= 63 {
+		return name
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(runID))
+	tag := fmt.Sprintf("%08x", h.Sum32())
+	keep := 63 - len("pulseforge-") - len("-"+tag) - len("-"+suffix)
+	return "pulseforge-" + strings.Trim(runID[:keep], "-") + "-" + tag + "-" + suffix
 }
 
 type deploySpec struct {
@@ -412,13 +572,17 @@ type podTemplate struct {
 }
 
 type podMeta struct {
-	Labels labels `yaml:"labels"`
+	Labels      labels            `yaml:"labels"`
+	Annotations map[string]string `yaml:"annotations,omitempty"`
 }
 
 type podSpec struct {
-	RestartPolicy string      `yaml:"restartPolicy,omitempty"`
-	Containers    []container `yaml:"containers"`
-	Volumes       []volume    `yaml:"volumes,omitempty"`
+	RestartPolicy                string           `yaml:"restartPolicy,omitempty"`
+	AutomountServiceAccountToken *bool            `yaml:"automountServiceAccountToken,omitempty"`
+	SecurityContext              *podSecurity     `yaml:"securityContext,omitempty"`
+	TopologySpreadConstraints    []topologySpread `yaml:"topologySpreadConstraints,omitempty"`
+	Containers                   []container      `yaml:"containers"`
+	Volumes                      []volume         `yaml:"volumes,omitempty"`
 }
 
 type container struct {
@@ -430,6 +594,8 @@ type container struct {
 	Ports        []containerPort `yaml:"ports,omitempty"`
 	VolumeMounts []volumeMount   `yaml:"volumeMounts,omitempty"`
 	Resources    resourceReqs    `yaml:"resources"`
+	// SecurityContext is last so it reads after the workload fields.
+	SecurityContext *containerSecurity `yaml:"securityContext,omitempty"`
 }
 
 type containerPort struct {
@@ -466,7 +632,8 @@ type volume struct {
 }
 
 type secretVol struct {
-	SecretName string `yaml:"secretName"`
+	SecretName string    `yaml:"secretName"`
+	Items      []keyPath `yaml:"items,omitempty"`
 }
 
 type configMapVol struct {
@@ -587,7 +754,13 @@ func layoutFiles(scenarios, extra []ScenarioFile) (fileLayout, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		key := fmt.Sprintf("%02d-%s", len(out.items), configKey(filepath.Base(f.Name)))
-		total += len(f.Content)
+		// The API server counts the stored bytes: keys, and base64 for
+		// files that are not UTF-8.
+		size := len(f.Content)
+		if !utf8.Valid(f.Content) {
+			size = base64.StdEncoding.EncodedLen(size)
+		}
+		total += len(key) + size + len(rel)
 		if total > maxConfigMapBytes {
 			return fileLayout{}, fmt.Errorf("provisioner: shipped files exceed %d bytes, over the ConfigMap limit; build large data files into the image", maxConfigMapBytes)
 		}

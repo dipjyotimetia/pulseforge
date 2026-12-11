@@ -78,12 +78,14 @@ type doc struct {
 	Metadata   objectMeta        `yaml:"metadata"`
 	Data       map[string]string `yaml:"data"`
 	Spec       struct {
-		Parallelism  *int          `yaml:"parallelism"`
-		Completions  *int          `yaml:"completions"`
-		BackoffLimit *int          `yaml:"backoffLimit"`
-		Selector     labels        `yaml:"selector"`
-		Ports        []servicePort `yaml:"ports"`
-		Template     podTemplate   `yaml:"template"`
+		Parallelism             *int              `yaml:"parallelism"`
+		Completions             *int              `yaml:"completions"`
+		BackoffLimit            *int              `yaml:"backoffLimit"`
+		TTLSecondsAfterFinished *int              `yaml:"ttlSecondsAfterFinished"`
+		PodFailurePolicy        *podFailurePolicy `yaml:"podFailurePolicy"`
+		Selector                labels            `yaml:"selector"`
+		Ports                   []servicePort     `yaml:"ports"`
+		Template                podTemplate       `yaml:"template"`
 	} `yaml:"spec"`
 }
 
@@ -128,7 +130,7 @@ func TestRender(t *testing.T) {
 		Plan:      plan,
 		Scenarios: files,
 	})
-	wantKinds := []string{"ConfigMap", "Service", "Job", "Job"}
+	wantKinds := []string{"ConfigMap", "Service", "Job", "Job", "PodDisruptionBudget"}
 	if len(docs) != len(wantKinds) {
 		t.Fatalf("docs %d", len(docs))
 	}
@@ -162,7 +164,33 @@ func TestRender(t *testing.T) {
 		t.Fatalf("worker job %+v", worker.Spec)
 	}
 	w := worker.Spec.Template.Spec.Containers[0]
-	if w.Args[0] != "worker" || w.Args[2] != "pulseforge-controller.pulseforge.svc:9090" {
+	if cm.Metadata.Name != "pulseforge-run-1-scenarios" || svc.Metadata.Name != "pulseforge-run-1-controller" || worker.Metadata.Name != "pulseforge-run-1-worker" {
+		t.Fatalf("object names must carry the run id: %s %s %s", cm.Metadata.Name, svc.Metadata.Name, worker.Metadata.Name)
+	}
+	for _, d := range []doc{ctrl, worker} {
+		ps := d.Spec.Template.Spec
+		if ps.SecurityContext == nil || !ps.SecurityContext.RunAsNonRoot || ps.SecurityContext.RunAsUser == 0 {
+			t.Fatalf("%s pod security %+v", d.Metadata.Name, ps.SecurityContext)
+		}
+		cs := ps.Containers[0].SecurityContext
+		if cs == nil || !cs.ReadOnlyRootFilesystem || cs.AllowPrivilegeEscalation || len(cs.Capabilities.Drop) != 1 {
+			t.Fatalf("%s container security %+v", d.Metadata.Name, cs)
+		}
+		if d.Spec.TTLSecondsAfterFinished == nil {
+			t.Fatalf("%s has no ttlSecondsAfterFinished", d.Metadata.Name)
+		}
+		tmp := false
+		for _, m := range ps.Containers[0].VolumeMounts {
+			tmp = tmp || m.MountPath == "/tmp"
+		}
+		if !tmp {
+			t.Fatalf("%s has no writable /tmp", d.Metadata.Name)
+		}
+	}
+	if worker.Spec.PodFailurePolicy == nil || len(worker.Spec.Template.Spec.TopologySpreadConstraints) != 1 {
+		t.Fatalf("worker job %+v", worker.Spec)
+	}
+	if w.Args[0] != "worker" || w.Args[2] != "pulseforge-run-1-controller.pulseforge.svc:9090" {
 		t.Fatalf("worker args %v", w.Args)
 	}
 	var subject, join bool
@@ -192,11 +220,14 @@ func TestRenderCorrelatorAndClaim(t *testing.T) {
 		EvidenceClaim: "evidence-pvc",
 		Correlator:    true,
 	})
-	if len(docs) != 5 || docs[4].Kind != "Deployment" || docs[4].Spec.Template.Metadata.Labels.Component != "correlator" {
+	if len(docs) != 7 || docs[5].Kind != "Service" || docs[6].Kind != "Deployment" || docs[6].Spec.Template.Metadata.Labels.Component != "correlator" {
 		t.Fatalf("correlator %+v", docs)
 	}
+	if env := docs[6].Spec.Template.Spec.Containers[0].Env; len(env) != 1 || env[0].Name != "PULSEFORGE_CORRELATOR_TOKEN" {
+		t.Fatalf("correlator must require a token: %+v", env)
+	}
 	vols := docs[2].Spec.Template.Spec.Volumes
-	if len(vols) != 2 || vols[1].PersistentVolumeClaim == nil || vols[1].PersistentVolumeClaim.ClaimName != "evidence-pvc" {
+	if len(vols) != 3 || vols[1].PersistentVolumeClaim == nil || vols[1].PersistentVolumeClaim.ClaimName != "evidence-pvc" {
 		t.Fatalf("volumes %+v", vols)
 	}
 	if docs[2].Spec.Template.Spec.Containers[0].Env[0].ValueFrom.SecretKeyRef.Name != "custom" {
@@ -219,7 +250,7 @@ func TestRenderTLS(t *testing.T) {
 		t.Fatalf("scenario path must stay last: %s", args)
 	}
 	wargs := strings.Join(docs[3].Spec.Template.Spec.Containers[0].Args, " ")
-	if !strings.Contains(wargs, "--tls-ca /etc/pulseforge/tls/ca.crt --tls-server-name pulseforge-controller.load.svc") {
+	if !strings.Contains(wargs, "--tls-ca /etc/pulseforge/tls/ca.crt --tls-server-name pulseforge-r-controller.load.svc") {
 		t.Fatalf("worker args %s", wargs)
 	}
 	for _, d := range docs[2:4] {
@@ -232,6 +263,22 @@ func TestRenderTLS(t *testing.T) {
 		if !found {
 			t.Fatalf("%s has no TLS volume", d.Metadata.Name)
 		}
+	}
+	for _, v := range docs[3].Spec.Template.Spec.Volumes {
+		if v.Secret != nil && (len(v.Secret.Items) != 1 || v.Secret.Items[0].Key != "ca.crt") {
+			t.Fatalf("workers must mount only ca.crt: %+v", v.Secret)
+		}
+	}
+}
+
+func TestScopedNameFits(t *testing.T) {
+	long := strings.Repeat("a", 63)
+	a, b := scopedName(long, "controller"), scopedName(long[:62]+"b", "controller")
+	if len(a) > 63 || len(b) > 63 || a == b {
+		t.Fatalf("scoped names %q %q", a, b)
+	}
+	if got := scopedName("run-1", "worker"); got != "pulseforge-run-1-worker" {
+		t.Fatal(got)
 	}
 }
 
@@ -322,7 +369,7 @@ func TestRenderJoinSecret(t *testing.T) {
 		JoinSecretName: "my-join",
 	}
 	docs := renderDocs(t, in)
-	if len(docs) != 4 {
+	if len(docs) != 5 {
 		t.Fatalf("no join token must render no Secret: %d docs", len(docs))
 	}
 	in.JoinToken = "join:r:abc"

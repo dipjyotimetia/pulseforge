@@ -75,3 +75,19 @@ func TestRoleHTTPDeliverAwait(t *testing.T) {
 		t.Fatalf("cancel: %v", err)
 	}
 }
+
+func TestRoleTokenAndBodyLimit(t *testing.T) {
+	role := &Role{Eng: New(), N: 1, ID: 0, Token: "s3cret", MaxBodyBytes: 1024}
+	srv := httptest.NewServer(role.Handler())
+	defer srv.Close()
+	ctx := context.Background()
+	if err := (&Client{BaseURL: srv.URL}).Deliver(ctx, "k", []byte("v")); err == nil {
+		t.Fatal("request without a token accepted")
+	}
+	if err := (&Client{BaseURL: srv.URL, Token: "s3cret"}).Deliver(ctx, "k", []byte("v")); err != nil {
+		t.Fatalf("authorized deliver: %v", err)
+	}
+	if err := (&Client{BaseURL: srv.URL, Token: "s3cret"}).Deliver(ctx, "k2", make([]byte, 4096)); err == nil {
+		t.Fatal("oversized body accepted")
+	}
+}

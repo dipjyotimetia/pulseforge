@@ -37,7 +37,7 @@ func TestProvisionAndImport(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("provision %d\n%s", code, buf.String())
 	}
-	if !strings.Contains(buf.String(), "pulseforge-worker") || !strings.Contains(buf.String(), "pulseforge:dev") {
+	if !strings.Contains(buf.String(), "-worker\n") || !strings.Contains(buf.String(), "pulseforge:dev") {
 		t.Fatalf("manifest missing worker image:\n%s", buf.String())
 	}
 

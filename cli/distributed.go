@@ -393,7 +393,7 @@ func newWorker() *cobra.Command {
 }
 
 func newCorrelator() *cobra.Command {
-	var listen string
+	var listen, corrToken string
 	var n, id int
 	var maxQueued int64
 	cmd := &cobra.Command{
@@ -405,7 +405,13 @@ func newCorrelator() *cobra.Command {
 			}
 			eng := correlator.New()
 			eng.SetMaxQueuedBytes(maxQueued)
-			role := &correlator.Role{Eng: eng, N: n, ID: id}
+			if corrToken == "" {
+				corrToken = os.Getenv("PULSEFORGE_CORRELATOR_TOKEN")
+			}
+			if corrToken == "" && !isLoopback(listen) {
+				return &ExitError{Code: 3, Err: fmt.Errorf("correlator: listening on %s without a token; pass --token (or PULSEFORGE_CORRELATOR_TOKEN), or listen on a loopback address", listen)}
+			}
+			role := &correlator.Role{Eng: eng, N: n, ID: id, Token: corrToken}
 			lis, err := net.Listen("tcp", listen)
 			if err != nil {
 				return err
@@ -431,11 +437,12 @@ func newCorrelator() *cobra.Command {
 	cmd.Flags().IntVar(&n, "partitions", 1, "partition count")
 	cmd.Flags().IntVar(&id, "id", 0, "this role's partition id")
 	cmd.Flags().Int64Var(&maxQueued, "max-queued-bytes", correlator.DefaultMaxQueuedBytes, "payload bytes held for keys nobody awaits yet; deliveries past it are refused")
+	cmd.Flags().StringVar(&corrToken, "token", "", "bearer token every request must carry (or set PULSEFORGE_CORRELATOR_TOKEN); required unless --listen is loopback")
 	return cmd
 }
 
 func newProvision() *cobra.Command {
-	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret string
+	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret, corrSecret string
 	var workers int
 	var correlatorOn, mintJoin bool
 	cmd := &cobra.Command{
@@ -450,9 +457,18 @@ token of its own back. Create both Secrets first, for example:
   export PULSEFORGE_SECRET=$(openssl rand -hex 32)
   kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
   kubectl create secret generic pulseforge-join \
-    --from-literal=token=$(pulseforge token --role join --subject <scenario name>)
+    --from-literal=token=$(pulseforge token --role join --subject <run id>)
 
-or pass --mint-join-token to render the join Secret into the manifests.
+The run id is the scenario's name: field. Or pass --mint-join-token to render
+the join Secret into the manifests; a file written with --out is then
+created readable by its owner only.
+
+Object names carry the run id (pulseforge-<run id>-controller and so on), so
+runs can share a namespace. With --tls-secret, the certificate must name
+pulseforge-<run id>-controller.<namespace>.svc. Pods run as the image's
+nonroot user under the "restricted" Pod Security Standard, a
+PodDisruptionBudget holds off node drains during the run, and finished Jobs
+are removed after a day (controller) or an hour (workers).
 
 The scenario files, the files they include and their csv and jsonl data
 sources ship in the ConfigMap with their relative layout kept (1 MB in all).
@@ -488,19 +504,20 @@ The controller Job exits with the fleet verdict code.`,
 				files = append(files, provisioner.ScenarioFile{Name: path, Content: body})
 			}
 			raw, err := provisioner.Render(provisioner.RenderInput{
-				Image:          image,
-				Namespace:      namespace,
-				RunID:          plan.GetHeader().GetName(),
-				Workers:        workers,
-				Plan:           plan,
-				Scenarios:      files,
-				Files:          support,
-				SecretName:     secretName,
-				JoinSecretName: joinSecretName,
-				JoinToken:      joinToken,
-				EvidenceClaim:  evidenceClaim,
-				Correlator:     correlatorOn,
-				TLSSecret:      tlsSecret,
+				Image:            image,
+				Namespace:        namespace,
+				RunID:            plan.GetHeader().GetName(),
+				Workers:          workers,
+				Plan:             plan,
+				Scenarios:        files,
+				Files:            support,
+				SecretName:       secretName,
+				JoinSecretName:   joinSecretName,
+				JoinToken:        joinToken,
+				EvidenceClaim:    evidenceClaim,
+				Correlator:       correlatorOn,
+				TLSSecret:        tlsSecret,
+				CorrelatorSecret: corrSecret,
 			})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -509,7 +526,12 @@ The controller Job exits with the fleet verdict code.`,
 				_, err = cmd.OutOrStdout().Write(raw)
 				return err
 			}
-			return os.WriteFile(out, raw, 0o644)
+			mode := os.FileMode(0o644)
+			if joinToken != "" {
+				// The manifest holds a credential.
+				mode = 0o600
+			}
+			return os.WriteFile(out, raw, mode)
 		},
 	}
 	cmd.Flags().StringVar(&image, "image", "", "container image (required)")
@@ -521,7 +543,8 @@ The controller Job exits with the fleet verdict code.`,
 	cmd.Flags().BoolVar(&mintJoin, "mint-join-token", false, "mint the join token with the auth secret and render its Secret (the manifest then holds the token)")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret for --mint-join-token (or set "+secretEnv+"); it is never rendered")
 	cmd.Flags().StringVar(&evidenceClaim, "evidence-claim", "", "PersistentVolumeClaim for controller evidence (default emptyDir)")
-	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Deployment")
+	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Service and Deployment")
+	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "pulseforge-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
 	return cmd
 }
@@ -631,4 +654,17 @@ share it without holding the secret.`,
 	cmd.Flags().StringVar(&role, "role", controller.RoleViewer, "viewer, operator, worker or join")
 	cmd.Flags().StringVar(&subject, "subject", "", "who the token is for")
 	return cmd
+}
+
+// isLoopback reports whether a listen address only accepts local clients.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
