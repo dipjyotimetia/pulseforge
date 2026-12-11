@@ -396,12 +396,10 @@ func errorSections(v *view, ev *Evidence, steps []stepStat) {
 		return "ok"
 	})
 	byStep := map[string]uint64{}
-	var names []string
 	var stepErrs uint64
 	for _, s := range steps {
 		if s.errs > 0 {
 			byStep[s.label()] = s.errs
-			names = append(names, s.label())
 			stepErrs += s.errs
 		}
 	}

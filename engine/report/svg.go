@@ -46,18 +46,6 @@ func (k yKind) tick(v float64) string {
 	return compact(v)
 }
 
-func (k yKind) value(v float64) string {
-	switch k {
-	case yMs:
-		return fmtMs(v * 1e6)
-	case yRate:
-		return fmtRate(v)
-	case yBytes:
-		return fmtBytes(v) + "/s"
-	}
-	return fmtNum(v)
-}
-
 // compact formats an axis number: in full under 10,000, then 10K, 1.5M.
 func compact(v float64) string {
 	a := math.Abs(v)
@@ -125,7 +113,6 @@ type chartSize struct {
 
 var (
 	sizeFull  = chartSize{w: 600, h: 230, l: 58, r: 18, t: 14, b: 26}
-	sizeRow   = chartSize{w: 600, h: 150, l: 58, r: 18, t: 12, b: 24}
 	sizeSmall = chartSize{w: 300, h: 150, l: 46, r: 10, t: 12, b: 22, compact: true}
 	// sizeWide rows stack in a full-width card, sharing one time axis.
 	sizeWide     = chartSize{w: 1200, h: 130, l: 58, r: 18, t: 10, b: 8}
