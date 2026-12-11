@@ -56,7 +56,11 @@ chart is inline SVG drawn when the report is written, so it renders and
 prints without script. A small inline script adds a crosshair that moves in
 step across every time chart, tooltips with every series' value, sortable
 tables, a step filter and a light/dark switch (the page follows the system
-theme until you pick one). It holds:
+theme until you pick one).
+
+![Verdict with reasons, key figures with sparklines, objectives and validity](images/report-overview.png)
+
+It holds:
 
 - **Verdict**: PASS, FAIL, INVALID or ERROR, a one-line headline, and the
   ordered reasons; plan, scenarios, start and end, duration, workers,
@@ -87,6 +91,16 @@ theme until you pick one). It holds:
 - **Workers** (distributed runs): load balance bar, per-worker requests,
   share, errors, p99, clock offset and RTT, state, and throughput by worker
   over time.
+
+![Throughput, latency percentiles, errors, journeys and data over time](images/report-over-time.png)
+
+![Percentile spectrum and histogram](images/report-distribution.png)
+
+![Scenario and step tables, errors by class, status and step](images/report-tables-errors.png)
+
+![Correctness: arrivals, scheduler lag and queue wait](images/report-correctness.png)
+
+![Workers in a distributed run](images/report-workers.png)
 
 Sections whose data an older evidence bundle lacks say so instead of
 failing. Time series hold at most 300 points (adjacent intervals are
@@ -122,6 +136,8 @@ upper bound, since percentiles can't be merged; the HTML report uses exact
 merged histograms.
 
 ## Prometheus and Grafana
+
+![Grafana dashboard: run overview](images/grafana-overview.png)
 
 Scrape: start workers (or `run`) with `--metrics-listen :9464`. The
 provisioner does this for Kubernetes workers and exposes a port named

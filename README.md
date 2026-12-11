@@ -41,6 +41,34 @@ pulseforge local scenario.yaml --processes 4
 
 The [user guide](docs/guide.md) covers load models (constant, Poisson, staged ramps, closed-loop users), journey flow (captures, loops, forks, data sources, soft checks), secrets, verdicts and exit codes, capacity search (`pulseforge capacity`), importing from JMeter, k6, Vegeta, HAR, Postman and OpenAPI (`pulseforge import`), and distributed runs: on one machine or a few with `pulseforge local`, or on Kubernetes.
 
+## What you get after a run
+
+Every run writes an evidence bundle, prints a grouped summary and, with
+`--html`, a single offline report. The verdict says why it passed or failed,
+and the report shows the numbers behind it: throughput, latency percentiles
+over time, the full latency distribution, every scenario and step, errors,
+and whether the generator itself kept up.
+
+![HTML report: verdict with reasons, key figures with sparklines, objectives and validity](docs/images/report-overview.png)
+
+| | |
+| --- | --- |
+| ![Throughput, latency percentiles, errors by class and status, journeys and data over time](docs/images/report-over-time.png) | ![HdrHistogram percentile spectrum and latency histogram per step](docs/images/report-distribution.png) |
+| Over time: one shared time axis with a crosshair that follows across charts | Latency distribution: percentile spectrum to p99.999 and a histogram |
+| ![Scenario and step tables, errors by class, status and step](docs/images/report-tables-errors.png) | ![Correctness: latency from the intended send time, arrivals, scheduler lag and queue wait](docs/images/report-correctness.png) |
+| Every scenario and step, and where errors come from | Correctness: no coordinated omission, and proof the generator kept up |
+| ![Per-worker load balance, table and throughput over time](docs/images/report-workers.png) | ![The report in dark mode](docs/images/report-dark.png) |
+| Distributed runs: load balance and each worker over time | Light and dark themes |
+
+Live and across runs, the Grafana dashboard in
+[deploy/grafana](deploy/grafana/) reads the Prometheus metrics:
+
+![Grafana dashboard: run overview](docs/images/grafana-overview.png)
+![Grafana dashboard: latency percentiles, heatmap, per-step latency and Apdex](docs/images/grafana-latency.png)
+![Grafana dashboard: distributed fleet, per-worker throughput, p99 and load share](docs/images/grafana-fleet.png)
+
+See [docs/reporting.md](docs/reporting.md) for every output.
+
 ## Documentation
 
 | Area | Location |

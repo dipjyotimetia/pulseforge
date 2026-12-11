@@ -5,6 +5,14 @@ from its Prometheus metrics, live while it runs and afterwards. It needs
 Grafana 11 or later and any Prometheus-compatible data source (Prometheus,
 Mimir, Thanos, VictoriaMetrics).
 
+![Run overview](../../docs/images/grafana-overview.png)
+
+![Latency: percentiles against the SLO, bucket heatmap, per-step p95 and p99, Apdex, latency against load](../../docs/images/grafana-latency.png)
+
+![Distributed fleet: per-worker throughput, p99, load share, in flight and error ratio](../../docs/images/grafana-fleet.png)
+
+![Generator health: scheduler lag against the 2 ms gate, dropped arrivals, bytes and concurrency](../../docs/images/grafana-generator-health.png)
+
 ## Try it
 
 ```sh
