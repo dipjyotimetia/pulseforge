@@ -10,9 +10,15 @@ modules:
 lint:
   use:
     - STANDARD
+    # Every service, RPC, message, field, enum, value and oneof carries a
+    # comment. Generated Go and Python code inherits them.
+    - COMMENTS
+  # Lint ignores live here, in review, not in buf:lint:ignore comments.
+  disallow_comment_ignores: true
   # The v0 contracts are frozen (contracts/VERSION 0.1.0). Each rule below would
-  # rename a package, service, RPC message or enum value, which changes gRPC
-  # paths or JSON names on the wire. Revisit them together in a v1 package.
+  # rename a package, service, RPC, message or enum value, or move a file, which
+  # changes gRPC paths, JSON enum names, Go import paths or plan digests.
+  # Revisit them together in a v1 package; see contracts/README.md.
   except:
     - ENUM_VALUE_PREFIX
     - ENUM_ZERO_VALUE_SUFFIX
@@ -23,5 +29,8 @@ lint:
     - RPC_RESPONSE_STANDARD_NAME
     - SERVICE_SUFFIX
 breaking:
+  # FILE is the strictest category: on top of wire and JSON compatibility it
+  # protects the generated Go and Python code that adapters and tools import
+  # (type names, file paths, go_package). CI runs it against the PR's base.
   use:
-    - WIRE_JSON
+    - FILE

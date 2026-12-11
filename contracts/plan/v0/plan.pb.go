@@ -4,6 +4,18 @@
 // 	protoc        (unknown)
 // source: contracts/plan/v0/plan.proto
 
+// Package pulseforge.plan.v0 is the compiled plan: the scheduler-ready form
+// of a YAML test plan that every worker executes.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names, types and enum values never change. Header.content_digest
+// is a SHA-256 over this message's binary encoding (see spec.md), so any new
+// field changes the digest of plans that set it, and workers on different
+// builds would refuse each other's plans.
+//
+// Indexes: fields named *_id that point into a Plan list are 0-based unless
+// the field says 1-based; a 1-based field uses 0 for "none".
+
 package planv0
 
 import (
@@ -21,28 +33,52 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Opcode is a journey instruction. Every instruction except the jumps,
+// LOOP and END moves on to the next step.
 type Opcode int32
 
 const (
-	Opcode_OP           Opcode = 0
-	Opcode_AWAIT_REG    Opcode = 1
-	Opcode_BIND         Opcode = 2
-	Opcode_AWAIT        Opcode = 3
-	Opcode_STREAM_OPEN  Opcode = 4
-	Opcode_STREAM_SEND  Opcode = 5
-	Opcode_STREAM_RECV  Opcode = 6
+	// Run one operation on an adapter.
+	Opcode_OP Opcode = 0
+	// Register a correlation key so an event that arrives before AWAIT is
+	// kept.
+	Opcode_AWAIT_REG Opcode = 1
+	// Apply capture rules to the last outcome and write slots.
+	Opcode_BIND Opcode = 2
+	// Wait for the event registered under a key.
+	Opcode_AWAIT Opcode = 3
+	// Open a stream.
+	Opcode_STREAM_OPEN Opcode = 4
+	// Send on the open stream.
+	Opcode_STREAM_SEND Opcode = 5
+	// Receive from the open stream.
+	Opcode_STREAM_RECV Opcode = 6
+	// Close the open stream.
 	Opcode_STREAM_CLOSE Opcode = 7
-	Opcode_SET          Opcode = 8
-	Opcode_JUMP_IF      Opcode = 9
-	Opcode_JUMP         Opcode = 10
-	Opcode_LOOP         Opcode = 11
-	Opcode_FORK         Opcode = 12
-	Opcode_JOIN         Opcode = 13
-	Opcode_PAUSE        Opcode = 14
-	Opcode_ASSERT       Opcode = 15
-	Opcode_TXN_BEGIN    Opcode = 16
-	Opcode_TXN_END      Opcode = 17
-	Opcode_END          Opcode = 18
+	// Write a slot from an expression or template.
+	Opcode_SET Opcode = 8
+	// Go to target_step when the expression is true.
+	Opcode_JUMP_IF Opcode = 9
+	// Go to target_step.
+	Opcode_JUMP Opcode = 10
+	// Run body_start..body_end loop_bound times, then continue after
+	// body_end.
+	Opcode_LOOP Opcode = 11
+	// Start a concurrent branch at target_step.
+	Opcode_FORK Opcode = 12
+	// Wait for every branch started by FORK.
+	Opcode_JOIN Opcode = 13
+	// Sleep.
+	Opcode_PAUSE Opcode = 14
+	// Fail the journey (or record a soft check) when the expression is
+	// false.
+	Opcode_ASSERT Opcode = 15
+	// Open a transaction. Counted only; transactions are not timed in v0.
+	Opcode_TXN_BEGIN Opcode = 16
+	// Close a transaction.
+	Opcode_TXN_END Opcode = 17
+	// The journey completed.
+	Opcode_END Opcode = 18
 )
 
 // Enum value maps for Opcode.
@@ -120,18 +156,31 @@ func (Opcode) EnumDescriptor() ([]byte, []int) {
 
 // Plan is the compiled, scheduler-ready workload description.
 type Plan struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Header        *Header                `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
-	Capabilities  []*Capability          `protobuf:"bytes,2,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
-	Scenarios     []*Scenario            `protobuf:"bytes,3,rep,name=scenarios,proto3" json:"scenarios,omitempty"`
-	Steps         []*Step                `protobuf:"bytes,4,rep,name=steps,proto3" json:"steps,omitempty"`
-	Templates     []*Template            `protobuf:"bytes,5,rep,name=templates,proto3" json:"templates,omitempty"`
-	Expressions   []*Expression          `protobuf:"bytes,6,rep,name=expressions,proto3" json:"expressions,omitempty"`
-	Captures      []*Capture             `protobuf:"bytes,7,rep,name=captures,proto3" json:"captures,omitempty"`
-	Metrics       []*MetricDef           `protobuf:"bytes,8,rep,name=metrics,proto3" json:"metrics,omitempty"`
-	DataSources   []*DataSource          `protobuf:"bytes,9,rep,name=data_sources,json=dataSources,proto3" json:"data_sources,omitempty"`
-	Thresholds    []*Threshold           `protobuf:"bytes,10,rep,name=thresholds,proto3" json:"thresholds,omitempty"`
-	SourceMap     []*SourceMapEntry      `protobuf:"bytes,11,rep,name=source_map,json=sourceMap,proto3" json:"source_map,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Identity, seed and hard end.
+	Header *Header `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
+	// The adapters the plan needs and their options.
+	Capabilities []*Capability `protobuf:"bytes,2,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// The plan's scenarios; workers address them by index.
+	Scenarios []*Scenario `protobuf:"bytes,3,rep,name=scenarios,proto3" json:"scenarios,omitempty"`
+	// Every scenario's instructions in one list; a scenario starts at its
+	// entry_step.
+	Steps []*Step `protobuf:"bytes,4,rep,name=steps,proto3" json:"steps,omitempty"`
+	// Payload templates, addressed by Step.template_id.
+	Templates []*Template `protobuf:"bytes,5,rep,name=templates,proto3" json:"templates,omitempty"`
+	// CEL expressions, addressed 1-based by Step.expr_id and key_expr_id.
+	Expressions []*Expression `protobuf:"bytes,6,rep,name=expressions,proto3" json:"expressions,omitempty"`
+	// Capture rules, addressed by Step.capture_ids.
+	Captures []*Capture `protobuf:"bytes,7,rep,name=captures,proto3" json:"captures,omitempty"`
+	// Recorded metrics, addressed 1-based by Step.metric_id and 0-based by
+	// Threshold.metric_id.
+	Metrics []*MetricDef `protobuf:"bytes,8,rep,name=metrics,proto3" json:"metrics,omitempty"`
+	// Data files, hooks and allowed hosts.
+	DataSources []*DataSource `protobuf:"bytes,9,rep,name=data_sources,json=dataSources,proto3" json:"data_sources,omitempty"`
+	// Pass/fail objectives.
+	Thresholds []*Threshold `protobuf:"bytes,10,rep,name=thresholds,proto3" json:"thresholds,omitempty"`
+	// Maps steps back to their YAML source for error messages.
+	SourceMap     []*SourceMapEntry `protobuf:"bytes,11,rep,name=source_map,json=sourceMap,proto3" json:"source_map,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -243,13 +292,23 @@ func (x *Plan) GetSourceMap() []*SourceMapEntry {
 	return nil
 }
 
+// Header identifies the plan.
 type Header struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ContractVersion string                 `protobuf:"bytes,1,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
-	Name            string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	ContentDigest   []byte                 `protobuf:"bytes,3,opt,name=content_digest,json=contentDigest,proto3" json:"content_digest,omitempty"`
-	Seed            uint64                 `protobuf:"varint,4,opt,name=seed,proto3" json:"seed,omitempty"`
-	HardEndUnixNano int64                  `protobuf:"varint,5,opt,name=hard_end_unix_nano,json=hardEndUnixNano,proto3" json:"hard_end_unix_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The plan contract version, such as 0.1.0.
+	ContractVersion string `protobuf:"bytes,1,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
+	// The plan's name from its YAML.
+	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// SHA-256 over the plan's binary encoding with this field empty.
+	ContentDigest []byte `protobuf:"bytes,3,opt,name=content_digest,json=contentDigest,proto3" json:"content_digest,omitempty"`
+	// Seed for every random draw in the run (data selection, pause ranges),
+	// so a run repeats. Zero is a valid seed.
+	Seed uint64 `protobuf:"varint,4,opt,name=seed,proto3" json:"seed,omitempty"`
+	// The run's hard end. Values below 1e18 are a duration in nanoseconds
+	// from the start (the compiler writes these, which keeps the digest
+	// stable); larger values are an absolute Unix-nanosecond deadline. Zero
+	// uses the engine default.
+	HardEndUnixNano int64 `protobuf:"varint,5,opt,name=hard_end_unix_nano,json=hardEndUnixNano,proto3" json:"hard_end_unix_nano,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -319,12 +378,18 @@ func (x *Header) GetHardEndUnixNano() int64 {
 	return 0
 }
 
+// Capability declares an adapter the plan uses.
 type Capability struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Adapter            string                 `protobuf:"bytes,1,opt,name=adapter,proto3" json:"adapter,omitempty"`
-	MinContractVersion string                 `protobuf:"bytes,2,opt,name=min_contract_version,json=minContractVersion,proto3" json:"min_contract_version,omitempty"`
-	OperationKinds     []string               `protobuf:"bytes,3,rep,name=operation_kinds,json=operationKinds,proto3" json:"operation_kinds,omitempty"`
-	ImageDigest        string                 `protobuf:"bytes,4,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The adapter's name, such as http or kafka.
+	Adapter string `protobuf:"bytes,1,opt,name=adapter,proto3" json:"adapter,omitempty"`
+	// The oldest adapter contract version the plan accepts. Informational in
+	// v0: the engine does not check it.
+	MinContractVersion string `protobuf:"bytes,2,opt,name=min_contract_version,json=minContractVersion,proto3" json:"min_contract_version,omitempty"`
+	// The operation kinds the plan uses. Informational in v0.
+	OperationKinds []string `protobuf:"bytes,3,rep,name=operation_kinds,json=operationKinds,proto3" json:"operation_kinds,omitempty"`
+	// The sidecar image digest to run. Informational in v0.
+	ImageDigest string `protobuf:"bytes,4,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
 	// options are adapter settings from the scenario (http2, default_timeout,
 	// tls.ca_file, ...). The host passes them to the adapter's Prepare.
 	Options       map[string]string `protobuf:"bytes,5,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -397,16 +462,30 @@ func (x *Capability) GetOptions() map[string]string {
 	return nil
 }
 
+// Scenario is one workload and its journey.
 type Scenario struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	EntryStep         uint32                 `protobuf:"varint,1,opt,name=entry_step,json=entryStep,proto3" json:"entry_step,omitempty"`
-	WorkloadModel     string                 `protobuf:"bytes,2,opt,name=workload_model,json=workloadModel,proto3" json:"workload_model,omitempty"`
-	OverloadPolicy    string                 `protobuf:"bytes,3,opt,name=overload_policy,json=overloadPolicy,proto3" json:"overload_policy,omitempty"`
-	VariableSlotCount uint32                 `protobuf:"varint,4,opt,name=variable_slot_count,json=variableSlotCount,proto3" json:"variable_slot_count,omitempty"`
-	InFlightCeiling   uint32                 `protobuf:"varint,5,opt,name=in_flight_ceiling,json=inFlightCeiling,proto3" json:"in_flight_ceiling,omitempty"`
-	Phases            []string               `protobuf:"bytes,6,rep,name=phases,proto3" json:"phases,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Index into Plan.steps of the journey's first step.
+	EntryStep uint32 `protobuf:"varint,1,opt,name=entry_step,json=entryStep,proto3" json:"entry_step,omitempty"`
+	// The arrival model as a token, such as constant:50/s, poisson:20/s,
+	// ramp:10-100/s, closed:20, stages:..., vus:... or vustages:..., with
+	// options such as ,weight=N and the graceful stop appended.
+	WorkloadModel string `protobuf:"bytes,2,opt,name=workload_model,json=workloadModel,proto3" json:"workload_model,omitempty"`
+	// What happens to an arrival that cannot start: Drop (count it missed),
+	// Queue (wait for room; latency is still measured from when it was due)
+	// or Abort (abort the scenario). The compiler writes Drop when the YAML
+	// has none.
+	OverloadPolicy string `protobuf:"bytes,3,opt,name=overload_policy,json=overloadPolicy,proto3" json:"overload_policy,omitempty"`
+	// Variable slots each journey gets.
+	VariableSlotCount uint32 `protobuf:"varint,4,opt,name=variable_slot_count,json=variableSlotCount,proto3" json:"variable_slot_count,omitempty"`
+	// The most journeys of this scenario in flight at once on one worker.
+	// Zero means no ceiling.
+	InFlightCeiling uint32 `protobuf:"varint,5,opt,name=in_flight_ceiling,json=inFlightCeiling,proto3" json:"in_flight_ceiling,omitempty"`
+	// Phase labels from the YAML. Informational in v0: the engine does not
+	// read them.
+	Phases        []string `protobuf:"bytes,6,rep,name=phases,proto3" json:"phases,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Scenario) Reset() {
@@ -481,30 +560,66 @@ func (x *Scenario) GetPhases() []string {
 	return nil
 }
 
+// Step is one instruction of a journey. Which fields an instruction reads
+// depends on its opcode; see Opcode.
 type Step struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	Opcode      Opcode                 `protobuf:"varint,1,opt,name=opcode,proto3,enum=pulseforge.plan.v0.Opcode" json:"opcode,omitempty"`
-	AdapterId   uint32                 `protobuf:"varint,2,opt,name=adapter_id,json=adapterId,proto3" json:"adapter_id,omitempty"`
-	Kind        string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
-	TemplateId  uint32                 `protobuf:"varint,4,opt,name=template_id,json=templateId,proto3" json:"template_id,omitempty"`
-	CaptureIds  []uint32               `protobuf:"varint,5,rep,packed,name=capture_ids,json=captureIds,proto3" json:"capture_ids,omitempty"`
-	TimeoutNano int64                  `protobuf:"varint,6,opt,name=timeout_nano,json=timeoutNano,proto3" json:"timeout_nano,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The instruction.
+	Opcode Opcode `protobuf:"varint,1,opt,name=opcode,proto3,enum=pulseforge.plan.v0.Opcode" json:"opcode,omitempty"`
+	// Index into Plan.capabilities of the adapter an OP runs on.
+	// Informational in v0: the engine routes by kind.
+	AdapterId uint32 `protobuf:"varint,2,opt,name=adapter_id,json=adapterId,proto3" json:"adapter_id,omitempty"`
+	// OP and STREAM_*: the operation kind. ASSERT: "assert:NAME" for a hard
+	// assertion or "check:NAME" for a soft check. PAUSE: "uniform:MAX_NANO"
+	// for a random pause between timeout_nano and MAX_NANO. AWAIT_REG: a
+	// literal correlation key.
+	Kind string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	// Index into Plan.templates of the payload (OP, STREAM_*) or value (SET
+	// without expr_id).
+	TemplateId uint32 `protobuf:"varint,4,opt,name=template_id,json=templateId,proto3" json:"template_id,omitempty"`
+	// Indexes into Plan.captures: the rules an OP sends to the adapter and
+	// BIND applies to the last outcome.
+	CaptureIds []uint32 `protobuf:"varint,5,rep,packed,name=capture_ids,json=captureIds,proto3" json:"capture_ids,omitempty"`
+	// OP and STREAM_*: the operation timeout; zero uses the engine default
+	// (60s) except on streams. PAUSE: the pause, or its minimum. AWAIT: how
+	// long to wait.
+	TimeoutNano int64 `protobuf:"varint,6,opt,name=timeout_nano,json=timeoutNano,proto3" json:"timeout_nano,omitempty"`
 	// 1-based index into Plan.metrics of the metric this step's operations
 	// feed; 0 means none.
-	MetricId       uint32 `protobuf:"varint,7,opt,name=metric_id,json=metricId,proto3" json:"metric_id,omitempty"`
+	MetricId uint32 `protobuf:"varint,7,opt,name=metric_id,json=metricId,proto3" json:"metric_id,omitempty"`
+	// Reserved: the v0 compiler never sets it and the engine does not read
+	// it.
 	SubscriptionId uint32 `protobuf:"varint,8,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
-	KeyExprId      uint32 `protobuf:"varint,9,opt,name=key_expr_id,json=keyExprId,proto3" json:"key_expr_id,omitempty"`
-	HandleSlot     uint32 `protobuf:"varint,10,opt,name=handle_slot,json=handleSlot,proto3" json:"handle_slot,omitempty"`
-	ExprId         uint32 `protobuf:"varint,11,opt,name=expr_id,json=exprId,proto3" json:"expr_id,omitempty"`
-	TargetStep     uint32 `protobuf:"varint,12,opt,name=target_step,json=targetStep,proto3" json:"target_step,omitempty"`
-	LoopBound      uint32 `protobuf:"varint,13,opt,name=loop_bound,json=loopBound,proto3" json:"loop_bound,omitempty"`
-	BodyStart      uint32 `protobuf:"varint,14,opt,name=body_start,json=bodyStart,proto3" json:"body_start,omitempty"`
-	BodyEnd        uint32 `protobuf:"varint,15,opt,name=body_end,json=bodyEnd,proto3" json:"body_end,omitempty"`
-	JoinPolicy     uint32 `protobuf:"varint,16,opt,name=join_policy,json=joinPolicy,proto3" json:"join_policy,omitempty"`
-	FailureClass   uint32 `protobuf:"varint,17,opt,name=failure_class,json=failureClass,proto3" json:"failure_class,omitempty"`
-	TxnMetricId    uint32 `protobuf:"varint,18,opt,name=txn_metric_id,json=txnMetricId,proto3" json:"txn_metric_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// AWAIT_REG and AWAIT: 1-based index into Plan.expressions of the
+	// correlation key; 0 means none.
+	KeyExprId uint32 `protobuf:"varint,9,opt,name=key_expr_id,json=keyExprId,proto3" json:"key_expr_id,omitempty"`
+	// SET: the slot to write. AWAIT_REG: the slot that receives the key.
+	// AWAIT: the slot holding the key.
+	HandleSlot uint32 `protobuf:"varint,10,opt,name=handle_slot,json=handleSlot,proto3" json:"handle_slot,omitempty"`
+	// 1-based index into Plan.expressions of the CEL expression SET
+	// evaluates, ASSERT tests or JUMP_IF branches on; 0 means none.
+	ExprId uint32 `protobuf:"varint,11,opt,name=expr_id,json=exprId,proto3" json:"expr_id,omitempty"`
+	// JUMP, JUMP_IF and FORK: the index into Plan.steps to go to.
+	TargetStep uint32 `protobuf:"varint,12,opt,name=target_step,json=targetStep,proto3" json:"target_step,omitempty"`
+	// LOOP: how many times the body runs.
+	LoopBound uint32 `protobuf:"varint,13,opt,name=loop_bound,json=loopBound,proto3" json:"loop_bound,omitempty"`
+	// LOOP: index into Plan.steps of the body's first step.
+	BodyStart uint32 `protobuf:"varint,14,opt,name=body_start,json=bodyStart,proto3" json:"body_start,omitempty"`
+	// LOOP: index into Plan.steps of the body's closing JUMP.
+	BodyEnd uint32 `protobuf:"varint,15,opt,name=body_end,json=bodyEnd,proto3" json:"body_end,omitempty"`
+	// FORK and JOIN: 0 waits for every branch and ignores failed ones; 1
+	// fails the journey when a branch failed. JOIN's non-zero value wins over
+	// FORK's.
+	JoinPolicy uint32 `protobuf:"varint,16,opt,name=join_policy,json=joinPolicy,proto3" json:"join_policy,omitempty"`
+	// OP: the journey fails with this class when the operation is not OK; 0
+	// tolerates the failure (onError: continue). ASSERT: the class to fail
+	// with; 0 means 1.
+	FailureClass uint32 `protobuf:"varint,17,opt,name=failure_class,json=failureClass,proto3" json:"failure_class,omitempty"`
+	// Reserved: the v0 compiler never sets it and the engine does not read
+	// it.
+	TxnMetricId   uint32 `protobuf:"varint,18,opt,name=txn_metric_id,json=txnMetricId,proto3" json:"txn_metric_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Step) Reset() {
@@ -663,9 +778,11 @@ func (x *Step) GetTxnMetricId() uint32 {
 	return 0
 }
 
+// Template is a payload built from literal bytes, slot values and secrets.
 type Template struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Segments      []*TemplateSegment     `protobuf:"bytes,1,rep,name=segments,proto3" json:"segments,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The pieces, concatenated in order.
+	Segments      []*TemplateSegment `protobuf:"bytes,1,rep,name=segments,proto3" json:"segments,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -707,8 +824,11 @@ func (x *Template) GetSegments() []*TemplateSegment {
 	return nil
 }
 
+// TemplateSegment is one piece of a template.
 type TemplateSegment struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// The piece's content.
+	//
 	// Types that are valid to be assigned to Part:
 	//
 	//	*TemplateSegment_Literal
@@ -799,10 +919,12 @@ type isTemplateSegment_Part interface {
 }
 
 type TemplateSegment_Literal struct {
+	// Bytes copied as they are.
 	Literal []byte `protobuf:"bytes,1,opt,name=literal,proto3,oneof"`
 }
 
 type TemplateSegment_Slot struct {
+	// The value of this variable slot.
 	Slot uint32 `protobuf:"varint,2,opt,name=slot,proto3,oneof"`
 }
 
@@ -818,10 +940,13 @@ func (*TemplateSegment_Slot) isTemplateSegment_Part() {}
 
 func (*TemplateSegment_Secret) isTemplateSegment_Part() {}
 
+// Expression is a compiled CEL expression.
 type Expression struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Cel           string                 `protobuf:"bytes,1,opt,name=cel,proto3" json:"cel,omitempty"`
-	ResultType    string                 `protobuf:"bytes,2,opt,name=result_type,json=resultType,proto3" json:"result_type,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The CEL source, with slot references rewritten.
+	Cel string `protobuf:"bytes,1,opt,name=cel,proto3" json:"cel,omitempty"`
+	// The checked output type, or dyn. Informational in v0.
+	ResultType    string `protobuf:"bytes,2,opt,name=result_type,json=resultType,proto3" json:"result_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -870,11 +995,15 @@ func (x *Expression) GetResultType() string {
 	return ""
 }
 
+// Capture extracts a value from an outcome into a slot.
 type Capture struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RuleType      string                 `protobuf:"bytes,1,opt,name=rule_type,json=ruleType,proto3" json:"rule_type,omitempty"`
-	Rule          string                 `protobuf:"bytes,2,opt,name=rule,proto3" json:"rule,omitempty"`
-	TargetSlot    uint32                 `protobuf:"varint,3,opt,name=target_slot,json=targetSlot,proto3" json:"target_slot,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// json_pointer, header, body or regex.
+	RuleType string `protobuf:"bytes,1,opt,name=rule_type,json=ruleType,proto3" json:"rule_type,omitempty"`
+	// The JSON pointer, header name or regular expression; empty for body.
+	Rule string `protobuf:"bytes,2,opt,name=rule,proto3" json:"rule,omitempty"`
+	// The slot that receives the value.
+	TargetSlot    uint32 `protobuf:"varint,3,opt,name=target_slot,json=targetSlot,proto3" json:"target_slot,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -930,11 +1059,17 @@ func (x *Capture) GetTargetSlot() uint32 {
 	return 0
 }
 
+// MetricDef names a recorded series.
 type MetricDef struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scenario      string                 `protobuf:"bytes,1,opt,name=scenario,proto3" json:"scenario,omitempty"`
-	Step          string                 `protobuf:"bytes,2,opt,name=step,proto3" json:"step,omitempty"`
-	Measure       string                 `protobuf:"bytes,3,opt,name=measure,proto3" json:"measure,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The scenario's name.
+	Scenario string `protobuf:"bytes,1,opt,name=scenario,proto3" json:"scenario,omitempty"`
+	// The step's name; for measure checks, the check's name, or empty for
+	// every check.
+	Step string `protobuf:"bytes,2,opt,name=step,proto3" json:"step,omitempty"`
+	// latency_nano (from when the op was due), service_nano (from dispatch),
+	// ttfb_nano (to first byte) or checks.
+	Measure       string `protobuf:"bytes,3,opt,name=measure,proto3" json:"measure,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -990,12 +1125,21 @@ func (x *MetricDef) GetMeasure() string {
 	return ""
 }
 
+// DataSource is one entry of the plan's data, hooks or host allow list,
+// told apart by format.
 type DataSource struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Location      string                 `protobuf:"bytes,1,opt,name=location,proto3" json:"location,omitempty"`
-	Format        string                 `protobuf:"bytes,2,opt,name=format,proto3" json:"format,omitempty"`
-	SelectionMode string                 `protobuf:"bytes,3,opt,name=selection_mode,json=selectionMode,proto3" json:"selection_mode,omitempty"`
-	PartitionRule string                 `protobuf:"bytes,4,opt,name=partition_rule,json=partitionRule,proto3" json:"partition_rule,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// csv, jsonl: the file path, relative to the plan. generator: the
+	// generator spec. hook: "MODE:COMMAND". allow: a host the run may reach.
+	Location string `protobuf:"bytes,1,opt,name=location,proto3" json:"location,omitempty"`
+	// csv, jsonl, generator, hook or allow.
+	Format string `protobuf:"bytes,2,opt,name=format,proto3" json:"format,omitempty"`
+	// Rows: cycle (default), sequential, random or unique. Hooks: setup,
+	// teardown or session_init.
+	SelectionMode string `protobuf:"bytes,3,opt,name=selection_mode,json=selectionMode,proto3" json:"selection_mode,omitempty"`
+	// How rows split across shards: shard (default), unique, none or
+	// shared.
+	PartitionRule string `protobuf:"bytes,4,opt,name=partition_rule,json=partitionRule,proto3" json:"partition_rule,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1058,13 +1202,22 @@ func (x *DataSource) GetPartitionRule() string {
 	return ""
 }
 
+// Threshold is a pass/fail objective on one metric.
 type Threshold struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	MetricId      uint32                 `protobuf:"varint,1,opt,name=metric_id,json=metricId,proto3" json:"metric_id,omitempty"`
-	Statistic     string                 `protobuf:"bytes,2,opt,name=statistic,proto3" json:"statistic,omitempty"`
-	Comparison    string                 `protobuf:"bytes,3,opt,name=comparison,proto3" json:"comparison,omitempty"`
-	Limit         float64                `protobuf:"fixed64,4,opt,name=limit,proto3" json:"limit,omitempty"`
-	Window        string                 `protobuf:"bytes,5,opt,name=window,proto3" json:"window,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 0-based index into Plan.metrics.
+	MetricId uint32 `protobuf:"varint,1,opt,name=metric_id,json=metricId,proto3" json:"metric_id,omitempty"`
+	// count, errors, error_rate, rate, min, max, mean, p50, p75, p90, p95,
+	// p99 or p999.
+	Statistic string `protobuf:"bytes,2,opt,name=statistic,proto3" json:"statistic,omitempty"`
+	// lte, lt, gte or gt (<=, <, >=, > are accepted too).
+	Comparison string `protobuf:"bytes,3,opt,name=comparison,proto3" json:"comparison,omitempty"`
+	// The limit: nanoseconds for time statistics, a fraction for rates (1%
+	// is 0.01), otherwise a count.
+	Limit float64 `protobuf:"fixed64,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Restricts the threshold to part of the run, from its start: "30s.."
+	// or "30s..2m". Empty means the whole run.
+	Window        string `protobuf:"bytes,5,opt,name=window,proto3" json:"window,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1134,12 +1287,17 @@ func (x *Threshold) GetWindow() string {
 	return ""
 }
 
+// SourceMapEntry maps a step to its YAML source.
 type SourceMapEntry struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	StepId        uint32                 `protobuf:"varint,1,opt,name=step_id,json=stepId,proto3" json:"step_id,omitempty"`
-	File          string                 `protobuf:"bytes,2,opt,name=file,proto3" json:"file,omitempty"`
-	Line          uint32                 `protobuf:"varint,3,opt,name=line,proto3" json:"line,omitempty"`
-	Column        uint32                 `protobuf:"varint,4,opt,name=column,proto3" json:"column,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Index into Plan.steps.
+	StepId uint32 `protobuf:"varint,1,opt,name=step_id,json=stepId,proto3" json:"step_id,omitempty"`
+	// The YAML file.
+	File string `protobuf:"bytes,2,opt,name=file,proto3" json:"file,omitempty"`
+	// 1-based line.
+	Line uint32 `protobuf:"varint,3,opt,name=line,proto3" json:"line,omitempty"`
+	// 1-based column.
+	Column        uint32 `protobuf:"varint,4,opt,name=column,proto3" json:"column,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

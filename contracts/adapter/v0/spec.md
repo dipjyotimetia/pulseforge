@@ -16,9 +16,14 @@ On a single adapter instance the host MUST drive RPCs in this order:
 
 Reverse order on teardown: close Subscribe → close Execute → close Sessions → Shutdown.
 
+**Restart.** When a sidecar process dies, the host starts a new one, calls
+Describe, then replays the run's last **Prepare** and reopens every live
+session before it sends another operation, so each process still sees
+Prepare exactly once and needs no persistent state to survive a restart.
+
 ## Credits
 
-The host issues **Credit** frames on `Execute` (and mirrored on `OutcomeFrame`) to bound in-flight work. An adapter MUST NOT dispatch more concurrent operations than the sum of unspent credits minus completed outcomes. Default starting window is implementation-defined but SHOULD be documented in `limits` (e.g. `credit_window`).
+The host issues **Credit** frames on `Execute` to bound in-flight work. An adapter MUST NOT dispatch more concurrent operations than the sum of unspent credits minus completed outcomes. The v0 host sends its whole window (256 by default, a host setting) when the stream opens, then one credit for each outcome it receives. Adapters MAY advertise a preferred window in `limits` (`credit_window`); the v0 host does not read it. The Go SDK echoes each Credit back on `OutcomeFrame`, which the host ignores.
 
 ## Cancel bound
 
@@ -26,11 +31,15 @@ The host issues **Credit** frames on `Execute` (and mirrored on `OutcomeFrame`) 
 
 ## Deadline and grace
 
-Each **Operation** carries `deadline_mono_nano` on the host monotonic clock. After the deadline, the adapter SHOULD abort the in-flight call and emit **TIMEOUT** (or **CANCELLED** if a matching Cancel arrived). Implementations MAY apply a small grace interval for flush; grace MUST be advertised in `limits` (`deadline_grace_nano`).
+Each **Operation** carries `deadline_mono_nano` on the host clock. Despite the field name, the host clock reads as **Unix nanoseconds** (it starts at the wall time and advances monotonically), so an adapter can treat the deadline as an absolute wall-clock time, as the Go SDK does. Zero means no deadline. After the deadline, the adapter SHOULD abort the in-flight call and emit **TIMEOUT** (or **CANCELLED** if a matching Cancel arrived). Implementations MAY apply a small grace interval for flush; grace MUST be advertised in `limits` (`deadline_grace_nano`).
 
 ## Liveness
 
-While **Execute** is open, the adapter MUST emit **AdapterStats** on `OutcomeFrame` at least every `stats_interval_nano` (descriptor limit, default 1s). If the host receives **three consecutive** missing stats intervals while ops are outstanding, it MAY mark the adapter failed and reset the session.
+While **Execute** is open, the adapter SHOULD emit **AdapterStats** on `OutcomeFrame` at least every `stats_interval_nano` (descriptor limit, default 1s; the Go SDK sends them every second). A host MAY mark an adapter failed after **three consecutive** missing stats intervals while ops are outstanding. The v0 host does not enforce this yet: it detects a dead sidecar by its process exiting or its stream breaking, and restarts it (see Restart).
+
+## Outcome times
+
+`dispatched_mono_nano`, `first_byte_mono_nano` and `completed_mono_nano` may be taken on the adapter's own clock. When they fall outside the host's own send and receive times for the operation, the host shifts them into that window, keeping their spacing, so an adapter on a different clock still reports correct latency phases.
 
 ## Reserved kind `step`
 

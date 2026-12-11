@@ -4,6 +4,9 @@
 // 	protoc        (unknown)
 // source: echo.proto
 
+// Package pulseforge.refserver.v0 is the reference server's echo service,
+// a gRPC target for the accuracy harness and adapter tests.
+
 package refserverv0
 
 import (
@@ -21,9 +24,11 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// EchoRequest is the body to echo.
 type EchoRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Body          []byte                 `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The bytes to return.
+	Body          []byte `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -65,9 +70,11 @@ func (x *EchoRequest) GetBody() []byte {
 	return nil
 }
 
+// EchoResponse is the echoed body.
 type EchoResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Body          []byte                 `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The request's bytes.
+	Body          []byte `protobuf:"bytes,1,opt,name=body,proto3" json:"body,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

@@ -4,6 +4,14 @@
 // 	protoc        (unknown)
 // source: contracts/evidence/v0/evidence.proto
 
+// Package pulseforge.evidence.v0 holds the protobuf members of a run's
+// evidence bundle. spec.md next to this file gives the bundle layout and
+// digest rules.
+//
+// Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
+// numbers, names and types never change; bundles written by older builds
+// must still load.
+
 package evidencev0
 
 import (
@@ -21,9 +29,11 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Counters is counters.pb: the run's counters by name.
 type Counters struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Values        map[string]uint64      `protobuf:"bytes,1,rep,name=values,proto3" json:"values,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Counter name to value.
+	Values        map[string]uint64 `protobuf:"bytes,1,rep,name=values,proto3" json:"values,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -65,6 +75,7 @@ func (x *Counters) GetValues() map[string]uint64 {
 	return nil
 }
 
+// HistogramConfig is the range and precision of an HdrHistogram.
 type HistogramConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Lowest trackable value in nanoseconds (ADR-012 default: 1000 = 1 µs).
@@ -128,11 +139,15 @@ func (x *HistogramConfig) GetSignificantFigures() int32 {
 	return 0
 }
 
+// Histogram is one histograms/<series_key>.pb: a latency series.
 type Histogram struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Config        *HistogramConfig       `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
-	HdrCompressed []byte                 `protobuf:"bytes,2,opt,name=hdr_compressed,json=hdrCompressed,proto3" json:"hdr_compressed,omitempty"`
-	SeriesKey     string                 `protobuf:"bytes,3,opt,name=series_key,json=seriesKey,proto3" json:"series_key,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The histogram's range and precision.
+	Config *HistogramConfig `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	// HdrHistogram V2 compressed encoding of the values, in nanoseconds.
+	HdrCompressed []byte `protobuf:"bytes,2,opt,name=hdr_compressed,json=hdrCompressed,proto3" json:"hdr_compressed,omitempty"`
+	// The series name, such as a scenario/step metric key.
+	SeriesKey     string `protobuf:"bytes,3,opt,name=series_key,json=seriesKey,proto3" json:"series_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -188,12 +203,18 @@ func (x *Histogram) GetSeriesKey() string {
 	return ""
 }
 
+// IntervalSnapshot is one intervals/NNN.pb: what happened in one window of
+// the run. The counters of every interval sum to counters.pb.
 type IntervalSnapshot struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	StartUnixNano int64                  `protobuf:"varint,1,opt,name=start_unix_nano,json=startUnixNano,proto3" json:"start_unix_nano,omitempty"`
-	EndUnixNano   int64                  `protobuf:"varint,2,opt,name=end_unix_nano,json=endUnixNano,proto3" json:"end_unix_nano,omitempty"`
-	Counters      *Counters              `protobuf:"bytes,3,opt,name=counters,proto3" json:"counters,omitempty"`
-	Histograms    []*Histogram           `protobuf:"bytes,4,rep,name=histograms,proto3" json:"histograms,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The window's start.
+	StartUnixNano int64 `protobuf:"varint,1,opt,name=start_unix_nano,json=startUnixNano,proto3" json:"start_unix_nano,omitempty"`
+	// The window's end.
+	EndUnixNano int64 `protobuf:"varint,2,opt,name=end_unix_nano,json=endUnixNano,proto3" json:"end_unix_nano,omitempty"`
+	// Counters for the window only.
+	Counters *Counters `protobuf:"bytes,3,opt,name=counters,proto3" json:"counters,omitempty"`
+	// Histograms for the window only.
+	Histograms    []*Histogram `protobuf:"bytes,4,rep,name=histograms,proto3" json:"histograms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -256,13 +277,20 @@ func (x *IntervalSnapshot) GetHistograms() []*Histogram {
 	return nil
 }
 
+// JourneyOutcomes is journeys.pb: how the run's journeys ended.
 type JourneyOutcomes struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	JourneysStarted    uint64                 `protobuf:"varint,1,opt,name=journeys_started,json=journeysStarted,proto3" json:"journeys_started,omitempty"`
-	JourneysCompleted  uint64                 `protobuf:"varint,2,opt,name=journeys_completed,json=journeysCompleted,proto3" json:"journeys_completed,omitempty"`
-	JourneysFailed     uint64                 `protobuf:"varint,3,opt,name=journeys_failed,json=journeysFailed,proto3" json:"journeys_failed,omitempty"`
-	JourneysAborted    uint64                 `protobuf:"varint,4,opt,name=journeys_aborted,json=journeysAborted,proto3" json:"journeys_aborted,omitempty"`
-	FailureClassCounts map[string]uint64      `protobuf:"bytes,5,rep,name=failure_class_counts,json=failureClassCounts,proto3" json:"failure_class_counts,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Journeys that began.
+	JourneysStarted uint64 `protobuf:"varint,1,opt,name=journeys_started,json=journeysStarted,proto3" json:"journeys_started,omitempty"`
+	// Journeys that reached END.
+	JourneysCompleted uint64 `protobuf:"varint,2,opt,name=journeys_completed,json=journeysCompleted,proto3" json:"journeys_completed,omitempty"`
+	// Journeys that failed an operation or assertion.
+	JourneysFailed uint64 `protobuf:"varint,3,opt,name=journeys_failed,json=journeysFailed,proto3" json:"journeys_failed,omitempty"`
+	// Reserved: current builds leave it zero and count cut-off journeys in
+	// journeys_interrupted.
+	JourneysAborted uint64 `protobuf:"varint,4,opt,name=journeys_aborted,json=journeysAborted,proto3" json:"journeys_aborted,omitempty"`
+	// Reserved: current builds leave it empty.
+	FailureClassCounts map[string]uint64 `protobuf:"bytes,5,rep,name=failure_class_counts,json=failureClassCounts,proto3" json:"failure_class_counts,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	// Journeys still running when the hard end (or a cancel) cut them off.
 	// They are neither completed nor failed.
 	JourneysInterrupted uint64 `protobuf:"varint,6,opt,name=journeys_interrupted,json=journeysInterrupted,proto3" json:"journeys_interrupted,omitempty"`
@@ -342,13 +370,20 @@ func (x *JourneyOutcomes) GetJourneysInterrupted() uint64 {
 	return 0
 }
 
+// ValidityRecord is one validity gate's result, in validity.json. A failed
+// gate makes the run's verdict invalid (exit 2).
 type ValidityRecord struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Signal        string                 `protobuf:"bytes,1,opt,name=signal,proto3" json:"signal,omitempty"`
-	Observed      float64                `protobuf:"fixed64,2,opt,name=observed,proto3" json:"observed,omitempty"`
-	Limit         float64                `protobuf:"fixed64,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	Comparison    string                 `protobuf:"bytes,4,opt,name=comparison,proto3" json:"comparison,omitempty"`
-	Passed        bool                   `protobuf:"varint,5,opt,name=passed,proto3" json:"passed,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The gate, such as missed_arrival_rate or p99_scheduler_lag.
+	Signal string `protobuf:"bytes,1,opt,name=signal,proto3" json:"signal,omitempty"`
+	// The value the run measured.
+	Observed float64 `protobuf:"fixed64,2,opt,name=observed,proto3" json:"observed,omitempty"`
+	// The gate's limit.
+	Limit float64 `protobuf:"fixed64,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	// lte, lt, gte or gt.
+	Comparison string `protobuf:"bytes,4,opt,name=comparison,proto3" json:"comparison,omitempty"`
+	// observed met the limit.
+	Passed        bool `protobuf:"varint,5,opt,name=passed,proto3" json:"passed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -418,15 +453,24 @@ func (x *ValidityRecord) GetPassed() bool {
 	return false
 }
 
+// ObjectiveRecord is one plan threshold's result, in objectives.json. A
+// failed objective makes the verdict fail (exit 1).
 type ObjectiveRecord struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ThresholdId   uint32                 `protobuf:"varint,1,opt,name=threshold_id,json=thresholdId,proto3" json:"threshold_id,omitempty"`
-	MetricKey     string                 `protobuf:"bytes,2,opt,name=metric_key,json=metricKey,proto3" json:"metric_key,omitempty"`
-	Statistic     string                 `protobuf:"bytes,3,opt,name=statistic,proto3" json:"statistic,omitempty"`
-	Observed      float64                `protobuf:"fixed64,4,opt,name=observed,proto3" json:"observed,omitempty"`
-	Limit         float64                `protobuf:"fixed64,5,opt,name=limit,proto3" json:"limit,omitempty"`
-	Comparison    string                 `protobuf:"bytes,6,opt,name=comparison,proto3" json:"comparison,omitempty"`
-	Passed        bool                   `protobuf:"varint,7,opt,name=passed,proto3" json:"passed,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 0-based index into Plan.thresholds.
+	ThresholdId uint32 `protobuf:"varint,1,opt,name=threshold_id,json=thresholdId,proto3" json:"threshold_id,omitempty"`
+	// The series the threshold read. Empty when its metric was missing.
+	MetricKey string `protobuf:"bytes,2,opt,name=metric_key,json=metricKey,proto3" json:"metric_key,omitempty"`
+	// Threshold.statistic.
+	Statistic string `protobuf:"bytes,3,opt,name=statistic,proto3" json:"statistic,omitempty"`
+	// The value the run measured.
+	Observed float64 `protobuf:"fixed64,4,opt,name=observed,proto3" json:"observed,omitempty"`
+	// Threshold.limit.
+	Limit float64 `protobuf:"fixed64,5,opt,name=limit,proto3" json:"limit,omitempty"`
+	// lte, lt, gte or gt.
+	Comparison string `protobuf:"bytes,6,opt,name=comparison,proto3" json:"comparison,omitempty"`
+	// observed met the limit.
+	Passed        bool `protobuf:"varint,7,opt,name=passed,proto3" json:"passed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -510,18 +554,28 @@ func (x *ObjectiveRecord) GetPassed() bool {
 	return false
 }
 
+// Manifest is manifest.json: the bundle's index. In manifest.json the
+// bytes fields are lowercase hex, not base64.
 type Manifest struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	ContractVersion         string                 `protobuf:"bytes,1,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
-	RunId                   string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	PlanContentDigest       []byte                 `protobuf:"bytes,3,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
-	CollectionStartUnixNano int64                  `protobuf:"varint,4,opt,name=collection_start_unix_nano,json=collectionStartUnixNano,proto3" json:"collection_start_unix_nano,omitempty"`
-	CollectionEndUnixNano   int64                  `protobuf:"varint,5,opt,name=collection_end_unix_nano,json=collectionEndUnixNano,proto3" json:"collection_end_unix_nano,omitempty"`
-	WorkerIds               []string               `protobuf:"bytes,6,rep,name=worker_ids,json=workerIds,proto3" json:"worker_ids,omitempty"`
-	Files                   []*BundleFile          `protobuf:"bytes,7,rep,name=files,proto3" json:"files,omitempty"`
-	BundleDigest            []byte                 `protobuf:"bytes,8,opt,name=bundle_digest,json=bundleDigest,proto3" json:"bundle_digest,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The evidence contract version, such as 0.1.0.
+	ContractVersion string `protobuf:"bytes,1,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
+	// The run that produced the bundle.
+	RunId string `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// Header.content_digest of plan.pb.
+	PlanContentDigest []byte `protobuf:"bytes,3,opt,name=plan_content_digest,json=planContentDigest,proto3" json:"plan_content_digest,omitempty"`
+	// When recording started.
+	CollectionStartUnixNano int64 `protobuf:"varint,4,opt,name=collection_start_unix_nano,json=collectionStartUnixNano,proto3" json:"collection_start_unix_nano,omitempty"`
+	// When recording ended.
+	CollectionEndUnixNano int64 `protobuf:"varint,5,opt,name=collection_end_unix_nano,json=collectionEndUnixNano,proto3" json:"collection_end_unix_nano,omitempty"`
+	// The workers whose results the bundle holds.
+	WorkerIds []string `protobuf:"bytes,6,rep,name=worker_ids,json=workerIds,proto3" json:"worker_ids,omitempty"`
+	// Every other member of the bundle, sorted by path.
+	Files []*BundleFile `protobuf:"bytes,7,rep,name=files,proto3" json:"files,omitempty"`
+	// SHA-256 over the members' content digests, concatenated in path order.
+	BundleDigest  []byte `protobuf:"bytes,8,opt,name=bundle_digest,json=bundleDigest,proto3" json:"bundle_digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Manifest) Reset() {
@@ -610,12 +664,17 @@ func (x *Manifest) GetBundleDigest() []byte {
 	return nil
 }
 
+// BundleFile is one member of the bundle.
 type BundleFile struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	MediaType     string                 `protobuf:"bytes,2,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
-	ContentDigest []byte                 `protobuf:"bytes,3,opt,name=content_digest,json=contentDigest,proto3" json:"content_digest,omitempty"`
-	SizeBytes     int64                  `protobuf:"varint,4,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The member's path inside the bundle, with forward slashes.
+	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	// The member's media type.
+	MediaType string `protobuf:"bytes,2,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	// SHA-256 of the member's bytes.
+	ContentDigest []byte `protobuf:"bytes,3,opt,name=content_digest,json=contentDigest,proto3" json:"content_digest,omitempty"`
+	// The member's size.
+	SizeBytes     int64 `protobuf:"varint,4,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
