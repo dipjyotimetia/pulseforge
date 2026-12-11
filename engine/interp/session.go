@@ -2,6 +2,7 @@ package interp
 
 import (
 	"context"
+	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -26,6 +27,8 @@ type Session struct {
 	ctx        context.Context
 	sessionKey string
 	secrets    map[string]string
+	// opTimeout bounds op steps that set no timeout (0: none).
+	opTimeout time.Duration
 
 	seed     int64
 	shard    int64
@@ -43,6 +46,10 @@ type Session struct {
 	// forked marks a branch session started by FORK.
 	forked  bool
 	samples []OpSample
+	// checks are the soft checks evaluated so far; failPC is the step a
+	// failed journey stopped at.
+	checks []CheckSample
+	failPC uint32
 }
 
 type forkFrame struct {
@@ -80,6 +87,8 @@ func (s *Session) reset() {
 	s.opsStarted = false
 	s.forked = false
 	s.samples = s.samples[:0]
+	s.checks = s.checks[:0]
+	s.failPC = 0
 	s.detach()
 }
 
@@ -91,6 +100,7 @@ func (s *Session) detach() {
 	s.ctx = nil
 	s.sessionKey = ""
 	s.secrets = nil
+	s.opTimeout = 0
 	s.seed = 0
 	s.shard = 0
 	s.arrival = 0
@@ -109,9 +119,9 @@ func (s *Session) ensureLoop(n int) {
 	s.loopRem = next
 }
 
+// ensureCapture used to preallocate the whole capture arena. The arena now
+// grows on demand in render (which enforces limit), so a session that only
+// renders short payloads never holds a 64KB buffer.
 func (s *Session) ensureCapture(limit int) {
-	if limit <= cap(s.capture) {
-		return
-	}
-	s.capture = make([]byte, 0, limit)
+	_ = limit
 }

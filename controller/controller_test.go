@@ -27,7 +27,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const testSecret = "pulseforge-test-secret"
+const testSecret = "pulseforge-test-secret-0123456789abcdef"
 
 func testPlan(name string, hard int64, ceilings ...uint32) *planv0.Plan {
 	p := &planv0.Plan{Header: &planv0.Header{Name: name, HardEndUnixNano: hard}}

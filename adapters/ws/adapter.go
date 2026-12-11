@@ -2,24 +2,48 @@ package ws
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
+	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
 )
 
 const (
 	contractVersion = "0.1.0"
 	payloadSchema   = `{"type":"object","properties":{"url":{"type":"string"},"message":{"type":"string"}},"required":["url"]}`
+	connectSchema   = `{"type":"object","properties":{"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"subprotocols":{"type":"array","items":{"type":"string"}},"conn":{"type":"string"}},"required":["url"]}`
+	sendSchema      = `{"type":"object","properties":{"conn":{"type":"string"},"message":{"type":"string"},"body":{"type":"string"},"message_b64":{"type":"string"},"binary":{"type":"boolean"}}}`
+	receiveSchema   = `{"type":"object","properties":{"conn":{"type":"string"},"count":{"type":"integer","minimum":1},"match":{"type":"string"}}}`
+	closeSchema     = `{"type":"object","properties":{"conn":{"type":"string"},"code":{"type":"integer"},"reason":{"type":"string"}}}`
+
+	// Session kinds. They are prefixed because the run routes ops to
+	// adapters by kind.
+	KindConnect = "ws_connect"
+	KindSend    = "ws_send"
+	KindReceive = "ws_receive"
+	KindClose   = "ws_close"
+	// KindOneShot dials, sends one text frame, reads one frame and closes.
+	KindOneShot = "websocket"
+
+	defaultTimeout    = 60 * time.Second
+	defaultMaxMessage = 1 << 20
+	// inboxSize bounds messages read but not yet received by an op; a
+	// full inbox stops reading, so the server sees backpressure.
+	inboxSize = 1024
 )
 
 var monoOrigin = time.Now()
@@ -32,56 +56,134 @@ func mono() int64 {
 	return d.Nanoseconds()
 }
 
-// Adapter dials one WebSocket, writes one text frame, and reads one frame.
+// Adapter is the WebSocket client. The one-shot kind "websocket" dials,
+// writes one text frame and reads one frame. The session kinds keep a
+// connection per session (and optional name) across ops: ws_connect,
+// ws_send, ws_receive and ws_close.
 type Adapter struct {
 	mu       sync.Mutex
 	allow    map[string]struct{}
 	conns    map[*websocket.Conn]struct{}
-	sessions map[string]struct{}
+	sessions map[string]map[string]*session
 	shut     bool
+	timeout  time.Duration
+	maxMsg   int64
+	tlsSet   *tlsconf.Set
 	// dial vets the addresses a host resolves to, so an allowlisted name
 	// cannot lead to a metadata or other link-local address.
 	dial *http.Client
 }
 
 type requestPayload struct {
-	URL     string `json:"url"`
-	Message string `json:"message"`
+	URL          string            `json:"url"`
+	Message      string            `json:"message"`
+	Body         string            `json:"body"`
+	MessageB64   string            `json:"message_b64"`
+	Binary       bool              `json:"binary"`
+	Headers      map[string]string `json:"headers"`
+	Subprotocols []string          `json:"subprotocols"`
+	Conn         string            `json:"conn"`
+	Count        int               `json:"count"`
+	Match        string            `json:"match"`
+	Code         int               `json:"code"`
+	Reason       string            `json:"reason"`
 }
 
 type captured struct {
 	Body string `json:"body"`
+	// BodyEncoding is "base64" when the last message was binary.
+	BodyEncoding string   `json:"body_encoding,omitempty"`
+	Messages     []string `json:"messages,omitempty"`
+	Count        int      `json:"count,omitempty"`
+	Subprotocol  string   `json:"subprotocol,omitempty"`
+}
+
+// session is one persistent connection and its reader.
+type session struct {
+	c     *websocket.Conn
+	inbox chan inbound
+	done  chan struct{}
+	err   error // reader's end, valid once done is closed
+	stop  context.CancelFunc
+
+	mu       sync.Mutex
+	lastSend int64
+}
+
+type inbound struct {
+	typ  websocket.MessageType
+	data []byte
+	at   int64
 }
 
 // New returns a WebSocket adapter.
 func New() *Adapter {
-	return &Adapter{
+	a := &Adapter{
 		allow:    map[string]struct{}{},
 		conns:    map[*websocket.Conn]struct{}{},
-		sessions: map[string]struct{}{},
-		dial: &http.Client{Transport: &http.Transport{
-			DialContext:       (&netguard.Dialer{}).DialContext,
-			ForceAttemptHTTP2: false,
-		}},
+		sessions: map[string]map[string]*session{},
+		timeout:  defaultTimeout,
+		maxMsg:   defaultMaxMessage,
 	}
+	a.dial = a.client(nil)
+	return a
 }
 
-// Descriptor publishes the websocket Call kind.
+func (a *Adapter) client(set *tlsconf.Set) *http.Client {
+	guard := &netguard.Dialer{}
+	mk := func(host string) *http.Transport {
+		return &http.Transport{
+			DialContext:       guard.DialContext,
+			ForceAttemptHTTP2: false,
+			TLSClientConfig:   set.For(host),
+		}
+	}
+	return &http.Client{Transport: &router{def: mk(""), set: set, mk: mk, hosts: map[string]*http.Transport{}}}
+}
+
+// router sends a handshake through the transport for its host's TLS block.
+type router struct {
+	def   *http.Transport
+	set   *tlsconf.Set
+	mk    func(string) *http.Transport
+	mu    sync.Mutex
+	hosts map[string]*http.Transport
+}
+
+func (r *router) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := canonicalHost(req.URL.Hostname())
+	if !r.set.HostOverride(host) {
+		return r.def.RoundTrip(req)
+	}
+	r.mu.Lock()
+	tr := r.hosts[host]
+	if tr == nil {
+		tr = r.mk(host)
+		r.hosts[host] = tr
+	}
+	r.mu.Unlock()
+	return tr.RoundTrip(req)
+}
+
+// Descriptor publishes the websocket kinds.
 func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "websocket",
 		ContractVersion: contractVersion,
 		SessionModel:    "session",
-		Kinds: []*adapterv0.OperationKind{{
-			Name:             "websocket",
-			InteractionShape: "Call",
-			JsonSchema:       payloadSchema,
-		}},
+		Kinds: []*adapterv0.OperationKind{
+			{Name: KindOneShot, InteractionShape: "Call", JsonSchema: payloadSchema},
+			{Name: KindConnect, InteractionShape: "Call", JsonSchema: connectSchema},
+			{Name: KindSend, InteractionShape: "Send", JsonSchema: sendSchema},
+			{Name: KindReceive, InteractionShape: "Call", JsonSchema: receiveSchema},
+			{Name: KindClose, InteractionShape: "Call", JsonSchema: closeSchema},
+		},
 	}
 }
 
-// Prepare installs the host allowlist. Loopback URLs stay allowed when the
-// list is empty. secrets are accepted and not stored.
+// Prepare installs the host allowlist, TLS block, default_timeout and
+// max_message. Loopback URLs stay allowed when the list is empty. secrets
+// are accepted and not stored.
 func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) error {
 	_ = secrets
 	if config == nil {
@@ -94,35 +196,56 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 			allow[host] = struct{}{}
 		}
 	}
+	timeout := defaultTimeout
+	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return fmt.Errorf("default_timeout: invalid")
+		}
+		timeout = d
+	}
+	maxMsg := int64(defaultMaxMessage)
+	if raw := strings.TrimSpace(config["max_message"]); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("max_message: invalid")
+		}
+		maxMsg = n
+	}
+	set, err := tlsconf.Parse(config)
+	if err != nil {
+		return err
+	}
 	a.mu.Lock()
 	a.allow = allow
+	a.timeout = timeout
+	a.maxMsg = maxMsg
+	a.tlsSet = set
+	a.dial = a.client(set)
 	a.mu.Unlock()
 	return nil
 }
 
-// OpenSession records a session key.
-func (a *Adapter) OpenSession(_ context.Context, key string, _ map[string]string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.sessions == nil {
-		a.sessions = map[string]struct{}{}
-	}
-	a.sessions[key] = struct{}{}
+// OpenSession is a no-op: ws_connect opens a session's connection.
+func (a *Adapter) OpenSession(context.Context, string, map[string]string) error {
 	return nil
 }
 
-// CloseSession drops a session key. An unknown key is not an error.
+// CloseSession closes the session's connections. An unknown key is not an
+// error.
 func (a *Adapter) CloseSession(_ context.Context, key string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	named := a.sessions[key]
 	delete(a.sessions, key)
+	a.mu.Unlock()
+	for _, s := range named {
+		s.close(websocket.StatusNormalClosure, "")
+	}
 	return nil
 }
 
-// Execute dials url, writes message as text, and returns the next frame in
-// captures_json field body.
+// Execute runs one op. See the kind constants.
 func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.Operation) (*adapterv0.Outcome, error) {
-	_ = sessionKey
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
@@ -130,7 +253,9 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if a.closed() {
 		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), nil
 	}
-	if op.GetKind() != "websocket" {
+	switch op.GetKind() {
+	case KindOneShot, KindConnect, KindSend, KindReceive, KindClose:
+	default:
 		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "unknown kind "+op.GetKind()), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -138,41 +263,281 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		return finish(op, dispatched, st, nil, class, msg), nil
 	}
 	var payload requestPayload
-	if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "invalid payload"), nil
+	if len(op.GetPayload()) > 0 {
+		if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
+			return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "invalid payload"), nil
+		}
 	}
+	a.mu.Lock()
+	timeout := a.timeout
+	a.mu.Unlock()
+	if _, has := ctx.Deadline(); !has && timeout > 0 {
+		// Only when the step set no timeout, so a deadline is never
+		// wrapped twice.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	switch op.GetKind() {
+	case KindConnect:
+		return a.connect(ctx, sessionKey, op, payload, dispatched), nil
+	case KindSend:
+		return a.send(ctx, sessionKey, op, payload, dispatched), nil
+	case KindReceive:
+		return a.receive(ctx, sessionKey, op, payload, dispatched), nil
+	case KindClose:
+		return a.closeConn(sessionKey, op, payload, dispatched), nil
+	}
+	return a.oneShot(ctx, op, payload, dispatched), nil
+}
+
+func (a *Adapter) open(ctx context.Context, payload requestPayload) (*websocket.Conn, *http.Response, error) {
 	payload.URL = strings.TrimSpace(payload.URL)
 	host, err := hostOfURL(payload.URL)
 	if err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", err.Error()), nil
+		return nil, nil, &rejectErr{err.Error()}
 	}
 	if err := a.vet(host); err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", err.Error()), nil
+		return nil, nil, &rejectErr{err.Error()}
 	}
-	conn, _, err := websocket.Dial(ctx, payload.URL, &websocket.DialOptions{HTTPClient: a.dial})
+	hdr := http.Header{}
+	for k, v := range payload.Headers {
+		hdr.Set(k, v)
+	}
+	a.mu.Lock()
+	client := a.dial
+	maxMsg := a.maxMsg
+	a.mu.Unlock()
+	opts := &websocket.DialOptions{HTTPClient: client, HTTPHeader: hdr, Subprotocols: payload.Subprotocols}
+	if h := hdr.Get("Host"); h != "" {
+		opts.Host = h
+		hdr.Del("Host")
+	}
+	c, resp, err := websocket.Dial(ctx, payload.URL, opts)
 	if err != nil {
-		st, class, msg := classify(ctx, err)
-		return finish(op, dispatched, st, nil, class, msg), nil
+		return nil, resp, err
+	}
+	c.SetReadLimit(maxMsg)
+	return c, resp, nil
+}
+
+type rejectErr struct{ msg string }
+
+func (e *rejectErr) Error() string { return e.msg }
+
+func (a *Adapter) failed(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error) *adapterv0.Outcome {
+	var re *rejectErr
+	if errors.As(err, &re) {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", re.msg)
+	}
+	st, class, msg := classify(ctx, err)
+	return finish(op, dispatched, st, nil, class, msg)
+}
+
+// oneShot dials url, writes message as text, and returns the next frame in
+// captures_json field body.
+func (a *Adapter) oneShot(ctx context.Context, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
+	conn, _, err := a.open(ctx, payload)
+	if err != nil {
+		return a.failed(ctx, op, dispatched, err)
 	}
 	if !a.track(conn) {
 		_ = conn.Close(websocket.StatusGoingAway, "shutdown")
-		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), nil
+		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down")
 	}
 	defer a.release(conn)
 
 	if err := conn.Write(ctx, websocket.MessageText, []byte(payload.Message)); err != nil {
-		st, class, msg := classify(ctx, err)
-		return finish(op, dispatched, st, nil, class, msg), nil
+		return a.failed(ctx, op, dispatched, err)
 	}
-	_, data, err := conn.Read(ctx)
+	typ, data, err := conn.Read(ctx)
 	if err != nil {
-		st, class, msg := classify(ctx, err)
-		return finish(op, dispatched, st, nil, class, msg), nil
+		return a.failed(ctx, op, dispatched, err)
 	}
-	return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: string(data)}), "", ""), nil
+	body, enc := text(typ, data)
+	return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body, BodyEncoding: enc}), "", "")
 }
 
-// Shutdown closes open websocket dials. A second call is a no-op.
+// connect opens the session's connection (or its named one). A connection
+// already open under that name is closed first. The handshake time is
+// the "handshake" phase.
+func (a *Adapter) connect(ctx context.Context, key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
+	start := mono()
+	conn, resp, err := a.open(ctx, payload)
+	if err != nil {
+		return a.failed(ctx, op, dispatched, err)
+	}
+	handshake := mono() - start
+	rctx, stop := context.WithCancel(context.Background())
+	s := &session{c: conn, inbox: make(chan inbound, inboxSize), done: make(chan struct{}), stop: stop}
+	go s.read(rctx)
+	a.mu.Lock()
+	if a.shut {
+		a.mu.Unlock()
+		s.close(websocket.StatusGoingAway, "shutdown")
+		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down")
+	}
+	if a.sessions[key] == nil {
+		a.sessions[key] = map[string]*session{}
+	}
+	prev := a.sessions[key][payload.Conn]
+	a.sessions[key][payload.Conn] = s
+	a.mu.Unlock()
+	if prev != nil {
+		prev.close(websocket.StatusNormalClosure, "replaced")
+	}
+	cap := captured{Subprotocol: conn.Subprotocol()}
+	out := finish(op, dispatched, adapterv0.Status_OK, mustJSON(cap), "", "")
+	out.PhasesNano = map[string]int64{"handshake": handshake}
+	if resp != nil {
+		out.NativeCode = int32(resp.StatusCode)
+	}
+	return out
+}
+
+func (a *Adapter) session(key, name string) *session {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessions[key][name]
+}
+
+func (a *Adapter) send(ctx context.Context, key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
+	s := a.session(key, payload.Conn)
+	if s == nil {
+		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "no_connection", "ws_send before ws_connect")
+	}
+	typ := websocket.MessageText
+	data := []byte(payload.Message)
+	if payload.Message == "" && payload.Body != "" {
+		data = []byte(payload.Body)
+	}
+	if payload.MessageB64 != "" {
+		raw, err := base64.StdEncoding.DecodeString(payload.MessageB64)
+		if err != nil {
+			return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "invalid message_b64")
+		}
+		data = raw
+		typ = websocket.MessageBinary
+	}
+	if payload.Binary {
+		typ = websocket.MessageBinary
+	}
+	s.mu.Lock()
+	s.lastSend = mono()
+	s.mu.Unlock()
+	if err := s.c.Write(ctx, typ, data); err != nil {
+		return a.failed(ctx, op, dispatched, err)
+	}
+	return finish(op, dispatched, adapterv0.Status_OK, nil, "", "")
+}
+
+// receive waits for count messages (default 1) that contain match (any
+// message when match is empty); others are dropped. The "rtt" phase runs
+// from the session's last send to the last wanted message.
+func (a *Adapter) receive(ctx context.Context, key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
+	s := a.session(key, payload.Conn)
+	if s == nil {
+		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "no_connection", "ws_receive before ws_connect")
+	}
+	want := payload.Count
+	if want <= 0 {
+		want = 1
+	}
+	var (
+		msgs  []string
+		first int64
+		last  inbound
+		enc   string
+	)
+	for len(msgs) < want {
+		var m inbound
+		select {
+		case m = <-s.inbox:
+		case <-ctx.Done():
+			st, class, msg := classify(ctx, ctx.Err())
+			out := finish(op, dispatched, st, mustJSON(captured{Messages: msgs, Count: len(msgs)}), class, fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want))
+			return out
+		case <-s.done:
+			// Deliver what the reader queued before it stopped.
+			select {
+			case m = <-s.inbox:
+			default:
+				msg := "connection closed"
+				if s.err != nil {
+					msg = s.err.Error()
+				}
+				return finish(op, dispatched, adapterv0.Status_ERROR, mustJSON(captured{Messages: msgs, Count: len(msgs)}), "closed", fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want))
+			}
+		}
+		body, e := text(m.typ, m.data)
+		if payload.Match != "" && !strings.Contains(string(m.data), payload.Match) {
+			continue
+		}
+		if first == 0 {
+			first = m.at
+		}
+		msgs = append(msgs, body)
+		last, enc = m, e
+	}
+	out := finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: msgs[len(msgs)-1], BodyEncoding: enc, Messages: msgs, Count: len(msgs)}), "", "")
+	if first > 0 && first >= dispatched {
+		out.FirstByteMonoNano = first
+	}
+	s.mu.Lock()
+	sent := s.lastSend
+	s.mu.Unlock()
+	if sent > 0 && last.at >= sent {
+		out.PhasesNano = map[string]int64{"rtt": last.at - sent}
+	}
+	return out
+}
+
+func (a *Adapter) closeConn(key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
+	a.mu.Lock()
+	s := a.sessions[key][payload.Conn]
+	if s != nil {
+		delete(a.sessions[key], payload.Conn)
+		if len(a.sessions[key]) == 0 {
+			delete(a.sessions, key)
+		}
+	}
+	a.mu.Unlock()
+	if s == nil {
+		return finish(op, dispatched, adapterv0.Status_OK, nil, "", "")
+	}
+	code := websocket.StatusNormalClosure
+	if payload.Code != 0 {
+		code = websocket.StatusCode(payload.Code)
+	}
+	s.close(code, payload.Reason)
+	return finish(op, dispatched, adapterv0.Status_OK, nil, "", "")
+}
+
+func (s *session) read(ctx context.Context) {
+	defer close(s.done)
+	for {
+		typ, data, err := s.c.Read(ctx)
+		if err != nil {
+			s.err = err
+			return
+		}
+		select {
+		case s.inbox <- inbound{typ: typ, data: data, at: mono()}:
+		case <-ctx.Done():
+			s.err = ctx.Err()
+			return
+		}
+	}
+}
+
+// close runs the close handshake (bounded by the library's own timeout)
+// and stops the reader.
+func (s *session) close(code websocket.StatusCode, reason string) {
+	_ = s.c.Close(code, reason)
+	s.stop()
+}
+
+// Shutdown closes open websocket connections. A second call is a no-op.
 func (a *Adapter) Shutdown(context.Context) error {
 	a.mu.Lock()
 	if a.shut {
@@ -182,12 +547,29 @@ func (a *Adapter) Shutdown(context.Context) error {
 	a.shut = true
 	open := a.conns
 	a.conns = map[*websocket.Conn]struct{}{}
+	sessions := a.sessions
+	a.sessions = map[string]map[string]*session{}
 	a.mu.Unlock()
 	// The close handshake can take seconds per connection; doing it under
 	// the lock would stall every Execute meanwhile.
+	var wg sync.WaitGroup
 	for c := range open {
-		_ = c.Close(websocket.StatusGoingAway, "shutdown")
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.Close(websocket.StatusGoingAway, "shutdown")
+		}()
 	}
+	for _, named := range sessions {
+		for _, s := range named {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				s.close(websocket.StatusGoingAway, "shutdown")
+			}()
+		}
+	}
+	wg.Wait()
 	return nil
 }
 
@@ -224,6 +606,16 @@ func (a *Adapter) release(c *websocket.Conn) {
 	_ = c.Close(websocket.StatusNormalClosure, "")
 }
 
+// text returns a message as a JSON-safe string: text frames (and binary
+// frames that are valid UTF-8 text) as they are, other binary frames
+// base64-encoded with encoding "base64".
+func text(typ websocket.MessageType, data []byte) (string, string) {
+	if typ == websocket.MessageText || utf8.Valid(data) {
+		return string(data), ""
+	}
+	return base64.StdEncoding.EncodeToString(data), "base64"
+}
+
 func vetHost(host string, allow map[string]struct{}) error {
 	if host == "localhost" {
 		return nil
@@ -232,8 +624,8 @@ func vetHost(host string, allow map[string]struct{}) error {
 		if ip.IsLoopback() {
 			return nil
 		}
-		if ip.IsLinkLocalUnicast() {
-			return errors.New("link-local address blocked")
+		if err := netguard.Check(ip); err != nil {
+			return err
 		}
 	}
 	if _, ok := allow[host]; !ok {

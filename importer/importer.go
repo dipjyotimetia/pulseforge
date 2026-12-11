@@ -11,70 +11,83 @@ import (
 	"time"
 )
 
-var k6Call = regexp.MustCompile("http\\.(get|post|put|patch|del)\\(\\s*[\"'`]([^\"'`]*)[\"'`]")
-
-type httpReq struct {
-	kind string
-	url  string
+// Vegeta parses Vegeta's HTTP target format: "METHOD url" lines, each
+// followed by optional "Name: value" header lines and an "@path" body line.
+// Blank lines and # comments are skipped. Bodies are not read; use
+// VegetaWith to load them.
+func Vegeta(text string) (string, error) {
+	return VegetaWith(text, VegetaOptions{})
 }
 
-// Vegeta parses lines of "METHOD url". Blank lines and # comments are skipped.
-// A line that is not a method plus a URL returns an error naming that 1-based line.
-func Vegeta(text string) (string, error) {
+// VegetaOptions tunes Vegeta import.
+type VegetaOptions struct {
+	// ReadBody loads an "@path" body. Nil leaves bodies out, with a note.
+	ReadBody func(path string) ([]byte, error)
+}
+
+// VegetaWith is Vegeta with bodies loaded through opts.ReadBody.
+func VegetaWith(text string, opts VegetaOptions) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("vegeta: empty input")
 	}
-	var reqs []httpReq
+	var reqs []Request
+	var notes []string
 	for i, raw := range strings.Split(text, "\n") {
 		lineNo := i + 1
 		line := strings.TrimSpace(strings.TrimRight(raw, "\r"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		if path, ok := strings.CutPrefix(line, "@"); ok {
+			if len(reqs) == 0 {
+				return "", fmt.Errorf("vegeta line %d: body before any target", lineNo)
+			}
+			r := &reqs[len(reqs)-1]
+			if opts.ReadBody == nil {
+				notes = append(notes, fmt.Sprintf("body file %s of step %d not read", path, len(reqs)))
+				continue
+			}
+			body, err := opts.ReadBody(path)
+			if err != nil {
+				return "", fmt.Errorf("vegeta line %d: %w", lineNo, err)
+			}
+			r.Body = string(body)
+			continue
+		}
 		fields := strings.Fields(line)
-		if len(fields) != 2 || !methodToken(fields[0]) {
-			return "", fmt.Errorf("vegeta line %d: expected METHOD url", lineNo)
+		if len(fields) == 2 && methodToken(fields[0]) && strings.Contains(fields[1], "://") {
+			reqs = append(reqs, Request{Method: strings.ToUpper(fields[0]), URL: fields[1]})
+			continue
 		}
-		method := strings.ToUpper(fields[0])
-		url := strings.TrimSpace(fields[1])
-		if url == "" {
-			return "", fmt.Errorf("vegeta line %d: expected METHOD url", lineNo)
+		if name, value, ok := strings.Cut(line, ":"); ok && len(reqs) > 0 && headerName(name) {
+			r := &reqs[len(reqs)-1]
+			r.Headers = append(r.Headers, [2]string{strings.TrimSpace(name), strings.TrimSpace(value)})
+			continue
 		}
-		reqs = append(reqs, httpReq{kind: strings.ToLower(method), url: url})
+		return "", fmt.Errorf("vegeta line %d: expected METHOD url, a Header: value line or @body", lineNo)
 	}
 	if len(reqs) == 0 {
 		return "", fmt.Errorf("vegeta: no requests")
 	}
-	return scenarioYAML(reqs), nil
+	doc := simpleDoc("", 0)
+	doc.Scenarios[0].Requests = reqs
+	for _, n := range notes {
+		doc.Notes = append(doc.Notes, "not imported: "+n)
+	}
+	return doc.YAML(), nil
 }
 
-// K6 finds http.get/post/put/patch/del("url" ...) calls and emits one step
-// each. Options "vus: N" and "duration: '30s'" become closed-loop users and
-// the hard end; anything else in the script is not translated.
-func K6(text string) (string, error) {
-	if strings.TrimSpace(text) == "" {
-		return "", fmt.Errorf("k6: empty input")
+// headerName reports whether s is an HTTP header name (an RFC 9110 token).
+func headerName(s string) bool {
+	if s == "" {
+		return false
 	}
-	matches := k6Call.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
-		return "", fmt.Errorf("k6: no requests")
-	}
-	reqs := make([]httpReq, 0, len(matches))
-	for _, m := range matches {
-		url := strings.TrimSpace(m[2])
-		if url == "" {
-			return "", fmt.Errorf("k6: empty url")
+	for _, r := range s {
+		if r <= ' ' || r >= 0x7f || strings.ContainsRune("\"(),/:;<=>?@[\\]{}", r) {
+			return false
 		}
-		kind := strings.ToLower(m[1])
-		if kind == "del" {
-			kind = "delete"
-		}
-		reqs = append(reqs, httpReq{kind: kind, url: url})
 	}
-	workload, hard := k6Options(text)
-	doc := simpleDoc(reqs, workload, hard)
-	doc.Notes = append(doc.Notes, k6Notes(text)...)
-	return doc.YAML(), nil
+	return true
 }
 
 // k6Untranslated names script features the k6 import does not carry over,
@@ -86,9 +99,8 @@ var k6Untranslated = []struct {
 	{regexp.MustCompile(`\bcheck\s*\(`), "check() calls: add expectStatus or assert steps"},
 	{regexp.MustCompile(`\bthresholds\s*:`), "thresholds: add metrics and thresholds"},
 	{regexp.MustCompile(`\bsleep\s*\(`), "sleep() calls: add pause steps or think time"},
-	{regexp.MustCompile(`\bhttp\.(?:batch|request|asyncRequest)\s*\(`), "http.batch/http.request calls: only http.get/post/put/patch/del are imported"},
+	{regexp.MustCompile(`\bhttp\.(?:batch|asyncRequest)\s*\(`), "http.batch/http.asyncRequest calls: only single requests are imported"},
 	{regexp.MustCompile(`\bscenarios\s*:`), "scenarios/executors: set workload by hand"},
-	{regexp.MustCompile(`\bhttp\.(?:post|put|patch)\s*\([^,)]*,`), "request bodies and params (headers, tags): add body and headers to the steps"},
 	{regexp.MustCompile(`\b__ENV\b`), "__ENV variables"},
 	{regexp.MustCompile(`\bopen\s*\(|SharedArray`), "data files (open/SharedArray): add a dataSources entry"},
 }
@@ -101,7 +113,7 @@ func k6Notes(text string) []string {
 		}
 	}
 	if len(out) > 0 {
-		out = append([]string{"Imported from k6: only the request URLs, methods and the vus/duration/stages options are translated."}, out...)
+		out = append([]string{"Imported from k6: requests (URL, method, headers, body), res.json() captures and the vus/duration/stages options are translated."}, out...)
 	}
 	return out
 }
@@ -202,16 +214,8 @@ func methodToken(s string) bool {
 	return true
 }
 
-func scenarioYAML(reqs []httpReq) string {
-	return simpleDoc(reqs, "", 0).YAML()
-}
-
-func simpleDoc(reqs []httpReq, workload string, hard time.Duration) Doc {
-	sc := Scenario{Name: "imported", Workload: workload}
-	for _, r := range reqs {
-		sc.Requests = append(sc.Requests, Request{Method: r.kind, URL: r.url})
-	}
-	return Doc{Name: "imported", HardEnd: hard, Scenarios: []Scenario{sc}}
+func simpleDoc(workload string, hard time.Duration) Doc {
+	return Doc{Name: "imported", HardEnd: hard, Scenarios: []Scenario{{Name: "imported", Workload: workload}}}
 }
 
 var plainScalar = regexp.MustCompile(`^[A-Za-z0-9_./][A-Za-z0-9_./:?=&%+~@-]*$`)
@@ -236,6 +240,15 @@ func yamlScalar(s string) string {
 	if plain {
 		return s
 	}
-	raw, _ := json.Marshal(s)
-	return string(raw)
+	return jsonString(s)
+}
+
+// jsonString quotes s as JSON (a valid YAML double-quoted scalar), leaving
+// <, > and & as they are.
+func jsonString(s string) string {
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(buf.String(), "\n")
 }

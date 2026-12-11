@@ -52,6 +52,12 @@ type OpSample struct {
 	// MetricID is the step's Plan metric_id: a 1-based index into
 	// Plan.metrics, or 0 when the step feeds no metric.
 	MetricID uint32
+	// PlanStep is the plan step the op ran, for metric labels.
+	PlanStep *planv0.Step
+	// BytesSent and BytesRecv are what the adapter reported through
+	// opmeta.AddBytes (headers and body); zero for adapters that do not.
+	BytesSent int64
+	BytesRecv int64
 }
 
 // Result is the outcome of Execute. Trace and Slots are nil unless debug
@@ -63,7 +69,26 @@ type Result struct {
 	Trace        []StepTrace
 	Slots        []string
 	Ops          []OpSample
+	// Reason says why a failed journey failed (assert, capture_missing,
+	// adapter, ...), and FailPC is the step it failed at. Empty and 0 for
+	// a completed journey.
+	Reason string
+	FailPC uint32
+	// Checks are the soft checks the journey evaluated, in order. A failed
+	// check is recorded but does not fail the journey.
+	Checks []CheckSample
 }
+
+// CheckSample is one evaluated soft check.
+type CheckSample struct {
+	Name string
+	Pass bool
+}
+
+// CheckKindPrefix marks an ASSERT step as a soft check: its Kind is
+// "check:<name>". An engine that does not know it treats the step as a
+// hard assertion, which fails closed.
+const CheckKindPrefix = "check:"
 
 // Request is one session invocation. Nil Clock uses the process monotonic
 // clock. Nil Adapter is a no-op port that reports OK. Nil Correlator makes
@@ -90,7 +115,15 @@ type Request struct {
 	// Secrets holds the resolved value of each secret:// URI the plan's
 	// templates reference. A template whose secret is missing fails.
 	Secrets map[string]string
+	// OpTimeout bounds an op step that sets no timeout of its own, so a
+	// target that never answers fails the op instead of holding the
+	// journey until the run is cut. Zero selects DefaultOpTimeout; a
+	// negative value leaves such ops unbounded. Stream steps are exempt.
+	OpTimeout time.Duration
 }
+
+// DefaultOpTimeout is the per-op timeout for op steps without one.
+const DefaultOpTimeout = 60 * time.Second
 
 // Correlator pairs AWAIT_REG keys with later payloads.
 type Correlator interface {
@@ -118,4 +151,6 @@ const (
 	detailBind      = "bind"
 	detailRange     = "pc out of range"
 	detailFork      = "fork"
+	// detailCaptureMissing: an op's capture rule matched nothing.
+	detailCaptureMissing = "capture_missing"
 )

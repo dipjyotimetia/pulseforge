@@ -215,10 +215,11 @@ func TestFinishPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	var doc struct {
-		ExitCode int  `json:"exit_code"`
-		Invalid  bool `json:"invalid"`
+		Schema   string `json:"schema_version"`
+		ExitCode int    `json:"exit_code"`
+		Verdict  string `json:"verdict"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.ExitCode != 2 || !doc.Invalid {
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Schema != "summary/v1" || doc.ExitCode != 2 || doc.Verdict != "INVALID" {
 		t.Fatalf("summary.json %s %v", raw, err)
 	}
 }

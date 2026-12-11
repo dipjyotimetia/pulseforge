@@ -35,6 +35,8 @@ type builder struct {
 	// metrics can be bound to the step they measure.
 	stepByName  map[[2]string]int
 	cardinality uint32
+	// checkNames are the soft checks declared so far (checks.go).
+	checkNames map[string]bool
 }
 
 type emitted struct {
@@ -109,6 +111,7 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b.buildDataSources(doc)
 	b.buildHooks(doc)
 	b.buildAllowHosts(doc)
+	b.buildAdapters(doc)
 	if n := labelCombinations(b.plan.Metrics); uint32(n) > b.cardinality {
 		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d label combinations exceed label cardinality %d", n, b.cardinality)
 	}
@@ -125,6 +128,7 @@ var topLevelKeys = map[string]bool{
 	"allowHosts": true, "labelCardinality": true, "capabilities": true,
 	"scenarios": true, "metrics": true, "thresholds": true,
 	"dataSources": true, "secrets": true, "hooks": true,
+	"adapters": true,
 }
 
 func (b *builder) unknownKeys(n *yNode, field string, allowed map[string]bool) {
@@ -258,6 +262,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 		"name": true, "workload": true, "overload": true, "slots": true,
 		"inFlight": true, "phases": true, "entry": true, "steps": true,
 		"stages": true, "startRate": true, "users": true,
+		"gracefulStop": true,
 	}
 	seen := map[string]bool{}
 	for i, item := range n.items {
@@ -320,6 +325,21 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 			b.diagf(n, "PF016", field+".workload", "unknown workload %q", shown)
 		} else {
 			scen.WorkloadModel = s
+		}
+	}
+	if n := item.get("gracefulStop"); n != nil {
+		// How long journeys still running when the scenario's schedule
+		// ends may finish before they are cancelled (k6's gracefulStop).
+		// Carried on the workload, which every engine parses.
+		d, ok := durationNanos(n)
+		if _, isInt := n.uint64(); isInt && d != 0 {
+			ok = false // a bare number would be nanoseconds
+		}
+		switch {
+		case !ok:
+			b.diagf(n, "PF009", field+".gracefulStop", "gracefulStop must be a duration such as 30s")
+		case scen.WorkloadModel != "":
+			scen.WorkloadModel = scheduler.WithGracefulStop(scen.WorkloadModel, time.Duration(d))
 		}
 	}
 	if n := item.get("overload"); n != nil {
@@ -553,13 +573,13 @@ var stepVerbs = map[string]bool{
 	"jumpIf": true, "loop": true, "awaitReg": true, "await": true, "bind": true,
 	"fork": true, "join": true, "txnBegin": true, "txnEnd": true,
 	"streamOpen": true, "streamSend": true, "streamRecv": true, "streamClose": true,
-	"end": true,
+	"end": true, "check": true,
 }
 
 var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
 	"method": true, "headers": true, "body": true, "expectStatus": true,
-	"onError": true,
+	"onError": true, "checks": true, "payload": true,
 }
 
 // failClassOp is the failure class an op step records when its operation
@@ -616,6 +636,9 @@ func (b *builder) emitStep(n *yNode, field string, slots uint32) {
 	switch verb {
 	case "op":
 		b.emitOp(n, field, name, slots)
+		b.emitOpChecks(n, field, slots)
+	case "check":
+		b.emitCheck(val, vfield, name, slots)
 	case "set":
 		b.emitSet(val, vfield, name, slots)
 	case "assert":
@@ -698,6 +721,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 			return
 		}
 		st.Kind = s
+		b.checkAdapterKind(opName, s, k, field)
 	}
 	url := ""
 	urlNode := n.get("url")
@@ -722,7 +746,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 			}
 		}
 	}
-	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil {
+	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil || n.get("payload") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
 	} else {
 		// A bare URL keeps its original one-template form, so plans that
@@ -833,16 +857,45 @@ func (b *builder) emitAssert(n *yNode, field, name string, slots uint32) {
 		return
 	}
 	st := &planv0.Step{Opcode: planv0.Opcode_ASSERT}
+	if name != "" {
+		// Names the step in the run's failure breakdown.
+		st.Kind = "assert:" + name
+	}
 	if id, ok := b.compileExpr(s, slots, n, field); ok {
 		st.ExprId = id
 	}
 	b.addStep(st, n, field, name)
 }
 
+// pauseRangeKind is the PAUSE step kind for a ranged pause with upper bound
+// hi: interp.PauseRangePrefix plus the bound in nanoseconds. Spelled out
+// here because interp's tests import the compiler.
+func pauseRangeKind(hi time.Duration) string {
+	return "uniform:" + strconv.FormatInt(int64(hi), 10)
+}
+
 func (b *builder) emitPause(n *yNode, field, name string) {
+	// "pause: 1s-3s" waits a uniformly drawn time in the range, like
+	// Locust's between(1, 3); the draw is deterministic for the run seed.
+	if s, isStr := n.str(); isStr {
+		if lo, hi, isRange := strings.Cut(strings.TrimSpace(s), "-"); isRange && lo != "" {
+			a, err1 := time.ParseDuration(strings.TrimSpace(lo))
+			z, err2 := time.ParseDuration(strings.TrimSpace(hi))
+			if err1 != nil || err2 != nil || a < 0 || z < a {
+				b.diagf(n, "PF009", field, "pause range %q must be MIN-MAX durations with MIN <= MAX, such as 1s-3s", s)
+				return
+			}
+			st := &planv0.Step{Opcode: planv0.Opcode_PAUSE, TimeoutNano: a.Nanoseconds()}
+			if z > a {
+				st.Kind = pauseRangeKind(z)
+			}
+			b.addStep(st, n, field, name)
+			return
+		}
+	}
 	d, ok := durationNanos(n)
 	if !ok {
-		b.diagf(n, "PF009", field, "pause must be a duration")
+		b.diagf(n, "PF009", field, "pause must be a duration such as 1s, or a range such as 1s-3s")
 		return
 	}
 	b.addStep(&planv0.Step{Opcode: planv0.Opcode_PAUSE, TimeoutNano: d}, n, field, name)
@@ -1271,8 +1324,14 @@ func (b *builder) buildThresholds(doc *yNode) {
 				b.diagf(mn, "PF006", field+".metric", "metric %d names no step %q in scenario %q, so it records nothing and the threshold could not be judged", mn.uintV, m.GetStep(), m.GetScenario())
 				continue
 			}
+		} else if s, isStr := mn.str(); isStr && (s == checkMeasure || strings.HasPrefix(s, checkMeasure+".")) {
+			id, ok := b.checkThresholdMetric(mn, field+".metric")
+			if !ok {
+				continue
+			}
+			th.MetricId = id
 		} else {
-			b.diagf(mn, "PF009", field+".metric", "metric must be an integer")
+			b.diagf(mn, "PF009", field+".metric", "metric must be an integer, \"checks\" or \"checks.<name>\"")
 			continue
 		}
 		if !b.takeString(item, "statistic", field, &th.Statistic) ||
@@ -1284,6 +1343,9 @@ func (b *builder) buildThresholds(doc *yNode) {
 			b.diagf(item.get("statistic"), "PF009", field+".statistic", "unknown statistic %q (want %s)", th.Statistic, strings.Join(verdict.Statistics, ", "))
 			continue
 		}
+		if !b.checkThresholdStatistic(item, field, th.MetricId, th.Statistic) {
+			continue
+		}
 		if !verdict.KnownComparison(th.Comparison) {
 			b.diagf(item.get("comparison"), "PF009", field+".comparison", "unknown comparison %q (want lte, lt, gte or gt)", th.Comparison)
 			continue
@@ -1292,8 +1354,20 @@ func (b *builder) buildThresholds(doc *yNode) {
 			b.diagf(item.get("window"), "PF009", field+".window", "%v", err)
 			continue
 		}
-		if ln := item.get("limit"); ln != nil {
+		ln := item.get("limit")
+		if ln == nil || ln.kind == yNull {
+			// A threshold without a limit would compare against 0 and
+			// fail (or pass) for a reason nobody wrote down.
+			b.diagf(item, "PF009", field+".limit", "threshold requires limit")
+			continue
+		}
+		{
 			f, ok := ln.float64()
+			if ok && timeStatistic(th.Statistic) {
+				// "limit: 250" on a latency would be 250 nanoseconds.
+				b.diagf(ln, "PF009", field+".limit", "%s limit %s needs a unit: write a duration such as 250ms or 2s (a bare number would be read as nanoseconds)", th.Statistic, strconv.FormatFloat(f, 'f', -1, 64))
+				continue
+			}
 			if !ok {
 				if s, isStr := ln.str(); isStr {
 					f, ok = parseLimit(s)
@@ -1320,6 +1394,16 @@ func knownMeasure(m string) bool {
 		if x == m {
 			return true
 		}
+	}
+	return false
+}
+
+// timeStatistic reports whether a threshold statistic reads a time
+// histogram, so its limit is a duration.
+func timeStatistic(stat string) bool {
+	switch stat {
+	case "min", "max", "mean", "p50", "p75", "p90", "p95", "p99", "p999":
+		return true
 	}
 	return false
 }
@@ -1382,6 +1466,14 @@ func (b *builder) buildDataSources(doc *yNode) {
 		}
 		if ds.SelectionMode != "" && !oneOf(ds.SelectionMode, dataModes...) {
 			b.diagf(item.get("selection"), "PF009", field+".selection", "unknown selection %q (want %s)", ds.SelectionMode, strings.Join(dataModes, ", "))
+			continue
+		}
+		if ds.PartitionRule != "" && !oneOf(ds.PartitionRule, data.Partitions...) {
+			b.diagf(item.get("partition"), "PF009", field+".partition", "unknown partition %q (want %s)", ds.PartitionRule, strings.Join(data.Partitions, ", "))
+			continue
+		}
+		if ds.SelectionMode == "unique" && (ds.PartitionRule == "none" || ds.PartitionRule == "shared") {
+			b.diagf(item.get("partition"), "PF009", field+".partition", "selection unique cannot use partition %s: every shard would send every row", ds.PartitionRule)
 			continue
 		}
 		b.plan.DataSources = append(b.plan.DataSources, ds)
@@ -1589,7 +1681,7 @@ func (b *builder) usersWorkload(n *yNode, field string) (string, bool) {
 		return d, true
 	}
 	think, ok := dur("think")
-	if !ok {
+	if !ok || !b.checkUsersDuration(n, field, "think", think) {
 		return "", false
 	}
 	var s string
@@ -1649,7 +1741,7 @@ func (b *builder) usersWorkload(n *yNode, field string) (string, bool) {
 			return "", false
 		}
 		ramp, ok := dur("rampUp")
-		if !ok {
+		if !ok || !b.checkUsersDuration(n, field, "rampUp", ramp) {
 			return "", false
 		}
 		s = fmt.Sprintf("vus:%d", count)
@@ -1727,6 +1819,7 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 			add(`,"expect_status":["` + strings.Join(codes, `","`) + `"]`)
 		}
 	}
+	segs = append(segs, b.payloadSegments(n.get("payload"), slots, field+".payload")...)
 	add("}")
 	id := uint32(len(b.plan.Templates))
 	b.plan.Templates = append(b.plan.Templates, &planv0.Template{Segments: mergeLiterals(segs)})

@@ -119,7 +119,7 @@ func TestDescriptorOmitsStep(t *testing.T) {
 		t.Fatalf("descriptor %+v", d)
 	}
 	kinds := d.GetKinds()
-	if len(kinds) != 1 || kinds[0].GetName() != "websocket" || kinds[0].GetInteractionShape() != "Call" {
+	if len(kinds) != 5 || kinds[0].GetName() != "websocket" || kinds[0].GetInteractionShape() != "Call" {
 		t.Fatalf("kinds %+v", kinds)
 	}
 	for _, k := range kinds {

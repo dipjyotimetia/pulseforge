@@ -5,26 +5,46 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PulseForge controller</title>
 <style>
-  :root { color-scheme: light dark; --fg:#1b1f24; --muted:#59636e; --line:#d1d9e0; --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700; --bg:#fff; }
-  @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --muted:#9198a1; --line:#3d444d; --ok:#3fb950; --bad:#f85149; --warn:#d29922; --bg:#0d1117; } }
-  body { font: 14px/1.45 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 24px; max-width: 1100px; }
+  :root { color-scheme: light dark; --fg:#191919; --muted:#5f6368; --line:#e3e5e8; --axis:#c2c2c2; --ok:#0a7d1f; --bad:#b42318; --warn:#8a5a00; --bg:#f6f7f9; --card:#fff;
+    --s1:#257de0; --s2:#f47230; --s3:#00b894; --band: rgba(37,125,224,0.08); }
+  @media (prefers-color-scheme: dark) { :root { --fg:#efefef; --muted:#9c9c9c; --line:#303030; --axis:#474747; --ok:#53c556; --bad:#ff8a80; --warn:#fbb315; --bg:#0b0b0b; --card:#191919;
+    --s1:#338ced; --s2:#e76624; --s3:#00a888; } }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); margin: 0; }
+  main { padding: 24px; max-width: 1400px; margin: 0 auto; }
   h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: var(--muted); margin-bottom: 20px; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
-  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin-bottom: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .tile, .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
   .tile .k { color: var(--muted); font-size: 12px; }
-  .tile .v { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .layout { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 16px; align-items: start; }
+  @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } }
+  .charts { display: grid; gap: 16px; }
+  .scroll { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th:first-child, td:first-child, .l { text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em; }
   .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
-  form { display: flex; gap: 8px; margin-bottom: 20px; }
-  input { flex: 1; padding: 6px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
-  button { padding: 6px 12px; font: inherit; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+  form { display: flex; gap: 8px; margin-bottom: 16px; max-width: 640px; }
+  input { flex: 1; padding: 6px 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: inherit; }
+  button { padding: 6px 12px; font: inherit; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: inherit; cursor: pointer; }
   #err { color: var(--bad); margin-bottom: 12px; }
+  svg { width: 100%; height: auto; display: block; }
+  svg .grid { stroke: var(--line); } svg .axis { stroke: var(--axis); }
+  svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  svg .line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+  .l1 { stroke: var(--s1); } .l2 { stroke: var(--s2); } .l3 { stroke: var(--s3); }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 4px; padding-left: 56px; }
+  .key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .k1 { background: var(--s1); } .k2 { background: var(--s2); } .k3 { background: var(--s3); }
+  .empty { color: var(--muted); font-size: 13px; padding: 20px 0; text-align: center; }
 </style>
 </head>
 <body>
+<main>
 <h1>PulseForge controller</h1>
 <div class="sub" id="sub">Paste an operator or viewer token to watch the run.</div>
 <form id="f"><input id="tok" type="password" placeholder="viewer:name:hex token" autocomplete="off"><button>Watch</button></form>
@@ -32,19 +52,36 @@
 <div class="tiles">
   <div class="tile"><div class="k">Phase</div><div class="v" id="phase">-</div></div>
   <div class="tile"><div class="k">Time left</div><div class="v" id="left">-</div></div>
+  <div class="tile"><div class="k">Requests/s</div><div class="v" id="rps">-</div></div>
+  <div class="tile"><div class="k">Errors</div><div class="v" id="errors">-</div></div>
+  <div class="tile"><div class="k">p95 (slowest worker)</div><div class="v" id="p95">-</div></div>
+  <div class="tile"><div class="k">In flight / VUs</div><div class="v" id="inflight">-</div></div>
+  <div class="tile"><div class="k">Missed arrivals</div><div class="v" id="missed">-</div></div>
   <div class="tile"><div class="k">Workers active</div><div class="v" id="active">-</div></div>
   <div class="tile"><div class="k">Uploads</div><div class="v" id="uploads">-</div></div>
   <div class="tile"><div class="k">Failovers</div><div class="v" id="failovers">-</div></div>
   <div class="tile"><div class="k">Verdict</div><div class="v" id="verdict">-</div></div>
 </div>
-<table>
-  <thead><tr><th>Worker</th><th>Slot</th><th>Shard</th><th>Lease</th><th>Last heartbeat</th><th>Clock offset</th><th>Uploaded</th></tr></thead>
-  <tbody id="rows"></tbody>
-</table>
+<div class="layout">
+  <div class="charts">
+    <div class="card"><h2>Throughput</h2><div id="c-rps"></div><div class="legend"><span><span class="key k1"></span>requests/s</span><span><span class="key k2"></span>errors/s</span></div></div>
+    <div class="card"><h2>Latency p95 (slowest worker, last second)</h2><div id="c-p95"></div></div>
+  </div>
+  <div class="card scroll">
+    <h2>Workers</h2>
+    <table>
+      <thead><tr><th>Worker</th><th>Slot</th><th>Shard</th><th class="l">Lease</th><th>Req/s</th><th>Requests</th><th>Errors</th><th>p95</th><th>In flight</th><th>Heartbeat</th><th>Clock offset</th><th>Uploaded</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</div>
+</main>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
   const verdicts = {0: ["pass", "ok"], 1: ["objective fail", "bad"], 2: ["invalid", "bad"], 3: ["tool error", "warn"]};
+  const keep = 300; // five minutes at one sample a second
+  const hist = [];
   let token = sessionStorage.getItem("pf-token") || "";
   let timer = null;
   $("tok").value = token;
@@ -54,9 +91,12 @@
     sessionStorage.setItem("pf-token", token);
     poll();
   });
+  const num = (v) => Number(v || 0);
+  const fmt = (v) => v >= 1000 ? Math.round(v).toLocaleString("en-US") : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2).replace(/\.?0+$/, "") || "0";
+  const ms = (ns) => { const v = num(ns) / 1e6; return v ? (v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : v.toFixed(0)) + " ms" : "-"; };
   const clock = (off, rtt) => {
-    const ms = (v) => Number(v || 0) / 1e6;
-    return (ms(off) >= 0 ? "+" : "") + ms(off).toFixed(1) + " ms \u00b1" + (ms(rtt) / 2).toFixed(1);
+    const m = (v) => num(v) / 1e6;
+    return (m(off) >= 0 ? "+" : "") + m(off).toFixed(1) + " ms ±" + (m(rtt) / 2).toFixed(1);
   };
   const ago = (ns) => {
     if (!ns || ns === "0") return "-";
@@ -64,27 +104,87 @@
     return s < 1 ? "now" : s.toFixed(0) + "s ago";
   };
   const cell = (text, cls) => { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; return td; };
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (name, attrs, text) => { const n = document.createElementNS(NS, name); for (const k in attrs) n.setAttribute(k, attrs[k]); if (text != null) n.textContent = text; return n; };
+  function nice(max) {
+    if (!(max > 0)) return [1, 0.25];
+    const raw = max / 4, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    let step = mag;
+    for (const m of [1, 2, 2.5, 5, 10]) { step = m * mag; if (step >= raw) break; }
+    return [Math.ceil(max / step) * step, step];
+  }
+  // chart draws series of [t, y] (t in ms since epoch) as SVG lines.
+  function chart(target, series, unit) {
+    const W = 560, H = 190, L = 56, R = 10, T = 10, B = 24, pw = W - L - R, ph = H - T - B;
+    const box = $(target);
+    if (hist.length < 2) { box.innerHTML = '<p class="empty">Waiting for live data from the workers.</p>'; return; }
+    const t0 = hist[0].t, t1 = hist[hist.length - 1].t, span = Math.max(t1 - t0, 1000);
+    let ymax = 0;
+    for (const s of series) for (const p of s.pts) if (p[1] > ymax) ymax = p[1];
+    const [top, step] = nice(ymax);
+    const sx = (t) => L + pw * (t - t0) / span, sy = (y) => T + ph * (1 - y / top);
+    const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": target});
+    for (let v = 0; v <= top + step / 2; v += step) {
+      svg.append(el("line", {class: "grid", x1: L, x2: W - R, y1: sy(v), y2: sy(v)}));
+      svg.append(el("text", {x: L - 6, y: sy(v) + 4, "text-anchor": "end"}, fmt(v) + unit));
+    }
+    svg.append(el("line", {class: "axis", x1: L, x2: W - R, y1: T + ph, y2: T + ph}));
+    const secs = span / 1000, ticks = [5, 10, 15, 30, 60, 120, 300].find((s) => secs / s <= 6) || 600;
+    for (let s = 0; s <= secs; s += ticks) {
+      const ago = Math.round(secs - s);
+      svg.append(el("text", {x: sx(t0 + s * 1000), y: H - 6, "text-anchor": "middle"}, ago ? "-" + ago + "s" : "now"));
+    }
+    series.forEach((s, i) => {
+      let d = "";
+      for (const p of s.pts) if (p[1] != null) d += (d ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1);
+      if (d) svg.append(el("path", {class: "line l" + (i + 1), d}));
+    });
+    box.replaceChildren(svg);
+  }
   function render(st) {
     $("sub").textContent = "Run " + (st.runId || "-");
     $("phase").textContent = st.phase || "-";
     const end = Number(BigInt(st.hardEndUnixNano || "0") / 1000000n);
     $("left").textContent = end ? Math.max(0, (end - Date.now()) / 1000).toFixed(0) + "s" : "-";
     const workers = st.workers || [];
+    const f = st.fleet || {};
+    const reporting = num(f.reportingWorkers) > 0;
+    $("rps").textContent = reporting ? fmt(num(f.requestsPerSecond)) : "-";
+    const req = num(f.requests), errs = num(f.errors);
+    $("errors").textContent = reporting ? errs.toLocaleString("en-US") + (req ? " (" + (100 * errs / req).toFixed(1) + "%)" : "") : "-";
+    $("errors").className = "v" + (errs > 0 ? " bad" : "");
+    $("p95").textContent = reporting ? ms(f.p95MaxNano) : "-";
+    $("inflight").textContent = reporting ? num(f.inFlight) + (num(f.vus) ? " / " + num(f.vus) : "") : "-";
+    $("missed").textContent = reporting ? num(f.missed).toLocaleString("en-US") : "-";
+    $("missed").className = "v" + (num(f.missed) > 0 ? " warn" : "");
     $("active").textContent = workers.filter((w) => w.lease === "active").length;
     $("uploads").textContent = (st.slotsUploaded || 0) + (st.slots ? " / " + st.slots : "");
     $("failovers").textContent = st.failovers || 0;
     const v = st.verdictReady ? verdicts[st.exitCode] || ["exit " + st.exitCode, "warn"] : ["pending", ""];
     $("verdict").textContent = v[0];
     $("verdict").className = "v " + v[1];
+    if (reporting && (st.phase === "running" || st.phase === "paused" || st.phase === "finalizing")) {
+      hist.push({t: Date.now(), rps: num(f.requestsPerSecond), eps: num(f.errorsPerSecond), p95: num(f.p95MaxNano) / 1e6 || null});
+      if (hist.length > keep) hist.shift();
+    }
+    chart("c-rps", [{pts: hist.map((h) => [h.t, h.rps])}, {pts: hist.map((h) => [h.t, h.eps])}], "/s");
+    chart("c-p95", [{pts: hist.map((h) => [h.t, h.p95])}], " ms");
     const rows = $("rows");
     rows.replaceChildren();
     for (const w of workers) {
+      const p = w.progress || null;
+      const win = p ? num(p.windowNano) / 1e9 : 0;
       const tr = document.createElement("tr");
       tr.append(
         cell(w.workerId + (w.evicted ? " (replaced)" : "")),
         cell(w.slot >= 0 ? String(w.slot) : "-"),
         cell((w.shardId || 0) + "/" + (w.shardCount || 1)),
-        cell(w.lease || "-", w.lease === "active" ? "ok" : (w.lease ? "warn" : "")),
+        cell(w.lease || "-", "l " + (w.lease === "active" ? "ok" : (w.lease ? "warn" : ""))),
+        cell(p && win ? fmt(num(p.windowOps) / win) : "-"),
+        cell(p ? num(p.completedOps).toLocaleString("en-US") : "-"),
+        cell(p ? num(p.errors).toLocaleString("en-US") : "-", p && num(p.errors) ? "bad" : ""),
+        cell(p ? ms(p.windowP95Nano) : "-"),
+        cell(p ? String(num(p.inFlight)) : "-"),
         cell(ago(w.lastHeartbeatUnixNano)),
         cell(w.clockMeasured ? clock(w.clockOffsetNano, w.clockRttNano) : "-"),
         cell(w.uploaded ? "yes" : "no", w.uploaded ? "ok" : ""));

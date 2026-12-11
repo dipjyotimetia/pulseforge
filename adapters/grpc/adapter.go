@@ -2,12 +2,10 @@ package grpcadapter
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"net"
 	"strconv"
 	"strings"
@@ -17,6 +15,8 @@ import (
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
+	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -26,11 +26,12 @@ import (
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const (
 	contractVersion = "0.1.0"
-	payloadSchema   = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"message_b64":{"type":"string"},"body":{"type":"string"},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target","method"]}`
+	payloadSchema   = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"message_b64":{"type":"string"},"body":{"type":"string"},"json":{},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target","method"]}`
 )
 
 // monoOrigin anchors outcome timestamps to a monotonic clock.
@@ -51,6 +52,7 @@ type Adapter struct {
 	conns    map[string]*connSet
 	pol      policy
 	shut     bool
+	reflect  reflectionCache
 }
 
 // connSet is a pool of client connections to one target. Calls take them in
@@ -74,7 +76,19 @@ type policy struct {
 	lab   bool
 	tls   bool
 	conns int
+	// tlsSet is the tls block: CA, client certificate, server name.
+	tlsSet *tlsconf.Set
+	// timeout bounds a call whose op carries no deadline of its own.
+	timeout time.Duration
+	// protoset describes methods for JSON requests; reflection, when on,
+	// asks the server for methods the protoset does not have.
+	protoset   *schema
+	reflection bool
 }
+
+// defaultCallTimeout bounds calls from steps that set no timeout, so a
+// black-holed target cannot hold a user until the hard end.
+const defaultCallTimeout = 60 * time.Second
 
 type pooledConn struct {
 	conn *grpc.ClientConn
@@ -90,12 +104,19 @@ type requestPayload struct {
 	Metadata   map[string]string `json:"metadata"`
 	TLS        *bool             `json:"tls"`
 	Authority  string            `json:"authority"`
+	// JSON is the request as protobuf JSON: an object, or a string that
+	// holds one. The method's schema comes from the protoset or from
+	// server reflection.
+	JSON json.RawMessage `json:"json"`
 }
 
 type captured struct {
 	GRPCCode   string `json:"grpc_code"`
 	Body       string `json:"body"`
 	MessageB64 string `json:"message_b64"`
+	// JSON is the response as protobuf JSON when the method's schema is
+	// known, so captures can use /json/<field>.
+	JSON json.RawMessage `json:"json,omitempty"`
 }
 
 // rawCodec sends and receives raw protobuf bytes while advertising the proto
@@ -200,13 +221,61 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		}
 		conns = n
 	}
-	a.pol = policy{
-		allow: allow,
-		lab:   flagTrue(config["lab"]),
-		tls:   flagTrue(config["tls"]),
-		conns: conns,
-	}
 	a.mu.Unlock()
+	tlsSet, err := tlsconf.Parse(config)
+	if err != nil {
+		return err
+	}
+	// A tls block implies TLS unless tls: false says otherwise.
+	useTLS, err := tlsconf.Enabled(config, "tls", tlsSet.Configured)
+	if err != nil {
+		return err
+	}
+	timeout := defaultCallTimeout
+	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return fmt.Errorf("default_timeout: invalid")
+		}
+		timeout = d
+	}
+	reflection, err := tlsconf.Enabled(config, "reflection", true)
+	if err != nil {
+		return err
+	}
+	var ps *schema
+	if raw := strings.TrimSpace(config["protoset"]); raw != "" {
+		var paths []string
+		for _, p := range strings.Split(raw, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		if ps, err = loadProtosets(paths); err != nil {
+			return err
+		}
+	}
+	a.mu.Lock()
+	a.pol = policy{
+		allow:      allow,
+		lab:        flagTrue(config["lab"]),
+		tls:        useTLS,
+		conns:      conns,
+		tlsSet:     tlsSet,
+		timeout:    timeout,
+		protoset:   ps,
+		reflection: reflection,
+	}
+	// Connections carry the TLS settings they were made with.
+	old := a.conns
+	a.conns = map[string]*connSet{}
+	a.reflect = reflectionCache{}
+	a.mu.Unlock()
+	for _, set := range old {
+		for _, pc := range set.conns {
+			_ = pc.conn.Close()
+		}
+	}
 	return nil
 }
 
@@ -256,9 +325,12 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if err := pol.vet(host); err != nil {
 		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
 	}
-	raw, err := encodeRequest(payload)
-	if err != nil {
-		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
+	if _, has := ctx.Deadline(); !has && pol.timeout > 0 {
+		// Only when the step set no timeout (and the engine no default),
+		// so a deadline is never wrapped twice.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, pol.timeout)
+		defer cancel()
 	}
 
 	useTLS := pol.tls
@@ -272,6 +344,27 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	pc, err := a.connFor(payload.Target, mode, strings.TrimSpace(payload.Authority), useTLS, pol)
 	if err != nil {
 		return failOutcome(ctx, op, dispatched, err, nil, 0, 0), nil
+	}
+
+	var (
+		raw   []byte
+		sch   *schema
+		mdesc protoreflect.MethodDescriptor
+	)
+	if len(payload.JSON) > 0 && string(payload.JSON) != "null" {
+		sch, mdesc, err = a.describe(ctx, pc, payload.Target+"|"+mode, payload.Method, pol)
+		if err != nil {
+			if ctx.Err() != nil {
+				return failOutcome(ctx, op, dispatched, ctx.Err(), nil, 0, 0), nil
+			}
+			return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
+		}
+		raw, err = sch.encodeJSON(mdesc, jsonBody(payload.JSON))
+	} else {
+		raw, err = encodeRequest(payload)
+	}
+	if err != nil {
+		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), 0, 0), nil
 	}
 
 	md := metadata.New(payload.Metadata)
@@ -300,7 +393,53 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 			connectNS = up.Sub(start).Nanoseconds()
 		}
 	}
-	return failOutcome(ctx, op, dispatched, invokeErr, &resp, connectNS, ttfb), nil
+	out := failOutcome(ctx, op, dispatched, invokeErr, &resp, connectNS, ttfb)
+	if mdesc != nil && invokeErr == nil {
+		out.CapturesJson = captureWith(codes.OK, resp, sch.decodeJSON(mdesc, resp))
+	}
+	return out, nil
+}
+
+// describe finds the schema of method: in the protoset, else by server
+// reflection on the call's own connection.
+func (a *Adapter) describe(ctx context.Context, pc *pooledConn, connKey, method string, pol policy) (*schema, protoreflect.MethodDescriptor, error) {
+	var perr error
+	if pol.protoset != nil {
+		md, err := pol.protoset.method(method)
+		if err == nil {
+			return pol.protoset, md, nil
+		}
+		perr = err
+	}
+	if !pol.reflection {
+		if perr == nil {
+			perr = errors.New("json request needs a protoset or server reflection")
+		}
+		return nil, nil, perr
+	}
+	svc, _, err := splitMethod(method)
+	if err != nil {
+		return nil, nil, err
+	}
+	sch, err := a.reflect.get(ctx, connKey+"|"+svc, pc.conn, svc)
+	if err != nil {
+		return nil, nil, err
+	}
+	md, err := sch.method(method)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sch, md, nil
+}
+
+// jsonBody accepts the request as a JSON object or as a string holding one,
+// since templated plans usually carry it as a string.
+func jsonBody(raw json.RawMessage) []byte {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return []byte(s)
+	}
+	return raw
 }
 
 // Shutdown closes pooled connections. A second call is a no-op.
@@ -349,7 +488,7 @@ func (a *Adapter) connFor(target, mode, authority string, useTLS bool, pol polic
 	}
 	set := &connSet{}
 	for i := 0; i < n; i++ {
-		pc, err := newConn(target, authority, useTLS, pol.lab)
+		pc, err := newConn(target, authority, useTLS, pol)
 		if err != nil {
 			for _, c := range set.conns {
 				_ = c.conn.Close()
@@ -362,10 +501,20 @@ func (a *Adapter) connFor(target, mode, authority string, useTLS bool, pol polic
 	return set.pick(), nil
 }
 
-func newConn(target, authority string, useTLS, lab bool) (*pooledConn, error) {
+func newConn(target, authority string, useTLS bool, pol policy) (*pooledConn, error) {
+	lab := pol.lab
 	var creds credentials.TransportCredentials
 	if useTLS {
-		creds = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+		host, _ := hostOf(target)
+		cfg := pol.tlsSet.For(host)
+		if cfg.ServerName == "" && authority != "" {
+			if h, _, err := net.SplitHostPort(authority); err == nil {
+				cfg.ServerName = h
+			} else {
+				cfg.ServerName = authority
+			}
+		}
+		creds = credentials.NewTLS(cfg)
 	} else {
 		creds = insecure.NewCredentials()
 	}
@@ -560,6 +709,10 @@ func classify(ctx context.Context, err error) (adapterv0.Status, codes.Code, str
 }
 
 func capture(code codes.Code, raw []byte) []byte {
+	return captureWith(code, raw, nil)
+}
+
+func captureWith(code codes.Code, raw []byte, js json.RawMessage) []byte {
 	body := ""
 	if len(raw) > 0 {
 		body = field1String(raw)
@@ -568,6 +721,7 @@ func capture(code codes.Code, raw []byte) []byte {
 		GRPCCode:   code.String(),
 		Body:       body,
 		MessageB64: base64.StdEncoding.EncodeToString(raw),
+		JSON:       js,
 	})
 	if err != nil {
 		return []byte(`{"grpc_code":"","body":"","message_b64":""}`)

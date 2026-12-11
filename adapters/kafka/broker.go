@@ -3,12 +3,19 @@ package kafka
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/sasl"
+	"github.com/twmb/franz-go/pkg/sasl/plain"
+	"github.com/twmb/franz-go/pkg/sasl/scram"
 )
 
 // Record is one Kafka message addressed by topic, partition, and offset.
@@ -154,34 +161,95 @@ func (c *closableClient) Close() {
 }
 
 type franzBroker struct {
-	mu       sync.Mutex
-	brokers  []string
-	clientID string
-	prod     *closableClient
-	cons     []*closableClient
-	closed   bool
+	mu   sync.Mutex
+	base []kgo.Opt
+	prod *closableClient
+	cons []*closableClient
+	// closed is set by Close.
+	closed bool
+}
+
+// FranzConfig is a real cluster's connection settings.
+type FranzConfig struct {
+	Brokers  []string
+	ClientID string
+	// TLS, when set, dials brokers over TLS with this config.
+	TLS *tls.Config
+	// SASLMechanism is PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512; empty for
+	// none.
+	SASLMechanism string
+	SASLUser      string
+	SASLPassword  string
 }
 
 // NewFranz returns a broker that produces with kgo.ProduceSync and consumes
 // with PollFetches. brokers must be non-empty; tests should not call this.
 func NewFranz(brokers []string, clientID string) (Broker, error) {
-	seeds := compactBrokers(brokers)
+	return NewFranzConfig(FranzConfig{Brokers: brokers, ClientID: clientID})
+}
+
+// NewFranzConfig is NewFranz with TLS and SASL. Brokers are dialed through
+// netguard, so a broker (or an address one advertises) cannot lead to a
+// metadata or link-local address.
+func NewFranzConfig(c FranzConfig) (Broker, error) {
+	seeds := compactBrokers(c.Brokers)
 	if len(seeds) == 0 {
 		return nil, errors.New("kafka: brokers required")
 	}
-	opts := []kgo.Opt{kgo.SeedBrokers(seeds...)}
-	if clientID != "" {
-		opts = append(opts, kgo.ClientID(clientID))
+	opts := []kgo.Opt{kgo.SeedBrokers(seeds...), kgo.Dialer(guardedDial(c.TLS))}
+	if c.ClientID != "" {
+		opts = append(opts, kgo.ClientID(c.ClientID))
+	}
+	if c.SASLMechanism != "" {
+		m, err := saslMechanism(c.SASLMechanism, c.SASLUser, c.SASLPassword)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, kgo.SASL(m))
 	}
 	cl, err := kgo.NewClient(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return &franzBroker{
-		brokers:  seeds,
-		clientID: clientID,
-		prod:     &closableClient{cl: cl},
-	}, nil
+	return &franzBroker{base: opts, prod: &closableClient{cl: cl}}, nil
+}
+
+func saslMechanism(name, user, pass string) (sasl.Mechanism, error) {
+	if user == "" {
+		return nil, errors.New("kafka: sasl username required")
+	}
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "PLAIN":
+		return plain.Auth{User: user, Pass: pass}.AsMechanism(), nil
+	case "SCRAM-SHA-256":
+		return scram.Auth{User: user, Pass: pass}.AsSha256Mechanism(), nil
+	case "SCRAM-SHA-512":
+		return scram.Auth{User: user, Pass: pass}.AsSha512Mechanism(), nil
+	}
+	return nil, fmt.Errorf("kafka: sasl mechanism %q: want PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512", name)
+}
+
+// guardedDial vets broker addresses with netguard, then adds TLS.
+func guardedDial(tlsCfg *tls.Config) func(ctx context.Context, network, host string) (net.Conn, error) {
+	guard := &netguard.Dialer{Net: net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := guard.DialContext(ctx, network, addr)
+		if err != nil || tlsCfg == nil {
+			return conn, err
+		}
+		cfg := tlsCfg.Clone()
+		if cfg.ServerName == "" {
+			if h, _, err := net.SplitHostPort(addr); err == nil {
+				cfg.ServerName = h
+			}
+		}
+		tc := tls.Client(conn, cfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return tc, nil
+	}
 }
 
 func (f *franzBroker) Produce(ctx context.Context, rec Record) (Record, error) {
@@ -222,22 +290,17 @@ func (f *franzBroker) Consume(ctx context.Context, topic, group string) (<-chan 
 		f.mu.Unlock()
 		return nil, errBrokerClosed
 	}
-	seeds := append([]string(nil), f.brokers...)
-	clientID := f.clientID
+	opts := append([]kgo.Opt(nil), f.base...)
 	f.mu.Unlock()
 
-	opts := []kgo.Opt{
-		kgo.SeedBrokers(seeds...),
+	opts = append(opts,
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumerGroup(group),
 		// Commit only records handed to the reader. Plain autocommit commits
 		// whatever was polled, so records fetched but dropped on cancel
 		// would be lost to the group's next consumer.
 		kgo.AutoCommitMarks(),
-	}
-	if clientID != "" {
-		opts = append(opts, kgo.ClientID(clientID))
-	}
+	)
 	cl, err := kgo.NewClient(opts...)
 	if err != nil {
 		return nil, err

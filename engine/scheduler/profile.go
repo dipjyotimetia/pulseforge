@@ -132,10 +132,13 @@ func (p profile) offset(k uint64) int64 {
 // iteration and then waits.
 type VUs struct {
 	// Users is the most users ever active: the goroutines to start.
-	Users  int
-	Think  time.Duration
-	Start  int
-	Stages []VUStage
+	Users int
+	// Think is the pause after each iteration. With ThinkMax above it the
+	// pause is drawn uniformly from [Think, ThinkMax] (see ThinkFor).
+	Think    time.Duration
+	ThinkMax time.Duration
+	Start    int
+	Stages   []VUStage
 }
 
 // VUStage moves the user target linearly to Target over Dur.
@@ -149,8 +152,13 @@ type VUStage struct {
 //	vus:N[,think=DUR][,rampUp=DUR]          N users, optionally started evenly over rampUp
 //	vustages:START,DUR:N[,DUR:N...][,think=DUR]  user target following stages
 //
-// ok is false for any other workload.
+// think may be a range, "think=1s-3s": each pause is drawn uniformly from
+// it. A ",gracefulStop=DUR" option (see GracefulStop) is accepted and
+// ignored here. ok is false for any other workload.
 func ParseVUs(workload string) (VUs, bool, error) {
+	if rest, _, _, gerr := splitGraceful(workload); gerr == nil {
+		workload = rest
+	}
 	if body, ok := strings.CutPrefix(workload, "vustages:"); ok {
 		v, err := parseVUStages(body, workload)
 		return v, true, err
@@ -169,11 +177,11 @@ func ParseVUs(workload string) (VUs, bool, error) {
 		key, val, _ := strings.Cut(opt, "=")
 		switch key {
 		case "think":
-			d, err := time.ParseDuration(val)
-			if err != nil || d < 0 {
+			lo, hi, err := parseThink(val)
+			if err != nil {
 				return VUs{}, true, fmt.Errorf("scheduler: bad think time in %q", workload)
 			}
-			v.Think = d
+			v.Think, v.ThinkMax = lo, hi
 		case "rampUp":
 			d, err := time.ParseDuration(val)
 			if err != nil || d < 0 {
@@ -199,11 +207,11 @@ func parseVUStages(body, workload string) (VUs, error) {
 	v := VUs{Start: start, Users: start}
 	for _, p := range parts[1:] {
 		if val, ok := strings.CutPrefix(p, "think="); ok {
-			d, err := time.ParseDuration(val)
-			if err != nil || d < 0 {
+			lo, hi, err := parseThink(val)
+			if err != nil {
 				return VUs{}, fmt.Errorf("scheduler: bad think time in %q", workload)
 			}
-			v.Think = d
+			v.Think, v.ThinkMax = lo, hi
 			continue
 		}
 		ds, ts, ok := strings.Cut(p, ":")

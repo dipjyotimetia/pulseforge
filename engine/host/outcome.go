@@ -46,6 +46,15 @@ func applyDeadline(ctx context.Context, deadlineMono int64, grace time.Duration,
 }
 
 func outcomeFromCtx(ctx context.Context, req port.ExecuteRequest, clock port.Clock) *adapterv0.Outcome {
+	return outcomeFromCtxAt(ctx, req, clock, 0)
+}
+
+// outcomeFromCtxAt is the outcome of an op whose context ended. dispatched
+// is when the op was handed to the adapter on the host clock; zero means it
+// never was (it ended while waiting for a credit or a stream), and the end
+// time is used. Keeping the real dispatch time makes a timeout show up as
+// service time, not as scheduler lag with a service time of zero.
+func outcomeFromCtxAt(ctx context.Context, req port.ExecuteRequest, clock port.Clock, dispatched int64) *adapterv0.Outcome {
 	st := adapterv0.Status_CANCELLED
 	class := "cancelled"
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -57,24 +66,36 @@ func outcomeFromCtx(ctx context.Context, req port.ExecuteRequest, clock port.Clo
 		msg = err.Error()
 	}
 	now := monoNow(clock)
+	if dispatched <= 0 || dispatched > now {
+		dispatched = now
+	}
 	return &adapterv0.Outcome{
 		OpId:               req.OpID,
 		Status:             st,
 		ErrorClass:         class,
 		ErrorMessage:       msg,
-		DispatchedMonoNano: now,
+		DispatchedMonoNano: dispatched,
 		CompletedMonoNano:  now,
 	}
 }
 
 func faultOutcome(req port.ExecuteRequest, msg string, clock port.Clock) *adapterv0.Outcome {
+	return faultOutcomeAt(req, msg, clock, 0)
+}
+
+// faultOutcomeAt is an adapter fault for an op dispatched at dispatched
+// (zero: never dispatched, use the fault time).
+func faultOutcomeAt(req port.ExecuteRequest, msg string, clock port.Clock, dispatched int64) *adapterv0.Outcome {
 	now := monoNow(clock)
+	if dispatched <= 0 || dispatched > now {
+		dispatched = now
+	}
 	return &adapterv0.Outcome{
 		OpId:               req.OpID,
 		Status:             adapterv0.Status_ADAPTER_FAULT,
 		ErrorClass:         "adapter_fault",
 		ErrorMessage:       msg,
-		DispatchedMonoNano: now,
+		DispatchedMonoNano: dispatched,
 		CompletedMonoNano:  now,
 	}
 }

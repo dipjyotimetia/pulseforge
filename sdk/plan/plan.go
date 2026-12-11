@@ -10,7 +10,9 @@ import (
 
 const contractVersion = "0.1.0"
 
-// Builder accumulates one scenario, steps, and expressions.
+// Builder accumulates one scenario, steps, and expressions at the plan
+// level (opcodes and CEL). To build runnable plans with URLs, headers,
+// bodies, captures, metrics, thresholds and several scenarios, use NewPlan.
 type Builder struct {
 	name        string
 	hasScenario bool

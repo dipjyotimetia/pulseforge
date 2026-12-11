@@ -60,6 +60,21 @@ func (m *Manager) guardBodies(next http.Handler, limit int) http.Handler {
 				return
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, int64(limit)+(1<<20))
+			// Connect buffers the whole bundle before the handler runs, so
+			// a fleet uploading at the hard end would hold every bundle in
+			// memory at once. Admit a few at a time; the rest wait here,
+			// before their bodies are read.
+			if m.uploads != nil {
+				select {
+				case m.uploads <- struct{}{}:
+					defer func() { <-m.uploads }()
+				case <-r.Context().Done():
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"code":"unavailable","message":"upload queue: client went away"}`)
+					return
+				}
+			}
 		case workerv0connect.WorkerControlSessionProcedure:
 		default:
 			r.Body = http.MaxBytesReader(w, r.Body, smallRequestBytes)

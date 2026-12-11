@@ -89,7 +89,7 @@ func TestControllerPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = inW.Close()
-	code := cli.Execute([]string{"controller", "--listen", "127.0.0.1:0", "--secret", "test-secret", scenario})
+	code := cli.Execute([]string{"controller", "--listen", "127.0.0.1:0", "--secret", "test-secret-0123456789abcdef0123456789", scenario})
 	_ = outW.Close()
 	os.Stdin = oldIn
 	os.Stdout = oldOut
@@ -120,7 +120,7 @@ func TestAutoDistributedRun(t *testing.T) {
 		"  - name: ping\n    workload: constant:20/s\n    overload: Drop\n    slots: 1\n    inFlight: 4\n    steps:\n" +
 		"      - name: get\n        op: http\n        kind: get\n        url: " + srv.URL + "/\n        timeout: 2s\n      - end: true\n" +
 		"metrics:\n  - {scenario: ping, step: get, measure: latency_nano}\n" +
-		"thresholds:\n  - {metric: 0, statistic: p99, comparison: lte, limit: 2000000000}\n"
+		"thresholds:\n  - {metric: 0, statistic: p99, comparison: lte, limit: 2s}\n"
 	if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestAutoDistributedRun(t *testing.T) {
 	_ = lis.Close()
 	evidence := filepath.Join(dir, "evidence")
 
-	t.Setenv("PULSEFORGE_SECRET", "fleet-secret")
+	t.Setenv("PULSEFORGE_SECRET", "fleet-secret-0123456789abcdef0123456789")
 	ctrl := make(chan int, 1)
 	go func() {
 		ctrl <- cli.Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "2",
@@ -175,7 +175,7 @@ func TestAutoDistributedRun(t *testing.T) {
 		} `json:"validity"`
 		Objectives []struct {
 			Passed bool `json:"passed"`
-		} `json:"objectives"`
+		} `json:"thresholds"`
 	}
 	if err := json.Unmarshal(rawSummary, &summary); err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestControllerAbortIsNotSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = inW.Close()
-	if code := cli.Execute([]string{"controller", "--listen", "127.0.0.1:0", "--secret", "test-secret", "--evidence-dir", t.TempDir(), scenario}); code != 2 {
+	if code := cli.Execute([]string{"controller", "--listen", "127.0.0.1:0", "--secret", "test-secret-0123456789abcdef0123456789", "--evidence-dir", t.TempDir(), scenario}); code != 2 {
 		t.Fatalf("controller exit %d, want 2", code)
 	}
 }

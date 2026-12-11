@@ -81,11 +81,16 @@ type RenderInput struct {
 	// JoinSecretName is the Secret whose key "token" holds the run's join
 	// token (`pulseforge token --role join --subject <run id>`). Workers
 	// register with it and get a token of their own back, so no worker pod
-	// holds the auth secret. Empty is "pulseforge-join".
+	// holds the auth secret. Empty is "pulseforge-<run id>-join", so runs
+	// in one namespace do not share (or overwrite) a join token.
 	JoinSecretName string
 	// JoinToken, when set, renders the JoinSecretName Secret with this
 	// token. Leave it empty to reference a Secret created separately.
 	JoinToken string
+	// JoinNonce, when set, is passed to the controller as
+	// PULSEFORGE_JOIN_NONCE: it then accepts only join tokens minted with
+	// it. It is not a credential (minting needs the auth secret).
+	JoinNonce string
 	// Binary is the executable inside Image. Empty is "pulseforge".
 	Binary string
 	// EvidenceClaim is an optional PersistentVolumeClaim for the controller's
@@ -102,6 +107,45 @@ type RenderInput struct {
 	// CorrelatorSecret is the Secret whose key "token" the correlator
 	// requires as a bearer token. Empty is "pulseforge-correlator".
 	CorrelatorSecret string
+	// CorrelatorAllowNamespaces may also reach the correlator (for example
+	// the namespace of the system under test, which delivers callbacks).
+	// By default only this run's workers may.
+	CorrelatorAllowNamespaces []string
+
+	// InsecurePlaintext keeps the controller on plaintext h2c when
+	// TLSSecret is empty. Otherwise a throwaway CA and a controller
+	// certificate are generated at render time into a per-run Secret.
+	InsecurePlaintext bool
+	// MetricsNamespace and MetricsPodLabels name who may scrape the
+	// controller's and workers' /metrics through the NetworkPolicy.
+	// Both empty allows nobody (beyond the run's own workers).
+	MetricsNamespace string
+	MetricsPodLabels map[string]string
+	// ServiceMonitor renders a Prometheus Operator ServiceMonitor for the
+	// controller and a headless Service plus endpoint for worker metrics.
+	ServiceMonitor bool
+	// NodeSelector, Tolerations and PriorityClass apply to every pod.
+	NodeSelector  map[string]string
+	Tolerations   []Toleration
+	PriorityClass string
+	// ServiceAccount is the worker pods' service account, for cloud
+	// identity (IRSA, GKE Workload Identity, Azure Workload Identity).
+	// Empty is the namespace default.
+	ServiceAccount string
+	// WorkerResources and ControllerResources override the rendered
+	// requests and limits.
+	WorkerResources     ContainerResources
+	ControllerResources ContainerResources
+	// Linger keeps the controller pod running this long after the verdict,
+	// so its evidence (in an emptyDir by default) can still be read and
+	// its dashboard and /metrics stay up. Zero exits at once.
+	Linger time.Duration
+	// EvidenceSize, when set (for example "1Gi"), renders a per-run
+	// PersistentVolumeClaim for the controller's evidence. It is ignored
+	// when EvidenceClaim names an existing claim.
+	EvidenceSize string
+	// now is the render time (tests).
+	now func() time.Time
 }
 
 // Calibrate estimates per-worker CPU and memory, and the worker replica count.
@@ -142,28 +186,46 @@ func clamp(v, lo, hi int64) int {
 	return int(v)
 }
 
-// Render writes, in order: the scenario ConfigMap, the controller Service,
-// the controller Job, the worker Job, and (with Correlator) the correlator
-// Deployment. Image and at least one scenario file are required.
-// An empty namespace is pulseforge.
+// Render returns RenderManifest's YAML.
 func Render(in RenderInput) ([]byte, error) {
+	m, err := RenderManifest(in)
+	if err != nil {
+		return nil, err
+	}
+	return m.YAML, nil
+}
+
+// RenderManifest writes, in order: the scenario ConfigMap, the controller
+// Service, the controller Job, the worker Job, the PodDisruptionBudget, the
+// NetworkPolicies, and then the optional objects (correlator Service and
+// Job, the run's TLS Secret, join Secret, evidence claim, metrics Service
+// and ServiceMonitor). Image and at least one scenario file are required.
+// An empty namespace is pulseforge.
+func RenderManifest(in RenderInput) (Manifest, error) {
+	var m Manifest
 	if strings.TrimSpace(in.Image) == "" {
-		return nil, errors.New("provisioner: image is required")
+		return m, errors.New("provisioner: image is required")
 	}
 	if len(in.Scenarios) == 0 {
-		return nil, errors.New("provisioner: at least one scenario file is required")
+		return m, errors.New("provisioner: at least one scenario file is required")
+	}
+	if in.Linger < 0 {
+		return m, errors.New("provisioner: linger must not be negative")
+	}
+	if in.EvidenceSize != "" && !quantityRE.MatchString(in.EvidenceSize) {
+		return m, fmt.Errorf("provisioner: evidence size %q is not a Kubernetes quantity", in.EvidenceSize)
 	}
 	res, err := Calibrate(in.Plan, in.Workers)
 	if err != nil {
-		return nil, err
+		return m, err
 	}
 	ns, err := dnsLabel(in.Namespace, "pulseforge")
 	if err != nil {
-		return nil, err
+		return m, err
 	}
 	runID, err := dnsLabel(in.RunID, "run")
 	if err != nil {
-		return nil, err
+		return m, err
 	}
 	secret := in.SecretName
 	if secret == "" {
@@ -171,7 +233,7 @@ func Render(in RenderInput) ([]byte, error) {
 	}
 	joinSecret := in.JoinSecretName
 	if joinSecret == "" {
-		joinSecret = "pulseforge-join"
+		joinSecret = scopedName(runID, "join")
 	}
 	bin := in.Binary
 	if bin == "" {
@@ -180,7 +242,13 @@ func Render(in RenderInput) ([]byte, error) {
 
 	layout, err := layoutFiles(in.Scenarios, in.Files)
 	if err != nil {
-		return nil, err
+		return m, err
+	}
+	if layout.size > clientApplyLimit {
+		m.Warnings = append(m.Warnings, fmt.Sprintf("the scenario ConfigMap holds %d bytes, over the 256 KiB that client-side `kubectl apply` can store; apply with `kubectl apply --server-side`", layout.size))
+	}
+	if !digestPinned(in.Image) {
+		m.Warnings = append(m.Warnings, fmt.Sprintf("image %s is not pinned by digest (@sha256:...); a moved tag changes what runs", in.Image))
 	}
 	paths := layout.args
 	data, binary, items := layout.data, layout.binary, layout.items
@@ -193,19 +261,33 @@ func Render(in RenderInput) ([]byte, error) {
 
 	secretEnv := envVar{Name: "PULSEFORGE_SECRET", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: secret, Key: "secret"}}}
 	joinEnv := envVar{Name: "PULSEFORGE_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: joinSecret, Key: "token"}}}
+	ctrlEnv := []envVar{secretEnv}
+	if in.JoinNonce != "" {
+		ctrlEnv = append(ctrlEnv, envVar{Name: "PULSEFORGE_JOIN_NONCE", Value: in.JoinNonce})
+	}
 	scenarioVol := volume{Name: "scenarios", ConfigMap: &configMapVol{Name: cmName, Items: items}}
 	scenarioMnt := volumeMount{Name: "scenarios", MountPath: scenarioMount, ReadOnly: true}
 	// The root filesystem is read-only; the engine's scratch space and
 	// the worker's evidence staging go to /tmp.
 	tmpVol := volume{Name: "tmp", EmptyDir: &struct{}{}}
 	tmpMnt := volumeMount{Name: "tmp", MountPath: "/tmp"}
+	// Evidence in an emptyDir is gone as soon as the controller pod ends;
+	// Linger keeps the pod up after the verdict, and a claim keeps the
+	// files after the pod.
 	evidenceVol := volume{Name: "evidence", EmptyDir: &struct{}{}}
-	if in.EvidenceClaim != "" {
-		evidenceVol = volume{Name: "evidence", PersistentVolumeClaim: &claimVol{ClaimName: in.EvidenceClaim}}
+	evidenceClaim := in.EvidenceClaim
+	renderClaim := evidenceClaim == "" && in.EvidenceSize != ""
+	if renderClaim {
+		evidenceClaim = scopedName(runID, "evidence")
+	}
+	if evidenceClaim != "" {
+		evidenceVol = volume{Name: "evidence", PersistentVolumeClaim: &claimVol{ClaimName: evidenceClaim}}
+	} else if in.Linger == 0 {
+		m.Warnings = append(m.Warnings, "controller evidence is in an emptyDir and the pod exits at the verdict, so the evidence is lost; set a linger time or an evidence claim")
 	}
 
-	small := resourceReqs{Requests: requests{CPU: "250m", Memory: "128Mi"}}
-	workerReq := resourceReqs{Requests: requests{CPU: fmt.Sprintf("%dm", res.CPUMillis), Memory: fmt.Sprintf("%dMi", res.MemoryMi)}}
+	ctrlRes := in.ControllerResources.apply(controllerResources(res.Replicas))
+	workerReq := in.WorkerResources.apply(workerResources(res))
 
 	ctrlArgs := []string{
 		"controller", "--auto",
@@ -213,13 +295,36 @@ func Render(in RenderInput) ([]byte, error) {
 		"--workers", strconv.Itoa(res.Replicas),
 		"--evidence-dir", evidenceMount,
 	}
-	workerArgs := []string{"worker", "--controller", addr}
+	if in.Linger > 0 {
+		ctrlArgs = append(ctrlArgs, "--linger", in.Linger.String())
+	}
+	workerArgs := []string{"worker", "--controller", addr, "--metrics-listen", fmt.Sprintf(":%d", workerMetricsPort)}
 	ctrlMounts := []volumeMount{scenarioMnt, {Name: "evidence", MountPath: evidenceMount}, tmpMnt}
 	ctrlVols := []volume{scenarioVol, evidenceVol, tmpVol}
 	workerMounts := []volumeMount{scenarioMnt, tmpMnt}
 	workerVols := []volume{scenarioVol, tmpVol}
-	if in.TLSSecret != "" {
-		tlsVol := volume{Name: "tls", Secret: &secretVol{SecretName: in.TLSSecret}}
+	deadline := int64((hardEnd(in.Plan) + deadlineSlack + in.Linger) / time.Second)
+	tlsSecret := in.TLSSecret
+	var generated *runTLS
+	switch {
+	case tlsSecret != "":
+	case in.InsecurePlaintext:
+		m.Warnings = append(m.Warnings, "INSECURE: the controller serves plaintext h2c; worker tokens, the plan and evidence cross the network unencrypted")
+	default:
+		now := time.Now
+		if in.now != nil {
+			now = in.now
+		}
+		t, err := generateRunTLS(ctrlName, ns, now(), certValidity+time.Duration(deadline)*time.Second)
+		if err != nil {
+			return m, fmt.Errorf("provisioner: generate TLS: %w", err)
+		}
+		generated = &t
+		tlsSecret = scopedName(runID, "tls")
+		m.Sensitive = true
+	}
+	if tlsSecret != "" {
+		tlsVol := volume{Name: "tls", Secret: &secretVol{SecretName: tlsSecret}}
 		tlsMnt := volumeMount{Name: "tls", MountPath: tlsMount, ReadOnly: true}
 		ctrlMounts = append(ctrlMounts, tlsMnt)
 		ctrlVols = append(ctrlVols, tlsVol)
@@ -227,7 +332,7 @@ func Render(in RenderInput) ([]byte, error) {
 		// the controller's private key.
 		workerMounts = append(workerMounts, tlsMnt)
 		workerVols = append(workerVols, volume{Name: "tls", Secret: &secretVol{
-			SecretName: in.TLSSecret,
+			SecretName: tlsSecret,
 			Items:      []keyPath{{Key: "ca.crt", Path: "ca.crt"}},
 		}})
 		ctrlArgs = append(ctrlArgs, "--tls-cert", tlsMount+"/tls.crt", "--tls-key", tlsMount+"/tls.key")
@@ -237,15 +342,19 @@ func Render(in RenderInput) ([]byte, error) {
 	ctrlArgs = append(ctrlArgs, paths...)
 	workerArgs = append(workerArgs, paths...)
 
-	deadline := int64((hardEnd(in.Plan) + deadlineSlack) / time.Second)
 	zero := 0
-	one := int32(1)
+	one := 1
 	workerBackoff := res.Replicas
 	// Finished Jobs are garbage collected: workers after an hour, the
-	// controller after a day, which leaves time to copy its evidence.
+	// controller after a day (its logs hold the verdict). The Job's pods
+	// stay listed until then, but an emptyDir's files do not outlive the
+	// controller container: copy evidence during Linger or use a claim.
 	workerTTL := 3600
 	ctrlTTL := 86400
 	noToken := false
+	readiness, liveness := controllerProbes()
+	sched := scheduling{nodeSelector: in.NodeSelector, tolerations: in.Tolerations, priorityClass: in.PriorityClass}
+	ctrlPodLabels, workerPodLabels := selectorLabels(runID, "controller"), selectorLabels(runID, "worker")
 	// A pod evicted mid-run costs the run its validity, so the cluster
 	// autoscaler is asked not to move them.
 	podAnn := map[string]string{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}
@@ -272,22 +381,24 @@ func Render(in RenderInput) ([]byte, error) {
 				ActiveDeadlineSeconds:   deadline,
 				TTLSecondsAfterFinished: &ctrlTTL,
 				Template: podTemplate{
-					Metadata: podMeta{Labels: selectorLabels(runID, "controller"), Annotations: podAnn},
-					Spec: podSpec{
+					Metadata: podMeta{Labels: ctrlPodLabels, Annotations: podAnn},
+					Spec: sched.apply(podSpec{
 						RestartPolicy:                "Never",
 						AutomountServiceAccountToken: &noToken,
 						SecurityContext:              restrictedPod(),
 						Containers: []container{{
 							Name: "controller", Image: in.Image,
 							Command: []string{bin}, Args: ctrlArgs,
-							Env:             []envVar{secretEnv},
+							Env:             ctrlEnv,
 							Ports:           []containerPort{{Name: "grpc", ContainerPort: controllerPort}},
 							VolumeMounts:    ctrlMounts,
-							Resources:       small,
+							Resources:       ctrlRes,
+							ReadinessProbe:  readiness,
+							LivenessProbe:   liveness,
 							SecurityContext: restrictedContainer(),
 						}},
 						Volumes: ctrlVols,
-					},
+					}),
 				},
 			},
 		},
@@ -307,9 +418,10 @@ func Render(in RenderInput) ([]byte, error) {
 					OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}},
 				}}},
 				Template: podTemplate{
-					Metadata: podMeta{Labels: selectorLabels(runID, "worker"), Annotations: podAnn},
-					Spec: podSpec{
+					Metadata: podMeta{Labels: workerPodLabels, Annotations: podAnn},
+					Spec: sched.apply(podSpec{
 						RestartPolicy:                "Never",
+						ServiceAccountName:           in.ServiceAccount,
 						AutomountServiceAccountToken: &noToken,
 						SecurityContext:              restrictedPod(),
 						// Spread workers over nodes so one node's limits do
@@ -331,28 +443,38 @@ func Render(in RenderInput) ([]byte, error) {
 								// identity and a replacement pod gets a new one.
 								{Name: "PULSEFORGE_SUBJECT", ValueFrom: &envSource{FieldRef: &fieldRef{FieldPath: "metadata.name"}}},
 							},
+							Ports:           []containerPort{{Name: "metrics", ContainerPort: workerMetricsPort}},
 							VolumeMounts:    workerMounts,
 							Resources:       workerReq,
 							SecurityContext: restrictedContainer(),
 						}},
 						Volumes: workerVols,
-					},
+					}),
 				},
 			},
 		},
 		// Voluntary evictions (node drains) wait for the run: an evicted
-		// pod would make the fleet verdict invalid.
+		// pod would make the fleet verdict invalid. Only the controller
+		// and workers are covered; both are Jobs with a deadline, so the
+		// budget cannot block a drain for longer than the run.
 		object{
 			APIVersion: "policy/v1", Kind: "PodDisruptionBudget",
-			Metadata: meta(scopedName(runID, "pdb"), ns, runID, "controller"),
+			Metadata: meta(scopedName(runID, "pdb"), ns, runID, "run"),
 			Spec: pdbSpec{
 				MaxUnavailable: &zero,
-				Selector:       runSelector{MatchLabels: map[string]string{"pulseforge/run-id": runID, "app.kubernetes.io/name": "pulseforge"}},
+				Selector: runSelector{
+					MatchLabels: map[string]string{"pulseforge/run-id": runID, "app.kubernetes.io/name": "pulseforge"},
+					MatchExpressions: []selectorRequirement{{
+						Key: "app.kubernetes.io/component", Operator: "In", Values: []string{"controller", "worker"},
+					}},
+				},
 			},
 		},
 	}
+	docs = append(docs, networkPolicies(in, ns, runID)...)
 	if in.Correlator {
 		corrName := scopedName(runID, "correlator")
+		corrBackoff := 3
 		corrSecret := in.CorrelatorSecret
 		if corrSecret == "" {
 			corrSecret = "pulseforge-correlator"
@@ -365,14 +487,21 @@ func Render(in RenderInput) ([]byte, error) {
 				Ports:    []servicePort{{Name: "http", Port: correlatorPort, TargetPort: correlatorPort}},
 			},
 		}, object{
-			APIVersion: "apps/v1", Kind: "Deployment",
+			// The correlator serves until the run's deadline and is then
+			// stopped by the Job controller (it ends DeadlineExceeded,
+			// which is expected), so it cannot outlive the run.
+			APIVersion: "batch/v1", Kind: "Job",
 			Metadata: meta(corrName, ns, runID, "correlator"),
-			Spec: deploySpec{
-				Replicas: &one,
-				Selector: labelSelector{MatchLabels: selectorLabels(runID, "correlator")},
+			Spec: jobSpec{
+				Parallelism:             &one,
+				Completions:             &one,
+				BackoffLimit:            &corrBackoff,
+				ActiveDeadlineSeconds:   deadline,
+				TTLSecondsAfterFinished: &workerTTL,
 				Template: podTemplate{
 					Metadata: podMeta{Labels: selectorLabels(runID, "correlator")},
-					Spec: podSpec{
+					Spec: sched.apply(podSpec{
+						RestartPolicy:                "OnFailure",
 						AutomountServiceAccountToken: &noToken,
 						SecurityContext:              restrictedPod(),
 						Containers: []container{{
@@ -381,15 +510,40 @@ func Render(in RenderInput) ([]byte, error) {
 							// Every request needs this bearer token.
 							Env:             []envVar{{Name: "PULSEFORGE_CORRELATOR_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: corrSecret, Key: "token"}}}},
 							Ports:           []containerPort{{Name: "http", ContainerPort: correlatorPort}},
-							Resources:       small,
+							Resources:       correlatorResources(),
 							SecurityContext: restrictedContainer(),
 						}},
-					},
+					}),
 				},
 			},
 		})
 	}
+	if generated != nil {
+		docs = append(docs, object{
+			APIVersion: "v1", Kind: "Secret",
+			Metadata:   meta(tlsSecret, ns, runID, "tls"),
+			Type:       "kubernetes.io/tls",
+			StringData: map[string]string{"tls.crt": generated.Cert, "tls.key": generated.Key, "ca.crt": generated.CACert},
+		})
+	}
+	if renderClaim {
+		docs = append(docs, object{
+			APIVersion: "v1", Kind: "PersistentVolumeClaim",
+			Metadata: meta(evidenceClaim, ns, runID, "evidence"),
+			Spec: claimSpec{
+				AccessModes: []string{"ReadWriteOnce"},
+				Resources:   claimResources{Requests: map[string]string{"storage": in.EvidenceSize}},
+			},
+		})
+	}
+	if in.ServiceMonitor {
+		docs = append(docs, metricsObjects(in, ns, runID, ctrlName, tlsSecret)...)
+		if in.MetricsNamespace == "" && len(in.MetricsPodLabels) == 0 {
+			m.Warnings = append(m.Warnings, "a ServiceMonitor is rendered but no metrics namespace or pod labels are set, so the NetworkPolicies block the scrape")
+		}
+	}
 	if in.JoinToken != "" {
+		m.Sensitive = true
 		docs = append(docs, object{
 			APIVersion: "v1", Kind: "Secret",
 			Metadata:   meta(joinSecret, ns, runID, "join"),
@@ -397,17 +551,27 @@ func Render(in RenderInput) ([]byte, error) {
 			StringData: map[string]string{"token": in.JoinToken},
 		})
 	}
+	kinds := "job,service,configmap,secret,poddisruptionbudget,networkpolicy"
+	if renderClaim {
+		kinds += ",persistentvolumeclaim"
+	}
+	if in.ServiceMonitor {
+		kinds += ",servicemonitor"
+	}
+	m.Cleanup = fmt.Sprintf("kubectl delete -n %s %s -l pulseforge/run-id=%s", ns, kinds, runID)
 	var buf bytes.Buffer
+	buf.Write(header(runID, ns, m))
 	enc := yaml.NewEncoder(&buf)
 	for _, doc := range docs {
 		if err := enc.Encode(doc); err != nil {
-			return nil, err
+			return m, err
 		}
 	}
 	if err := enc.Close(); err != nil {
-		return nil, err
+		return m, err
 	}
-	return buf.Bytes(), nil
+	m.YAML = buf.Bytes()
+	return m, nil
 }
 
 // hardEnd reads the plan deadline the way the controller does.
@@ -492,7 +656,23 @@ type pdbSpec struct {
 }
 
 type runSelector struct {
-	MatchLabels map[string]string `yaml:"matchLabels"`
+	MatchLabels      map[string]string     `yaml:"matchLabels"`
+	MatchExpressions []selectorRequirement `yaml:"matchExpressions,omitempty"`
+}
+
+type selectorRequirement struct {
+	Key      string   `yaml:"key"`
+	Operator string   `yaml:"operator"`
+	Values   []string `yaml:"values"`
+}
+
+type claimSpec struct {
+	AccessModes []string       `yaml:"accessModes"`
+	Resources   claimResources `yaml:"resources"`
+}
+
+type claimResources struct {
+	Requests map[string]string `yaml:"requests"`
 }
 
 type topologySpread struct {
@@ -556,12 +736,6 @@ func scopedName(runID, suffix string) string {
 	return "pulseforge-" + strings.Trim(runID[:keep], "-") + "-" + tag + "-" + suffix
 }
 
-type deploySpec struct {
-	Replicas *int32        `yaml:"replicas"`
-	Selector labelSelector `yaml:"selector"`
-	Template podTemplate   `yaml:"template"`
-}
-
 type labelSelector struct {
 	MatchLabels labels `yaml:"matchLabels"`
 }
@@ -577,12 +751,16 @@ type podMeta struct {
 }
 
 type podSpec struct {
-	RestartPolicy                string           `yaml:"restartPolicy,omitempty"`
-	AutomountServiceAccountToken *bool            `yaml:"automountServiceAccountToken,omitempty"`
-	SecurityContext              *podSecurity     `yaml:"securityContext,omitempty"`
-	TopologySpreadConstraints    []topologySpread `yaml:"topologySpreadConstraints,omitempty"`
-	Containers                   []container      `yaml:"containers"`
-	Volumes                      []volume         `yaml:"volumes,omitempty"`
+	RestartPolicy                string            `yaml:"restartPolicy,omitempty"`
+	ServiceAccountName           string            `yaml:"serviceAccountName,omitempty"`
+	PriorityClassName            string            `yaml:"priorityClassName,omitempty"`
+	NodeSelector                 map[string]string `yaml:"nodeSelector,omitempty"`
+	Tolerations                  []Toleration      `yaml:"tolerations,omitempty"`
+	AutomountServiceAccountToken *bool             `yaml:"automountServiceAccountToken,omitempty"`
+	SecurityContext              *podSecurity      `yaml:"securityContext,omitempty"`
+	TopologySpreadConstraints    []topologySpread  `yaml:"topologySpreadConstraints,omitempty"`
+	Containers                   []container       `yaml:"containers"`
+	Volumes                      []volume          `yaml:"volumes,omitempty"`
 }
 
 type container struct {
@@ -594,6 +772,9 @@ type container struct {
 	Ports        []containerPort `yaml:"ports,omitempty"`
 	VolumeMounts []volumeMount   `yaml:"volumeMounts,omitempty"`
 	Resources    resourceReqs    `yaml:"resources"`
+	// Probes are set on the controller only.
+	ReadinessProbe *probe `yaml:"readinessProbe,omitempty"`
+	LivenessProbe  *probe `yaml:"livenessProbe,omitempty"`
 	// SecurityContext is last so it reads after the workload fields.
 	SecurityContext *containerSecurity `yaml:"securityContext,omitempty"`
 }
@@ -657,7 +838,8 @@ type volumeMount struct {
 }
 
 type resourceReqs struct {
-	Requests requests `yaml:"requests"`
+	Requests requests  `yaml:"requests"`
+	Limits   *requests `yaml:"limits,omitempty"`
 }
 
 type requests struct {
@@ -717,6 +899,7 @@ func dnsLabel(raw, fallback string) (string, error) {
 
 // fileLayout is where the shipped files land in the scenario mount.
 type fileLayout struct {
+	size   int               // bytes the ConfigMap stores
 	args   []string          // scenario paths in the pod, in argument order
 	data   map[string]string // UTF-8 files by ConfigMap key
 	binary map[string]string // other files, base64, by ConfigMap key
@@ -772,6 +955,7 @@ func layoutFiles(scenarios, extra []ScenarioFile) (fileLayout, error) {
 			}
 			out.binary[key] = base64.StdEncoding.EncodeToString(f.Content)
 		}
+		out.size = total
 		out.items = append(out.items, keyPath{Key: key, Path: rel})
 		mounted := scenarioMount + "/" + rel
 		at[abs[i]] = mounted

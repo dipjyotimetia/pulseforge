@@ -4,6 +4,7 @@ package history
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -16,15 +17,45 @@ type Record struct {
 	AtUnixNano int64
 	PlanDigest string
 	ExitCode   int
-	P99Nanos   int64
-	Counters   map[string]uint64
-	Samples    []float64
+	// P99Nanos is the worst p99 across the run's plan metrics. Records
+	// written before Metrics existed hold the p99 of one series only.
+	P99Nanos int64
+	Counters map[string]uint64
+	Samples  []float64
+	// Scenario is the plan name; Verdict is PASS, FAIL, INVALID or ERROR.
+	Scenario string `json:",omitempty"`
+	Verdict  string `json:",omitempty"`
+	// Metrics holds each plan metric's latency and rate.
+	Metrics map[string]MetricStats `json:",omitempty"`
+}
+
+// MetricStats is one metric series in a history record.
+type MetricStats struct {
+	P50Nanos int64
+	P95Nanos int64
+	P99Nanos int64
+	Count    uint64
+	Errors   uint64
+	RatePerS float64
+}
+
+// WorstP99 is the largest p99 across metrics, or 0.
+func WorstP99(m map[string]MetricStats) int64 {
+	var worst int64
+	for _, s := range m {
+		worst = max(worst, s.P99Nanos)
+	}
+	return worst
 }
 
 // Report is a comparison of a candidate run against a baseline.
 type Report struct {
 	CounterDelta map[string]int64
-	P99Ratio     float64
+	// P99Ratio is candidate/baseline p99: the worst ratio across the
+	// metrics both runs have, or the single-p99 ratio of older records.
+	P99Ratio float64
+	// MetricRatios is candidate/baseline p99 per shared metric.
+	MetricRatios map[string]float64
 	U            float64
 	PValue       float64
 	Ranked       bool
@@ -47,8 +78,16 @@ func Append(dir string, rec Record) error {
 }
 
 // List reads dir/history.jsonl in append order. Blank lines are ignored.
-// A missing file is an empty history.
+// A directory without the file is an empty history; a missing directory
+// is an error (a mistyped path must not read as "no runs").
 func List(dir string) ([]Record, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("history: %s is not a directory", dir)
+	}
 	f, err := os.Open(filepath.Join(dir, "history.jsonl"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -108,6 +147,27 @@ func Compare(baseline, candidate Record, threshold float64) Report {
 		delta[k] = int64(candidate.Counters[k]) - int64(baseline.Counters[k])
 	}
 	rep := Report{CounterDelta: delta}
+	if len(baseline.Metrics) > 0 && len(candidate.Metrics) > 0 {
+		rep.MetricRatios = map[string]float64{}
+		for k, b := range baseline.Metrics {
+			c, ok := candidate.Metrics[k]
+			if !ok || b.P99Nanos <= 0 {
+				continue
+			}
+			r := float64(c.P99Nanos) / float64(b.P99Nanos)
+			rep.MetricRatios[k] = r
+			if r > rep.P99Ratio {
+				rep.P99Ratio = r
+			}
+			if c.P99Nanos > b.P99Nanos && r-1 > threshold {
+				rep.Regression = true
+			}
+		}
+		if len(rep.MetricRatios) > 0 {
+			rep.U, rep.PValue, rep.Ranked = mannWhitney(candidate.Samples, baseline.Samples)
+			return rep
+		}
+	}
 	if baseline.P99Nanos > 0 {
 		rep.P99Ratio = float64(candidate.P99Nanos) / float64(baseline.P99Nanos)
 		if candidate.P99Nanos > baseline.P99Nanos && rep.P99Ratio-1 > threshold {

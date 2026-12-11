@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -109,10 +110,19 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	workerID := req.GetWorkerInstanceId()
 	join := id.Role == RoleJoin
 	if join {
-		// A join token is scoped to one run and names no worker: the
-		// instance id names the worker, and the worker gets its own token.
-		if id.Subject != m.runID {
+		// A join token is scoped to one run, expires, carries the run's
+		// nonce, and names no worker: the instance id names the worker,
+		// and the worker gets its own token. An unscoped join token (from
+		// an older release) never expires and is refused.
+		if id.Run != m.runID || id.Expiry.IsZero() {
 			return nil, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		}
+		if m.joinNonce != "" && subtle.ConstantTimeCompare([]byte(id.Subject), []byte(m.joinNonce)) != 1 {
+			return nil, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		}
+		if len(m.slots) == 0 {
+			// The expected worker count is what caps join registrations.
+			return nil, status.Error(codes.FailedPrecondition, "join tokens need an expected worker count (controller --workers N)")
 		}
 		if workerID == "" {
 			return nil, status.Error(codes.InvalidArgument, "join registration needs a worker instance id")
@@ -150,10 +160,19 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if err := CheckLimits(m.limits, m.activeCountLocked(now, workerID), 0, 0); err != nil {
 		return nil, status.Error(codes.ResourceExhausted, "max workers exceeded")
 	}
+	// A new worker is only recorded once it holds a slot, so registrations
+	// refused for want of one (a shared join token used past the expected
+	// count, say) leave nothing behind.
 	w := m.workers[workerID]
-	if w == nil {
+	fresh := w == nil
+	if fresh {
 		w = &workerState{id: workerID, slot: -1, inbox: newFrameQueue(inboxDepth)}
-		m.workers[workerID] = w
+	}
+	if !w.bound && len(m.slots) == 0 && m.otherLiveWorkerLocked(workerID, now) {
+		// With no expected worker count there is no sharding: every
+		// worker would run the whole plan as shard 0 of 1, and the merged
+		// verdict would judge a load nobody planned. One worker only.
+		return nil, status.Error(codes.ResourceExhausted, "controller: no expected worker count is set, so only one worker may run; set the worker count (controller --workers N)")
 	}
 	if !w.bound {
 		slot, shards, aerr := m.assignLocked(workerID, now)
@@ -167,6 +186,9 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 		w.shard = shards[0].shard
 		w.count = shards[0].count
 		w.bound = true
+	}
+	if fresh {
+		m.workers[workerID] = w
 	}
 	w.subject = id.Subject
 	if id.Subject != "" {
@@ -333,6 +355,9 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			w.lastHeartbeat = now
 			w.inFlight = hb.GetInFlightOps()
 			w.cpu = hb.GetCpuUtilization()
+			if p := hb.GetProgress(); p != nil {
+				w.progress = p
+			}
 			if hb.GetClockMeasured() {
 				w.clockOffset = time.Duration(hb.GetClockOffsetNano())
 				w.clockRTT = time.Duration(hb.GetClockRttNano())
@@ -560,6 +585,17 @@ func (m *Manager) slotShardsLocked(slot int) []boundShard {
 		}
 	}
 	return out
+}
+
+// otherLiveWorkerLocked reports whether a worker other than workerID holds
+// a bound, live lease.
+func (m *Manager) otherLiveWorkerLocked(workerID string, now time.Time) bool {
+	for id, w := range m.workers {
+		if id != workerID && w.bound && !w.evicted && !m.leaseDeadLocked(id, now) {
+			return true
+		}
+	}
+	return false
 }
 
 // leaseDeadLocked reports whether workerID holds no live lease at now.

@@ -32,6 +32,9 @@ message Capability {
   string min_contract_version = 2;
   repeated string operation_kinds = 3;
   string image_digest = 4;
+  // options are adapter settings from the scenario (http2, default_timeout,
+  // tls.ca_file, ...). The host passes them to the adapter's Prepare.
+  map<string, string> options = 5;
 }
 
 message Scenario {

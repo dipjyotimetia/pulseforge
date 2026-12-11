@@ -127,6 +127,7 @@ func (r *Role) handleStats(w http.ResponseWriter, _ *http.Request) {
 		"expired":    st.Expired,
 		"rejected":   st.Rejected,
 		"dropped":    st.Dropped,
+		"stale":      st.Stale,
 	})
 }
 

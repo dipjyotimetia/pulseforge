@@ -11,6 +11,7 @@ import (
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -28,6 +29,31 @@ const consumeSchema = `{"type":"object","properties":{"topic":{"type":"string"},
 var monoOrigin = time.Now()
 
 func monoNano() int64 { return time.Since(monoOrigin).Nanoseconds() }
+
+// deadlineGrace is added to an operation's deadline before the sidecar
+// cancels it on its own; the host cancels on time and sends a Cancel
+// frame, so this is the backstop for a lost frame or a host that went away.
+const deadlineGrace = time.Second
+
+// unixDeadlineFloor separates wall-clock deadlines (Unix nanoseconds, what
+// the engine sends) from small monotonic offsets, which carry no meaning
+// in this process.
+const unixDeadlineFloor = int64(1_000_000_000_000_000_000)
+
+// opContext is the context an operation runs under: cancelled by a Cancel
+// frame, the stream ending, or its deadline plus deadlineGrace, as in the
+// adapter SDK.
+func opContext(parent context.Context, deadlineUnixNano int64) (context.Context, context.CancelFunc) {
+	if deadlineUnixNano < unixDeadlineFloor {
+		return context.WithCancel(parent)
+	}
+	return context.WithDeadline(parent, time.Unix(0, deadlineUnixNano).Add(deadlineGrace))
+}
+
+// pastDeadline reports whether a Unix-nano deadline has passed.
+func pastDeadline(deadline int64) bool {
+	return deadline >= unixDeadlineFloor && time.Now().UnixNano() > deadline
+}
 
 // Server implements adapter.v0 for Kafka produce and consume.
 type Server struct {
@@ -113,7 +139,11 @@ func (s *Server) Prepare(_ context.Context, req *adapterv0.PrepareRequest) (*ada
 			s.mu.Unlock()
 			return &adapterv0.PrepareResponse{Ready: false, ErrorMessage: "brokers required for franz"}, nil
 		}
-		next, err := NewFranz(brokers, strings.TrimSpace(cfg["client_id"]))
+		fc, err := franzConfig(brokers, cfg, secrets)
+		if err != nil {
+			return &adapterv0.PrepareResponse{Ready: false, ErrorMessage: err.Error()}, nil
+		}
+		next, err := NewFranzConfig(fc)
 		if err != nil {
 			s.mu.Lock()
 			if !s.shut {
@@ -140,6 +170,36 @@ func (s *Server) Prepare(_ context.Context, req *adapterv0.PrepareRequest) (*ada
 	default:
 		return &adapterv0.PrepareResponse{Ready: false, ErrorMessage: "unknown broker"}, nil
 	}
+}
+
+// franzConfig reads the TLS block and SASL settings: sasl.mechanism,
+// sasl.username and the password from secret "sasl.password" (or config,
+// for tests).
+func franzConfig(brokers []string, cfg, secrets map[string]string) (FranzConfig, error) {
+	fc := FranzConfig{Brokers: brokers, ClientID: strings.TrimSpace(cfg["client_id"])}
+	set, err := tlsconf.Parse(cfg)
+	if err != nil {
+		return fc, err
+	}
+	useTLS, err := tlsconf.Enabled(cfg, "tls", set.Configured)
+	if err != nil {
+		return fc, err
+	}
+	if useTLS {
+		fc.TLS = set.Default()
+	}
+	if m := strings.TrimSpace(cfg["sasl.mechanism"]); m != "" {
+		fc.SASLMechanism = m
+		fc.SASLUser = cfg["sasl.username"]
+		fc.SASLPassword = secrets["sasl.password"]
+		if fc.SASLPassword == "" {
+			fc.SASLPassword = cfg["sasl.password"]
+		}
+		if _, err := saslMechanism(fc.SASLMechanism, fc.SASLUser, fc.SASLPassword); err != nil {
+			return fc, err
+		}
+	}
+	return fc, nil
 }
 
 func (s *Server) Sessions(stream grpc.BidiStreamingServer[adapterv0.SessionCommand, adapterv0.SessionEvent]) error {
@@ -255,11 +315,15 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 		defer func() {
 			mu.Lock()
 			inFlight--
+			aop, ok := active[op.GetOpId()]
 			delete(active, op.GetOpId())
 			mu.Unlock()
+			if ok {
+				aop.cancel() // releases the deadline timer
+			}
 		}()
 
-		if dl := op.GetDeadlineMonoNano(); dl > 0 && dispatched > dl {
+		if pastDeadline(op.GetDeadlineMonoNano()) {
 			mu.Lock()
 			errorsN++
 			mu.Unlock()
@@ -327,9 +391,9 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 		rec, err := b.Produce(opCtx, Record{Topic: payload.Topic, Key: payload.Key, Value: val})
 		firstByte := monoNano()
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || opCtx.Err() != nil {
 				st := adapterv0.Status_CANCELLED
-				if errors.Is(err, context.DeadlineExceeded) {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(opCtx.Err(), context.DeadlineExceeded) {
 					st = adapterv0.Status_TIMEOUT
 				}
 				sendOutcome(&adapterv0.Outcome{
@@ -350,7 +414,7 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 		}
 
 		completed := monoNano()
-		if dl := op.GetDeadlineMonoNano(); dl > 0 && completed > dl {
+		if pastDeadline(op.GetDeadlineMonoNano()) {
 			mu.Lock()
 			errorsN++
 			mu.Unlock()
@@ -381,7 +445,9 @@ func (s *Server) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame,
 	}
 
 	dispatchOne := func(op *adapterv0.Operation) {
-		opCtx, opCancel := context.WithCancel(ctx)
+		// The op's deadline bounds the broker call, not just the check
+		// before it, so a stuck broker cannot hold an op past it.
+		opCtx, opCancel := opContext(ctx, op.GetDeadlineMonoNano())
 		mu.Lock()
 		active[op.GetOpId()] = activeOp{cancel: opCancel}
 		credits--

@@ -3,11 +3,12 @@ package httpadapter
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"io"
 	"net"
 	"net/http"
@@ -22,14 +23,21 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
+	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
 )
 
 const (
 	contractVersion = "0.1.0"
 	defaultMaxBody  = 1 << 20
+	// drainLimit bounds how much of a response past max_body is read and
+	// thrown away to keep the connection reusable. A longer body closes
+	// the connection instead.
+	drainLimit      = 64 << 20
 	maxRedirects    = 5
 	syntheticHeader = "X-PulseForge-Synthetic"
 )
@@ -42,12 +50,14 @@ type Adapter struct {
 	sessions map[string]http.CookieJar
 
 	pol atomic.Value // policy
-	tr  atomic.Value // *http.Transport
+	tr  atomic.Value // *transports
 
 	dnsMu sync.Mutex
 	dns   map[string]dnsEntry
 
 	clock port.Clock
+
+	debug atomic.Pointer[debugHook] // --http-debug; see debug.go
 }
 
 // SetClock selects the monotonic clock used for phase timestamps.
@@ -74,11 +84,16 @@ type dnsEntry struct {
 }
 
 type policy struct {
-	allow       map[string]struct{}
-	lab         bool
-	synthetic   bool
-	idempotency string
+	allow     map[string]struct{}
+	lab       bool
+	synthetic bool
+	// idempotency, when set, gives every request without an
+	// Idempotency-Key header a fresh random one.
+	idempotency bool
 	maxBody     int64
+	// captureAlways builds capture JSON for every response; otherwise
+	// only for ops that carry capture rules.
+	captureAlways bool
 	// timeout bounds a request whose op carries no deadline of its own.
 	timeout time.Duration
 }
@@ -127,6 +142,12 @@ type captured struct {
 	Status  int               `json:"status"`
 	Headers map[string]string `json:"headers"`
 	Body    string            `json:"body"`
+	// BodyEncoding is "base64" when the body is not UTF-8 text and Body
+	// holds it base64-encoded.
+	BodyEncoding string `json:"body_encoding,omitempty"`
+	// Truncated reports a body longer than max_body: Body holds its first
+	// max_body bytes. It is a capture limit, not a failed request.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 type policyError struct{ msg string }
@@ -137,9 +158,10 @@ func (e *policyError) Error() string { return e.msg }
 func New() *Adapter {
 	a := &Adapter{sessions: make(map[string]http.CookieJar)}
 	a.pol.Store(policy{
-		allow:     map[string]struct{}{},
-		synthetic: true,
-		maxBody:   defaultMaxBody,
+		allow:         map[string]struct{}{},
+		synthetic:     true,
+		maxBody:       defaultMaxBody,
+		captureAlways: true,
 	})
 	return a
 }
@@ -198,14 +220,24 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		}
 		proxy = http.ProxyURL(u)
 	}
-	http2 := flagTrue(config["http2"])
+	// HTTP/2 is negotiated over TLS unless the plan turns it off, as
+	// browsers and k6 do; plain http:// stays HTTP/1.1.
+	http2, err := tlsconf.Enabled(config, "http2", true)
+	if err != nil {
+		return err
+	}
+	tlsSet, err := tlsconf.Parse(config)
+	if err != nil {
+		return err
+	}
 	pol := policy{
-		allow:       allow,
-		lab:         flagTrue(config["lab"]),
-		synthetic:   !flagFalsePresent(config, "synthetic"),
-		idempotency: config["idempotency_key"],
-		maxBody:     maxBody,
-		timeout:     defaultRequestTimeout,
+		allow:         allow,
+		lab:           flagTrue(config["lab"]),
+		synthetic:     !flagFalsePresent(config, "synthetic"),
+		idempotency:   strings.TrimSpace(config["idempotency_key"]) != "" && !flagFalsePresent(config, "idempotency_key"),
+		maxBody:       maxBody,
+		timeout:       defaultRequestTimeout,
+		captureAlways: strings.TrimSpace(config["captures"]) != "on_rules",
 	}
 	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
 		d, err := time.ParseDuration(raw)
@@ -226,28 +258,67 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if err != nil {
 		return err
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if http2 {
-		tlsCfg.NextProtos = []string{"h2", "http/1.1"}
+	newTransport := func(host string) *http.Transport {
+		return &http.Transport{
+			Proxy:                 proxy,
+			DialContext:           a.dialContext,
+			MaxIdleConns:          0,
+			MaxIdleConnsPerHost:   maxIdle,
+			MaxConnsPerHost:       maxConns,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			TLSClientConfig:       tlsSet.For(host),
+			ForceAttemptHTTP2:     http2,
+			ExpectContinueTimeout: time.Second,
+		}
 	}
-	tr := &http.Transport{
-		Proxy:                 proxy,
-		DialContext:           a.dialContext,
-		MaxIdleConns:          0,
-		MaxIdleConnsPerHost:   maxIdle,
-		MaxConnsPerHost:       maxConns,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		TLSClientConfig:       tlsCfg,
-		ForceAttemptHTTP2:     http2,
-		ExpectContinueTimeout: time.Second,
-	}
+	trs := &transports{def: newTransport(""), hosts: map[string]*http.Transport{}, tls: tlsSet, mk: newTransport}
 	if old := a.transport(); old != nil {
 		old.CloseIdleConnections()
 	}
 	a.pol.Store(pol)
-	a.tr.Store(tr)
+	a.tr.Store(trs)
 	return nil
+}
+
+// transports keeps one http.Transport for the adapter-wide TLS settings
+// and one per host that has its own tls.hosts.<host> block, and routes
+// each request (and each redirect hop) by its host.
+type transports struct {
+	def   *http.Transport
+	tls   *tlsconf.Set
+	mk    func(host string) *http.Transport
+	mu    sync.Mutex
+	hosts map[string]*http.Transport
+}
+
+func (t *transports) pick(host string) *http.Transport {
+	host = normHost(host)
+	if !t.tls.HostOverride(host) {
+		return t.def
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tr := t.hosts[host]
+	if tr == nil {
+		tr = t.mk(host)
+		t.hosts[host] = tr
+	}
+	return tr
+}
+
+func (t *transports) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.pick(req.URL.Hostname()).RoundTrip(req)
+}
+
+// CloseIdleConnections closes idle connections on every transport.
+func (t *transports) CloseIdleConnections() {
+	t.def.CloseIdleConnections()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, tr := range t.hosts {
+		tr.CloseIdleConnections()
+	}
 }
 
 // OpenSession creates the session cookie jar.
@@ -328,14 +399,24 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		return a.finish(ctx, op, nil, err, nil, dispatched, nil), nil
 	}
 	for k, v := range payload.Headers {
+		if strings.EqualFold(k, "Host") {
+			// net/http sends req.Host, not a Host header: an override
+			// set as a header would be dropped silently.
+			req.Host = v
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	if pol.synthetic {
 		req.Header.Set(syntheticHeader, "1")
 	}
-	if pol.idempotency != "" {
-		req.Header.Set("Idempotency-Key", pol.idempotency)
+	if pol.idempotency && req.Header.Get("Idempotency-Key") == "" {
+		// A templated key wins; otherwise each request gets its own, as a
+		// shared key would make the target deduplicate every request.
+		req.Header.Set("Idempotency-Key", newUUID())
 	}
+
+	injectTrace(req, op.GetTraceContext())
 
 	pt := &phaseTrace{now: a.now}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), pt.trace()))
@@ -350,36 +431,43 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		CheckRedirect: a.checkRedirect,
 	}
 	resp, err := client.Do(req)
+	dbg := a.debugTake()
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
+		dbg.report(req, payload.Body, nil, nil, false, err)
 		return a.finish(ctx, op, nil, err, pt, dispatched, nil), nil
 	}
 	defer resp.Body.Close()
+	counted := countBody(resp)
+	defer reportBytes(ctx, req, len(payload.Body), resp, counted)
 
-	buf, tooBig, rerr := readLimited(resp.Body, pol.maxBody)
+	wantCapture := pol.captureAlways || len(op.GetCaptures()) > 0
+	keep := pol.maxBody
+	if !wantCapture {
+		keep = dbg.bodyLimit()
+	}
+	buf, tooBig, rerr := readLimited(resp.Body, keep)
+	dbg.report(req, payload.Body, resp, buf, tooBig, rerr)
+	if rerr == nil && tooBig {
+		// Read the rest so the response is timed to its end and the
+		// connection can be reused; past drainLimit, give up and let
+		// Close drop the connection.
+		_, rerr = io.Copy(io.Discard, io.LimitReader(resp.Body, max(drainLimit, pol.maxBody)))
+		tooBig = wantCapture
+	}
 	done := a.now()
 	phases := pt.phases(done)
-	capBody := capture(resp, buf)
+	var capBody []byte
+	if wantCapture {
+		capBody = capture(resp, buf, tooBig)
+	}
 	if rerr != nil {
 		out := a.finish(ctx, op, nil, rerr, pt, dispatched, capBody)
+		out.NativeCode = int32(resp.StatusCode)
 		out.PhasesNano = phases
 		out.CompletedMonoNano = done
-		return out, nil
-	}
-	if tooBig {
-		out := &adapterv0.Outcome{
-			OpId:               op.GetOpId(),
-			Status:             adapterv0.Status_ERROR,
-			ErrorClass:         "body_limit",
-			ErrorMessage:       "response exceeds max_body",
-			CapturesJson:       capBody,
-			PhasesNano:         phases,
-			DispatchedMonoNano: dispatched,
-			FirstByteMonoNano:  firstOr(pt, dispatched),
-			CompletedMonoNano:  done,
-		}
 		return out, nil
 	}
 	out := &adapterv0.Outcome{
@@ -420,21 +508,10 @@ func (a *Adapter) readFile(ctx context.Context, op *adapterv0.Operation, u *url.
 	defer f.Close()
 	buf, tooBig, rerr := readLimited(f, pol.maxBody)
 	done := a.now()
-	body, _ := json.Marshal(captured{Status: 200, Headers: map[string]string{}, Body: string(buf)})
+	text, enc := bodyText(buf)
+	body, _ := json.Marshal(captured{Status: 200, Headers: map[string]string{}, Body: text, BodyEncoding: enc, Truncated: tooBig})
 	if rerr != nil {
 		return a.finish(ctx, op, nil, rerr, nil, dispatched, body)
-	}
-	if tooBig {
-		return &adapterv0.Outcome{
-			OpId:               op.GetOpId(),
-			Status:             adapterv0.Status_ERROR,
-			ErrorClass:         "body_limit",
-			ErrorMessage:       "response exceeds max_body",
-			CapturesJson:       body,
-			PhasesNano:         emptyPhases(),
-			DispatchedMonoNano: dispatched,
-			CompletedMonoNano:  done,
-		}
 	}
 	return &adapterv0.Outcome{
 		OpId:               op.GetOpId(),
@@ -544,12 +621,12 @@ func (a *Adapter) policy() policy {
 	return v.(policy)
 }
 
-func (a *Adapter) transport() *http.Transport {
+func (a *Adapter) transport() *transports {
 	v := a.tr.Load()
 	if v == nil {
 		return nil
 	}
-	return v.(*http.Transport)
+	return v.(*transports)
 }
 
 func (p policy) allows(host string) bool {
@@ -557,27 +634,20 @@ func (p policy) allows(host string) bool {
 	return ok
 }
 
+// vet applies netguard's address checks (link-local, metadata, unspecified,
+// multicast, and IPv6 forms that embed one of those). A lab run may still
+// reach a link-local or metadata address whose name it allowlisted.
 func (p policy) vet(host string, ip net.IP) error {
 	if ip == nil {
 		return &policyError{msg: "missing address"}
 	}
-	if ip.IsLoopback() {
-		return nil
-	}
-	if ip.IsUnspecified() || ip.IsMulticast() {
-		return &policyError{msg: "blocked address " + ip.String()}
-	}
-	if ip.IsLinkLocalUnicast() || isMetadata(ip) {
-		if p.lab && p.allows(host) {
+	if err := netguard.Check(ip); err != nil {
+		if p.lab && p.allows(host) && !ip.IsUnspecified() && !ip.IsMulticast() {
 			return nil
 		}
-		return &policyError{msg: "link-local address blocked"}
+		return &policyError{msg: "blocked address: " + err.Error()}
 	}
 	return nil
-}
-
-func isMetadata(ip net.IP) bool {
-	return netguard.IsMetadata(ip)
 }
 
 func methodFor(kind, payloadMethod string) (string, error) {
@@ -652,16 +722,41 @@ func readLimited(r io.Reader, n int64) ([]byte, bool, error) {
 	return buf, false, nil
 }
 
-func capture(resp *http.Response, body []byte) []byte {
+func capture(resp *http.Response, body []byte, truncated bool) []byte {
 	headers := make(map[string]string, len(resp.Header))
 	for k, vals := range resp.Header {
 		headers[textproto.CanonicalMIMEHeaderKey(k)] = strings.Join(vals, ", ")
 	}
-	raw, err := json.Marshal(captured{Status: resp.StatusCode, Headers: headers, Body: string(body)})
+	text, enc := bodyText(body)
+	c := captured{Status: resp.StatusCode, Headers: headers, Body: text, BodyEncoding: enc, Truncated: truncated}
+	raw, err := json.Marshal(c)
 	if err != nil {
-		raw, _ = json.Marshal(captured{Status: resp.StatusCode, Headers: map[string]string{}, Body: string(body)})
+		c.Headers = map[string]string{}
+		raw, _ = json.Marshal(c)
 	}
 	return raw
+}
+
+// bodyText returns body as a JSON-safe string: as is when it is UTF-8,
+// otherwise base64 with encoding "base64", since JSON would replace every
+// invalid byte and corrupt binary bodies.
+func bodyText(body []byte) (string, string) {
+	if utf8.Valid(body) {
+		return string(body), ""
+	}
+	return base64.StdEncoding.EncodeToString(body), "base64"
+}
+
+// newUUID returns a random (version 4) UUID.
+func newUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {

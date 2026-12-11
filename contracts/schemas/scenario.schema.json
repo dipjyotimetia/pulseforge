@@ -43,7 +43,12 @@
       "type": "array",
       "items": { "type": "string", "pattern": "^secret://" }
     },
-    "hooks": { "$ref": "#/$defs/hooks" }
+    "hooks": { "$ref": "#/$defs/hooks" },
+    "adapters": {
+      "type": "object",
+      "description": "Per-adapter options (http, grpc, grpcstream, websocket, kafka), each with an optional tls block. See docs/guide.md.",
+      "additionalProperties": { "type": "object" }
+    }
   },
   "required": ["scenarios"],
   "$defs": {
@@ -143,6 +148,7 @@
             "op": { "type": "string" },
             "kind": { "type": "string" },
             "url": { "type": "string" },
+            "payload": { "type": "object", "description": "Extra request fields for the adapter (kafka topic/value, websocket subprotocols/count/match)." },
             "timeout": { "type": ["string", "integer"] },
             "captures": { "type": "array", "items": { "$ref": "#/$defs/capture" } }
           }

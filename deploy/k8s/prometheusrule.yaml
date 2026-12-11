@@ -1,0 +1,62 @@
+# PulseForge recording and alerting rules for the Prometheus Operator.
+# The same rules as deploy/prometheus/pulseforge-rules.yaml; keep them in step.
+# The release label must match your Prometheus's ruleSelector.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: pulseforge
+  labels:
+    app.kubernetes.io/name: pulseforge
+    release: prometheus
+spec:
+  groups:
+    - name: pulseforge.recording
+      interval: 15s
+      rules:
+        - record: pulseforge:requests:rate1m
+          expr: sum by (run, scenario, step) (rate(pulseforge_requests_total[1m]))
+        - record: pulseforge:request_errors:ratio_rate1m
+          expr: |
+            sum by (run, scenario, step) (rate(pulseforge_requests_total{error_class!=""}[1m]))
+            /
+            sum by (run, scenario, step) (rate(pulseforge_requests_total[1m]))
+        - record: pulseforge:request_duration_seconds:p95_1m
+          expr: histogram_quantile(0.95, sum by (le, run, scenario, step) (rate(pulseforge_request_duration_seconds_bucket[1m])))
+        - record: pulseforge:request_duration_seconds:p99_1m
+          expr: histogram_quantile(0.99, sum by (le, run, scenario, step) (rate(pulseforge_request_duration_seconds_bucket[1m])))
+        - record: pulseforge:scheduler_lag_seconds:p99_1m
+          expr: histogram_quantile(0.99, sum by (le, run, worker) (rate(pulseforge_scheduler_lag_seconds_bucket[1m])))
+    - name: pulseforge.alerts
+      rules:
+        - alert: PulseForgeHighErrorRate
+          expr: pulseforge:request_errors:ratio_rate1m > 0.05
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PulseForge run {{ $labels.run }}: {{ $labels.scenario }}/{{ $labels.step }} errors above 5%"
+            description: "{{ $value | humanizePercentage }} of operations failed over the last minute."
+        - alert: PulseForgeDroppedArrivals
+          expr: sum by (run, worker) (rate(pulseforge_dropped_arrivals_total[1m])) > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PulseForge run {{ $labels.run }}: worker {{ $labels.worker }} is dropping arrivals"
+            description: "The generator cannot send the planned load; the run will likely be judged INVALID. Add workers or raise inFlight."
+        - alert: PulseForgeSchedulerLag
+          expr: pulseforge:scheduler_lag_seconds:p99_1m > 0.002
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PulseForge run {{ $labels.run }}: scheduler lag p99 above 2 ms on {{ $labels.worker }}"
+            description: "The load generator is saturated (p99 lag {{ $value | humanizeDuration }}). The default validity gate fails above 2 ms."
+        - alert: PulseForgeHighLatencyP99
+          expr: pulseforge:request_duration_seconds:p99_1m > 1
+          for: 5m
+          labels:
+            severity: info
+          annotations:
+            summary: "PulseForge run {{ $labels.run }}: {{ $labels.scenario }}/{{ $labels.step }} p99 above 1 s"
+            description: "p99 latency {{ $value | humanizeDuration }} over the last minute. Tune the threshold to your objective."

@@ -19,7 +19,7 @@ func TestGateFlagsMergeOverDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := g["in_flight_ceiling_hit"]; ok || len(g) != 3 {
+	if _, ok := g["in_flight_ceiling_hit"]; ok || len(g) != 4 {
 		t.Fatalf("off: %v", g)
 	}
 	for _, bad := range []string{"p99_schedulr_lag=lte:1", "p99_scheduler_lag=less:1", "p99_scheduler_lag"} {

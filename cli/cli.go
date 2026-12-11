@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,10 +17,12 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/compiler"
+	"github.com/dipjyotimetia/pulseforge/engine/report"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -51,7 +54,9 @@ func Execute(args []string) int {
 	root.SetArgs(args)
 	root.SetOut(os.Stdout)
 	root.SetErr(os.Stderr)
-	err := root.Execute()
+	ctx, stop := signalContext()
+	defer stop()
+	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return 0
 	}
@@ -94,43 +99,10 @@ func newRoot() *cobra.Command {
 		newHistory(),
 		newImport(),
 		newMCP(),
+		newDemoServer(),
+		newCapacity(),
 	)
 	return root
-}
-
-func newInit() *cobra.Command {
-	return &cobra.Command{
-		Use:   "init [dir]",
-		Short: "Write a starter scenario, allowlist, and gitignore",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dir := "."
-			if len(args) == 1 {
-				dir = args[0]
-			}
-			if err := os.MkdirAll(filepath.Join(dir, ".pulseforge"), 0o755); err != nil {
-				return err
-			}
-			scenario := filepath.Join(dir, "scenario.yaml")
-			if _, err := os.Stat(scenario); err != nil {
-				if err := os.WriteFile(scenario, []byte(starterScenario), 0o644); err != nil {
-					return err
-				}
-			}
-			allow := filepath.Join(dir, ".pulseforge", "allow")
-			if _, err := os.Stat(allow); err != nil {
-				if err := os.WriteFile(allow, []byte("example.test\n127.0.0.1\n"), 0o644); err != nil {
-					return err
-				}
-			}
-			gi := filepath.Join(dir, ".gitignore")
-			if err := ensureGitignore(gi); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "wrote %s\n", scenario)
-			return nil
-		},
-	}
 }
 
 func newValidate() *cobra.Command {
@@ -139,6 +111,17 @@ func newValidate() *cobra.Command {
 		Short: "Parse and statically check scenarios",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 && compiler.IsCompiledPlan(args[0]) {
+				// A compiled plan validates by loading: contract, known
+				// fields and content digest.
+				plan, _, err := compiler.Load(args, compiler.Options{})
+				if err != nil {
+					return &ExitError{Code: 3, Err: err}
+				}
+				sum, _ := canonical.DigestHex(plan)
+				fmt.Fprintf(cmd.OutOrStdout(), "valid (compiled plan %s)\n", sum)
+				return nil
+			}
 			diags, err := compiler.Validate(args, compiler.Options{})
 			for _, d := range diags {
 				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
@@ -147,7 +130,7 @@ func newValidate() *cobra.Command {
 				return err
 			}
 			if len(diags) > 0 {
-				return &ExitError{Code: 3, Err: errors.New("validation failed")}
+				return &ExitError{Code: 3, Err: diagSummary(diags, errors.New("validation failed"))}
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "valid")
 			return nil
@@ -162,12 +145,9 @@ func newCompile() *cobra.Command {
 		Short: "Compile scenarios to a plan protobuf",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			plan, diags, err := compiler.Compile(args, compiler.Options{})
-			for _, d := range diags {
-				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
-			}
+			plan, err := loadPlanArgs(cmd, args)
 			if err != nil {
-				return &ExitError{Code: 3, Err: err}
+				return err
 			}
 			raw, err := proto.Marshal(plan)
 			if err != nil {
@@ -197,12 +177,9 @@ func newPlan() *cobra.Command {
 		Short: "Show the plan digest and table sizes",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			plan, diags, err := compiler.Compile(args, compiler.Options{})
-			for _, d := range diags {
-				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
-			}
+			plan, err := loadPlanArgs(cmd, args)
 			if err != nil {
-				return &ExitError{Code: 3, Err: err}
+				return err
 			}
 			sum, err := canonical.DigestHex(plan)
 			if err != nil {
@@ -237,18 +214,32 @@ func newRun(debug bool) *cobra.Command {
 		histDir   string
 		quiet     bool
 		duration  time.Duration
+		apdexT    time.Duration
+		force     bool
+		httpDebug int
+		graceful  time.Duration
+		obsFlags  observeFlags
 	)
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			plan, diags, err := compiler.Compile(args, compiler.Options{})
-			for _, d := range diags {
-				fmt.Fprintln(cmd.ErrOrStderr(), d.Error())
+			if !debug {
+				if err := checkOutDir(outDir, force); err != nil {
+					return err
+				}
 			}
+			plan, err := loadPlanArgs(cmd, args)
 			if err != nil {
-				return &ExitError{Code: 3, Err: err}
+				return err
+			}
+			for _, w := range compiler.Warnings(plan) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
+			}
+			warnHooks(cmd.ErrOrStderr(), plan)
+			if cmd.Flags().Changed("graceful-stop") && graceful <= 0 {
+				graceful = -1 // an explicit 0s: cancel in-flight journeys at the end
 			}
 			base := filepath.Dir(args[0])
 			allowFile := filepath.Join(base, ".pulseforge", "allow")
@@ -268,7 +259,12 @@ func newRun(debug bool) *cobra.Command {
 					return strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes"), nil
 				}
 			}
+			observe, err := obsFlags.observe(otelEP)
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
 			summary, err := run.Execute(cmd.Context(), run.Config{
+				Observe:       observe,
 				Plan:          plan,
 				AllowHosts:    append(fileAllows, allows...),
 				Lab:           lab,
@@ -281,11 +277,15 @@ func newRun(debug bool) *cobra.Command {
 				AllowHighLoad: high,
 				Gates:         parsed,
 				Status:        cmd.ErrOrStderr(),
+				NoProgress:    quiet,
 				Prompt:        prompt,
 				AllowFile:     allowFile,
 				OTELEndpoint:  otelEP,
 				OTELInsecure:  otelInsec,
 				HardEnd:       duration,
+				GracefulStop:  graceful,
+				HTTPDebug:     cmd.ErrOrStderr(),
+				HTTPDebugN:    httpDebug,
 			})
 			if err != nil {
 				code := summary.ExitCode
@@ -308,7 +308,7 @@ func newRun(debug bool) *cobra.Command {
 				writeHuman(cmd.ErrOrStderr(), summary)
 			}
 			if htmlPath != "" {
-				if err := os.WriteFile(htmlPath, verdict.HTML(summary.Report), 0o644); err != nil {
+				if err := writeHTMLReport(summary.BundleDir, htmlPath, apdexT); err != nil {
 					return err
 				}
 			}
@@ -316,6 +316,9 @@ func newRun(debug bool) *cobra.Command {
 				if err := appendHistory(histDir, plan, summary); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "history: %v\n", err)
 				}
+			}
+			if err := obsFlags.after(cmd, summary, cmd.ErrOrStderr()); err != nil {
+				return &ExitError{Code: 3, Err: err}
 			}
 			if summary.ExitCode != 0 {
 				return &ExitError{Code: summary.ExitCode}
@@ -326,7 +329,11 @@ func newRun(debug bool) *cobra.Command {
 	cmd.Flags().StringVar(&histDir, "history", "", "append this run's summary to DIR/history.jsonl")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "print only the JSON verdict, not the readable summary")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
-	cmd.Flags().StringVar(&outDir, "out", "evidence", "evidence directory")
+	cmd.Flags().DurationVar(&graceful, "graceful-stop", 0, "how long journeys in flight at the end may finish before they are cancelled (default: the plan's gracefulStop, else 30s; 0s cancels at once)")
+	cmd.Flags().StringVar(&outDir, "out", "evidence", "evidence directory (must be empty or new, unless --force)")
+	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
+	cmd.Flags().IntVar(&httpDebug, "http-debug", 0, "print the first N HTTP exchanges (method, URL, status, headers, start of the body; secrets redacted)")
+	cmd.Flags().Lookup("http-debug").NoOptDefVal = "10"
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
 	cmd.Flags().Uint64Var(&maxN, "max-arrivals", 0, "cap arrivals per scenario (0 schedules what the profile needs)")
 	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
@@ -335,19 +342,23 @@ func newRun(debug bool) *cobra.Command {
 	cmd.Flags().BoolVar(&high, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report")
+	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
 	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
 	cmd.Flags().BoolVar(&otelInsec, "otel-insecure", false, "send OTLP without TLS")
+	obsFlags.register(cmd, 0, true)
 	return cmd
 }
 
 func newReport() *cobra.Command {
 	var htmlPath string
+	var apdexT time.Duration
 	cmd := &cobra.Command{
 		Use:   "report <bundle>",
-		Short: "Regenerate the JSON summary from an evidence bundle",
+		Short: "Regenerate the JSON summary (and an HTML report) from an evidence bundle or a fleet run directory",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			rep, err := run.LoadSummary(args[0])
+			// A fleet run directory reads its merged/ evidence.
+			rep, err := report.LoadVerdict(args[0])
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -357,8 +368,8 @@ func newReport() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n", raw)
 			if htmlPath != "" {
-				if err := os.WriteFile(htmlPath, verdict.HTML(rep), 0o644); err != nil {
-					return err
+				if err := writeHTMLReport(args[0], htmlPath, apdexT); err != nil {
+					return &ExitError{Code: 3, Err: err}
 				}
 			}
 			if rep.ExitCode != 0 {
@@ -368,7 +379,17 @@ func newReport() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report")
+	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
 	return cmd
+}
+
+// writeHTMLReport renders the evidence in dir as a self-contained HTML file.
+func writeHTMLReport(dir, path string, apdexT time.Duration) error {
+	var buf bytes.Buffer
+	if err := report.WriteHTML(dir, &buf, report.Options{ApdexT: apdexT}); err != nil {
+		return fmt.Errorf("html report: %w", err)
+	}
+	return os.WriteFile(path, buf.Bytes(), 0o644)
 }
 
 func newCompare() *cobra.Command {
@@ -603,15 +624,13 @@ func ensureGitignore(path string) error {
 	return err
 }
 
+// isTerminal reports whether f is an interactive terminal. /dev/null and
+// other character devices are not, so a run fed from one never prompts.
 func isTerminal(f *os.File) bool {
 	if f == nil {
 		return false
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(f.Fd()))
 }
 
 func fileSHA(path string) (string, error) {
@@ -626,27 +645,3 @@ func fileSHA(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
-
-const starterScenario = `name: starter
-seed: 1
-hardEnd: 30s
-allowHosts: [example.test, 127.0.0.1]
-scenarios:
-  - name: ping
-    workload: constant:1/s
-    overload: Drop
-    slots: 1
-    inFlight: 4
-    steps:
-      # Point this at refserver (-http 127.0.0.1:8088) before raising the rate.
-      - name: get
-        op: http
-        kind: get
-        url: http://127.0.0.1:8088/control/health
-        timeout: 2s
-      - end: true
-metrics:
-  - {scenario: ping, step: get, measure: latency_nano}
-thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 5000000000}
-`

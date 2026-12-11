@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	runsummary "github.com/dipjyotimetia/pulseforge/engine/summary"
 	"io"
 	"os"
 	"path/filepath"
@@ -31,6 +32,8 @@ type storedEvidence struct {
 	journeys   *evidencev0.JourneyOutcomes
 	// failedValidity holds the worker's own failed validity signals.
 	failedValidity []string
+	// intervals is the worker's time series (intervals/NNN.pb).
+	intervals []*evidencev0.IntervalSnapshot
 }
 
 // validityLine is one record of a worker's validity.json.
@@ -84,8 +87,12 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		isHist := strings.HasPrefix(f.Name, "histograms/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "histograms/"), "/")
 		isJourneys := f.Name == "journeys.pb"
 		isValidity := f.Name == "validity.json"
-		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity {
+		isInterval := strings.HasPrefix(f.Name, "intervals/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "intervals/"), "/")
+		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity && !isInterval {
 			continue
+		}
+		if isInterval && len(out.intervals) >= maxBundleIntervals {
+			return storedEvidence{}, fmt.Errorf("bundle has more than %d intervals", maxBundleIntervals)
 		}
 		if isHist && len(out.histograms) >= maxBundleHistograms {
 			return storedEvidence{}, fmt.Errorf("bundle has more than %d histograms", maxBundleHistograms)
@@ -123,6 +130,17 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 					out.failedValidity = append(out.failedValidity, l.Signal)
 				}
 			}
+		case isInterval:
+			var msg evidencev0.IntervalSnapshot
+			if err := proto.Unmarshal(buf, &msg); err != nil {
+				return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
+			}
+			for _, hm := range msg.GetHistograms() {
+				if !validSeries(hm.GetSeriesKey()) {
+					return storedEvidence{}, fmt.Errorf("%s: invalid histogram series %q", f.Name, hm.GetSeriesKey())
+				}
+			}
+			out.intervals = append(out.intervals, &msg)
 		case isPlan:
 			sum := sha256.Sum256(buf)
 			out.files = append(out.files, FileDigest{Path: "plan.pb", Digest: hex.EncodeToString(sum[:])})
@@ -201,6 +219,7 @@ type SeriesSummary struct {
 	Min   int64  `json:"min_nano"`
 	P50   int64  `json:"p50_nano"`
 	P90   int64  `json:"p90_nano"`
+	P95   int64  `json:"p95_nano"`
 	P99   int64  `json:"p99_nano"`
 	P999  int64  `json:"p999_nano"`
 	Max   int64  `json:"max_nano"`
@@ -215,6 +234,7 @@ func summarize(h *hdr.Histogram) SeriesSummary {
 		Min:   h.Min(),
 		P50:   iev.Percentile(h, 50),
 		P90:   iev.Percentile(h, 90),
+		P95:   iev.Percentile(h, 95),
 		P99:   iev.Percentile(h, 99),
 		P999:  iev.Percentile(h, 99.9),
 		Max:   h.Max(),
@@ -265,7 +285,18 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 	}
 	merged := MergeCounters(parts...)
 	hists := MergeHistograms(histParts...)
-	report := fleetVerdict(m.plan, merged, hists, journeys, workerFailed, missing, m.failovers)
+	report := fleetVerdictGates(m.plan, m.gates, merged, hists, journeys, workerFailed, missing, m.failovers)
+	pausedValidity(&report, merged, m.allowPause)
+	if m.interrupted {
+		if !hasSignal(report.Validity, "run_interrupted") {
+			report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+				Signal: "run_interrupted", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
+			})
+		}
+		report.Invalid = true
+		report.ExitCode = 2
+		report.ObjectiveFail = false
+	}
 	clocks, worstUncertainty, unmeasured := m.clockReportLocked(ids)
 	if m.maxSkew > 0 {
 		observed := float64(worstUncertainty) / float64(time.Millisecond)
@@ -343,6 +374,13 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 	if err := os.WriteFile(filepath.Join(dir, "latency.json"), raw, 0o644); err != nil {
 		return err
 	}
+	// The time series, counters.pb, the verdict records and run.json in
+	// the single-run layout, so report, compare and the HTML report read a
+	// merged directory like any bundle.
+	span := m.mergedWindowLocked()
+	if err := m.writeMergedBundleLocked(dir, ids, merged, report, span); err != nil {
+		return err
+	}
 	raw, err = json.MarshalIndent(map[string]any{
 		"workers":              ids,
 		"slots":                len(m.slots),
@@ -353,6 +391,10 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 		"journeys_failed":      journeys.GetJourneysFailed(),
 		"journeys_interrupted": journeys.GetJourneysInterrupted(),
 		"clock":                clocks,
+		"run_id":               m.runID,
+		"start_unix_nano":      span[0],
+		"end_unix_nano":        span[1],
+		"per_worker":           m.perWorkerLocked(),
 	}, "", "  ")
 	if err != nil {
 		return err
@@ -360,11 +402,15 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 	if err := os.WriteFile(filepath.Join(dir, "fleet.json"), raw, 0o644); err != nil {
 		return err
 	}
-	raw, err = report.SummaryJSON()
+	// summary.json uses the same summary/v1 schema as a single run, so CI
+	// parsers read fleet and single-run results the same way.
+	sum, err := runsummary.FromEvidenceDir(dir)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "summary.json"), raw, 0o644)
+	sum.ExitCode = report.ExitCode
+	sum.Verdict = runsummary.VerdictWord(report.ExitCode)
+	return runsummary.Write(dir, sum)
 }
 
 // fleetVerdict judges the merged run the same way a standalone run is judged:
@@ -375,7 +421,15 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 // whose first holder died, since that holder's share of the load hit the
 // target but was never measured.
 func fleetVerdict(plan *planv0.Plan, counters map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, workerFailed map[string]int, missing, failovers int) verdict.Report {
-	gates := verdict.DefaultGates()
+	return fleetVerdictGates(plan, nil, counters, hists, journeys, workerFailed, missing, failovers)
+}
+
+// fleetVerdictGates is fleetVerdict with the operator's validity gates
+// (--gate); nil uses verdict.DefaultGates.
+func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counters map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, workerFailed map[string]int, missing, failovers int) verdict.Report {
+	if gates == nil {
+		gates = verdict.DefaultGates()
+	}
 	report := verdict.Evaluate(verdict.Input{
 		Plan:       plan,
 		Counters:   counters,
@@ -466,4 +520,42 @@ func (m *Manager) clockReportLocked(ids []string) (map[string]WorkerClock, time.
 		}
 	}
 	return out, worst, unmeasured
+}
+
+// pausedValidity judges arrivals skipped while the run was paused. A pause
+// spends run time without load, so the target saw less than the plan asked
+// for: paused_arrival_rate (paused over paused plus scheduled) must be 0
+// unless allow is set (controller --allow-pause), when it is recorded and
+// passes. Fail closed: a paused run is invalid by default.
+func pausedValidity(report *verdict.Report, counters map[string]uint64, allow bool) {
+	paused := counters["paused"]
+	var observed float64
+	if total := paused + counters["scheduled"]; total > 0 {
+		observed = float64(paused) / float64(total)
+	}
+	limit, passed := 0.0, paused == 0
+	if allow {
+		limit, passed = 1, true
+	}
+	report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+		Signal:     "paused_arrival_rate",
+		Observed:   observed,
+		Limit:      limit,
+		Comparison: "lte",
+		Passed:     passed,
+	})
+	if !passed {
+		report.Invalid = true
+		report.ExitCode = 2
+		report.ObjectiveFail = false
+	}
+}
+
+func hasSignal(recs []evidencev0.ValidityRecord, sig string) bool {
+	for i := range recs {
+		if recs[i].Signal == sig {
+			return true
+		}
+	}
+	return false
 }

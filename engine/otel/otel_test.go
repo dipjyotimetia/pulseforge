@@ -47,7 +47,7 @@ func TestLatencyHistogram(t *testing.T) {
 
 func TestTraceparent(t *testing.T) {
 	ctx := context.Background()
-	p, err := NewPipeline(ctx, Config{})
+	p, err := NewPipeline(ctx, Config{Tracing: true})
 	if err != nil {
 		t.Fatal(err)
 	}

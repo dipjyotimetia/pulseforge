@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/dipjyotimetia/pulseforge/refserver/refsrv"
 )
 
 func main() {
@@ -16,7 +18,7 @@ func main() {
 	truthPath := flag.String("truth-log", "", "optional JSONL path for ground-truth service times")
 	flag.Parse()
 
-	srv, err := NewServer(*httpAddr, *grpcAddr, *truthPath)
+	srv, err := refsrv.NewServer(*httpAddr, *grpcAddr, *truthPath)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -27,7 +29,7 @@ func main() {
 	if err := srv.Start(ctx); err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("refserver http=%s grpc=%s", *httpAddr, *grpcAddr)
+	log.Printf("refserver http=%s grpc=%s", srv.HTTPAddr, srv.GRPCAddr)
 
 	<-ctx.Done()
 	if err := srv.Close(); err != nil {

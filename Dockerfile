@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # PulseForge image: one static binary on distroless, running as nonroot.
 # The same image runs `pulseforge run`, `controller`, `worker`, `correlator`
@@ -6,7 +6,10 @@
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 -t pulseforge .
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
+# Base images are pinned by multi-arch index digest so a re-pushed tag
+# cannot change what is built; the tag is kept for readability. To refresh:
+#   docker buildx imagetools inspect golang:1.27.5 --format '{{json .Manifest.Digest}}'
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:136941523eae697a27517a6ecc060bdb3638096779dc6159a0760eb4f784a0cd AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -22,7 +25,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -ldflags "-s -w -X github.com/dipjyotimetia/pulseforge/cli.Version=${VERSION} -X github.com/dipjyotimetia/pulseforge/cli.Commit=${COMMIT} -X github.com/dipjyotimetia/pulseforge/cli.Date=${DATE}" \
       -o /out/pulseforge ./cmd/pulseforge
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 LABEL org.opencontainers.image.source="https://github.com/dipjyotimetia/pulseforge" \
       org.opencontainers.image.description="Plan-driven load and journey engine" \
       org.opencontainers.image.licenses="Apache-2.0"

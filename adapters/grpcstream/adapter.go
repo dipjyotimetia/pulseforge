@@ -14,15 +14,24 @@ import (
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
+	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
 const (
 	contractVersion = "0.1.0"
-	payloadSchema   = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"messages":{"type":"array","items":{"type":"string"}}},"required":["target"]}`
+	payloadSchema   = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"messages":{"type":"array","items":{"type":"string"}},"mode":{"enum":["bidi","server","client"]},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target"]}`
+
+	// defaultStreamTimeout bounds a stream whose step set no timeout.
+	defaultStreamTimeout = 60 * time.Second
+	// maxFrames bounds the replies kept for captures; later ones are
+	// read and counted but not kept.
+	maxFrames = 10000
 )
 
 var monoOrigin = time.Now()
@@ -42,16 +51,29 @@ type Adapter struct {
 	conns    map[string]*grpc.ClientConn
 	sessions map[string]struct{}
 	shut     bool
+	tls      bool
+	tlsSet   *tlsconf.Set
+	timeout  time.Duration
 }
 
 type requestPayload struct {
 	Target   string   `json:"target"`
 	Method   string   `json:"method"`
 	Messages []string `json:"messages"`
+	// Mode is bidi (default: one reply per message), server (send the
+	// first message, then read replies until the server ends the stream)
+	// or client (send every message, then read the one reply).
+	Mode      string            `json:"mode"`
+	Metadata  map[string]string `json:"metadata"`
+	TLS       *bool             `json:"tls"`
+	Authority string            `json:"authority"`
 }
 
 type captured struct {
 	Frames []string `json:"frames"`
+	// Count is the number of replies read, including any past maxFrames.
+	Count    int    `json:"count"`
+	GRPCCode string `json:"grpc_code"`
 }
 
 // New returns a gRPC streaming adapter.
@@ -91,9 +113,34 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 			allow[host] = struct{}{}
 		}
 	}
+	tlsSet, err := tlsconf.Parse(config)
+	if err != nil {
+		return err
+	}
+	useTLS, err := tlsconf.Enabled(config, "tls", tlsSet.Configured)
+	if err != nil {
+		return err
+	}
+	timeout := defaultStreamTimeout
+	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return fmt.Errorf("default_timeout: invalid")
+		}
+		timeout = d
+	}
 	a.mu.Lock()
 	a.allow = allow
+	a.tls = useTLS
+	a.tlsSet = tlsSet
+	a.timeout = timeout
+	// Connections carry the TLS settings they were made with.
+	old := a.conns
+	a.conns = map[string]*grpc.ClientConn{}
 	a.mu.Unlock()
+	for _, c := range old {
+		_ = c.Close()
+	}
 	return nil
 }
 
@@ -130,8 +177,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "unknown kind "+op.GetKind()), nil
 	}
 	if err := ctx.Err(); err != nil {
-		st, class, msg := classify(ctx, err)
-		return finish(op, dispatched, st, nil, class, msg), nil
+		return failed(ctx, op, dispatched, err), nil
 	}
 	var payload requestPayload
 	if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
@@ -152,20 +198,67 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if err := a.vet(host); err != nil {
 		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", err.Error()), nil
 	}
-	conn, err := a.connFor(payload.Target)
+	switch payload.Mode {
+	case "", "bidi", "server", "client":
+	default:
+		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "mode must be bidi, server or client"), nil
+	}
+	a.mu.Lock()
+	useTLS, timeout := a.tls, a.timeout
+	a.mu.Unlock()
+	if payload.TLS != nil {
+		useTLS = *payload.TLS
+	}
+	if _, has := ctx.Deadline(); !has && timeout > 0 {
+		// Only when the step set no timeout, so a deadline is never
+		// wrapped twice.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	conn, err := a.connFor(payload.Target, useTLS, strings.TrimSpace(payload.Authority))
 	if err != nil {
-		st, class, msg := classify(ctx, err)
-		return finish(op, dispatched, st, nil, class, msg), nil
+		return failed(ctx, op, dispatched, err), nil
 	}
-	frames, err := exchange(ctx, conn, payload.Method, payload.Messages)
+	md := metadata.New(payload.Metadata)
+	if tp := op.GetTraceContext()["traceparent"]; tp != "" {
+		md.Set("traceparent", tp)
+	}
+	ctx = metadata.NewOutgoingContext(ctx, md)
+	res, err := exchange(ctx, conn, payload.Method, payload.Mode, payload.Messages)
 	if err != nil {
-		st, class, msg := classify(ctx, err)
-		return finish(op, dispatched, st, nil, class, msg), nil
+		out := failed(ctx, op, dispatched, err)
+		if res.first > 0 {
+			out.FirstByteMonoNano = res.first
+		}
+		return out, nil
 	}
-	if frames == nil {
-		frames = []string{}
+	if res.frames == nil {
+		res.frames = []string{}
 	}
-	return finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Frames: frames}), "", ""), nil
+	out := finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Frames: res.frames, Count: res.count, GRPCCode: codes.OK.String()}), "", "")
+	if res.first > 0 {
+		out.FirstByteMonoNano = res.first
+	}
+	return out, nil
+}
+
+// failed is the outcome of a stream that ended in err, with the gRPC
+// status code as the native code and in captures.
+func failed(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error) *adapterv0.Outcome {
+	st, class, msg := classify(ctx, err)
+	code := status.Code(err)
+	if code == codes.Unknown {
+		switch st {
+		case adapterv0.Status_TIMEOUT:
+			code = codes.DeadlineExceeded
+		case adapterv0.Status_CANCELLED:
+			code = codes.Canceled
+		}
+	}
+	out := finish(op, dispatched, st, mustJSON(captured{Frames: []string{}, GRPCCode: code.String()}), class, msg)
+	out.NativeCode = int32(code)
+	return out
 }
 
 // Shutdown closes pooled connections. A second call is a no-op.
@@ -198,7 +291,7 @@ func (a *Adapter) vet(host string) error {
 	return vetHost(host, allow)
 }
 
-func (a *Adapter) connFor(target string) (*grpc.ClientConn, error) {
+func (a *Adapter) connFor(target string, useTLS bool, authority string) (*grpc.ClientConn, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.shut {
@@ -207,80 +300,153 @@ func (a *Adapter) connFor(target string) (*grpc.ClientConn, error) {
 	if a.conns == nil {
 		a.conns = map[string]*grpc.ClientConn{}
 	}
-	if c, ok := a.conns[target]; ok {
+	key := fmt.Sprintf("%s|%t|%s", target, useTLS, authority)
+	if c, ok := a.conns[key]; ok {
 		return c, nil
 	}
+	creds := insecure.NewCredentials()
+	if useTLS {
+		host, _ := hostOf(target)
+		cfg := a.tlsSet.For(host)
+		if cfg.ServerName == "" && authority != "" {
+			if h, _, err := net.SplitHostPort(authority); err == nil {
+				cfg.ServerName = h
+			} else {
+				cfg.ServerName = authority
+			}
+		}
+		creds = credentials.NewTLS(cfg)
+	}
 	guard := &netguard.Dialer{}
-	c, err := grpc.NewClient(target,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
 		// Vet what the target resolves to, not just its name.
 		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
 			return guard.DialContext(ctx, "tcp", addr)
 		}),
 		grpc.WithDefaultCallOptions(grpc.CallContentSubtype(codecName)),
-	)
+	}
+	if authority != "" {
+		opts = append(opts, grpc.WithAuthority(authority))
+	}
+	c, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		return nil, err
 	}
-	a.conns[target] = c
+	a.conns[key] = c
 	return c, nil
 }
 
-// exchange sends each message and reads one reply to it, then half-closes
-// and reads to the end of the stream, so a status the server sends after its
-// last reply (a failure in its trailers) is not lost. Replies past one per
-// message are read and dropped.
-func exchange(ctx context.Context, conn *grpc.ClientConn, method string, messages []string) ([]string, error) {
+type exchangeResult struct {
+	frames []string
+	count  int
+	// first is when the first reply arrived (mono), 0 if none did.
+	first int64
+}
+
+func (r *exchangeResult) add(b []byte) {
+	if r.count == 0 {
+		r.first = mono()
+	}
+	r.count++
+	if len(r.frames) < maxFrames {
+		r.frames = append(r.frames, string(b))
+	}
+}
+
+// exchange runs one stream. In bidi mode it sends each message and reads
+// one reply to it; in client mode it sends every message first. Either way
+// it then half-closes and reads to the end of the stream, so a status the
+// server sends after its last reply (a failure in its trailers) is not
+// lost. Server mode sends the first message, half-closes, and keeps every
+// reply until the server ends the stream.
+func exchange(ctx context.Context, conn *grpc.ClientConn, method, mode string, messages []string) (exchangeResult, error) {
+	var res exchangeResult
 	// Cancelling on return releases the stream on every early exit.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	desc := &grpc.StreamDesc{
 		StreamName:    "Talk",
 		ServerStreams: true,
-		ClientStreams: true,
+		ClientStreams: mode != "server",
 	}
 	stream, err := conn.NewStream(ctx, desc, method, grpc.CallContentSubtype(codecName))
 	if err != nil {
-		return nil, err
+		return res, err
 	}
-	frames := make([]string, 0, len(messages))
-	for _, m := range messages {
+	send := func(m string) error {
 		b := []byte(m)
 		if err := stream.SendMsg(&b); err != nil {
 			if errors.Is(err, io.EOF) {
 				// The stream ended under us; RecvMsg reports why.
-				return nil, finalStatus(stream)
+				if ferr := readToEnd(stream, nil); ferr != nil {
+					return ferr
+				}
+				return errors.New("stream ended before every message was sent")
 			}
-			return nil, err
+			return err
 		}
-		var resp []byte
-		if err := stream.RecvMsg(&resp); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil, fmt.Errorf("stream ended after %d of %d replies", len(frames), len(messages))
+		return nil
+	}
+	switch mode {
+	case "server":
+		first := ""
+		if len(messages) > 0 {
+			first = messages[0]
+		}
+		if err := send(first); err != nil {
+			return res, err
+		}
+	case "client":
+		for _, m := range messages {
+			if err := send(m); err != nil {
+				return res, err
 			}
-			return nil, err
 		}
-		frames = append(frames, string(resp))
+	default:
+		res.frames = make([]string, 0, len(messages))
+		for _, m := range messages {
+			if err := send(m); err != nil {
+				return res, err
+			}
+			var resp []byte
+			if err := stream.RecvMsg(&resp); err != nil {
+				if errors.Is(err, io.EOF) {
+					return res, fmt.Errorf("stream ended after %d of %d replies", res.count, len(messages))
+				}
+				return res, err
+			}
+			res.add(resp)
+		}
 	}
 	if err := stream.CloseSend(); err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+		return res, err
 	}
-	if err := finalStatus(stream); err != nil {
-		return nil, err
+	keep := &res
+	if mode == "" || mode == "bidi" {
+		// Replies past one per message are read and dropped.
+		keep = nil
 	}
-	return frames, nil
+	if err := readToEnd(stream, keep); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
-// finalStatus reads a stream to its end and returns its status: nil for OK.
-func finalStatus(stream grpc.ClientStream) error {
+// readToEnd reads a stream to its end, keeping replies in res when it is
+// not nil, and returns its status: nil for OK.
+func readToEnd(stream grpc.ClientStream, res *exchangeResult) error {
 	for {
-		var extra []byte
-		err := stream.RecvMsg(&extra)
+		var msg []byte
+		err := stream.RecvMsg(&msg)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if res != nil {
+			res.add(msg)
 		}
 	}
 }

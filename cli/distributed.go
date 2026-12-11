@@ -16,8 +16,6 @@ import (
 	"github.com/dipjyotimetia/pulseforge/controller"
 	"github.com/dipjyotimetia/pulseforge/engine/correlator"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
-	"github.com/dipjyotimetia/pulseforge/history"
-	"github.com/dipjyotimetia/pulseforge/importer"
 	"github.com/dipjyotimetia/pulseforge/mcp"
 	"github.com/dipjyotimetia/pulseforge/provisioner"
 	"github.com/spf13/cobra"
@@ -26,6 +24,23 @@ import (
 // secretEnv names the environment variable that may carry the auth secret, so
 // it need not appear in process arguments or pod specs.
 const secretEnv = "PULSEFORGE_SECRET"
+
+// joinNonceEnv carries the per-run join nonce for the controller.
+const joinNonceEnv = "PULSEFORGE_JOIN_NONCE"
+
+// validNonce allows 16-128 characters of [A-Za-z0-9._-].
+func validNonce(s string) bool {
+	if len(s) < 16 || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
 
 // tokenEnv carries a pre-issued worker token, so a worker can authenticate
 // without holding the secret that mints operator tokens.
@@ -57,7 +72,12 @@ func newController() *cobra.Command {
 	var maxSkew time.Duration
 	var allowHigh bool
 	var maxDur, registerTimeout, finishGrace time.Duration
+	var linger time.Duration
 	var auto bool
+	var leaseTTL time.Duration
+	var joinNonce, htmlPath, outDir string
+	var gates []string
+	var allowPause bool
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -70,15 +90,50 @@ finish, finish partial, phase.
 worker slot to register, start, wait for the hard end and all uploads, finish,
 and exit with the fleet verdict code (0 pass, 1 objective fail, 2 invalid,
 3 tool error). If uploads are still missing after --finish-grace, the run is
-finished partially and judged invalid.`,
+finished partially and judged invalid.
+
+SIGINT or SIGTERM stops the load, merges the evidence the workers upload
+within the grace (at most 30s) and exits 2: an interrupted run is invalid.
+A second signal quits at once. Interactive input that ends (EOF) while the
+run could still send load aborts it.
+
+A pause skips arrivals, so a paused run is invalid (paused_arrival_rate)
+unless --allow-pause is set.
+
+Join tokens (pulseforge token --role join) carry an expiry and a nonce;
+--join-nonce (or PULSEFORGE_JOIN_NONCE) makes the controller accept only
+join tokens minted with that nonce, so a token for an earlier run of the
+same name cannot join this one.
+
+Limitation: controller state lives in memory. A controller that restarts
+loses the run (workers' leases lapse and they stop); there is no persisted
+state or controller failover.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			secret = resolveSecret(secret)
 			if secret == "" {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --secret or %s is required", secretEnv)}
 			}
-			if auto && workers < 1 {
-				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --auto needs --workers of at least 1")}
+			if err := controller.CheckSecret(secret); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
+			}
+			if workers < 1 {
+				// Without an expected count every worker would run the whole
+				// plan as shard 0 of 1.
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --workers must be at least 1 (got %d); it sets how the plan is sharded", workers)}
+			}
+			if err := checkLeaseTTL(leaseTTL); err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			if joinNonce == "" {
+				joinNonce = os.Getenv(joinNonceEnv)
+			}
+			if joinNonce != "" && !validNonce(joinNonce) {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --join-nonce must be 16-128 characters of [A-Za-z0-9._-]")}
+			}
+			parsedGates, err := parseGates(gates)
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
 			}
 			if maxArrivals > run.SafetyCap && !allowHigh {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)}
@@ -101,6 +156,9 @@ finished partially and judged invalid.`,
 			if err != nil {
 				return err
 			}
+			if tlsCfg == nil && !isLoopback(listen) {
+				warnPlaintext(cmd.ErrOrStderr(), "the controller", listen)
+			}
 			mgr := controller.New(controller.Options{
 				TLS:             tlsCfg,
 				Dir:             evidenceDir,
@@ -108,6 +166,10 @@ finished partially and judged invalid.`,
 				ExpectedWorkers: workers,
 				MaxArrivals:     maxArrivals,
 				MaxClockSkew:    maxSkew,
+				LeaseTTL:        leaseTTL,
+				JoinNonce:       joinNonce,
+				AllowPausedLoad: allowPause,
+				Gates:           parsedGates,
 				Limits: controller.Limits{
 					MaxWorkers:      maxWorkers,
 					MaxVirtualUsers: maxVU,
@@ -140,11 +202,15 @@ finished partially and judged invalid.`,
 				}
 			}()
 			var runErr error
+			var endPhase controller.Phase
 			if auto {
-				runErr = runAuto(cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil)
+				runErr = runAuto(cmd.Context(), cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil)
 			} else {
-				runInteractive(cmd, mgr, op, runID)
+				endPhase = runInteractive(cmd.Context(), cmd, mgr, op, runID, finishGrace)
 			}
+			// The server keeps serving while lingering, so probes, the
+			// dashboard and /metrics stay up.
+			lingerAfterVerdict(cmd.Context(), cmd.ErrOrStderr(), linger)
 			// Give workers a moment to read StopWorker before the server goes away.
 			time.Sleep(200 * time.Millisecond)
 			mgr.Stop()
@@ -162,10 +228,16 @@ finished partially and judged invalid.`,
 				// Aborted, or stdin ended mid-run: there is no verdict to
 				// vouch for the load that was sent, so do not report success.
 				ph, _ := mgr.Phase(runID, op)
-				if ph == controller.PhaseValidated || ph == controller.PhaseCreated {
+				if ph == controller.PhaseValidated || ph == controller.PhaseCreated ||
+					endPhase == controller.PhaseValidated || endPhase == controller.PhaseCreated {
 					return nil
 				}
 				return &ExitError{Code: 2, Err: fmt.Errorf("controller: run ended in phase %s without a verdict", ph)}
+			}
+			if sum, ok := fleetSummary(mgr, runID); ok {
+				if err := fleetOutputs(cmd.ErrOrStderr(), mgr, plan, sum, outDir, htmlPath, ""); err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "controller: %v\n", err)
+				}
 			}
 			if rep.ExitCode != 0 {
 				return &ExitError{Code: rep.ExitCode}
@@ -176,12 +248,18 @@ finished partially and judged invalid.`,
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:9090", "worker gRPC listen address")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret used to check bearer tokens (or set "+secretEnv+")")
 	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and merged evidence")
-	cmd.Flags().IntVar(&workers, "workers", 1, "expected worker count for shard assignment")
+	cmd.Flags().IntVar(&workers, "workers", 1, "expected worker count for shard assignment (at least 1)")
 	cmd.Flags().IntVar(&maxWorkers, "max-workers", 0, "cap on active workers (0 is unset)")
 	cmd.Flags().Uint64Var(&maxVU, "max-vu", 0, "cap on summed in-flight ceilings")
 	cmd.Flags().DurationVar(&maxDur, "max-duration", 0, "cap on hard-end duration")
-	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "per-scenario arrival budget for the whole fleet (0 keeps the workers' 10000 default)")
+	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 10000")
+	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat before its slot fails over (0 is 3 heartbeats, at least 5s)")
+	cmd.Flags().StringVar(&joinNonce, "join-nonce", "", "accept only join tokens minted with this nonce (or set "+joinNonceEnv+")")
+	cmd.Flags().BoolVar(&allowPause, "allow-pause", false, "let a run that was paused pass (by default skipped paused arrivals make it invalid)")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off")
+	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report of the merged evidence")
+	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory")
 	cmd.Flags().DurationVar(&maxSkew, "max-clock-skew", 0, "mark the fleet verdict invalid when a worker's clock offset is uncertain by more than this (0 only records it in fleet.json)")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve TLS with this PEM certificate")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
@@ -189,13 +267,55 @@ finished partially and judged invalid.`,
 	cmd.Flags().BoolVar(&auto, "auto", false, "run the lifecycle unattended and exit with the verdict code")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for every worker slot to register")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads")
+	cmd.Flags().DurationVar(&linger, "linger", 0, "stay up this long after the verdict (evidence can be copied; SIGTERM ends it early)")
 	return cmd
 }
 
-func runInteractive(cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string) {
-	sc := bufio.NewScanner(cmd.InOrStdin())
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
+// runInteractive reads operator commands from stdin until EOF or a signal.
+// It returns the phase the run was in when input ended, before anything
+// was done about it. Input that ends (EOF) while workers could still be
+// sending load aborts the run, so no worker is left running unattended; a
+// signal interrupts it the way --auto does (stop load, collect evidence,
+// finish partially, invalid).
+func runInteractive(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, grace time.Duration) controller.Phase {
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(cmd.InOrStdin())
+		for sc.Scan() {
+			select {
+			case lines <- sc.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	errOut := cmd.ErrOrStderr()
+	for {
+		var line string
+		var ok bool
+		select {
+		case <-ctx.Done():
+			ph, _ := mgr.Phase(runID, op)
+			interruptRun(cmd, mgr, op, runID, grace, nil)
+			return ph
+		case line, ok = <-lines:
+		}
+		if !ok {
+			ph, _ := mgr.Phase(runID, op)
+			switch ph {
+			case controller.PhaseValidated, controller.PhaseRunning, controller.PhasePaused:
+				fmt.Fprintf(errOut, "controller: input ended in phase %s; aborting the run\n", ph)
+				if err := mgr.Abort(op, runID); err != nil {
+					fmt.Fprintln(errOut, err.Error())
+				}
+			case controller.PhaseFinalizing:
+				fmt.Fprintln(errOut, "controller: input ended before finish; failing the run")
+				_ = mgr.Fail(op, runID)
+			}
+			return ph
+		}
+		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
@@ -205,6 +325,9 @@ func runInteractive(cmd *cobra.Command, mgr *controller.Manager, op controller.I
 			call = mgr.Start(op, runID)
 		case "pause":
 			call = mgr.Pause(op, runID)
+			if call == nil {
+				fmt.Fprintln(errOut, "paused: arrivals skipped while paused make the verdict invalid unless the controller runs with --allow-pause")
+			}
 		case "resume":
 			call = mgr.Resume(op, runID)
 		case "abort":
@@ -226,19 +349,67 @@ func runInteractive(cmd *cobra.Command, mgr *controller.Manager, op controller.I
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), ph)
 		default:
-			fmt.Fprintf(cmd.ErrOrStderr(), "unknown command %s\n", fields[0])
+			fmt.Fprintf(errOut, "unknown command %s\n", fields[0])
 		}
 		if call != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), call.Error())
+			fmt.Fprintln(errOut, call.Error())
 		}
 	}
+}
+
+// interruptGraceCap bounds how long an interrupted run waits for uploads.
+const interruptGraceCap = 30 * time.Second
+
+// interruptRun handles SIGINT/SIGTERM. A run that has started stops its
+// load (every worker gets AbortScenario and uploads what it measured), the
+// uploads that arrive within the grace are merged, and the run is
+// finished partially with an invalid verdict (run_interrupted). A run
+// that has not started is aborted. A second signal kills the process.
+func interruptRun(cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, grace time.Duration, lost func() int) {
+	errOut := cmd.ErrOrStderr()
+	if lost == nil {
+		lost = func() int { return 0 }
+	}
+	ph, _ := mgr.Phase(runID, op)
+	switch ph {
+	case controller.PhaseRunning, controller.PhasePaused, controller.PhaseFinalizing:
+	default:
+		fmt.Fprintf(errOut, "controller: interrupted in phase %s; aborting\n", ph)
+		_ = mgr.Abort(op, runID)
+		return
+	}
+	if grace <= 0 || grace > interruptGraceCap {
+		grace = interruptGraceCap
+	}
+	fmt.Fprintf(errOut, "controller: interrupted; stopping load and collecting evidence for up to %s (signal again to quit at once)\n", grace)
+	if err := mgr.Interrupt(op, runID); err != nil {
+		fmt.Fprintln(errOut, err.Error())
+	}
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		p := mgr.Progress(time.Now())
+		if p.Slots > 0 && p.Uploaded+lost() >= p.Slots {
+			break
+		}
+		if p.Slots == 0 && p.Uploaded > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := mgr.FinishPartial(op, runID); err != nil {
+		fmt.Fprintln(errOut, err.Error())
+		return
+	}
+	printVerdict(cmd, mgr)
 }
 
 // runAuto drives one run to completion without an operator.
 // lost, when not nil, counts worker slots known to be gone for good after
 // the start (a local worker process that died): runAuto stops waiting for
 // their uploads and finishes partially, so the verdict is invalid.
-func runAuto(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration, lost func() int) error {
+// When sig ends (SIGINT/SIGTERM) the run is interrupted: see interruptRun.
+// It then returns nil, and the verdict (invalid) says how the run ended.
+func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration, lost func() int) error {
 	if lost == nil {
 		lost = func() int { return 0 }
 	}
@@ -262,6 +433,13 @@ func runAuto(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, o
 		}
 	}
 	abort := func(err error) error {
+		if sig != nil && sig.Err() != nil {
+			interruptRun(cmd, mgr, op, runID, finishGrace, lost)
+			if _, ok := mgr.Report(); ok {
+				return nil
+			}
+			return &ExitError{Code: 2, Err: fmt.Errorf("controller: interrupted before the run produced a verdict")}
+		}
 		_ = mgr.Abort(op, runID)
 		return &ExitError{Code: 3, Err: err}
 	}
@@ -323,8 +501,12 @@ func newWorker() *cobra.Command {
 	var addr, secret, subject, token string
 	var tlsOn bool
 	var tlsCA, tlsCert, tlsKey, tlsServerName, metricsAt string
+	var obsFlags observeFlags
 	var executors int
 	var shard, count uint32
+	var allows []string
+	var duration time.Duration
+	var allowHigh bool
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
 		Short: "Register with a controller and execute the assigned shard",
@@ -345,6 +527,9 @@ func newWorker() *cobra.Command {
 				if secret == "" || subject == "" {
 					return &ExitError{Code: 3, Err: fmt.Errorf("worker: pass --token (or %s), or --secret (or %s) with --subject (or PULSEFORGE_SUBJECT)", tokenEnv, secretEnv)}
 				}
+				if err := controller.CheckSecret(secret); err != nil {
+					return &ExitError{Code: 3, Err: fmt.Errorf("worker: %w", err)}
+				}
 				token = controller.IssueToken(secret, controller.RoleWorker, subject)
 			}
 			plan, diags, err := compiler.Compile(args, compiler.Options{})
@@ -357,6 +542,9 @@ func newWorker() *cobra.Command {
 			if count == 0 {
 				count = 1
 			}
+			// The controller's plan digest covers the hard end, so a
+			// --duration override must match the controller's.
+			applyDuration(plan, duration)
 			ctx := cmd.Context()
 			if joining {
 				ctx = controller.WithInstanceID(ctx, subject)
@@ -370,10 +558,27 @@ func newWorker() *cobra.Command {
 			}
 			// Data files resolve next to the first scenario, as in `run`.
 			base := filepath.Dir(args[0])
+			fileAllows := readAllowFile(filepath.Join(base, ".pulseforge", "allow"))
+			observe, oerr := obsFlags.observe("")
+			if oerr != nil {
+				return &ExitError{Code: 3, Err: oerr}
+			}
 			ctx = controller.WithRunOptions(ctx, func(c *run.Config) {
+				// The worker already set Observe.Registry and WorkerID.
+				c.Observe.MetricsLinger = observe.MetricsLinger
+				c.Observe.RemoteWrite = observe.RemoteWrite
+				c.Observe.OutRequests = observe.OutRequests
+				c.Observe.SampleRate = observe.SampleRate
+				if observe.RemoteWrite != nil || observe.OutRequests != "" {
+					c.Status = cmd.ErrOrStderr()
+				}
 				c.BaseDir = base
 				c.MetricsListen = metricsAt
 				c.Executors = executors
+				c.AllowHosts = append(append([]string(nil), fileAllows...), allows...)
+				if allowHigh {
+					c.AllowHighLoad = true
+				}
 				if metricsAt != "" || executors > 0 {
 					c.Status = cmd.ErrOrStderr()
 				}
@@ -390,7 +595,11 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set PULSEFORGE_SUBJECT)")
 	cmd.Flags().StringVar(&token, "token", "", "pre-issued worker or join token from `pulseforge token` (or set "+tokenEnv+"); a join token also needs --subject")
 	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics while the shard runs")
+	obsFlags.register(cmd, 15*time.Second, false)
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
+	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .pulseforge/allow")
+	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a shard that schedules more than 10000 arrivals")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
 	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")
@@ -454,6 +663,7 @@ func newProvision() *cobra.Command {
 	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret, corrSecret string
 	var workers int
 	var correlatorOn, mintJoin bool
+	var hard provisionHardening
 	cmd := &cobra.Command{
 		Use:   "provision <scenario...>",
 		Short: "Render Kubernetes manifests for a distributed run",
@@ -465,16 +675,24 @@ token of its own back. Create both Secrets first, for example:
 
   export PULSEFORGE_SECRET=$(openssl rand -hex 32)
   kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
-  kubectl create secret generic pulseforge-join \
+  kubectl create secret generic pulseforge-<run id>-join \
     --from-literal=token=$(pulseforge token --role join --subject <run id>)
 
-The run id is the scenario's name: field. Or pass --mint-join-token to render
-the join Secret into the manifests; a file written with --out is then
-created readable by its owner only.
+The run id is the scenario's name: field. A join token expires (24h by
+default). Or pass --mint-join-token to render the join Secret into the
+manifests with a fresh per-run nonce that the controller Job also gets, so
+only this render's token can join; a file written with --out is then
+created readable by its owner only (also when it replaces an existing
+file).
 
 Object names carry the run id (pulseforge-<run id>-controller and so on), so
-runs can share a namespace. With --tls-secret, the certificate must name
-pulseforge-<run id>-controller.<namespace>.svc. Pods run as the image's
+runs can share a namespace. By default a throwaway CA and controller
+certificate are generated into a per-run Secret (the manifest then holds a
+private key; --insecure-plaintext opts out). With --tls-secret, the
+certificate must name pulseforge-<run id>-controller.<namespace>.svc.
+NetworkPolicies admit only the run's workers (and --metrics-namespace /
+--metrics-pod-labels for scraping). Every object carries the
+pulseforge/run-id label; the cleanup command is printed. Pods run as the image's
 nonroot user under the "restricted" Pod Security Standard, a
 PodDisruptionBudget holds off node drains during the run, and finished Jobs
 are removed after a day (controller) or an hour (workers).
@@ -496,13 +714,24 @@ The controller Job exits with the fleet verdict code.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			var joinToken string
+			var joinToken, joinNonce string
 			if mintJoin {
 				secret = resolveSecret(secret)
 				if secret == "" {
 					return &ExitError{Code: 3, Err: fmt.Errorf("provision: --mint-join-token needs --secret or %s", secretEnv)}
 				}
-				joinToken = controller.IssueToken(secret, controller.RoleJoin, controller.PlanRunID(plan))
+				if err := controller.CheckSecret(secret); err != nil {
+					return &ExitError{Code: 3, Err: fmt.Errorf("provision: %w", err)}
+				}
+				// The nonce binds the token to this render: the controller
+				// Job gets it as PULSEFORGE_JOIN_NONCE, so a join token from
+				// an earlier run of the same name cannot join.
+				n, err := controller.NewJoinNonce()
+				if err != nil {
+					return &ExitError{Code: 3, Err: err}
+				}
+				joinNonce = n
+				joinToken = controller.IssueJoinToken(secret, controller.PlanRunID(plan), joinNonce, time.Now().Add(controller.DefaultJoinTTL))
 			}
 			files := make([]provisioner.ScenarioFile, 0, len(args))
 			for _, path := range args {
@@ -512,7 +741,7 @@ The controller Job exits with the fleet verdict code.`,
 				}
 				files = append(files, provisioner.ScenarioFile{Name: path, Content: body})
 			}
-			raw, err := provisioner.Render(provisioner.RenderInput{
+			in := provisioner.RenderInput{
 				Image:            image,
 				Namespace:        namespace,
 				RunID:            plan.GetHeader().GetName(),
@@ -523,24 +752,33 @@ The controller Job exits with the fleet verdict code.`,
 				SecretName:       secretName,
 				JoinSecretName:   joinSecretName,
 				JoinToken:        joinToken,
+				JoinNonce:        joinNonce,
 				EvidenceClaim:    evidenceClaim,
 				Correlator:       correlatorOn,
 				TLSSecret:        tlsSecret,
 				CorrelatorSecret: corrSecret,
-			})
+			}
+			if err := hard.apply(&in); err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			manifest, err := provisioner.RenderManifest(in)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
+			reportManifest(cmd.ErrOrStderr(), manifest)
+			raw := manifest.YAML
 			if out == "" || out == "-" {
 				_, err = cmd.OutOrStdout().Write(raw)
 				return err
 			}
 			mode := os.FileMode(0o644)
-			if joinToken != "" {
-				// The manifest holds a credential.
+			if manifest.Sensitive {
+				// The manifest holds a credential (join token or TLS key).
 				mode = 0o600
 			}
-			return os.WriteFile(out, raw, mode)
+			// A temporary file renamed into place: writing over an existing
+			// file would keep its old, perhaps world-readable, mode.
+			return writeFileAtomic(out, raw, mode)
 		},
 	}
 	cmd.Flags().StringVar(&image, "image", "", "container image (required)")
@@ -548,13 +786,14 @@ The controller Job exits with the fleet verdict code.`,
 	cmd.Flags().StringVar(&out, "out", "-", "manifest path or - for stdout")
 	cmd.Flags().IntVar(&workers, "workers", 1, "worker replicas")
 	cmd.Flags().StringVar(&secretName, "secret-name", "pulseforge-auth", "existing Secret whose key \"secret\" holds the auth secret")
-	cmd.Flags().StringVar(&joinSecretName, "join-secret-name", "pulseforge-join", "Secret whose key \"token\" holds the workers' join token")
+	cmd.Flags().StringVar(&joinSecretName, "join-secret-name", "", "Secret whose key \"token\" holds the workers' join token (default pulseforge-<run id>-join)")
 	cmd.Flags().BoolVar(&mintJoin, "mint-join-token", false, "mint the join token with the auth secret and render its Secret (the manifest then holds the token)")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret for --mint-join-token (or set "+secretEnv+"); it is never rendered")
 	cmd.Flags().StringVar(&evidenceClaim, "evidence-claim", "", "PersistentVolumeClaim for controller evidence (default emptyDir)")
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Service and Deployment")
 	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "pulseforge-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
+	hard.register(cmd)
 	return cmd
 }
 
@@ -567,56 +806,9 @@ func newHistory() *cobra.Command {
 			if args[0] != "list" {
 				return &ExitError{Code: 3, Err: fmt.Errorf("history: unknown subcommand %s", args[0])}
 			}
-			recs, err := history.List(args[1])
-			if err != nil {
-				return err
-			}
-			if len(recs) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "empty")
-				return nil
-			}
-			for _, rec := range recs {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s exit=%d p99=%d\n", rec.RunID, rec.PlanDigest, rec.ExitCode, rec.P99Nanos)
-			}
-			return nil
+			return listHistory(cmd.OutOrStdout(), args[1])
 		},
 	}
-	return cmd
-}
-
-func newImport() *cobra.Command {
-	var assets, pauses bool
-	cmd := &cobra.Command{
-		Use:   "import <vegeta|k6|har|jmeter> <file>",
-		Short: "Convert a Vegeta target list, k6 script, HAR capture or JMeter .jmx into scenario YAML",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := os.ReadFile(args[1])
-			if err != nil {
-				return err
-			}
-			var yaml string
-			switch args[0] {
-			case "vegeta":
-				yaml, err = importer.Vegeta(string(raw))
-			case "k6":
-				yaml, err = importer.K6(string(raw))
-			case "har":
-				yaml, err = importer.HAR(string(raw), importer.HAROptions{IncludeAssets: assets, KeepPauses: pauses})
-			case "jmeter", "jmx":
-				yaml, err = importer.JMeter(string(raw))
-			default:
-				return &ExitError{Code: 3, Err: fmt.Errorf("import: unknown format %s", args[0])}
-			}
-			if err != nil {
-				return &ExitError{Code: 3, Err: err}
-			}
-			fmt.Fprintln(cmd.OutOrStdout(), yaml)
-			return nil
-		},
-	}
-	cmd.Flags().BoolVar(&assets, "include-assets", false, "har: keep images, stylesheets, fonts and scripts")
-	cmd.Flags().BoolVar(&pauses, "keep-pauses", false, "har: replay the recorded gaps between requests as pauses")
 	return cmd
 }
 
@@ -631,21 +823,32 @@ func newMCP() *cobra.Command {
 }
 
 func newToken() *cobra.Command {
-	var secret, role, subject string
+	var secret, role, subject, nonce string
+	var ttl time.Duration
 	cmd := &cobra.Command{
 		Use:   "token",
-		Short: "Print a bearer token for the controller (viewer, operator or worker)",
+		Short: "Print a bearer token for the controller (viewer, operator, worker or join)",
 		Long: `Print a bearer token signed with the run secret (--secret or ` + secretEnv + `).
 A viewer token reads the dashboard, /api/status and the Watch stream; an
 operator token can also drive the run. A worker token is one worker's identity.
+--ttl gives a viewer, operator or worker token an expiry (0, the default,
+never expires).
+
 A join token (--subject is the run id, the scenario name) only registers
 workers of that run: each worker gets its own token back, so a whole fleet can
-share it without holding the secret.`,
+share it without holding the secret. A join token always expires (--ttl,
+default 24h) and carries a per-run nonce: pass --nonce, or one is generated
+and printed on stderr. Start the controller with the same --join-nonce (or
+PULSEFORGE_JOIN_NONCE) so a join token minted for another run of the same
+name cannot join this one.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			secret = resolveSecret(secret)
 			if secret == "" {
 				return &ExitError{Code: 3, Err: fmt.Errorf("token: --secret or %s is required", secretEnv)}
+			}
+			if err := controller.CheckSecret(secret); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("token: %w", err)}
 			}
 			switch role {
 			case controller.RoleViewer, controller.RoleOperator, controller.RoleWorker, controller.RoleJoin:
@@ -655,13 +858,46 @@ share it without holding the secret.`,
 			if subject == "" {
 				return &ExitError{Code: 3, Err: fmt.Errorf("token: --subject is required")}
 			}
+			if strings.ContainsAny(subject, "|:") {
+				return &ExitError{Code: 3, Err: fmt.Errorf("token: --subject may not contain '|' or ':'")}
+			}
+			if ttl < 0 {
+				return &ExitError{Code: 3, Err: fmt.Errorf("token: --ttl must not be negative")}
+			}
+			if role == controller.RoleJoin {
+				if ttl == 0 {
+					ttl = controller.DefaultJoinTTL
+				}
+				if nonce == "" {
+					n, err := controller.NewJoinNonce()
+					if err != nil {
+						return &ExitError{Code: 3, Err: err}
+					}
+					nonce = n
+					fmt.Fprintf(cmd.ErrOrStderr(), "join nonce %s (start the controller with --join-nonce %s or %s=%s)\n", nonce, nonce, joinNonceEnv, nonce)
+				}
+				if !validNonce(nonce) {
+					return &ExitError{Code: 3, Err: fmt.Errorf("token: --nonce must be 16-128 characters of [A-Za-z0-9._-]")}
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), controller.IssueJoinToken(secret, subject, nonce, time.Now().Add(ttl)))
+				return nil
+			}
+			if nonce != "" {
+				return &ExitError{Code: 3, Err: fmt.Errorf("token: --nonce is only for join tokens")}
+			}
+			if ttl > 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), controller.IssueScopedToken(secret, role, subject, "", time.Now().Add(ttl)))
+				return nil
+			}
 			fmt.Fprintln(cmd.OutOrStdout(), controller.IssueToken(secret, role, subject))
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+")")
+	cmd.Flags().StringVar(&secret, "secret", "", "auth secret, at least 32 bytes (or set "+secretEnv+")")
 	cmd.Flags().StringVar(&role, "role", controller.RoleViewer, "viewer, operator, worker or join")
-	cmd.Flags().StringVar(&subject, "subject", "", "who the token is for")
+	cmd.Flags().StringVar(&subject, "subject", "", "who the token is for (for join: the run id)")
+	cmd.Flags().DurationVar(&ttl, "ttl", 0, "token lifetime (join: default 24h; others: 0 never expires)")
+	cmd.Flags().StringVar(&nonce, "nonce", "", "join: the run's nonce (default: a new random one, printed on stderr)")
 	return cmd
 }
 

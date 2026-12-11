@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -29,6 +30,10 @@ type Options struct {
 	// OnCreditStarve is called when an execute must wait for a credit.
 	OnCreditStarve func()
 	Clock          port.Clock
+	// AdapterLog receives a bounded copy of each sidecar's stderr, each
+	// line prefixed with the adapter name. Nil keeps only the tail, for
+	// errors.
+	AdapterLog io.Writer
 }
 
 // Host registers built-in adapters and supervises sidecar processes.
@@ -99,7 +104,9 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 	if err := removeSocket(socketPath); err != nil {
 		return err
 	}
+	a := newAdapter(name, h.opt)
 	cmd := exec.Command(binary, args...)
+	cmd.Stderr = a.stderrWriter()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -116,7 +123,6 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 		_, _ = cmd.Process.Wait()
 		return err
 	}
-	a := newAdapter(name, h.opt)
 	a.managed = true
 	a.binary = binary
 	a.args = args

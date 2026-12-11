@@ -8,27 +8,28 @@ import (
 
 const (
 	defaultCaptureLimit = 64 << 10
-	defaultMaxSteps     = 4096
 	maxDispatches       = 10_000_000
 )
 
-// Pool is a freelist of preallocated sessions.
-// Get and Put do not allocate after NewPool returns, while the freelist
-// still has spare slots and no session has to grow its step table.
+// Pool is a freelist of reusable sessions.
+// A session's capture arena and loop table are allocated on first use and
+// sized to what the plan needs (the loop table to len(plan.Steps), the
+// arena grows up to the capture limit), so an idle pool of thousands of
+// executors costs little memory. Once a session has run a journey, Get and
+// Put do not allocate while the freelist still has spare slots.
 type Pool struct {
 	mu           sync.Mutex
 	free         []*Session
 	slots        int
 	captureLimit int
-	maxSteps     int
 
 	celOnce sync.Once
 	celEnv  *pfcel.Env
 	celErr  error
 }
 
-// NewPool preallocates sessions, each with a slot file, a capture arena,
-// and a loop-remaining table of 4096 entries.
+// NewPool preallocates sessions, each with a slot file. The capture arena
+// and loop-remaining table are allocated lazily.
 func NewPool(sessions, slots, captureLimit int) *Pool {
 	if sessions < 0 {
 		sessions = 0
@@ -42,7 +43,6 @@ func NewPool(sessions, slots, captureLimit int) *Pool {
 	p := &Pool{
 		slots:        slots,
 		captureLimit: captureLimit,
-		maxSteps:     defaultMaxSteps,
 		free:         make([]*Session, 0, sessions),
 	}
 	for i := 0; i < sessions; i++ {
@@ -91,24 +91,17 @@ func (p *Pool) Put(s *Session) {
 }
 
 func (p *Pool) newSession() *Session {
-	steps := p.maxSteps
-	if steps <= 0 {
-		steps = defaultMaxSteps
-	}
 	limit := p.captureLimit
 	if limit <= 0 {
 		limit = defaultCaptureLimit
 	}
-	loopRem := make([]int64, steps)
-	for i := range loopRem {
-		loopRem[i] = -1
-	}
+	// No capture arena and no loop table yet: render grows the arena as
+	// templates need it (bounded by limit) and dispatch sizes the loop
+	// table to the plan's step count.
 	return &Session{
-		slots:   make([]string, p.slots),
-		capture: make([]byte, 0, limit),
-		loopRem: loopRem,
-		pool:    p,
-		limit:   limit,
+		slots: make([]string, p.slots),
+		pool:  p,
+		limit: limit,
 	}
 }
 

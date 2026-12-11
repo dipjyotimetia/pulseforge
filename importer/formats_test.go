@@ -39,7 +39,7 @@ func TestJMeter(t *testing.T) {
 		"Content-Type: application/json",
 		"Accept: application/json",
 		`body: "{\"sku\": \"A-1\", \"qty\": 2}"`,
-		"not imported: ResponseAssertion",
+		"expectStatus: [200]",
 	} {
 		if !strings.Contains(y, want) {
 			t.Errorf("missing %q in\n%s", want, y)
@@ -238,8 +238,8 @@ func TestJMeterHeaderPrecedenceLoopsAndSetup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(y, "url: http://shop.test/item"); n != 3 {
-		t.Errorf("loop of 3 imported %d times:\n%s", n, y)
+	if n := strings.Count(y, "url: http://shop.test/item"); n != 1 || !strings.Contains(y, "loop:\n          count: 3\n") {
+		t.Errorf("loop of 3 must be one loop step with count 3:\n%s", y)
 	}
 	if strings.Contains(y, "/seed") || !strings.Contains(y, "setUp/tearDown") {
 		t.Errorf("setUp group imported as load:\n%s", y)
