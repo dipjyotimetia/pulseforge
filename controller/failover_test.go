@@ -156,13 +156,12 @@ func TestDeadWorkerSlotIsReassigned(t *testing.T) {
 		t.Fatalf("fencing token did not advance: %d <= %d", c.GetFencingToken(), a.GetFencingToken())
 	}
 	// The replacement is told to start, with the run's original start and hard end.
-	select {
-	case fr := <-f.m.workers["c"].inbox:
+	if fr, ok := f.m.workers["c"].inbox.pop(); ok {
 		st := fr.GetScenarioCommand().GetStart()
 		if st == nil || st.GetHardEndUnixNano() != f.m.startAt.Add(time.Minute).UnixNano() {
 			t.Fatalf("start frame %+v", fr)
 		}
-	default:
+	} else {
 		t.Fatal("replacement got no start")
 	}
 	// a comes back: its upload is fenced off and it cannot take a slot back.
@@ -312,7 +311,8 @@ func TestLateWorkerWhilePausedIsPaused(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbox := f.m.workers["late"].inbox
-	first, second := <-inbox, <-inbox
+	first, _ := inbox.pop()
+	second, _ := inbox.pop()
 	if first.GetScenarioCommand().GetStart() == nil || second.GetScenarioCommand().GetPause() == nil {
 		t.Fatalf("frames %+v %+v", first, second)
 	}
@@ -379,8 +379,10 @@ func TestRunWorkerPauseResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := m.startAt.Add(time.Hour).UnixNano()
-	if hardEndUnix != want {
-		t.Fatalf("hard end %d want %d", hardEndUnix, want)
+	// The worker moves the controller's instant onto its own clock by the
+	// measured offset, which on one host is well under a millisecond.
+	if d := time.Duration(hardEndUnix - want); d < -50*time.Millisecond || d > 50*time.Millisecond {
+		t.Fatalf("hard end %d want %d (off by %s)", hardEndUnix, want, d)
 	}
 }
 

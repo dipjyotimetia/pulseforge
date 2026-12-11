@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
 )
 
@@ -88,5 +89,21 @@ func TestExecuteProbeNilPlan(t *testing.T) {
 	}
 	if arrivals(0.1, time.Millisecond) != 1 {
 		t.Fatal("expected minimum 1 arrival")
+	}
+}
+
+func TestAtRateOverridesEveryScenario(t *testing.T) {
+	plan := &planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: "constant:5/s"}, {WorkloadModel: "poisson:2/s"}}}
+	got := atRate(plan, 37.5)
+	for i, sc := range got.GetScenarios() {
+		if sc.GetWorkloadModel() != "constant:37.5/s" {
+			t.Fatalf("scenario %d model %q", i, sc.GetWorkloadModel())
+		}
+	}
+	if plan.GetScenarios()[0].GetWorkloadModel() != "constant:5/s" {
+		t.Fatal("original plan was changed")
+	}
+	if atRate(nil, 1) != nil {
+		t.Fatal("nil plan")
 	}
 }

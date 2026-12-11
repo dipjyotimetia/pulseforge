@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // GCPBackend publishes and pulls with the Google Cloud Pub/Sub REST API, or
@@ -110,12 +111,14 @@ func (b *GCPBackend) Pull(ctx context.Context, _ string, group string) (string, 
 		return "", false, nil
 	}
 	m := out.Received[0]
+	// Acknowledge before decoding: a message whose data does not decode
+	// would otherwise be redelivered to every later pull forever.
+	if err := b.call(ctx, sub+":acknowledge", map[string]any{"ackIds": []string{m.AckID}}, nil); err != nil {
+		return "", false, err
+	}
 	data, err := base64.StdEncoding.DecodeString(m.Message.Data)
 	if err != nil {
 		return "", false, fmt.Errorf("pubsub: message data: %w", err)
-	}
-	if err := b.call(ctx, sub+":acknowledge", map[string]any{"ackIds": []string{m.AckID}}, nil); err != nil {
-		return "", false, err
 	}
 	return string(data), true, nil
 }
@@ -158,6 +161,7 @@ func (b *GCPBackend) call(ctx context.Context, path string, body, out any) error
 		if msg == "" {
 			msg = strings.TrimSpace(string(respBody))
 		}
+		msg = truncate(msg, maxErrorText)
 		return fmt.Errorf("pubsub: HTTP %d: %s", res.StatusCode, msg)
 	}
 	if out == nil || len(respBody) == 0 {
@@ -204,4 +208,19 @@ func metadataToken(hc *http.Client) func(context.Context) (string, error) {
 		tok, expires = out.AccessToken, time.Now().Add(time.Duration(out.ExpiresIn)*time.Second)
 		return tok, nil
 	}
+}
+
+// maxErrorText bounds the server text kept in an error: a failing op's
+// message is recorded per op, and an HTML error page can be megabytes.
+const maxErrorText = 512
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	// Cut on a rune boundary.
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }

@@ -317,6 +317,29 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	jobs := make(chan scheduler.Dispatch, cfg.Executors*queueCap)
 	pool := interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
 	start := clock.Mono()
+	// cutMono is when the run's context ended (hard end or cancel), so a
+	// journey that failed before then is a real failure, not a casualty of
+	// the cut. Zero until it ends.
+	var cutMono atomic.Int64
+	stopCut := context.AfterFunc(ctx, func() { cutMono.CompareAndSwap(0, clock.Mono()) })
+	defer stopCut()
+	// The hard end on the monotonic clock, for when a journey is classified
+	// before the AfterFunc above has run.
+	deadlineMono := int64(0)
+	if d, ok := ctx.Deadline(); ok {
+		deadlineMono = start + int64(time.Until(d))
+	}
+	cutAt := func() int64 {
+		if c := cutMono.Load(); c != 0 {
+			return c
+		}
+		c := clock.Mono()
+		if deadlineMono > 0 && deadlineMono < c {
+			c = deadlineMono
+		}
+		cutMono.CompareAndSwap(0, c)
+		return cutMono.Load()
+	}
 
 	// runJourney runs one session of scenario. openLoop journeys come from
 	// the arrival scheduler and feed the scheduler-lag series; closed-loop
@@ -354,7 +377,18 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		// A journey cut off by the hard end (or a cancelled run)
 		// is interrupted, not failed: the target did nothing
 		// wrong. Its unfinished ops carry no latency.
-		interrupted := !ok && ctx.Err() != nil
+		interrupted := false
+		if !ok && ctx.Err() != nil {
+			// Cut off, unless an op had already failed before the cut: that
+			// failure is the target's, whatever the cut did afterwards.
+			cut := cutAt()
+			interrupted = true
+			for _, op := range res.Ops {
+				if !op.OK && op.Completed > 0 && op.Completed < cut {
+					interrupted = false
+				}
+			}
+		}
 		switch {
 		case ok:
 			doneN.Add(1)
@@ -433,24 +467,47 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		stride := uint64(users)
 		for u := 0; u < users; u++ {
 			vuWG.Add(1)
-			go func(scenario uint32, user uint64, think time.Duration) {
+			go func(scenario uint32, user uint64, vus scheduler.VUs) {
 				defer vuWG.Done()
-				for iter := uint64(0); ctx.Err() == nil; iter++ {
+				// The user's number across shards; the ramp starts users in
+				// this order.
+				global := int(user*shards + uint64(cfg.ShardID))
+				for iter := uint64(0); ctx.Err() == nil; {
 					if cfg.Pause != nil && cfg.Pause() {
 						if clock.Sleep(ctx, 10*time.Millisecond) != nil {
 							return
 						}
 						continue
 					}
+					elapsed := time.Duration(clock.Mono() - start)
+					if !(float64(global) < vus.Target(elapsed)) {
+						next, ok := vus.NextActive(global, elapsed)
+						if !ok {
+							return
+						}
+						// Wake at least every second so a pause or the end
+						// of the run is noticed while waiting.
+						wait := min(max(next-elapsed, time.Millisecond), time.Second)
+						if clock.Sleep(ctx, wait) != nil {
+							return
+						}
+						continue
+					}
 					// Unique per scenario across users and shards.
 					index := (iter*stride+user)*shards + uint64(cfg.ShardID)
+					iter++
 					rec.Add("vu_iterations", 1)
 					runJourney(scenario, index, clock.Mono(), false)
-					if think > 0 && clock.Sleep(ctx, think) != nil {
+					if cfg.Debug {
+						// --debug traces one journey per user, not an
+						// unbounded stream of them.
+						return
+					}
+					if vus.Think > 0 && clock.Sleep(ctx, vus.Think) != nil {
 						return
 					}
 				}
-			}(uint32(si), uint64(u), vus.Think)
+			}(uint32(si), uint64(u), vus)
 		}
 	}
 
@@ -520,7 +577,11 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			rec.Add("paused", 1)
 		case scheduler.CausePastEnd, scheduler.CauseInFlightCeiling:
 			if m.Cause == scheduler.CauseInFlightCeiling {
+				// The arrival was intended inside the window, so like any
+				// drop it counts as scheduled (TIMING.md); otherwise the
+				// missed rate could exceed 1.
 				rec.Add("in_flight_ceiling_hit", 1)
+				rec.Add("scheduled", 1)
 			}
 			rec.Add("missed", 1)
 			missN.Add(1)

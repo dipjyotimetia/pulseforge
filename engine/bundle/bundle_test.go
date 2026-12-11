@@ -234,3 +234,52 @@ func tinyFiles(t *testing.T) (Files, verdict.Report) {
 	}
 	return files, rep
 }
+
+// Writing over a directory that is not a bundle must not delete it; an
+// earlier bundle or an empty directory is replaced.
+func TestWriteRefusesForeignDirectory(t *testing.T) {
+	files, _ := tinyFiles(t)
+	project := t.TempDir()
+	precious := filepath.Join(project, "main.go")
+	if err := os.WriteFile(precious, []byte("package main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(project, files); err == nil {
+		t.Fatal("wrote over a directory with no bundle in it")
+	}
+	if _, err := os.Stat(precious); err != nil {
+		t.Fatalf("user file gone: %v", err)
+	}
+
+	dir := filepath.Join(t.TempDir(), "out")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, files); err != nil {
+		t.Fatalf("empty dir: %v", err)
+	}
+	stale := filepath.Join(dir, "stale.txt")
+	if err := os.WriteFile(stale, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, files); err != nil {
+		t.Fatalf("over an old bundle: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("old bundle contents survived the replace")
+	}
+	if err := ce.ValidateBundleDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(dir))
+	if len(entries) != 1 {
+		t.Fatalf("leftovers next to the bundle: %v", entries)
+	}
+	file := filepath.Join(t.TempDir(), "plain")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(file, files); err == nil {
+		t.Fatal("wrote over a plain file")
+	}
+}

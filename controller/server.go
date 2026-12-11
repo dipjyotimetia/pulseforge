@@ -103,7 +103,7 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	}
 	w := m.workers[workerID]
 	if w == nil {
-		w = &workerState{id: workerID, slot: -1, inbox: make(chan *workerv0.SessionFrame, inboxDepth)}
+		w = &workerState{id: workerID, slot: -1, inbox: newFrameQueue(inboxDepth)}
 		m.workers[workerID] = w
 	}
 	if !w.bound {
@@ -130,15 +130,13 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// A worker that joins after Start (late, or as a replacement) would
 		// otherwise wait forever for a StartScenario that was only queued to
 		// workers known at Start time. A paused run pauses it straight away.
-		select {
-		case w.inbox <- startFrame(w.scenario, m.startAt, m.hardEnd, m.budget):
-		default:
-		}
+		start := startFrame(w.scenario, m.startAt, m.hardEnd, m.budget)
+		start.GetScenarioCommand().StateVersion = m.stateVersion
+		w.inbox.push(start)
 		if m.phase == PhasePaused {
-			select {
-			case w.inbox <- pauseFrame():
-			default:
-			}
+			pause := pauseFrame()
+			pause.GetScenarioCommand().StateVersion = m.stateVersion
+			w.inbox.push(pause)
 		}
 	}
 	var indices []uint32
@@ -197,8 +195,6 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	w.sessGen++
 	gen := w.sessGen
 	w.sessCancel = cancel
-	pending := w.redeliver
-	w.redeliver = nil
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -208,21 +204,42 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		m.mu.Unlock()
 		cancel()
 	}()
-	// keep puts frames back for the next session when this one cannot
-	// deliver them, so a broken stream does not lose Start or Pause.
-	keep := func(frames ...*workerv0.SessionFrame) {
-		m.mu.Lock()
-		w.redeliver = append(frames, w.redeliver...)
-		m.mu.Unlock()
-	}
-	for i, frame := range pending {
-		if err := stream.Send(frame); err != nil {
-			keep(pending[i:]...)
-			return err
+	superseded := func() bool { return sctx.Err() != nil && ctx.Err() == nil }
+	// drain sends every queued frame. A frame this stream cannot send goes
+	// back to the head of the queue for the next stream, in order.
+	drain := func() error {
+		for {
+			frame, ok := inbox.pop()
+			if !ok {
+				return nil
+			}
+			if frame == nil {
+				continue
+			}
+			if sctx.Err() != nil {
+				inbox.pushFront(frame)
+				if superseded() {
+					return status.Error(codes.Aborted, "superseded by a newer session")
+				}
+				return status.FromContextError(ctx.Err()).Err()
+			}
+			if err := stream.Send(frame); err != nil {
+				inbox.pushFront(frame)
+				return err
+			}
 		}
 	}
+	if err := drain(); err != nil {
+		return err
+	}
 
-	hbCh := make(chan *workerv0.WorkerHeartbeat, 8)
+	// recv is stamped as the frame comes off the wire, so time spent queued
+	// here does not count as clock offset.
+	type stampedHeartbeat struct {
+		*workerv0.WorkerHeartbeat
+		recv time.Time
+	}
+	hbCh := make(chan stampedHeartbeat, 8)
 	errCh := make(chan error, 1)
 	go func() {
 		for {
@@ -236,13 +253,18 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 				continue
 			}
 			select {
-			case hbCh <- hb:
+			case hbCh <- stampedHeartbeat{hb, time.Now()}:
 			default:
 			}
 		}
 	}()
 
 	for {
+		// A superseded stream must stop taking frames even when the inbox is
+		// also ready, since select picks among ready cases at random.
+		if superseded() {
+			return status.Error(codes.Aborted, "superseded by a newer session")
+		}
 		select {
 		case <-sctx.Done():
 			if ctx.Err() == nil {
@@ -255,29 +277,30 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			}
 			return err
 		case hb := <-hbCh:
-			now := time.Now()
+			now := hb.recv
 			m.mu.Lock()
 			w.lastHeartbeat = now
 			w.inFlight = hb.GetInFlightOps()
 			w.cpu = hb.GetCpuUtilization()
+			if hb.GetClockMeasured() {
+				w.clockOffset = time.Duration(hb.GetClockOffsetNano())
+				w.clockRTT = time.Duration(hb.GetClockRttNano())
+				w.clockMeasured = true
+			}
 			m.mu.Unlock()
-			exp, rerr := m.Renew(workerID, token, now)
+			exp, rerr := m.Renew(workerID, token, time.Now())
 			if rerr != nil {
 				return status.Error(codes.Aborted, "lease rejected")
 			}
-			if err := stream.Send(ackFrame(hb.GetMonoNano(), exp.UnixNano())); err != nil {
+			ack := ackFrame(hb.GetMonoNano(), exp.UnixNano(), now.UnixNano())
+			m.mu.Lock()
+			m.desiredStateLocked(w, ack.GetHeartbeatAck())
+			m.mu.Unlock()
+			if err := stream.Send(ack); err != nil {
 				return err
 			}
-		case frame := <-inbox:
-			if frame == nil {
-				continue
-			}
-			if sctx.Err() != nil {
-				keep(frame)
-				continue
-			}
-			if err := stream.Send(frame); err != nil {
-				keep(frame)
+		case <-inbox.ready:
+			if err := drain(); err != nil {
 				return err
 			}
 		}
@@ -297,14 +320,17 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
 		return nil, err
 	}
+	// Check the lease first so a stale worker's bytes are never unzipped,
+	// then inspect and write without the lock: a bundle can be hundreds of
+	// MiB, and heartbeats, Register and status must not wait on it. The
+	// lease is checked again before the bundle counts.
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.runID != "" && req.GetRunId() != "" && req.GetRunId() != m.runID {
-		return rejected("unknown run")
-	}
-	if reason := m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), time.Now()); reason != "" {
+	runID := m.runID
+	if reason := m.uploadRejectionLocked(req); reason != "" {
+		m.mu.Unlock()
 		return rejected(reason)
 	}
+	m.mu.Unlock()
 	switch req.GetPayload().(type) {
 	case *workerv0.UploadEvidenceRequest_BundleUri:
 		return rejected("uri payload rejected")
@@ -312,17 +338,40 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	default:
 		return rejected("missing bundle bytes")
 	}
-	body := append([]byte(nil), req.GetBundleBytes()...)
+	body := req.GetBundleBytes()
 	// Inspect before writing so a malformed bundle never replaces a good one on disk.
 	ev, ierr := inspectBundle(body)
 	if ierr != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
 	}
-	path := m.bundlePath(m.runID, req.GetWorkerId())
+	path := m.bundlePath(runID, req.GetWorkerId())
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
-	if err := os.WriteFile(path, body, 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".upload-*")
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runID != runID {
+		return rejected("unknown run")
+	}
+	if reason := m.uploadRejectionLocked(req); reason != "" {
+		return rejected(reason)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
 	if m.bundles == nil {
@@ -338,6 +387,14 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		Accepted:             true,
 		StoredManifestDigest: digest,
 	}, nil
+}
+
+// uploadRejectionLocked says why req may not store evidence now, or "".
+func (m *Manager) uploadRejectionLocked(req *workerv0.UploadEvidenceRequest) string {
+	if m.runID != "" && req.GetRunId() != "" && req.GetRunId() != m.runID {
+		return "unknown run"
+	}
+	return m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), time.Now())
 }
 
 func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, error) {

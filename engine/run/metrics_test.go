@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,5 +149,70 @@ func TestDropsCountAsMissed(t *testing.T) {
 	}
 	if sum.ExitCode != 2 {
 		t.Fatalf("exit %d, want invalid", sum.ExitCode)
+	}
+}
+
+// Arrivals refused at the in-flight ceiling are scheduled as well as
+// missed, so the missed-arrival rate stays a fraction of scheduled.
+func TestCeilingMissesAreScheduled(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: ceiling\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    workload: constant:200/s\n    overload: Drop\n    slots: 1\n    inFlight: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/slow\n        timeout: 2s\n"+
+		"      - end: true\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rate float64
+	found := false
+	for i := range sum.Report.Validity {
+		v := &sum.Report.Validity[i]
+		switch v.Signal {
+		case "missed_arrival_rate":
+			rate = v.Observed
+		case "in_flight_ceiling_hit":
+			found = !v.Passed
+		}
+	}
+	if !found {
+		t.Fatal("ceiling hit not reported")
+	}
+	if rate <= 0.5 || rate > 1 {
+		t.Fatalf("missed_arrival_rate %.3f, want most but not over all of scheduled", rate)
+	}
+}
+
+// A journey whose op failed before the hard end is a failure, even though
+// a forked branch was still running when the hard end cut it off.
+func TestEarlyFailureIsNotInterrupted(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	t.Cleanup(slow.Close)
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + dead.Addr().String() + "/x"
+	_ = dead.Close()
+	plan := compileYAML(t, "name: early\nseed: 1\nhardEnd: 300ms\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    workload: closed:1\n    slots: 1\n    inFlight: 2\n    steps:\n"+
+		"      - fork: {entry: branch}\n"+
+		"      - name: main\n        op: http\n        kind: get\n        url: "+refused+"\n        timeout: 2s\n"+
+		"      - join: true\n      - end: true\n"+
+		"      - name: branch\n        op: http\n        kind: get\n        url: "+slow.URL+"/slow\n        timeout: 5s\n"+
+		"      - end: true\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Failed != 1 || sum.Interrupted != 0 {
+		t.Fatalf("failed %d interrupted %d, want 1 and 0", sum.Failed, sum.Interrupted)
 	}
 }

@@ -88,7 +88,8 @@ The Pub/Sub and Temporal hosts must be in `allowHosts` like any target.
 | `poisson:N/s` | Open loop, random (seeded) gaps | Realistic independent users |
 | `ramp:A-B/s` | Open loop, rate moves from A to B across the arrival budget | |
 | `stages:` | Open loop, rate follows a piecewise-linear curve over time | k6 ramping-arrival-rate |
-| `vus:N[,think=DUR]` | Closed loop: N users repeat the journey | Locust users, JMeter thread groups, k6 constant-vus |
+| `vus:N[,think=DUR][,rampUp=DUR]` | Closed loop: N users repeat the journey, optionally started evenly over `rampUp` | Locust users, JMeter thread groups with ramp-up, k6 constant-vus |
+| `users:` with `stages` | Closed loop: the user count follows a piecewise-linear target | k6 ramping-vus, Locust load shapes |
 | `closed:N` | N arrivals at once (or spaced by the think time) | k6 shared-iterations |
 
 Any open-loop workload takes `,weight=W` to scale its rate.
@@ -108,6 +109,26 @@ scenarios:
       - duration: 1m
         target: 0/s
     inFlight: 512
+    steps: [...]
+```
+
+Closed-loop users with a ramp: a fixed count started over a ramp-up, or a
+user target that follows stages. Users above a falling target finish their
+current iteration and stop.
+
+```yaml
+scenarios:
+  - name: shoppers
+    users: {count: 50, rampUp: 30s, think: 1s}
+    steps: [...]
+  - name: wave
+    users:
+      start: 0
+      think: 500ms
+      stages:
+        - {duration: 1m, target: 100}
+        - {duration: 5m, target: 100}
+        - {duration: 30s, target: 0}
     steps: [...]
 ```
 
@@ -161,10 +182,25 @@ export PULSEFORGE_SECRET=$(openssl rand -hex 32)
 pulseforge controller checkout.yaml --workers 4 --auto \
   --max-arrivals 200000 --allow-high-load \
   --tls-cert server.crt --tls-key server.key
-# on each worker host
-PULSEFORGE_SUBJECT=$(hostname) pulseforge worker checkout.yaml \
+# where the secret lives, mint one token per worker, so workers never hold it
+pulseforge token --role worker --subject worker-1 > worker-1.token
+# on that worker host
+PULSEFORGE_TOKEN=$(cat worker-1.token) pulseforge worker checkout.yaml \
   --controller ctrl:9090 --tls-ca ca.crt
 ```
+
+Workers speak ConnectRPC to the controller over HTTP/2 (h2c without TLS).
+A worker whose connection drops reconnects with the same identity, and
+every heartbeat acknowledgement repeats the run state (started, paused,
+stopped), so a command lost with the old connection still takes effect
+within a heartbeat.
+
+Heartbeats also measure each worker's clock against the controller's, NTP
+style. Workers shift the scheduled start and hard end onto their own clock,
+so shards line up even when host clocks disagree. The offsets show in the
+dashboard, `/api/status`, `/metrics` and `merged/fleet.json`; pass
+`--max-clock-skew 20ms` to make the verdict invalid when a worker's offset
+is unmeasured or uncertain by more than that.
 
 On Kubernetes, render Jobs instead:
 
@@ -194,9 +230,9 @@ the load was not offered as planned.
 
 | Format | Input | Notes |
 | --- | --- | --- |
-| `jmeter` | JMeter `.jmx` | Thread groups become `vus` scenarios with the scheduler duration as the hard end; HTTP samplers keep defaults, header managers in scope, query/form arguments or raw bodies; timers become pauses or think time. Assertions, extractors, `${...}` variables and other unmapped elements are listed as comments. |
+| `jmeter` | JMeter `.jmx` | Thread groups become `vus` scenarios (with their ramp-up) and the scheduler duration as the hard end; HTTP samplers keep defaults, header managers in scope, query/form arguments or raw bodies; timers become pauses or think time. Assertions, extractors, `${...}` variables and other unmapped elements are listed as comments. |
 | `har` | Browser HAR capture | Replays document and API calls with methods, headers and bodies. `--include-assets` keeps images, CSS, fonts and scripts; `--keep-pauses` replays recorded gaps. Cookies and pseudo-headers are dropped. |
-| `k6` | k6 script | `http.get/post/put/patch/del` calls, plus `vus` and `duration` options. |
+| `k6` | k6 script | `http.get/post/put/patch/del` calls, plus the `vus`, `duration` and `stages` options (stages become a ramping user target). |
 | `vegeta` | Vegeta targets | `METHOD url` lines. |
 
 Review imported files before running them: recorded auth headers are copied

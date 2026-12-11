@@ -82,7 +82,8 @@ func TestGCPBackendThroughAdapter(t *testing.T) {
 	if out.GetStatus() != adapterv0.Status_OK || !strings.Contains(string(out.GetCapturesJson()), `"hello"`) {
 		t.Fatalf("pull %+v", out)
 	}
-	if out := exec("pull", `{"topic":"orders","group":"orders-sub"}`); out.GetStatus() != adapterv0.Status_OK || !strings.Contains(string(out.GetCapturesJson()), `"body":""`) {
+	// An empty pull is not a consumed message.
+	if out := exec("pull", `{"topic":"orders","group":"orders-sub"}`); out.GetStatus() != adapterv0.Status_ERROR || out.GetErrorClass() != "empty" {
 		t.Fatalf("empty pull %+v", out)
 	}
 	if out := exec("publish", `{"topic":"nope","body":"x"}`); out.GetStatus() == adapterv0.Status_OK {
@@ -103,5 +104,38 @@ func TestPubSubFromEnv(t *testing.T) {
 	b, err := FromEnv()
 	if err != nil || b.Endpoint != "http://localhost:8085" || b.Token != nil || b.Host() != "localhost" {
 		t.Fatalf("emulator %+v %v", b, err)
+	}
+}
+
+// A message whose data is not base64 is still acknowledged, so it is not
+// redelivered to every later pull; a huge error page is cut short.
+func TestGCPBadMessageAndLongError(t *testing.T) {
+	var acks int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ":pull"):
+			_, _ = io.WriteString(w, `{"receivedMessages":[{"ackId":"bad","message":{"data":"%%%not-base64"}}]}`)
+		case strings.HasSuffix(r.URL.Path, ":acknowledge"):
+			acks++
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, strings.Repeat("<html>gateway</html>", 10000))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	b := &GCPBackend{Project: "p1", Endpoint: srv.URL}
+	if _, _, err := b.Pull(context.Background(), "orders", "orders-sub"); err == nil {
+		t.Fatal("undecodable data accepted")
+	}
+	if acks != 1 {
+		t.Fatalf("acks %d, want the bad message acknowledged", acks)
+	}
+	err := b.Publish(context.Background(), "orders", "x")
+	if err == nil || len(err.Error()) > maxErrorText+100 {
+		t.Fatalf("error not bounded: %d bytes", len(err.Error()))
+	}
+	if got := truncate("héllo", 2); got != "h..." {
+		t.Fatalf("truncate on a rune boundary: %q", got)
 	}
 }

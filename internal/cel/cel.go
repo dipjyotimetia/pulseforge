@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"strings"
 	"time"
 
@@ -177,9 +178,18 @@ func seededUnit(seed, shard, arrivalIdx int64) float64 {
 	binary.LittleEndian.PutUint64(buf[8:16], uint64(shard))
 	binary.LittleEndian.PutUint64(buf[16:24], uint64(arrivalIdx))
 	_, _ = h.Write(buf[:])
-	u := binary.LittleEndian.Uint64(h.Sum(nil))
-	// Map to [0,1).
-	return float64(u) / float64(^uint64(0))
+	return unitFromBits(binary.LittleEndian.Uint64(h.Sum(nil)))
+}
+
+// unitFromBits maps u to [0,1). The division rounds to exactly 1.0 for the
+// top 1024 values of u; those are clamped just below 1 so the range holds
+// without changing any other seed's value.
+func unitFromBits(u uint64) float64 {
+	f := float64(u) / float64(^uint64(0))
+	if f >= 1 {
+		return math.Nextafter(1, 0)
+	}
+	return f
 }
 
 // Compile type-checks expr in the environment.

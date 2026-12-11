@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Request is one HTTP call to emit as a step.
@@ -44,7 +45,7 @@ var simpleKinds = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH
 func (d Doc) YAML() string {
 	var b strings.Builder
 	for _, n := range d.Notes {
-		fmt.Fprintf(&b, "# %s\n", strings.ReplaceAll(n, "\n", " "))
+		fmt.Fprintf(&b, "# %s\n", commentText(n))
 	}
 	name := d.Name
 	if name == "" {
@@ -68,7 +69,7 @@ func (d Doc) YAML() string {
 			wl = "constant:1/s"
 		}
 		fmt.Fprintf(&b, "    workload: %s\n", yamlScalar(wl))
-		if !strings.HasPrefix(wl, "vus:") {
+		if !strings.HasPrefix(wl, "vus:") && !strings.HasPrefix(wl, "vustages:") {
 			b.WriteString("    overload: Drop\n")
 		}
 		b.WriteString("    slots: 1\n")
@@ -93,7 +94,7 @@ func (d Doc) YAML() string {
 				b.WriteString("        kind: request\n")
 				fmt.Fprintf(&b, "        method: %s\n", yamlScalar(method))
 			}
-			fmt.Fprintf(&b, "        url: %s\n", yamlScalar(r.URL))
+			fmt.Fprintf(&b, "        url: %s\n", yamlScalar(literalTemplate(r.URL)))
 			if len(r.Headers) > 0 {
 				b.WriteString("        headers:\n")
 				seen := map[string]bool{}
@@ -103,11 +104,11 @@ func (d Doc) YAML() string {
 						continue
 					}
 					seen[k] = true
-					fmt.Fprintf(&b, "          %s: %s\n", yamlScalar(h[0]), yamlScalar(h[1]))
+					fmt.Fprintf(&b, "          %s: %s\n", yamlScalar(h[0]), yamlScalar(literalTemplate(h[1])))
 				}
 			}
 			if r.Body != "" {
-				fmt.Fprintf(&b, "        body: %s\n", yamlScalar(r.Body))
+				fmt.Fprintf(&b, "        body: %s\n", yamlScalar(literalTemplate(r.Body)))
 			}
 			b.WriteString("        timeout: 10s\n")
 			if r.After > 0 {
@@ -172,4 +173,23 @@ func uniqueName(used map[string]int, name string) string {
 		return fmt.Sprintf("%s_%d", name, n)
 	}
 	return name
+}
+
+// commentText makes n safe inside a one-line YAML comment: every line
+// break YAML knows (\n, \r, NEL, LS, PS) and other control characters
+// become spaces, so recorded text cannot start a live key.
+func commentText(n string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\u2028' || r == '\u2029' || unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, n)
+}
+
+// literalTemplate keeps recorded text literal: pulseforge reads {{...}} in
+// URLs, headers and bodies as substitutions, so a recorded "{{" (GraphQL,
+// mustache) is written as the template escape {{"{{"}}.
+func literalTemplate(s string) string {
+	return strings.ReplaceAll(s, "{{", `{{"{{"}}`)
 }

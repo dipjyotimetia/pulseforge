@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
@@ -174,4 +175,33 @@ func nonEmpty(s string) []string {
 		}
 	}
 	return out
+}
+
+// Concurrent compiles get private files, and one YAML always digests the same.
+func TestConcurrentCompilesAreIsolated(t *testing.T) {
+	first, _, err := compileSource(starterYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := canonical.DigestHex(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			plan, _, err := compileSource(starterYAML)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if got, _ := canonical.DigestHex(plan); got != want {
+				t.Errorf("digest %s want %s", got, want)
+			}
+			_, _ = validateSource("not: [valid")
+		}()
+	}
+	wg.Wait()
 }

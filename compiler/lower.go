@@ -246,7 +246,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 	allowed := map[string]bool{
 		"name": true, "workload": true, "overload": true, "slots": true,
 		"inFlight": true, "phases": true, "entry": true, "steps": true,
-		"stages": true, "startRate": true,
+		"stages": true, "startRate": true, "users": true,
 	}
 	seen := map[string]bool{}
 	for i, item := range n.items {
@@ -290,6 +290,14 @@ func (b *builder) buildScenario(item *yNode, index int, field string) {
 		}
 	} else if n := item.get("startRate"); n != nil {
 		b.diagf(n, "PF016", field+".startRate", "startRate needs stages")
+	}
+	if n := item.get("users"); n != nil {
+		if item.get("workload") != nil || item.get("stages") != nil {
+			b.diagf(n, "PF016", field+".users", "set one of workload, stages or users")
+		}
+		if s, ok := b.usersWorkload(n, field+".users"); ok {
+			scen.WorkloadModel = s
+		}
 	}
 	if n := item.get("workload"); n != nil {
 		s, ok := n.str()
@@ -1364,6 +1372,117 @@ func (b *builder) stagesWorkload(item, n *yNode, field string) (string, bool) {
 	s := strings.Join(parts, ",")
 	if err := scheduler.ValidateWorkload(s); err != nil {
 		b.diagf(n, "PF016", field+".stages", "%v", err)
+		return "", false
+	}
+	return s, true
+}
+
+// usersWorkload lowers a closed-loop users block. Either a fixed count,
+// optionally started evenly over rampUp (JMeter's ramp-up):
+//
+//	users: {count: 50, rampUp: 30s, think: 1s}
+//
+// or a user target that follows stages (k6 ramping-vus):
+//
+//	users:
+//	  start: 0
+//	  think: 1s
+//	  stages:
+//	    - {duration: 1m, target: 50}
+//	    - {duration: 5m, target: 50}
+//	    - {duration: 30s, target: 0}
+func (b *builder) usersWorkload(n *yNode, field string) (string, bool) {
+	if n.kind != yMap {
+		b.diagf(n, "PF009", field, "users must be a mapping")
+		return "", false
+	}
+	b.unknownKeys(n, field, map[string]bool{"count": true, "rampUp": true, "think": true, "start": true, "stages": true})
+	dur := func(key string) (string, bool) {
+		dn := n.get(key)
+		if dn == nil {
+			return "", true
+		}
+		d, ok := dn.str()
+		if !ok {
+			b.diagf(dn, "PF009", field+"."+key, "%s must be a duration like 30s", key)
+			return "", false
+		}
+		return d, true
+	}
+	think, ok := dur("think")
+	if !ok {
+		return "", false
+	}
+	var s string
+	switch stages := n.get("stages"); {
+	case stages != nil:
+		if c := n.get("count"); c != nil {
+			b.diagf(c, "PF016", field+".count", "set either count or stages")
+			return "", false
+		}
+		if r := n.get("rampUp"); r != nil {
+			b.diagf(r, "PF016", field+".rampUp", "rampUp goes with count; stages set their own ramps")
+			return "", false
+		}
+		start := uint32(0)
+		if sn := n.get("start"); sn != nil {
+			v, ok := sn.uint32()
+			if !ok {
+				b.diagf(sn, "PF009", field+".start", "start must be a user count")
+				return "", false
+			}
+			start = v
+		}
+		if stages.kind != ySeq || len(stages.items) == 0 {
+			b.diagf(stages, "PF009", field+".stages", "stages must be a non-empty sequence")
+			return "", false
+		}
+		parts := []string{fmt.Sprintf("vustages:%d", start)}
+		for j, st := range stages.items {
+			at := fmt.Sprintf("%s.stages[%d]", field, j)
+			if st == nil || st.kind != yMap {
+				b.diagf(st, "PF009", at, "stage must be a mapping with duration and target")
+				return "", false
+			}
+			b.unknownKeys(st, at, map[string]bool{"duration": true, "target": true})
+			dn, tn := st.get("duration"), st.get("target")
+			d, ok1 := dn.str()
+			t, ok2 := tn.uint32()
+			if dn == nil || tn == nil || !ok1 || !ok2 {
+				b.diagf(st, "PF009", at, "stage needs a duration like 30s and a target user count")
+				return "", false
+			}
+			parts = append(parts, fmt.Sprintf("%s:%d", d, t))
+		}
+		if think != "" {
+			parts = append(parts, "think="+think)
+		}
+		s = strings.Join(parts, ",")
+	default:
+		cn := n.get("count")
+		count, ok := cn.positiveUint32()
+		if cn == nil || !ok {
+			b.diagf(n, "PF009", field+".count", "users needs a positive count, or stages")
+			return "", false
+		}
+		if sn := n.get("start"); sn != nil {
+			b.diagf(sn, "PF016", field+".start", "start goes with stages")
+			return "", false
+		}
+		ramp, ok := dur("rampUp")
+		if !ok {
+			return "", false
+		}
+		s = fmt.Sprintf("vus:%d", count)
+		if think != "" {
+			s += ",think=" + think
+		}
+		if ramp != "" {
+			s += ",rampUp=" + ramp
+		}
+	}
+	if err := scheduler.ValidateWorkload(s); err != nil {
+		b.diagf(n, "PF016", field, "%v", err)
 		return "", false
 	}
 	return s, true

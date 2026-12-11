@@ -230,8 +230,13 @@ func threadGroup(p jmxPair, parent *jmxCtx) (Scenario, time.Duration) {
 		hard = 60 * time.Second
 		parent.notes["loop counts in "+sc.Name+": the run uses a 60s hard end instead"] = true
 	}
-	if v, _ := p.el.prop("ThreadGroup.ramp_time"); v != "" && v != "0" && v != "1" {
-		parent.notes["ramp-up of "+v+"s in "+sc.Name+": closed-loop users all start at once"] = true
+	var ramp time.Duration
+	if v, _ := p.el.prop("ThreadGroup.ramp_time"); v != "" && v != "0" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			ramp = time.Duration(n) * time.Second
+		} else {
+			parent.notes["ramp-up "+strconv.Quote(v)+" in "+strconv.Quote(sc.Name)+" is not a number of seconds: users all start at once"] = true
+		}
 	}
 	if p.tree == nil {
 		return sc, hard
@@ -242,6 +247,9 @@ func threadGroup(p jmxPair, parent *jmxCtx) (Scenario, time.Duration) {
 	sc.Workload = fmt.Sprintf("vus:%d", users)
 	if think > 0 {
 		sc.Workload += ",think=" + fmtDuration(think)
+	}
+	if ramp > 0 {
+		sc.Workload += ",rampUp=" + fmtDuration(ramp)
 	}
 	sc.InFlight = users
 	return sc, hard

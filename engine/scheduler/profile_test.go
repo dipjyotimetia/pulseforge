@@ -89,3 +89,64 @@ func TestParseVUs(t *testing.T) {
 		t.Fatalf("shard split %d", total)
 	}
 }
+
+func TestVUsRampAndStages(t *testing.T) {
+	v, ok, err := ParseVUs("vus:10,think=1s,rampUp=10s")
+	if !ok || err != nil || v.Users != 10 || v.Think != time.Second || v.Start != 0 || len(v.Stages) != 1 {
+		t.Fatalf("parse rampUp: %+v %v %v", v, ok, err)
+	}
+	// JMeter ramp-up: user g starts at g*R/N.
+	for g, want := range map[int]time.Duration{0: 0, 1: time.Second, 5: 5 * time.Second, 9: 9 * time.Second} {
+		at, ok := v.NextActive(g, 0)
+		if !ok || at < want || at > want+time.Millisecond {
+			t.Errorf("user %d starts at %s want %s", g, at, want)
+		}
+	}
+	if got := v.Target(20 * time.Second); got != 10 {
+		t.Errorf("target after ramp %g", got)
+	}
+	flat, _, _ := ParseVUs("vus:3")
+	if flat.Target(0) != 3 || flat.Users != 3 {
+		t.Errorf("flat vus %+v", flat)
+	}
+	if at, ok := flat.NextActive(2, 5*time.Second); !ok || at != 5*time.Second {
+		t.Errorf("active user waits: %s %v", at, ok)
+	}
+
+	s, ok, err := ParseVUs("vustages:2,10s:6,10s:6,10s:0,think=500ms")
+	if !ok || err != nil || s.Users != 6 || s.Start != 2 || s.Think != 500*time.Millisecond || len(s.Stages) != 3 {
+		t.Fatalf("parse stages: %+v %v %v", s, ok, err)
+	}
+	for _, tc := range []struct {
+		at   time.Duration
+		want float64
+	}{{0, 2}, {5 * time.Second, 4}, {15 * time.Second, 6}, {25 * time.Second, 3}, {time.Hour, 0}} {
+		if got := s.Target(tc.at); got != tc.want {
+			t.Errorf("target(%s) = %g want %g", tc.at, got, tc.want)
+		}
+	}
+	// User 4 joins when the target passes 4 (5s), and after the ramp down
+	// passes below it (at 25s target is 3) it never comes back.
+	if at, ok := s.NextActive(4, 0); !ok || at < 5*time.Second || at > 5*time.Second+time.Millisecond {
+		t.Errorf("user 4 joins at %s %v", at, ok)
+	}
+	if _, ok := s.NextActive(4, 25*time.Second); ok {
+		t.Error("user 4 rejoins after the ramp down")
+	}
+	// A user above every target never starts.
+	if _, ok := s.NextActive(6, 0); ok {
+		t.Error("user 6 is never meant to run")
+	}
+
+	for _, bad := range []string{
+		"vus:3,rampUp=x", "vus:3,ramp=1s", "vustages:", "vustages:0", "vustages:0,10s", "vustages:0,0s:5",
+		"vustages:0,10s:-1", "vustages:0,10s:0", "vustages:-1,10s:4", "vustages:0,10s:4,think=-1s",
+	} {
+		if _, ok, err := ParseVUs(bad); !ok || err == nil {
+			t.Errorf("%q: ok %v err %v", bad, ok, err)
+		}
+		if ValidateWorkload(bad) == nil {
+			t.Errorf("%q validated", bad)
+		}
+	}
+}

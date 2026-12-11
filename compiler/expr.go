@@ -20,12 +20,13 @@ import (
 var workloadRe = regexp.MustCompile(`^(constant:\d+/s|poisson:\d+/s|ramp:\d+-\d+/s|closed:\d+)(,weight=\d+)?$`)
 
 // validWorkload also accepts the staged ("stages:...") and closed-loop
-// ("vus:N[,think=DUR]") forms, which the scheduler parses.
+// ("vus:N[,think=DUR][,rampUp=DUR]", "vustages:...") forms, which the
+// scheduler parses.
 func validWorkload(s string) bool {
 	if workloadRe.MatchString(s) {
 		return true
 	}
-	if strings.HasPrefix(s, "stages:") || strings.HasPrefix(s, "vus:") {
+	if strings.HasPrefix(s, "stages:") || strings.HasPrefix(s, "vus:") || strings.HasPrefix(s, "vustages:") {
 		return scheduler.ValidateWorkload(s) == nil
 	}
 	return false
@@ -271,7 +272,8 @@ func (b *builder) splitTemplate(raw string, slots uint32, n *yNode, field string
 	return id
 }
 
-// templateSegments splits raw on {{N}} / {{slotN}} spans. With jsonEscape,
+// templateSegments splits raw on {{N}} / {{slotN}} spans; {{"text"}} is
+// literal text, so {{"{{"}} writes a literal "{{". With jsonEscape,
 // literals are escaped for the inside of a JSON string and slot segments
 // are marked so the interpreter escapes their values too.
 func (b *builder) templateSegments(raw string, slots uint32, n *yNode, field string, jsonEscape bool) []*planv0.TemplateSegment {
@@ -301,6 +303,19 @@ func (b *builder) templateSegments(raw string, slots uint32, n *yNode, field str
 		}
 		inner := strings.TrimSpace(rest[i+2 : i+2+jrel])
 		rest = rest[i+2+jrel+2:]
+		// {{"text"}} is literal text: the way to write a literal "{{",
+		// as {{"{{"}}, in a URL, header or body.
+		if strings.HasPrefix(inner, `"`) {
+			text, err := strconv.Unquote(inner)
+			if err != nil {
+				b.diagf(n, "PF009", field, "bad quoted literal %s in template", inner)
+				continue
+			}
+			if text != "" {
+				segs = append(segs, lit(text))
+			}
+			continue
+		}
 		b.appendTemplateSlot(inner, slots, n, field, &segs)
 	}
 	if jsonEscape {

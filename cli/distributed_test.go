@@ -214,3 +214,27 @@ func TestAutoDistributedRun(t *testing.T) {
 		t.Fatalf("merged count %d, want about 60", got)
 	}
 }
+
+// An interactive run that was started and then aborted has no verdict, so
+// the controller must not exit 0.
+func TestControllerAbortIsNotSuccess(t *testing.T) {
+	dir := t.TempDir()
+	if code := cli.Execute([]string{"init", dir}); code != 0 {
+		t.Fatalf("init %d", code)
+	}
+	scenario := filepath.Join(dir, "scenario.yaml")
+	oldIn := os.Stdin
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = inR
+	defer func() { os.Stdin = oldIn }()
+	if _, err := inW.WriteString("start\nabort\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = inW.Close()
+	if code := cli.Execute([]string{"controller", "--listen", "127.0.0.1:0", "--secret", "test-secret", "--evidence-dir", t.TempDir(), scenario}); code != 2 {
+		t.Fatalf("controller exit %d, want 2", code)
+	}
+}

@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/dipjyotimetia/pulseforge/compiler"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -247,47 +246,57 @@ func formatFindings(diags []compiler.Diagnostic, err error) string {
 	return "invalid"
 }
 
-var compileMu sync.Mutex
-
-func scenarioPath() (string, error) {
-	dir := filepath.Join(os.TempDir(), "pulseforge-mcp")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "scenario.yaml"), nil
-}
-
-func writeScenario(src string) (string, error) {
-	path, err := scenarioPath()
+// writeScenario writes src into a fresh private temp directory and returns
+// the file path and a cleanup. A directory per call keeps concurrent
+// compiles, in this process or another, from reading each other's input,
+// and a 0700 directory from mkdtemp cannot be pre-planted with a symlink.
+func writeScenario(src string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "pulseforge-mcp-*")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		return "", err
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, "scenario.yaml")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		cleanup()
+		return "", nil, err
 	}
-	return path, nil
+	return path, cleanup, nil
 }
 
-// compileSource writes src to a stable temp path and compiles it.
+// compileSource writes src to a private temp file and compiles it.
 func compileSource(src string) (*planv0.Plan, []compiler.Diagnostic, error) {
-	compileMu.Lock()
-	defer compileMu.Unlock()
-	path, err := writeScenario(src)
+	path, cleanup, err := writeScenario(src)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.Remove(path)
-	return compiler.Compile([]string{path}, compiler.Options{})
+	defer cleanup()
+	plan, diags, err := compiler.Compile([]string{path}, compiler.Options{})
+	if err != nil || plan == nil {
+		return plan, diags, err
+	}
+	// The source map names the temp file, whose directory differs per call.
+	// Name it by its base instead so one YAML always digests the same.
+	dir := filepath.Dir(path)
+	for _, e := range plan.GetSourceMap() {
+		if rel, rerr := filepath.Rel(dir, e.GetFile()); rerr == nil && filepath.IsLocal(rel) {
+			e.File = rel
+		}
+	}
+	sum, err := canonical.Digest(plan)
+	if err != nil {
+		return nil, nil, err
+	}
+	plan.Header.ContentDigest = sum[:]
+	return plan, nil, nil
 }
 
 func validateSource(src string) ([]compiler.Diagnostic, error) {
-	compileMu.Lock()
-	defer compileMu.Unlock()
-	path, err := writeScenario(src)
+	path, cleanup, err := writeScenario(src)
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(path)
+	defer cleanup()
 	return compiler.Validate([]string{path}, compiler.Options{})
 }
 

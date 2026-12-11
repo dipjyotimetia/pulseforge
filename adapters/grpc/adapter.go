@@ -296,7 +296,9 @@ func (a *Adapter) policy() policy {
 }
 
 func (a *Adapter) connFor(target, mode, authority string, useTLS bool) (*pooledConn, error) {
-	key := target + "|" + mode
+	// The authority is fixed when a connection is made, so ops that set
+	// different authorities (virtual hosts) need their own connections.
+	key := target + "|" + mode + "|" + authority
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.shut {

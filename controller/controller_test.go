@@ -1041,7 +1041,7 @@ func TestStartFailsWhenInboxFull(t *testing.T) {
 	}
 	w := m.workers["a"]
 	for i := 0; i < inboxDepth; i++ {
-		w.inbox <- stopFrame("pad")
+		w.inbox.push(stopFrame("pad"))
 	}
 	err = m.Start(op, "demo")
 	if err == nil || !strings.Contains(err.Error(), "inbox full") {

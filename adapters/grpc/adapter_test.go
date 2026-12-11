@@ -364,3 +364,28 @@ func assertClock(t *testing.T, out *adapterv0.Outcome) {
 		t.Fatal("missing ttfb phase")
 	}
 }
+
+// Ops that set different authorities on one target get their own pooled
+// connections, since the authority is fixed when a connection is made.
+func TestConnPoolKeysOnAuthority(t *testing.T) {
+	a := New()
+	defer func() { _ = a.Shutdown(context.Background()) }()
+	one, err := a.connFor("127.0.0.1:1", "unary", "a.example", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := a.connFor("127.0.0.1:1", "unary", "a.example", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.connFor("127.0.0.1:1", "unary", "b.example", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one != again {
+		t.Fatal("same authority did not reuse the connection")
+	}
+	if one == other {
+		t.Fatal("different authorities shared a connection")
+	}
+}

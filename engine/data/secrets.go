@@ -121,8 +121,10 @@ func (f FileResolver) Resolve(ctx context.Context, uri string) (string, error) {
 const redacted = "[REDACTED]"
 
 // ScrubWriter copies writes to w with each secret literal replaced.
-// A secret split across Write calls is still removed.
-func ScrubWriter(w io.Writer, secrets []string) io.Writer {
+// A secret split across Write calls is still removed. It holds back a tail
+// that could be the start of a secret until more bytes arrive; Close writes
+// that tail out (it is not a whole secret), so call Close when done.
+func ScrubWriter(w io.Writer, secrets []string) io.WriteCloser {
 	seen := make([]string, 0, len(secrets))
 	for _, s := range secrets {
 		if s != "" {
@@ -158,6 +160,17 @@ func (s *scrubWriter) Write(p []byte) (int, error) {
 		s.buf = append([]byte(nil), s.buf[emit:]...)
 	}
 	return len(p), nil
+}
+
+// Close writes the held-back tail. It does not close the underlying writer.
+func (s *scrubWriter) Close() error {
+	if len(s.buf) == 0 {
+		return nil
+	}
+	tail := s.buf
+	s.buf = nil
+	_, err := s.w.Write(tail)
+	return err
 }
 
 func scrubBytes(buf []byte, secrets [][]byte) []byte {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/port"
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 )
 
 const (
@@ -37,6 +39,9 @@ type Adapter struct {
 	conns    map[*websocket.Conn]struct{}
 	sessions map[string]struct{}
 	shut     bool
+	// dial vets the addresses a host resolves to, so an allowlisted name
+	// cannot lead to a metadata or other link-local address.
+	dial *http.Client
 }
 
 type requestPayload struct {
@@ -54,6 +59,10 @@ func New() *Adapter {
 		allow:    map[string]struct{}{},
 		conns:    map[*websocket.Conn]struct{}{},
 		sessions: map[string]struct{}{},
+		dial: &http.Client{Transport: &http.Transport{
+			DialContext:       (&netguard.Dialer{}).DialContext,
+			ForceAttemptHTTP2: false,
+		}},
 	}
 }
 
@@ -140,7 +149,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if err := a.vet(host); err != nil {
 		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", err.Error()), nil
 	}
-	conn, _, err := websocket.Dial(ctx, payload.URL, nil)
+	conn, _, err := websocket.Dial(ctx, payload.URL, &websocket.DialOptions{HTTPClient: a.dial})
 	if err != nil {
 		st, class, msg := classify(ctx, err)
 		return finish(op, dispatched, st, nil, class, msg), nil
@@ -166,15 +175,19 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 // Shutdown closes open websocket dials. A second call is a no-op.
 func (a *Adapter) Shutdown(context.Context) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.shut {
+		a.mu.Unlock()
 		return nil
 	}
 	a.shut = true
-	for c := range a.conns {
+	open := a.conns
+	a.conns = map[*websocket.Conn]struct{}{}
+	a.mu.Unlock()
+	// The close handshake can take seconds per connection; doing it under
+	// the lock would stall every Execute meanwhile.
+	for c := range open {
 		_ = c.Close(websocket.StatusGoingAway, "shutdown")
 	}
-	a.conns = map[*websocket.Conn]struct{}{}
 	return nil
 }
 
