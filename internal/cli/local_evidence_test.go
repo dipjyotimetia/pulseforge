@@ -1,0 +1,150 @@
+package cli_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dipjyotimetia/pulseforge/internal/cli"
+)
+
+// `local --out DIR` works "as in run": --out must be empty or new unless
+// --force, which replaces an earlier run's evidence whole. Copying the
+// merged evidence on top of whatever DIR holds would leave an earlier run's
+// histograms beside the new ones, so `pulseforge report --text DIR` /
+// compare / mock-server verify would read a mix of two runs. (controller
+// --out shares fleetOutputs.)
+func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
+	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	defer restore()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	dir := t.TempDir()
+	scenario := filepath.Join(dir, "s.yaml")
+	src := "name: outcheck\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n" +
+		"  - name: ping\n    workload: constant:10/s\n    overload: Drop\n    slots: 1\n    inFlight: 4\n    steps:\n" +
+		"      - name: get\n        op: http\n        kind: get\n        url: " + srv.URL + "/\n        timeout: 2s\n      - end: true\n" +
+		"metrics:\n  - {scenario: ping, step: get, measure: latency_nano}\n"
+	if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out")
+	stale := filepath.Join(out, "histograms", "ping.oldstep.latency_nano.pb")
+	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "manifest.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, scenario})
+	if _, err := os.Stat(stale); err == nil && code == 0 {
+		t.Fatalf("local exit 0 and --out %s still holds the earlier run's %s next to this run's evidence (run refuses a non-empty --out)", out, filepath.Base(stale))
+	}
+	if code != 3 {
+		t.Fatalf("local into a non-empty --out without --force: exit %d, want 3", code)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("a refused --out must be left alone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ev")); err == nil {
+		t.Fatalf("a refused --out must be refused before the run starts, but --evidence-dir was written")
+	}
+
+	// With --force the earlier evidence is replaced, not merged into.
+	code = cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, "--force", scenario})
+	if code != 0 {
+		t.Fatalf("local --force exit %d, want 0", code)
+	}
+	if _, err := os.Stat(stale); err == nil {
+		t.Fatalf("local --force left the earlier run's %s in --out %s", filepath.Base(stale), out)
+	}
+	if _, err := os.Stat(filepath.Join(out, "fleet.json")); err != nil {
+		t.Fatalf("local --force did not copy the merged evidence to --out: %v", err)
+	}
+
+	// --force also replaces an earlier `local --out` copy, which has
+	// fleet.json rather than manifest.json.
+	if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, "--force", scenario}); code != 0 {
+		t.Fatalf("local --force over an earlier local --out: exit %d, want 0", code)
+	}
+}
+
+// Rerunning `local` for a plan of the same name (the usual edit-and-rerun
+// loop) with the same --evidence-dir must not keep the previous run's
+// merged/ evidence: otherwise the earlier run's histograms stay and the new
+// merged/summary.json reports a step the new run does not have.
+func TestLocalRerunKeepsStaleMergedEvidence(t *testing.T) {
+	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	defer restore()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	dir := t.TempDir()
+	ev := filepath.Join(dir, "ev")
+	for _, step := range []string{"first", "second"} {
+		scenario := filepath.Join(dir, step+".yaml")
+		src := "name: rerun\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n" +
+			"  - name: ping\n    workload: constant:10/s\n    overload: Drop\n    slots: 1\n    inFlight: 4\n    steps:\n" +
+			"      - name: " + step + "\n        op: http\n        kind: get\n        url: " + srv.URL + "/\n        timeout: 2s\n      - end: true\n" +
+			"metrics:\n  - {scenario: ping, step: " + step + ", measure: latency_nano}\n"
+		if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+			"--evidence-dir", ev, scenario}); code != 0 {
+			t.Fatalf("%s run exit %d", step, code)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(ev, "rerun", "merged", "summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "ping.first.latency_nano") {
+		t.Fatalf("second run's merged/summary.json reports the first run's step ping.first:\n%.600s", raw)
+	}
+}
+
+// The run id is the plan's name: field, a path element under
+// --evidence-dir (controller.Manager joins dir/runID/merged). A name with
+// ".." must be refused, with nothing written outside --evidence-dir.
+func TestLocalRunIDEscapesEvidenceDir(t *testing.T) {
+	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	defer restore()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	dir := t.TempDir()
+	scenario := filepath.Join(dir, "s.yaml")
+	src := "name: \"../escaped\"\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n" +
+		"  - name: ping\n    workload: constant:10/s\n    overload: Drop\n    slots: 1\n    inFlight: 4\n    steps:\n" +
+		"      - name: get\n        op: http\n        kind: get\n        url: " + srv.URL + "/\n        timeout: 2s\n      - end: true\n" +
+		"metrics:\n  - {scenario: ping, step: get, measure: latency_nano}\n"
+	if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev := filepath.Join(dir, "ev")
+	code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+		"--evidence-dir", ev, scenario})
+	if _, err := os.Stat(filepath.Join(dir, "escaped", "merged")); err == nil {
+		t.Fatalf("local (exit %d) wrote evidence to %s, outside --evidence-dir %s", code, filepath.Join(dir, "escaped"), ev)
+	}
+	if code != 3 {
+		t.Fatalf("local with plan name %q: exit %d, want 3 (refused)", "../escaped", code)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "s.yaml" && e.Name() != "ev" {
+			t.Fatalf("refused run wrote %s outside --evidence-dir %s", filepath.Join(dir, e.Name()), ev)
+		}
+	}
+}

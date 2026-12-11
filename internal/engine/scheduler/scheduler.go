@@ -287,6 +287,20 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 					return err
 				}
 			}
+			// An arrival at or past the schedule end is never fired, only
+			// counted past_end. Waiting for its intended time could hold
+			// the run open long after the end (a slow or Poisson scenario
+			// can put it far out), so wait only until the end itself.
+			if d.cfg.EndMono > d.cfg.StartMono && arr.IntendedMono >= d.cfg.EndMono {
+				if _, err := waitUntil(ctx, clock, d.cfg.EndMono, nil); err != nil {
+					return err
+				}
+				stop, err := d.accept(ctx, arr)
+				if err != nil || stop {
+					return err
+				}
+				continue
+			}
 			skipped := false
 			for {
 				if err := d.holdWhilePaused(ctx, clock); err != nil {

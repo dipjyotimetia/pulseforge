@@ -292,7 +292,8 @@ func TestWriteKnee(t *testing.T) {
 		res  capacity.Result
 		want string
 	}{
-		{"found", capacity.Result{Low: 50, High: 75, Knee: 50}, "knee         50.00/s passes; 75.00/s fails\n"},
+		{"found", capacity.Result{Low: 50, High: 75, Knee: 50, Steps: []capacity.Step{{Rate: 50, OK: true}, {Rate: 75, OK: false}}}, "knee         50.00/s passes; 75.00/s fails\n"},
+		{"all passed", capacity.Result{Low: 87.5, High: 100, Knee: 87.5, Steps: []capacity.Step{{Rate: 50, OK: true}, {Rate: 75, OK: true}, {Rate: 87.5, OK: true}}}, "knee         87.50/s passes; no probe failed up to --high 100.00/s (not probed); raise --high to find the knee\n"},
 		{"none", capacity.Result{Low: 1, High: 1.5}, "knee         none: no probe passed (lowest probed 1.50/s)\n"},
 	}
 	for _, tt := range tests {

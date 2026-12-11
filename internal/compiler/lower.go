@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
@@ -150,17 +151,42 @@ func (b *builder) unknownKeys(n *yNode, field string, allowed map[string]bool) {
 	}
 }
 
+// checkPlanName refuses plan names that cannot be used where the name
+// goes: it is the fleet run id, a path component of run output, and a field
+// of fleet tokens (role:<nonce>|<run>|<exp>:<mac>). So it may not contain
+// '/', '\\', '|', ':' or control characters, and may not be "." or "..".
+// Spaces are allowed.
+func checkPlanName(name string) error {
+	if name == "." || name == ".." {
+		return fmt.Errorf("plan name %q is not allowed (it is used as a directory name)", name)
+	}
+	for _, r := range name {
+		switch {
+		case r == '/' || r == '\\' || r == '|' || r == ':':
+			return fmt.Errorf("plan name %q may not contain %q (the name is used as the run id, in file paths and in fleet tokens)", name, r)
+		case unicode.IsControl(r):
+			return fmt.Errorf("plan name %q may not contain control character %U", name, r)
+		}
+	}
+	return nil
+}
+
 func (b *builder) buildHeader(doc *yNode) {
 	if n := doc.get("name"); n != nil {
 		s, ok := n.str()
 		if !ok {
 			b.diagf(n, "PF009", "name", "name must be a string")
+		} else if err := checkPlanName(s); err != nil {
+			b.diagf(n, "PF009", "name", "%v", err)
 		} else {
 			b.plan.Header.Name = s
 		}
 	}
 	if n := doc.get("seed"); n != nil {
-		v, ok := n.uint64()
+		// Header.Seed is a uint64 and takes the whole range. The CEL
+		// "seed" variable is an int64 holding the same 64 bits
+		// (int64(seed)), so a seed >= 2^63 reads as negative there.
+		v, ok := n.fullUint64()
 		if !ok {
 			b.diagf(n, "PF009", "seed", "seed must be a non-negative integer")
 		} else {
@@ -1512,7 +1538,10 @@ func (b *builder) thresholdMetric(item *yNode, field string, nMetrics uint64) (u
 }
 
 // thresholdLimit reads a threshold's limit: a number, a duration or a
-// percentage. A time statistic needs a unit.
+// percentage, in the unit the statistic is measured in. A time statistic
+// takes only a duration (a bare number would be nanoseconds, a percentage
+// nonsense); error_rate and rate are ratios and take a percentage or a
+// number in [0,1]; count and errors take only a plain number.
 func (b *builder) thresholdLimit(item *yNode, field, stat string) (float64, bool) {
 	ln := item.get("limit")
 	if ln == nil || ln.kind == yNull {
@@ -1521,22 +1550,55 @@ func (b *builder) thresholdLimit(item *yNode, field, stat string) (float64, bool
 		b.diagf(item, "PF009", field+".limit", "threshold requires limit")
 		return 0, false
 	}
+	kind := limitNumber
 	f, ok := ln.float64()
-	if ok && timeStatistic(stat) {
-		// "limit: 250" on a latency would be 250 nanoseconds.
-		b.diagf(ln, "PF009", field+".limit", "%s limit %s needs a unit: write a duration such as 250ms or 2s (a bare number would be read as nanoseconds)", stat, strconv.FormatFloat(f, 'f', -1, 64))
-		return 0, false
-	}
 	if !ok {
 		if s, isStr := ln.str(); isStr {
-			f, ok = parseLimit(s)
+			f, kind, ok = parseLimit(s)
 		}
 	}
 	if !ok {
 		b.diagf(ln, "PF009", field+".limit", "limit must be a number, a duration such as 250ms, or a percentage such as 1%%")
 		return 0, false
 	}
+	switch {
+	case timeStatistic(stat):
+		switch kind {
+		case limitNumber:
+			// "limit: 250" on a latency would be 250 nanoseconds.
+			b.diagf(ln, "PF009", field+".limit", "%s limit %s needs a unit: write a duration such as 250ms or 2s (a bare number would be read as nanoseconds)", stat, strconv.FormatFloat(f, 'f', -1, 64))
+			return 0, false
+		case limitPercent:
+			b.diagf(ln, "PF009", field+".limit", "%s limit %s is a percentage, but %s is a time: write a duration such as 250ms or 2s", stat, limitShown(ln), stat)
+			return 0, false
+		}
+	case ratioStatistic(stat):
+		if kind == limitDuration {
+			b.diagf(ln, "PF009", field+".limit", "%s limit %s is a duration, but %s is a ratio: write a percentage such as 1%% or a number between 0 and 1", stat, limitShown(ln), stat)
+			return 0, false
+		}
+		if !(f >= 0 && f <= 1) { // also refuses NaN
+			b.diagf(ln, "PF009", field+".limit", "%s limit %s is out of range: a ratio is a percentage from 0%% to 100%% or a number between 0 and 1", stat, limitShown(ln))
+			return 0, false
+		}
+	default: // count, errors
+		if kind != limitNumber {
+			b.diagf(ln, "PF009", field+".limit", "%s limit %s must be a plain number (a count has no unit)", stat, limitShown(ln))
+			return 0, false
+		}
+	}
 	return f, true
+}
+
+// limitShown is a limit as written, for diagnostics.
+func limitShown(n *yNode) string {
+	if s, ok := n.str(); ok {
+		return strconv.Quote(s)
+	}
+	if f, ok := n.float64(); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return "?"
 }
 
 // Measures are the metric measures the engine records. Time measures are
@@ -1564,22 +1626,37 @@ func timeStatistic(stat string) bool {
 	return false
 }
 
+// ratioStatistic reports whether a threshold statistic is a fraction of
+// operations (or checks), so its limit is a percentage or in [0,1].
+func ratioStatistic(stat string) bool {
+	return stat == "error_rate" || stat == "rate"
+}
+
+// limitKind is the unit a threshold limit was written in.
+type limitKind int
+
+const (
+	limitNumber limitKind = iota
+	limitDuration
+	limitPercent
+)
+
 // parseLimit reads a threshold limit written as a duration ("250ms", in
 // nanoseconds) or a percentage ("1%", as a fraction).
-func parseLimit(s string) (float64, bool) {
+func parseLimit(s string) (float64, limitKind, bool) {
 	s = strings.TrimSpace(s)
 	if p, ok := strings.CutSuffix(s, "%"); ok {
 		f, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
 		if err != nil || f < 0 {
-			return 0, false
+			return 0, 0, false
 		}
-		return f / 100, true
+		return f / 100, limitPercent, true
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
-	return float64(d.Nanoseconds()), true
+	return float64(d.Nanoseconds()), limitDuration, true
 }
 
 func metricShown(n *yNode) string {

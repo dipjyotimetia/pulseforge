@@ -420,6 +420,9 @@ func errorSections(v *view, ev *Evidence, steps []stepStat) {
 		}
 		return "ok"
 	})
+	// One series per step, so a step with a second measure is not listed
+	// (and counted) twice.
+	steps = countedSteps(steps)
 	byStep := map[string]uint64{}
 	var stepErrs uint64
 	for _, s := range steps {

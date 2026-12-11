@@ -45,11 +45,12 @@ type captureWire struct {
 }
 
 type eventWire struct {
-	Topic     string `json:"topic"`
-	Partition int32  `json:"partition"`
-	Offset    int64  `json:"offset"`
-	Key       string `json:"key"`
-	Value     string `json:"value"`
+	Topic         string `json:"topic"`
+	Partition     int32  `json:"partition"`
+	Offset        int64  `json:"offset"`
+	Key           string `json:"key"`
+	Value         string `json:"value"`
+	ValueEncoding string `json:"value_encoding"`
 }
 
 func produce(t *testing.T, c adapterv0.AdapterClient, kind string, payload any) *adapterv0.Outcome {

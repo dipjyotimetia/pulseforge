@@ -108,7 +108,7 @@ func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*
 			}
 			last = st
 		}
-		if final(Phase(st.GetPhase())) && st.GetVerdictReady() {
+		if watchDone(st) {
 			return nil
 		}
 		select {
@@ -119,8 +119,16 @@ func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*
 	}
 }
 
-func final(p Phase) bool {
-	return p == PhaseCompleted || p == PhaseAborted || p == PhaseFailed
+// watchDone reports whether the run has ended for a watcher: aborted or
+// failed (neither ever gets a verdict), or completed with its verdict ready.
+func watchDone(st *workerv0.RunStatus) bool {
+	switch Phase(st.GetPhase()) {
+	case PhaseAborted, PhaseFailed:
+		return true
+	case PhaseCompleted:
+		return st.GetVerdictReady()
+	}
+	return false
 }
 
 // Watch is the grpc-go form of the operator status stream.

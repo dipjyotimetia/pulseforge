@@ -8,6 +8,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
 )
 
@@ -460,7 +461,7 @@ func objectiveRows(ev *Evidence) []checkRow {
 			name = "threshold " + strconv.Itoa(int(o.GetThresholdId()))
 		}
 		obs := fmtUnit(u, o.GetObserved())
-		if !o.GetPassed() && o.GetObserved() == 0 && o.GetMetricKey() != "" && humanizeUnit(o.GetStatistic()) == "ms" {
+		if !o.GetPassed() && o.GetObserved() == 0 && o.GetMetricKey() != "" && u == humanize.UnitNanos {
 			obs = "no samples"
 		}
 		out = append(out, checkRow{

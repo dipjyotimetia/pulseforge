@@ -152,11 +152,25 @@ func probeVerdict(p capacity.ProbeRun) (string, error) {
 
 // writeKnee prints the search's outcome.
 func writeKnee(w io.Writer, res capacity.Result) {
-	if res.Knee > 0 {
+	switch {
+	case res.Knee > 0 && !anyFailed(res.Steps):
+		// Every probe passed: High is still --high, which no probe ran.
+		fmt.Fprintf(w, "knee         %.2f/s passes; no probe failed up to --high %.2f/s (not probed); raise --high to find the knee\n", res.Low, res.High)
+	case res.Knee > 0:
 		fmt.Fprintf(w, "knee         %.2f/s passes; %.2f/s fails\n", res.Low, res.High)
-	} else {
+	default:
 		fmt.Fprintf(w, "knee         none: no probe passed (lowest probed %.2f/s)\n", res.High)
 	}
+}
+
+// anyFailed reports whether a probe in steps did not pass.
+func anyFailed(steps []capacity.Step) bool {
+	for _, s := range steps {
+		if !s.OK {
+			return true
+		}
+	}
+	return false
 }
 
 // checkOutDir refuses to write evidence into a directory that already holds

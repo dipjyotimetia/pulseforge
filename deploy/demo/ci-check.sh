@@ -68,7 +68,9 @@ want_jny=$(jq -r '.counters.started' "$out/summary.json")
 # The load generator has exited, so its series are stale: take each
 # counter's last value over the run.
 got_req=$(promq "sum(max_over_time(pulseforge_requests_total{run=\"$run_id\"}[1h]))")
-got_jny=$(promq "sum(max_over_time(pulseforge_journeys_total{run=\"$run_id\"}[1h]))")
+# counters.started is completed + failed + interrupted; the exporter's
+# outcome="missed" and "paused" are arrivals that never started.
+got_jny=$(promq "sum(max_over_time(pulseforge_journeys_total{run=\"$run_id\",outcome=~\"completed|failed|interrupted\"}[1h]))")
 if [[ "$got_req" != "$want_req" || "$got_jny" != "$want_jny" ]]; then
   note "- Prometheus: **FAIL** requests $got_req (summary $want_req), journeys $got_jny (summary $want_jny)"
   fail=1

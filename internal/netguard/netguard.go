@@ -63,8 +63,8 @@ func isMetadataExact(ip net.IP) bool {
 // embeddedV4s returns every IPv4 address ip may lead to: an IPv4 address
 // itself, an IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d)
 // address, NAT64 (64:ff9b::/96 and the local-use 64:ff9b:1::/48, whose
-// address sits in the /48 or /96 position depending on the operator's
-// prefix length), 6to4 (2002::/16) and Teredo (2001::/32).
+// address sits in the /48, /56, /64 or /96 position depending on the
+// operator's prefix length), 6to4 (2002::/16) and Teredo (2001::/32).
 func embeddedV4s(ip net.IP) []net.IP {
 	if v4 := ip.To4(); v4 != nil {
 		return []net.IP{v4}
@@ -84,7 +84,15 @@ func embeddedV4s(ip net.IP) []net.IP {
 	case nat64.Contains(ip):
 		out = append(out, v4(ip[12], ip[13], ip[14], ip[15]))
 	case nat64Local.Contains(ip):
-		out = append(out, v4(ip[6], ip[7], ip[9], ip[10]), v4(ip[12], ip[13], ip[14], ip[15]))
+		// RFC 8215 lets the operator pick a longer prefix inside the /48;
+		// RFC 6052 then places the IPv4 address by prefix length, skipping
+		// byte 8 (the "u" octet): /48 in bytes 6,7,9,10; /56 in 7,9,10,11;
+		// /64 in 9..12; /96 in 12..15. Any of them may be in use.
+		out = append(out,
+			v4(ip[6], ip[7], ip[9], ip[10]),
+			v4(ip[7], ip[9], ip[10], ip[11]),
+			v4(ip[9], ip[10], ip[11], ip[12]),
+			v4(ip[12], ip[13], ip[14], ip[15]))
 	case sixToFour.Contains(ip):
 		out = append(out, v4(ip[2], ip[3], ip[4], ip[5]))
 	case teredo.Contains(ip):
@@ -101,7 +109,7 @@ func embeddedV4s(ip net.IP) []net.IP {
 func Check(ip net.IP) error {
 	if ip != nil && ip.To4() == nil {
 		// 0.0.0.0 is what an unused embedding position reads as (the
-		// two NAT64 local-use layouts overlap), so only the addresses
+		// NAT64 local-use layouts overlap), so only the addresses
 		// that lead somewhere count here.
 		for _, v4 := range embeddedV4s(ip) {
 			if v4.IsUnspecified() {

@@ -2,12 +2,14 @@ package pubsub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http/httptrace"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
@@ -56,6 +58,19 @@ type requestPayload struct {
 
 type captured struct {
 	Body string `json:"body"`
+	// BodyEncoding is "base64" when the message data is not UTF-8 text
+	// and Body holds it base64-encoded (as the http adapter's captures).
+	BodyEncoding string `json:"body_encoding,omitempty"`
+}
+
+// capturedBody captures body as is when it is UTF-8, otherwise base64 with
+// encoding "base64", since JSON would replace every invalid byte and
+// corrupt binary message data.
+func capturedBody(body string) captured {
+	if utf8.ValidString(body) {
+		return captured{Body: body}
+	}
+	return captured{Body: base64.StdEncoding.EncodeToString([]byte(body)), BodyEncoding: "base64"}
 }
 
 // New returns a pubsub adapter with a process-local broker.
@@ -169,7 +184,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 			return withPhases(finish(op, dispatched, st, nil, class, msg), ph), nil
 		}
 		opmeta.AddBytes(ctx, int64(len(payload.Body)), 0)
-		return withPhases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: payload.Body}), "", ""), ph), nil
+		return withPhases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(capturedBody(payload.Body)), "", ""), ph), nil
 	default:
 		var (
 			body string
@@ -189,7 +204,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 			return withPhases(finish(op, dispatched, adapterv0.Status_ERROR, nil, "empty", "no message available"), ph), nil
 		}
 		opmeta.AddBytes(ctx, 0, int64(len(body)))
-		return withPhases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body}), "", ""), ph), nil
+		return withPhases(finish(op, dispatched, adapterv0.Status_OK, mustJSON(capturedBody(body)), "", ""), ph), nil
 	}
 }
 

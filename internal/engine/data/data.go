@@ -444,6 +444,9 @@ func cloneMap(in map[string]string) map[string]string {
 
 func parseCSV(data []byte) ([]map[string]string, []string, error) {
 	r := csv.NewReader(bytes.NewReader(data))
+	// Short rows are padded with "" below, so the reader must not reject
+	// them; a row with more fields than the header is still an error.
+	r.FieldsPerRecord = -1
 	recs, err := r.ReadAll()
 	if err != nil {
 		return nil, nil, fmt.Errorf("data: csv: %w", err)
@@ -452,6 +455,11 @@ func parseCSV(data []byte) ([]map[string]string, []string, error) {
 		return nil, nil, fmt.Errorf("data: csv: missing header")
 	}
 	header := recs[0]
+	for i, rec := range recs[1:] {
+		if len(rec) > len(header) {
+			return nil, nil, fmt.Errorf("data: csv: data row %d has %d fields, header has %d", i+1, len(rec), len(header))
+		}
+	}
 	rows := make([]map[string]string, 0, len(recs)-1)
 	firsts := make([]string, 0, len(recs)-1)
 	for _, rec := range recs[1:] {
@@ -485,55 +493,59 @@ func parseJSONL(data []byte) ([]map[string]string, []string, error) {
 		if line == "" {
 			continue
 		}
-		m, first, err := parseJSONObject(line)
+		m, err := parseJSONObject(line)
 		if err != nil {
 			return nil, nil, fmt.Errorf("data: jsonl line %d: %w", lineNo, err)
 		}
 		rows = append(rows, m)
-		firsts = append(firsts, first)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, nil, fmt.Errorf("data: jsonl: %w", err)
 	}
+	// The unique/hash key is the value of the first column (the first key
+	// in file order, as Columns reports it), whatever order each line lists
+	// its keys in, and empty or missing values included.
+	if keys := jsonlKeys(data); len(keys) > 0 {
+		firsts = make([]string, len(rows))
+		for i, m := range rows {
+			firsts[i] = m[keys[0]]
+		}
+	}
 	return rows, firsts, nil
 }
 
-func parseJSONObject(line string) (map[string]string, string, error) {
+func parseJSONObject(line string) (map[string]string, error) {
 	dec := json.NewDecoder(strings.NewReader(line))
 	dec.UseNumber()
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	d, ok := tok.(json.Delim)
 	if !ok || d != '{' {
-		return nil, "", fmt.Errorf("expected object")
+		return nil, fmt.Errorf("expected object")
 	}
 	out := map[string]string{}
-	var first string
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		key, ok := kt.(string)
 		if !ok {
-			return nil, "", fmt.Errorf("bad key")
+			return nil, fmt.Errorf("bad key")
 		}
 		var raw any
 		if err := dec.Decode(&raw); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		val := scalarString(raw)
-		if first == "" {
-			first = val
-		}
 		out[key] = val
 	}
 	if _, err := dec.Token(); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return out, first, nil
+	return out, nil
 }
 
 func scalarString(v any) string {

@@ -141,6 +141,9 @@ func LoadPlanProto(data []byte) (*planv0.Plan, error) {
 	if len(plan.GetScenarios()) == 0 {
 		return nil, errors.New("plan has no scenarios")
 	}
+	if err := checkPlanName(plan.Header.GetName()); err != nil {
+		return nil, err
+	}
 	sum, err := canonical.Digest(plan)
 	if err != nil {
 		return nil, err

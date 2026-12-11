@@ -266,7 +266,14 @@ func ExpectedArrivals(plan *planv0.Plan, window time.Duration, only []uint32) (t
 		case modelRamp:
 			n = math.Ceil((m.a+m.b)/2*sec) + 1
 		case modelStages:
-			n = float64(m.prof.count())
+			// Only the arrivals inside the window: a profile longer than
+			// the hard end is cut there. Arrival k is intended where the
+			// integral reaches k, so those at or before the window end
+			// are indexes 0..ceil(N(window)), the same +1 convention as
+			// constant and ramp. A profile shorter than the window yields
+			// all count() arrivals.
+			c := float64(m.prof.count())
+			n = min(math.Ceil(m.prof.arrivalsBy(int64(window))-1e-9)+1, c)
 		case modelClosed:
 			n = float64(m.closed)
 		}

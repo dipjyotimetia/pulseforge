@@ -37,7 +37,7 @@ func newLocal() *cobra.Command {
 	var processes, remote, executors int
 	var listen, evidenceDir, advertise string
 	var maxArrivals uint64
-	var allowHigh, quiet bool
+	var allowHigh, quiet, force bool
 	var registerTimeout, finishGrace time.Duration
 	var leaseTTL, joinTTL, duration time.Duration
 	var tlsCert, tlsKey, tlsClientCA string
@@ -60,7 +60,8 @@ Worker processes run in their own process group and are stopped when
 the workers measured and exits 2 (an interrupted run is invalid); a second
 signal quits at once.
 
---gate, --allow, --duration, --html, --history and --out work as in ` + "`run`" + `,
+--gate, --allow, --duration, --html, --history, --out and --force work as in
+` + "`run`" + `,
 on the merged evidence. --otel-endpoint (with --otel-insecure, --otel-traces,
 --otel-metrics, --otel-interval) is handed to every worker process: each
 sends its spans and traceparent, and with --metrics-listen-base its /metrics
@@ -81,6 +82,11 @@ printed at the start.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkLocalFlags(processes, remote, maxArrivals, allowHigh, leaseTTL, joinTTL, duration); err != nil {
 				return &ExitError{Code: 3, Err: err}
+			}
+			if outDir != "" {
+				if err := checkFleetOutDir(outDir, force); err != nil {
+					return err
+				}
 			}
 			parsedGates, err := parseGates(gates)
 			if err != nil {
@@ -213,12 +219,22 @@ printed at the start.`,
 				if target == "" {
 					target = pubLis.Addr().String()
 				}
-				extra := workerPassThrough(duration, allows, allowHigh, executors)
+				// The line is pasted into a shell: quote every value (the
+				// join token holds '|'). The <...> placeholders stay bare
+				// for the user to replace.
+				var extra []string
+				for _, a := range workerPassThrough(duration, allows, allowHigh, executors) {
+					extra = append(extra, shellQuote(a))
+				}
 				if tlsCfg != nil {
 					extra = append(extra, "--tls-ca", "<CA that signed --tls-cert>")
 				}
-				fmt.Fprintf(errOut, "on each remote machine, from a directory with the same scenario files, run (the token expires in %s):\n  pulseforge worker --controller %s --token %s --subject <unique name> %s%s\n",
-					joinTTL, target, join, strings.Join(extra, " "), strings.Join(relArgs(args), " "))
+				var files []string
+				for _, a := range relArgs(args) {
+					files = append(files, shellQuote(a))
+				}
+				fmt.Fprintf(errOut, "on each remote machine, from a directory with the same scenario files, run (the token expires in %s):\n  pulseforge worker --controller %s --token %s --subject <unique name> %s\n",
+					joinTTL, shellQuote(target), shellQuote(join), strings.Join(append(extra, files...), " "))
 			}
 
 			// Workers are this binary in worker mode, each with its own
@@ -328,7 +344,7 @@ printed at the start.`,
 				printRunSummary(cmd.OutOrStdout(), mgr.MergedDir(), sum, 0)
 			}
 			fmt.Fprintf(errOut, "merged evidence: %s\n", mgr.MergedDir())
-			if err := fleetOutputs(errOut, mgr, plan, sum, outDir, htmlPath, histDir); err != nil {
+			if err := fleetOutputs(errOut, mgr, plan, sum, outDir, force, htmlPath, histDir); err != nil {
 				fmt.Fprintf(errOut, "local: %v\n", err)
 				if sum.ExitCode == 0 {
 					return &ExitError{Code: 3, Err: err}
@@ -345,7 +361,8 @@ printed at the start.`,
 	cmd.Flags().StringVar(&listen, "listen", "", "controller address for the dashboard and remote workers (default: loopback only; 0.0.0.0:9090 with --remote)")
 	cmd.Flags().StringVar(&advertise, "advertise", "", "address remote workers dial, when it differs from --listen")
 	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence")
-	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory")
+	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")
+	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys each worker may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals (or --max-arrivals above it)")
@@ -499,6 +516,26 @@ func scrubEnv(env []string) []string {
 		out = append(out, kv)
 	}
 	return out
+}
+
+// shellQuote returns s as one POSIX shell word: bare when it holds only
+// characters no shell treats specially, otherwise single-quoted, with each
+// single quote inside closed, escaped with a backslash and reopened.
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // relArgs prints scenario paths relative to the working directory, as a

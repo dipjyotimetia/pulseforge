@@ -8,6 +8,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 )
@@ -108,6 +109,30 @@ func stepStats(ev *Evidence, steps []stepSeries) []stepStat {
 	return out
 }
 
+// countedSteps keeps one series per scenario step for request and error
+// totals: the engine counts every op into each measure's .total/.errors,
+// so a step measured twice (latency_nano plus, say, ttfb_nano) would
+// otherwise count its requests twice. The latency_nano series is used, as
+// in mergeSteps; a step without one (older evidence that only measured plan
+// metrics) uses its first series.
+func countedSteps(steps []stepStat) []stepStat {
+	type stepID struct{ scenario, step string }
+	at := map[stepID]int{}
+	var out []stepStat
+	for _, s := range steps {
+		id := stepID{s.scenario, s.step}
+		i, ok := at[id]
+		switch {
+		case !ok:
+			at[id] = len(out)
+			out = append(out, s)
+		case s.measure == "latency_nano" && out[i].measure != "latency_nano":
+			out[i] = s
+		}
+	}
+	return out
+}
+
 // mergeSteps merges the per-step latency histograms (latency_nano
 // measures, or every measure when none is latency).
 func mergeSteps(hists map[string]*hdr.Histogram, steps []stepSeries) *hdr.Histogram {
@@ -195,6 +220,7 @@ func scenarioStats(ev *Evidence, steps []stepStat) []scenarioStat {
 		ss[i] = s.stepSeries
 	}
 	c := ev.Counters
+	counted := countedSteps(steps)
 	var out []scenarioStat
 	for _, n := range scenarioNames(ev, ss) {
 		st := scenarioStat{Name: n}
@@ -207,7 +233,7 @@ func scenarioStats(ev *Evidence, steps []stepStat) []scenarioStat {
 		if h := ev.Histograms[journeyHist+n]; h != nil && h.TotalCount() > 0 {
 			st.Duration = h
 		}
-		for _, s := range steps {
+		for _, s := range counted {
 			if s.scenario == n {
 				st.Requests += s.count
 				st.Errors += s.errs
@@ -367,7 +393,7 @@ func objectiveLimits(ev *Evidence) []objectiveLimit {
 	for i := range ev.Report.Objectives {
 		o := &ev.Report.Objectives[i]
 		stat := o.GetStatistic()
-		if humanizeUnit(stat) != "ms" {
+		if statisticUnitOf(stat) != humanize.UnitNanos {
 			continue
 		}
 		base, window, _ := strings.Cut(o.GetMetricKey(), "@")
@@ -385,14 +411,6 @@ func objectiveLimits(ev *Evidence) []objectiveLimit {
 		out = append(out, l)
 	}
 	return out
-}
-
-func humanizeUnit(stat string) string {
-	switch stat {
-	case "count", "errors", "error_rate":
-		return ""
-	}
-	return "ms"
 }
 
 // statPct maps "p95" to 95, "p999" to 99.9; -1 for non-percentiles.
