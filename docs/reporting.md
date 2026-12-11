@@ -30,11 +30,30 @@ in place; otherwise it prints every 5 seconds. `--quiet` turns it off.
     ✓  browse / home  p99  63.7 ms  ≤ 200 ms
 
   VALIDITY  5 of 5 passed
-  TRAFFIC      requests, errors by class, status codes, data, concurrency, APDEX
+  TRAFFIC      requests, errors by class, status codes, data (and per scenario
+               when there are several), concurrency, APDEX
   LATENCY      per step: requests, rate, errors, p50 … p99.9, max
+  REQUEST PHASES  per phase: avg, min, med, max, p90, p95 (k6 order)
   JOURNEYS     per scenario: started, completed, failed, cut off, duration p50/p95/p99
   JOURNEY FAILURES, CHECKS, GENERATOR (arrivals, scheduler lag, queue wait), WORKERS
 ```
+
+When the adapters report request phases, `REQUEST PHASES` has one line per
+phase over every request of the run, in k6's order of figures:
+
+```
+  REQUEST PHASES  over all requests; values under 1 µs show as 0
+    blocked ..... avg 0.02 ms   min <0.01 ms   med <0.01 ms   max 0.18 ms   p90 0.01 ms   p95 0.09 ms
+    dns ......... avg 0 ms      min 0 ms       med 0 ms       max 0 ms      p90 0 ms      p95 0 ms
+    connect ..... avg 0.04 ms   min 0 ms       med 0 ms       max 0.7 ms    p90 0 ms      p95 0 ms
+    tls ......... avg 0 ms      min 0 ms       med 0 ms       max 0 ms      p90 0 ms      p95 0 ms
+    sending ..... avg 0.04 ms   min 0.02 ms    med 0.03 ms    max 0.21 ms   p90 0.05 ms   p95 0.06 ms
+    waiting ..... avg 2.56 ms   min 2.44 ms    med 2.57 ms    max 2.66 ms   p90 2.62 ms   p95 2.63 ms
+    receiving ... avg 0.04 ms   min 0.02 ms    med 0.04 ms    max 0.12 ms   p90 0.06 ms   p95 0.07 ms
+```
+
+followed by the same hints as the HTML report when new connections or
+waiting for a connection take a large share of request time.
 
 The verdict line is followed by its reasons, most severe first: each failed
 validity signal and objective with the observed value and the limit, failed
@@ -78,7 +97,10 @@ It holds:
 - **Latency distribution**: the HdrHistogram percentile spectrum (log axis
   from 0% to 99.999%) and a log-scale histogram, for all requests or any
   one step.
-- **Scenarios**: journeys, failure rate, journey duration p50/p90/p95/p99/max.
+- **Request timing breakdown** (when the adapters report phases; see
+  below).
+- **Scenarios**: journeys, failure rate, journey duration p50/p90/p95/p99/max,
+  and bytes received and sent per scenario when the adapters report them.
   **Steps**: every step's count, rate, errors, min/mean/p50/p90/p95/p99/
   p99.9/max, APDEX and a p95 trend.
 - **Errors**: by class, by status code, by step; journey failures by reason
@@ -102,6 +124,47 @@ It holds:
 
 ![Workers in a distributed run](images/report-workers.png)
 
+### Request timing breakdown
+
+![Request timing breakdown: mean time per phase by step, the run's phase table and a step's phases](images/report-timing.png)
+
+Where each request's time went, phase by phase, from the engine's
+`phase_nano:<phase>` (run-wide) and `phase_nano:<phase>:<scenario>.<step>`
+(per step) histograms:
+
+| Phase | Time spent |
+| --- | --- |
+| `blocked` | waiting for a connection or stream slot before the request could start (HTTP pool, gRPC connection ready) |
+| `dns`, `connect`, `tls` | opening a new connection; 0 when the connection was reused |
+| `sending` | writing the request (headers and body) |
+| `waiting` | request written to first response byte (time to first byte) |
+| `receiving` | first response byte to last byte read |
+
+Protocol-specific phases (any other name an adapter reports) follow the
+canonical ones, alphabetically. Means are over every request, zeros
+included (as in k6), so a step's phase means add up to about its mean
+latency. The histograms resolve 1 µs, so a value in that lowest bucket shows
+as 0.
+
+The section has:
+
+- a stacked horizontal bar per step (and one for all requests) of the mean
+  time in each phase, on one millisecond scale, with a legend; each phase
+  keeps its colour in light and dark themes, and hovering a segment shows
+  its mean, share and p95. The chart shows the first 12 steps; the tables
+  list every step.
+- a phase table for all requests (avg, med, p90, p95, p99, max), and one per
+  step that expands from a one-line summary (the step's mean and its
+  largest phase).
+- hints: when new connections (dns + connect + tls) take 20% or more of the
+  mean request time, connections are probably not being reused; when
+  `blocked` takes 10% or more, requests are queueing for a connection or
+  stream (pool saturation). Run-wide first; failing that, the steps where it
+  happens.
+
+Evidence without phase histograms (older engines, adapters that report no
+phases) has no timing section.
+
 Sections whose data an older evidence bundle lacks say so instead of
 failing. Time series hold at most 300 points (adjacent intervals are
 merged), so long runs stay small.
@@ -119,11 +182,47 @@ each worker's clock offset.
 
 | Output | Flag | Contents |
 | --- | --- | --- |
-| `summary.json` | always, in the evidence dir | `summary/v1`: verdict, exit code, per-metric percentiles in ms, counters, status codes, error classes, thresholds, validity, and (added fields) `reasons` for the verdict, `scenarios` (journeys and journey duration percentiles), `checks` and `data` (bytes sent and received). Single runs and fleet `merged/` dirs use the same schema. |
+| `summary.json` | always, in the evidence dir | `summary/v1`: verdict, exit code, per-metric percentiles in ms, counters, status codes, error classes, thresholds, validity, and (added fields) `reasons` for the verdict, `scenarios` (journeys and journey duration percentiles), `checks`, `data` (bytes sent and received, and per scenario) and `phases` (request timing phases, run-wide and per step). Single runs and fleet `merged/` dirs use the same schema. |
 | JUnit XML | `--junit FILE` | One testcase per threshold and validity signal, and a verdict testcase whose failure message gives the reasons |
-| Per-request rows | `--out-requests FILE.csv\|.jsonl`, `--sample-rate` | ts, scenario, step, vu, status, error class, latency, bytes, worker |
+| Per-request rows | `--out-requests FILE.csv\|.jsonl`, `--sample-rate` | ts, scenario, step, vu, status, error class, latency, bytes, worker, and one `<phase>_ms` column per canonical phase |
 | History | `--history DIR`, `history list DIR` | Per-metric p50/p95/p99, rate and errors per run |
 | Compare | `compare BASE CANDIDATE` | Per-metric regressions with tolerances |
+
+### summary.json: phases and data per scenario
+
+Both are additive within `summary/v1`: readers of older files see them
+absent, and no existing field changed. `phases` is present when the run
+recorded request phases; times are milliseconds, and values under the 1 µs
+histogram resolution are 0.
+
+```json
+"phases": {
+  "names": ["blocked", "dns", "connect", "tls", "sending", "waiting", "receiving"],
+  "run": {
+    "waiting": {"count": 20, "avg_ms": 2.559, "min_ms": 2.435, "med_ms": 2.574,
+                "p90_ms": 2.615, "p95_ms": 2.628, "p99_ms": 2.66, "max_ms": 2.66},
+    "connect": {"count": 20, "avg_ms": 0.04, "min_ms": 0, "med_ms": 0, "...": "..."}
+  },
+  "steps": [
+    {"scenario": "browse", "step": "get", "phases": {"waiting": {"count": 20, "avg_ms": 2.559, "...": "..."}}}
+  ]
+},
+"data": {
+  "bytes_sent": 3000, "bytes_received": 120000, "sent_per_s": 300, "received_per_s": 12000,
+  "scenarios": {
+    "shop":   {"bytes_sent": 2000, "bytes_received": 100000, "sent_per_s": 200, "received_per_s": 10000},
+    "browse": {"bytes_sent": 1000, "bytes_received": 20000, "sent_per_s": 100, "received_per_s": 2000}
+  }
+}
+```
+
+`names` lists the phases in display order (canonical, then protocol
+extras by name). `avg_ms` is over every request, zeros included.
+For example, `jq '.phases.run.waiting.p95_ms' summary.json` is the run's
+time-to-first-byte p95, and `jq '.phases.steps[] | select(.step == "pay")
+| .phases.connect.avg_ms' summary.json` one step's mean connect time. The
+phase histograms also appear in `metrics` under their evidence keys
+(`phase_nano:waiting`, …), like every other histogram.
 
 ## Controller dashboard
 
@@ -138,6 +237,8 @@ merged histograms.
 ## Prometheus and Grafana
 
 ![Grafana dashboard: run overview](images/grafana-overview.png)
+
+![Grafana dashboard: request phases, mean and p95 per phase, step x phase table, waiting against receiving, data by scenario](images/grafana-phases.png)
 
 Scrape: start workers (or `run`) with `--metrics-listen :9464`. The
 provisioner does this for Kubernetes workers and exposes a port named
@@ -162,15 +263,24 @@ Shipped assets:
   heatmap, Apdex, latency against load), journeys and checks, the
   distributed fleet (per-worker RPS, p99, load share, in flight), generator
   health (scheduler lag against the 2 ms gate, drops, bytes) and a per-step
-  table. Variables: datasource, run, scenario, step, worker, apdex_t,
-  apdex_f, slo_p95, slo_error. Run starts are annotations.
+  table, and request phases (mean time per phase, stacked; p95 per phase;
+  a step x phase table of mean times; waiting against receiving; data
+  received and sent by scenario). Variables: datasource, run, scenario,
+  step, worker, apdex_t, apdex_f, slo_p95, slo_error. Run starts are
+  annotations. The latency graphs request exemplars, so with tracing on a
+  point links to the trace of a request in that bucket (see below).
 - [deploy/grafana/provisioning](../deploy/grafana/provisioning) (data source
   and dashboard provider) and
   [deploy/grafana/docker-compose.yaml](../deploy/grafana/docker-compose.yaml),
   a Prometheus and Grafana demo stack: `docker compose -f
   deploy/grafana/docker-compose.yaml up -d`, run with `--metrics-listen :9464`,
   open http://localhost:3000/d/pulseforge-run. See
-  [deploy/grafana/README.md](../deploy/grafana/README.md).
+  [deploy/grafana/README.md](../deploy/grafana/README.md). The demo
+  Prometheus scrapes OpenMetrics first (`scrape_protocols`) and runs with
+  `--enable-feature=exemplar-storage`, so it keeps the `trace_id` exemplars
+  pulseforge puts on the request-duration buckets when tracing is on; the
+  data source file has a commented `exemplarTraceIdDestinations` example
+  for linking them to a tracing data source such as Tempo.
 - [deploy/prometheus/pulseforge-rules.yaml](../deploy/prometheus/pulseforge-rules.yaml)
   and [deploy/k8s/prometheusrule.yaml](../deploy/k8s/prometheusrule.yaml):
   alerts for error rate, p99 latency, dropped arrivals and scheduler lag.

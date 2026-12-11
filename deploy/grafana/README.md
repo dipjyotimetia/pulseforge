@@ -13,6 +13,8 @@ Mimir, Thanos, VictoriaMetrics).
 
 ![Generator health: scheduler lag against the 2 ms gate, dropped arrivals, bytes and concurrency](../../docs/images/grafana-generator-health.png)
 
+![Request phases: mean time per phase stacked, p95 per phase, a step x phase table, waiting against receiving, data received and sent by scenario](../../docs/images/grafana-phases.png)
+
 ## Try it
 
 ```sh
@@ -46,7 +48,9 @@ done
 ## Into an existing Grafana
 
 - `provisioning/datasources/prometheus.yaml`: a Prometheus data source. Set
-  `url`, and keep `timeInterval` equal to your scrape interval.
+  `url`, and keep `timeInterval` equal to your scrape interval. For
+  exemplars, scrape with OpenMetrics and enable exemplar storage on your
+  Prometheus (see below).
 - `provisioning/dashboards/pulseforge.yaml`: a file provider that loads every
   dashboard in `/var/lib/grafana/dashboards/pulseforge` into a `PulseForge`
   folder. Put `pulseforge-dashboard.json` there.
@@ -65,12 +69,30 @@ source.
 | Distributed fleet | requests/s, p99, load share, in flight and error ratio per worker |
 | Generator health | scheduler lag p99 against the 2 ms validity gate, its distribution, dropped arrivals, bytes sent and received, in flight and VUs |
 | Per-step breakdown | a table of requests, RPS, error %, mean, p50, p95 and p99 per step over the time range |
+| Request phases | mean time per phase (blocked, dns, connect, tls, sending, waiting, receiving), stacked; p95 per phase; a step x phase table of mean times; waiting (time to first byte) against receiving; data received and sent by scenario |
 
 Overview stats and the table cover the selected time range (`$__range`);
 graphs use `$__rate_interval`. Percentiles merge every worker's buckets
 before `histogram_quantile`, so they are fleet percentiles, not averages of
 per-worker percentiles. They are estimates within one bucket; the exact
 values are in the evidence bundle, `summary.json` and the HTML report.
+
+The request phases row reads `pulseforge_request_phase_seconds`: the mean
+of a phase is `rate(_sum) / rate(_count)`, so the stacked means add up to
+about the mean request latency. A thick connect or tls band means
+connections are not being reused; a thick blocked band means requests wait
+for a pool connection or stream.
+
+Exemplars: the latency graphs (percentiles, heatmap, p95 and p99 by step,
+latency against load, p99 by worker) request exemplars. With tracing on
+(`--otel-endpoint`), pulseforge puts a `trace_id` exemplar on the
+request-duration buckets when Prometheus scrapes OpenMetrics. The demo
+stack is set up for it: `prometheus.yaml` lists OpenMetrics first in
+`scrape_protocols` and `docker-compose.yaml` starts Prometheus with
+`--enable-feature=exemplar-storage`. To jump from an exemplar to its trace,
+uncomment `exemplarTraceIdDestinations` in
+`provisioning/datasources/prometheus.yaml` and point it at your tracing data
+source (Tempo, Jaeger).
 
 Variables: `run` (latest first), `scenario`, `step`, `worker`, `apdex_t` and
 `apdex_f` (Apdex satisfied and frustrated thresholds; bucket bounds, since

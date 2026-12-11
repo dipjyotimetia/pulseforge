@@ -53,6 +53,23 @@ func TestWriteHuman(t *testing.T) {
 	}
 }
 
+// The short form keeps run-wide phase lines and drops per-step ones, which
+// would add a line per phase and step.
+func TestWriteHumanPhases(t *testing.T) {
+	h := hdr.New(1, int64(time.Hour), 3)
+	if err := h.RecordValue(2000); err != nil {
+		t.Fatal(err)
+	}
+	s := run.Summary{ExitCode: 0, Histograms: map[string]*hdr.Histogram{
+		"phase_nano:waiting": h, "phase_nano:waiting:shop/pay": h, "phase_nano:connect:shop/pay": h,
+	}}
+	var b bytes.Buffer
+	writeHuman(&b, s)
+	if !strings.Contains(b.String(), "phase_nano:waiting n=1 p50=2µs") || strings.Contains(b.String(), "shop/pay") {
+		t.Fatalf("writeHuman =\n%s", b.String())
+	}
+}
+
 func TestWriteHumanEmptyRun(t *testing.T) {
 	var b bytes.Buffer
 	writeHuman(&b, run.Summary{ExitCode: 3})

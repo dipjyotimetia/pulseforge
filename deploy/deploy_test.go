@@ -21,13 +21,14 @@ import (
 var contract = map[string][]string{
 	export.NameRequests:      {"run", "scenario", "step", "status", "error_class", "worker"},
 	export.NameDuration:      {"run", "scenario", "step", "worker"},
+	export.NamePhase:         {"run", "scenario", "step", "phase", "worker"},
 	export.NameJourneys:      {"run", "scenario", "outcome", "worker"},
 	export.NameJourneyDur:    {"run", "scenario", "worker"},
 	export.NameChecks:        {"run", "scenario", "check", "result", "worker"},
 	export.NameVUs:           {"run", "scenario", "worker"},
 	export.NameInFlight:      {"run", "worker"},
-	export.NameBytesSent:     {"run", "worker"},
-	export.NameBytesReceived: {"run", "worker"},
+	export.NameBytesSent:     {"run", "scenario", "worker"},
+	export.NameBytesReceived: {"run", "scenario", "worker"},
 	export.NameDropped:       {"run", "scenario", "worker"},
 	export.NameSchedulerLag:  {"run", "worker"},
 	export.NameRunInfo:       {"run", "plan", "version", "worker"},
@@ -94,6 +95,8 @@ type target struct {
 	Expr       string         `json:"expr"`
 	RefID      string         `json:"refId"`
 	Datasource map[string]any `json:"datasource"`
+	Range      bool           `json:"range"`
+	Exemplar   bool           `json:"exemplar"`
 }
 
 type panel struct {
@@ -105,6 +108,11 @@ type panel struct {
 	GridPos     struct{ H, W, X, Y int }
 	Targets     []target `json:"targets"`
 	Panels      []panel  `json:"panels"` // a collapsed row's panels
+
+	Transformations []struct {
+		ID      string         `json:"id"`
+		Options map[string]any `json:"options"`
+	} `json:"transformations"`
 }
 
 type variable struct {
@@ -226,8 +234,8 @@ func TestDashboardPanels(t *testing.T) {
 			checkWindows(t, where, tg.Expr)
 		}
 	}
-	if rows < 6 {
-		t.Errorf("%d rows, want the overview, throughput, latency, journeys, fleet, health and step rows", rows)
+	if rows < 8 {
+		t.Errorf("%d rows, want the overview, throughput, latency, journeys, fleet, health, step and phase rows", rows)
 	}
 	for _, a := range d.Annotations.List {
 		if a.Expr == "" {
@@ -244,6 +252,156 @@ func TestDashboardPanels(t *testing.T) {
 		if !read[name] {
 			t.Errorf("no panel or annotation reads %s", name)
 		}
+	}
+}
+
+// stablePanels are the dashboard's panels before the request phases row:
+// links, saved views and annotations point at these ids, so each keeps its
+// id and title.
+var stablePanels = map[int]string{
+	1: "Run overview", 2: "Plan", 3: "p95 SLO", 4: "Error SLO", 5: "Throughput", 6: "Error rate", 7: "p95 latency", 8: "p99 latency",
+	9: "Apdex", 10: "Peak VUs", 11: "Journeys failed", 12: "Checks passed", 13: "Data rate", 14: "Dropped arrivals", 15: "Scheduler lag p99",
+	16: "Workers", 17: "Throughput & errors", 18: "Requests per second by step", 19: "Errors per second by class and status",
+	20: "Error ratio vs SLO", 21: "Responses by status", 22: "Latency", 23: "Latency percentiles", 24: "Latency distribution",
+	25: "p95 by step", 26: "p99 by step", 27: "Apdex", 28: "Latency vs load", 29: "Journeys & checks", 30: "Journey duration",
+	31: "Journey outcomes per second", 32: "Checks pass rate", 33: "Active VUs by scenario", 34: "Check failures per second",
+	35: "Distributed fleet", 36: "Requests per second by worker", 37: "p99 by worker", 38: "Worker load share", 39: "In flight by worker",
+	40: "Error ratio by worker", 41: "Generator health", 42: "Scheduler lag p99 vs 2 ms gate", 43: "Dropped arrivals per second",
+	44: "Data sent and received", 45: "Scheduler lag distribution", 46: "In flight and active VUs", 47: "Per-step breakdown", 48: "Steps",
+}
+
+func TestDashboardPanelIDsStable(t *testing.T) {
+	got := map[int]string{}
+	for _, p := range loadDashboard(t).all() {
+		got[p.ID] = p.Title
+	}
+	for id, title := range stablePanels {
+		if got[id] != title {
+			t.Errorf("panel %d is %q, want %q: keep existing panel ids", id, got[id], title)
+		}
+	}
+}
+
+// The request phases row shows where request time goes: mean time per
+// phase (rate of _sum over rate of _count), p95 per phase, a step x phase
+// table, waiting against receiving, and data by scenario.
+func TestDashboardPhaseRow(t *testing.T) {
+	d := loadDashboard(t)
+	var row panel
+	var in []panel
+	for _, p := range d.Panels {
+		switch {
+		case p.Type == "row" && p.Title == "Request phases":
+			row = p
+		case row.ID != 0 && p.Type == "row":
+			t.Fatalf("row %q after the request phases row: update this test", p.Title)
+		case row.ID != 0:
+			in = append(in, p)
+		}
+	}
+	if row.ID == 0 {
+		t.Fatal("no Request phases row")
+	}
+	find := func(title string) panel {
+		t.Helper()
+		for _, p := range in {
+			if p.Title == title {
+				return p
+			}
+		}
+		t.Fatalf("Request phases row has no %q panel", title)
+		return panel{}
+	}
+	sumOverCount := regexp.MustCompile(`sum by \(phase\) \(rate\(pulseforge_request_phase_seconds_sum\{[^}]*\}\[\$__rate_interval\]\)\) / sum by \(phase\) \(rate\(pulseforge_request_phase_seconds_count\{[^}]*\}\[\$__rate_interval\]\)\)`)
+	mean := find("Mean time per phase")
+	if len(mean.Targets) != 1 || !sumOverCount.MatchString(mean.Targets[0].Expr) {
+		t.Errorf("mean phase panel: %+v", mean.Targets)
+	}
+	fc, _ := rawPanel(t, mean.ID)["fieldConfig"].(map[string]any)
+	defaults, _ := fc["defaults"].(map[string]any)
+	custom, _ := defaults["custom"].(map[string]any)
+	if st, _ := custom["stacking"].(map[string]any); st["mode"] != "normal" || defaults["unit"] != "s" {
+		t.Errorf("mean phase panel: stacking %v, unit %v; want stacked seconds", custom["stacking"], defaults["unit"])
+	}
+	if p95 := find("p95 by phase"); len(p95.Targets) != 1 || !strings.HasPrefix(p95.Targets[0].Expr, "histogram_quantile(0.95, sum by (le, phase) (rate(pulseforge_request_phase_seconds_bucket{") {
+		t.Errorf("p95 phase panel: %+v", p95.Targets)
+	}
+	tab := find("Mean phase time by step")
+	if tab.Type != "table" || len(tab.Targets) != 1 || !strings.Contains(tab.Targets[0].Expr, "sum by (scenario, step, phase) (increase(pulseforge_request_phase_seconds_sum{") {
+		t.Errorf("step x phase table: %+v", tab)
+	}
+	if len(tab.Transformations) == 0 || tab.Transformations[0].ID != "groupingToMatrix" || tab.Transformations[0].Options["columnField"] != "phase" || tab.Transformations[0].Options["rowField"] != "step_name" {
+		t.Errorf("step x phase table transformations %+v", tab.Transformations)
+	}
+	wr := find("Waiting vs receiving")
+	for _, tg := range wr.Targets {
+		if !strings.Contains(tg.Expr, `phase=~"waiting|receiving"`) {
+			t.Errorf("waiting vs receiving/%s reads other phases: %s", tg.RefID, tg.Expr)
+		}
+	}
+	for title, fam := range map[string]string{"Data received by scenario": export.NameBytesReceived, "Data sent by scenario": export.NameBytesSent} {
+		p := find(title)
+		if len(p.Targets) != 1 || !strings.HasPrefix(p.Targets[0].Expr, "sum by (scenario) (rate("+fam+"{") || !strings.Contains(p.Targets[0].Expr, `scenario=~"$scenario"`) {
+			t.Errorf("%s: %+v", title, p.Targets)
+		}
+	}
+	for _, p := range in {
+		if p.GridPos.Y <= row.GridPos.Y {
+			t.Errorf("panel %q sits above its row", p.Title)
+		}
+		for _, tg := range p.Targets {
+			for _, v := range []string{"$run", "$worker"} {
+				if !strings.Contains(tg.Expr, v) {
+					t.Errorf("%s/%s ignores %s", p.Title, tg.RefID, v)
+				}
+			}
+		}
+	}
+}
+
+// rawPanel is panel id as decoded JSON, for settings the panel struct
+// does not model.
+func rawPanel(t *testing.T, id int) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(dashboardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct {
+		Panels []map[string]any `json:"panels"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range d.Panels {
+		if n, _ := p["id"].(float64); int(n) == id {
+			return p
+		}
+	}
+	t.Fatalf("no panel %d", id)
+	return nil
+}
+
+// Request latency graphs ask for exemplars (trace_id, with tracing on and
+// an OpenMetrics scrape), so a slow point links to its trace.
+func TestDashboardLatencyExemplars(t *testing.T) {
+	n := 0
+	for _, p := range loadDashboard(t).all() {
+		if p.Type != "timeseries" && p.Type != "heatmap" {
+			continue
+		}
+		for _, tg := range p.Targets {
+			latency := strings.Contains(tg.Expr, export.NameDuration+"_bucket") && (p.Type == "heatmap" || strings.HasPrefix(tg.Expr, "histogram_quantile("))
+			if latency && tg.Range {
+				n++
+				if !tg.Exemplar {
+					t.Errorf("panel %q/%s: latency query without exemplars", p.Title, tg.RefID)
+				}
+			}
+		}
+	}
+	if n < 5 {
+		t.Errorf("%d latency graph queries; expected the latency row's", n)
 	}
 }
 
@@ -352,6 +510,7 @@ func TestGrafanaProvisioning(t *testing.T) {
 	var compose struct {
 		Services map[string]struct {
 			Image       string            `yaml:"image"`
+			Command     []string          `yaml:"command"`
 			Volumes     []string          `yaml:"volumes"`
 			Environment map[string]string `yaml:"environment"`
 		} `yaml:"services"`
@@ -384,13 +543,32 @@ func TestGrafanaProvisioning(t *testing.T) {
 		} `yaml:"global"`
 		RuleFiles     []string `yaml:"rule_files"`
 		ScrapeConfigs []struct {
-			JobName     string `yaml:"job_name"`
-			HonorLabels bool   `yaml:"honor_labels"`
+			JobName         string   `yaml:"job_name"`
+			HonorLabels     bool     `yaml:"honor_labels"`
+			ScrapeProtocols []string `yaml:"scrape_protocols"`
 		} `yaml:"scrape_configs"`
 	}
 	readYAML(t, "grafana/prometheus.yaml", &prom)
 	if prom.Global.ScrapeInterval != "5s" || len(prom.ScrapeConfigs) == 0 || !prom.ScrapeConfigs[0].HonorLabels || len(prom.RuleFiles) == 0 {
 		t.Errorf("demo Prometheus config %+v: want a 5s scrape with honor_labels and the rules", prom)
+	}
+
+	// Exemplars: only an OpenMetrics scrape carries them, and Prometheus
+	// keeps them only with exemplar storage on.
+	if len(prom.ScrapeConfigs) > 0 {
+		if sp := prom.ScrapeConfigs[0].ScrapeProtocols; len(sp) == 0 || !strings.HasPrefix(sp[0], "OpenMetricsText") {
+			t.Errorf("scrape_protocols %v: want OpenMetrics first", sp)
+		}
+	}
+	if !slices.Contains(p.Command, "--enable-feature=exemplar-storage") {
+		t.Errorf("prometheus command %v lacks --enable-feature=exemplar-storage", p.Command)
+	}
+	raw, err := os.ReadFile("grafana/provisioning/datasources/prometheus.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "# exemplarTraceIdDestinations:") || !strings.Contains(string(raw), "#   - name: trace_id") {
+		t.Error("datasource provisioning lacks the commented exemplarTraceIdDestinations example")
 	}
 }
 

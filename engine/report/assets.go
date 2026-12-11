@@ -113,6 +113,8 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 th, td { padding: 7px 10px; border-bottom: 1px solid var(--hair); text-align: right; white-space: nowrap; }
 th { font-size: 11px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; vertical-align: bottom; }
 th.l, td.l { text-align: left; }
+#scenarios th, #scenarios td { padding: 7px 5px; }
+#scenarios th { letter-spacing: 0.02em; }
 tbody tr:last-child td { border-bottom: 0; }
 table.data tbody tr:hover td { background: var(--surface-2); }
 th[data-sort] { cursor: pointer; user-select: none; }
@@ -198,6 +200,14 @@ ul.legend li, .inline-legend > span { display: inline-flex; align-items: center;
 .key.sq { width: 10px; height: 10px; border-radius: 3px; }
 .key.ref { background: none !important; border-top: 2px dashed var(--ink-2); height: 0; }
 .empty { color: var(--ink-2); font-size: 13px; padding: 20px 0; text-align: center; }
+svg.chart.phases text.plabel { text-anchor: end; fill: var(--ink); font-size: 11.5px; }
+svg.chart.phases text.ptotal { font-weight: 600; }
+svg.chart .pseg { stroke: var(--surface); stroke-width: 1; }
+.hint { display: flex; gap: 8px; align-items: baseline; margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); font-size: 13px; }
+.hint-icon { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--warning); color: #0b0b0b; font-size: 11px; font-weight: 700; transform: translateY(3px); }
+details.phase-step { border-top: 1px solid var(--hair); padding: 6px 0; }
+details.phase-step > summary { cursor: pointer; padding: 2px 0; }
+details.phase-step[open] > summary { margin-bottom: 4px; }
 .notes { margin-top: 10px; color: var(--ink-2); font-size: 12.5px; }
 footer { margin-top: 40px; color: var(--ink-2); font-size: 12px; }
 

@@ -52,7 +52,7 @@ const pageHTML = `<!DOCTYPE html>
 <body data-status="{{.Status}}">
 <nav class="topbar" aria-label="Sections">
   <span class="brand">PulseForge</span>
-  <a href="#overview">Overview</a><a href="#time">Over time</a>{{if .Dist}}<a href="#dist">Distribution</a>{{end}}<a href="#tables">Scenarios &amp; steps</a><a href="#errors">Errors</a><a href="#correctness">Correctness</a>{{if .Fleet}}<a href="#workers">Workers</a>{{end}}
+  <a href="#overview">Overview</a><a href="#time">Over time</a>{{if .Dist}}<a href="#dist">Distribution</a>{{end}}{{if .Timing}}<a href="#timing">Timing</a>{{end}}<a href="#tables">Scenarios &amp; steps</a><a href="#errors">Errors</a><a href="#correctness">Correctness</a>{{if .Fleet}}<a href="#workers">Workers</a>{{end}}
   <button type="button" id="theme-toggle" class="theme" aria-label="Switch between light and dark theme" hidden>Theme</button>
 </nav>
 <main>
@@ -118,6 +118,19 @@ const pageHTML = `<!DOCTYPE html>
     <figure class="card chart-card"><figcaption><h3>Histogram</h3><p class="desc">{{.Name}}: share of requests by latency.</p></figcaption>{{.Histo}}</figure>
   </div>
 </section>{{end}}{{end}}
+
+{{with .Timing}}<h2 id="timing">Request timing breakdown</h2>
+<p class="desc">Where each request's time went, phase by phase: waiting for a connection (blocked), opening one (dns, connect, tls; 0 when a connection was reused), sending the request, waiting for the first byte, and receiving the response. Means are over every request, zeros included, so the phases of a step add up to about its mean latency. Values below 1 µs show as 0.</p>
+{{range .Hints}}<p class="hint" role="note"><span class="hint-icon" aria-hidden="true">!</span> {{.}}</p>{{end}}
+<figure class="card chart-card" id="phase-breakdown"><figcaption><h3>Mean time per phase</h3><p class="desc">Each bar is one step's mean request, split into phases on a shared scale; hover a segment for its value.{{if .ChartNote}} {{.ChartNote}}{{end}}</p></figcaption>{{.Chart}}
+<ul class="legend">{{range .Legend}}<li><span class="key sq {{.Class}}"></span>{{.Name}}</li>{{end}}</ul></figure>
+<div class="card gap-top">
+<h3>Phases, all requests</h3>
+<div class="scroll">{{template "table" .Run}}</div>
+{{if .Steps}}<h4>By step</h4>
+{{range .Steps}}<details class="phase-step"><summary><span class="sub">{{.Scenario}} /</span> <b class="mono">{{.Step}}</b> <span class="sub">· {{.Summary}}</span></summary><div class="scroll">{{template "table" .Table}}</div></details>
+{{end}}{{end}}
+</div>{{end}}
 
 <h2 id="tables">Scenarios</h2>
 <div class="card scroll">{{if .Scenarios.Rows}}{{template "table" .Scenarios}}<p class="notes">Journey duration runs from a journey's intended start to its end, for completed and failed journeys (like k6's iteration_duration).</p>{{else}}<p class="empty">No scenarios were recorded.</p>{{end}}</div>

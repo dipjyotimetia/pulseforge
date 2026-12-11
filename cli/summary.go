@@ -59,6 +59,11 @@ func writeHuman(w io.Writer, s run.Summary) {
 	}
 	keys := make([]string, 0, len(s.Histograms))
 	for k := range s.Histograms {
+		// Per-step phases (phase_nano:<phase>:<scenario>.<step>) would add
+		// a line per phase and step; the run-wide phase lines stay.
+		if strings.HasPrefix(k, "phase_nano:") && strings.Count(k, ":") > 1 {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)

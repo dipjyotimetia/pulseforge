@@ -298,8 +298,14 @@ func scenarioTable(ev *Evidence, tl *timeline, scen []scenarioStat) table {
 	t := table{ID: "scenarios", Cols: []col{
 		{Label: "Scenario", Left: true}, {Label: "Journeys", Title: "completed + failed + interrupted"}, {Label: "Completed"}, {Label: "Failed"},
 		{Label: "Cut off", Title: "interrupted at the hard end"}, {Label: "Failure %"}, {Label: "Rate"}, {Label: "Duration p50"}, {Label: "p90"}, {Label: "p95"}, {Label: "p99"}, {Label: "Max"},
-		{Label: "Requests"}, {Label: "Req errors"}, {Label: "Trend", Title: "journeys finished per second", NoSort: true},
+		{Label: "Requests"}, {Label: "Req errors"},
 	}}
+	// Data volume per scenario, when the adapters report it.
+	bytes := scenarioBytes(ev.Counters)
+	if len(bytes) > 0 {
+		t.Cols = append(t.Cols, col{Label: "Data", Title: "bytes received from (in) and sent to (out) the target; sorts by the total"})
+	}
+	t.Cols = append(t.Cols, col{Label: "Trend", Title: "journeys finished per second", NoSort: true})
 	secs := ev.Duration().Seconds()
 	for _, s := range scen {
 		r := row{}
@@ -319,6 +325,14 @@ func scenarioTable(ev *Evidence, tl *timeline, scen []scenarioStat) table {
 		}
 		r.Cells = append(r.Cells, msCell(s.Duration, 50), msCell(s.Duration, 90), msCell(s.Duration, 95), msCell(s.Duration, 99), msCell(s.Duration, 100),
 			countCell(s.Requests, ""), countCell(s.Errors, errClass(s.Errors, 1)))
+		if len(bytes) > 0 {
+			if b, ok := bytes[s.Name]; ok {
+				in, out := html.EscapeString(fmtBytes(float64(b[1]))), html.EscapeString(fmtBytes(float64(b[0])))
+				r.Cells = append(r.Cells, cell{HTML: template.HTML(in + ` <span class="sub">in</span><br>` + out + ` <span class="sub">out</span>`), Sort: strconv.FormatUint(b[0]+b[1], 10)})
+			} else {
+				r.Cells = append(r.Cells, cell{Text: "—"})
+			}
+		}
 		jr := tl.sumRate(func(k string) bool {
 			return k == "journeys."+s.Name+".completed" || k == "journeys."+s.Name+".failed"
 		})

@@ -25,6 +25,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	"github.com/dipjyotimetia/pulseforge/engine/report/phases"
 	"github.com/dipjyotimetia/pulseforge/engine/report/reasons"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
@@ -65,6 +66,42 @@ type Summary struct {
 	Checks []Check `json:"checks,omitempty"`
 	// Data is bytes sent and received, when the adapters report them.
 	Data *Data `json:"data,omitempty"`
+	// Phases is where request time went (blocked, dns, connect, tls,
+	// sending, waiting, receiving, and protocol extras), run-wide and per
+	// step, when the adapters report phases.
+	Phases *Phases `json:"phases,omitempty"`
+}
+
+// Phases are request timing phases. Times are milliseconds; a value under
+// the histograms' 1us resolution is 0.
+type Phases struct {
+	// Names lists the phases recorded, canonical first (blocked, dns,
+	// connect, tls, sending, waiting, receiving), then extras by name.
+	Names []string `json:"names"`
+	// Run is each phase over every request of the run.
+	Run map[string]Phase `json:"run"`
+	// Steps are each op step's phases, by scenario and step.
+	Steps []StepPhases `json:"steps,omitempty"`
+}
+
+// StepPhases are one op step's phases.
+type StepPhases struct {
+	Scenario string           `json:"scenario"`
+	Step     string           `json:"step"`
+	Phases   map[string]Phase `json:"phases"`
+}
+
+// Phase is one phase's distribution. AvgMs is over every request, zeros
+// included (a reused connection's connect is 0), as k6 averages.
+type Phase struct {
+	Count uint64  `json:"count"`
+	AvgMs float64 `json:"avg_ms"`
+	MinMs float64 `json:"min_ms"`
+	MedMs float64 `json:"med_ms"`
+	P90Ms float64 `json:"p90_ms"`
+	P95Ms float64 `json:"p95_ms"`
+	P99Ms float64 `json:"p99_ms"`
+	MaxMs float64 `json:"max_ms"`
 }
 
 // Scenario is one scenario's journeys. Duration runs from a journey's
@@ -90,6 +127,17 @@ type Check struct {
 
 // Data is the run's transfer volume.
 type Data struct {
+	BytesSent     uint64  `json:"bytes_sent"`
+	BytesReceived uint64  `json:"bytes_received"`
+	SentPerS      float64 `json:"sent_per_s"`
+	ReceivedPerS  float64 `json:"received_per_s"`
+	// Scenarios is the volume per scenario, from the
+	// bytes.<scenario>.sent and .received counters.
+	Scenarios map[string]ScenarioData `json:"scenarios,omitempty"`
+}
+
+// ScenarioData is one scenario's transfer volume.
+type ScenarioData struct {
 	BytesSent     uint64  `json:"bytes_sent"`
 	BytesReceived uint64  `json:"bytes_received"`
 	SentPerS      float64 `json:"sent_per_s"`
@@ -203,14 +251,88 @@ func Build(in Input) *Summary {
 	}
 	s.Scenarios = scenarios(in.Counters, in.Histograms, secs)
 	s.Checks = checks(in.Counters)
-	if sent, recv := in.Counters["bytes.sent"], in.Counters["bytes.received"]; sent+recv > 0 {
-		s.Data = &Data{BytesSent: sent, BytesReceived: recv}
-		if secs > 0 {
-			s.Data.SentPerS = round(float64(sent)/secs, 1)
-			s.Data.ReceivedPerS = round(float64(recv)/secs, 1)
+	s.Data = data(in.Counters, secs)
+	s.Phases = phaseDigest(in.Histograms, scenarioNames(s))
+	return s
+}
+
+// scenarioNames are the scenarios the counters name exactly
+// (journeys.<scenario>.*, bytes.<scenario>.*), to split phase step keys.
+func scenarioNames(s *Summary) []string {
+	var out []string
+	for n := range s.Scenarios {
+		out = append(out, n)
+	}
+	if s.Data != nil {
+		for n := range s.Data.Scenarios {
+			if _, dup := s.Scenarios[n]; !dup {
+				out = append(out, n)
+			}
 		}
 	}
-	return s
+	sort.Strings(out)
+	return out
+}
+
+// data reads bytes.sent and bytes.received, and bytes.<scenario>.sent and
+// .received per scenario.
+func data(c map[string]uint64, secs float64) *Data {
+	per := func(n uint64) float64 {
+		if secs > 0 {
+			return round(float64(n)/secs, 1)
+		}
+		return 0
+	}
+	scen := map[string]ScenarioData{}
+	var total uint64
+	for k, v := range c {
+		rest, ok := strings.CutPrefix(k, "bytes.")
+		if !ok {
+			continue
+		}
+		total += v
+		if name, ok := strings.CutSuffix(rest, ".sent"); ok && name != "" {
+			sd := scen[name]
+			sd.BytesSent, sd.SentPerS = v, per(v)
+			scen[name] = sd
+		} else if name, ok := strings.CutSuffix(rest, ".received"); ok && name != "" {
+			sd := scen[name]
+			sd.BytesReceived, sd.ReceivedPerS = v, per(v)
+			scen[name] = sd
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	sent, recv := c["bytes.sent"], c["bytes.received"]
+	d := &Data{BytesSent: sent, BytesReceived: recv, SentPerS: per(sent), ReceivedPerS: per(recv)}
+	if len(scen) > 0 {
+		d.Scenarios = scen
+	}
+	return d
+}
+
+// phaseDigest reads the phase_nano:<phase> and
+// phase_nano:<phase>:<scenario>.<step> histograms.
+func phaseDigest(hists map[string]*hdr.Histogram, scenarios []string) *Phases {
+	b := phases.Collect(hists, phases.Names{Scenarios: scenarios})
+	if b.Empty() {
+		return nil
+	}
+	conv := func(stats []phases.Stat) map[string]Phase {
+		out := make(map[string]Phase, len(stats))
+		ms := func(ns int64) float64 { return round(float64(ns)/1e6, 3) }
+		for _, st := range stats {
+			out[st.Phase] = Phase{Count: uint64(st.Count), AvgMs: round(st.Avg/1e6, 3), MinMs: ms(st.Min), MedMs: ms(st.Med),
+				P90Ms: ms(st.P90), P95Ms: ms(st.P95), P99Ms: ms(st.P99), MaxMs: ms(st.Max)}
+		}
+		return out
+	}
+	p := &Phases{Names: b.Names, Run: conv(b.Run)}
+	for _, st := range b.Steps {
+		p.Steps = append(p.Steps, StepPhases{Scenario: st.Scenario, Step: st.Step, Phases: conv(st.Phases)})
+	}
+	return p
 }
 
 // scenarios reads journeys.<scenario>.<outcome> counters and the
@@ -420,6 +542,11 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		h, err := iev.Decompress(msg.GetHdrCompressed())
 		if err != nil {
 			return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
+		}
+		// The series key inside the file is authoritative: a file name
+		// cannot hold every key (phase_nano:<phase>:<scenario>.<step>).
+		if k := msg.GetSeriesKey(); k != "" {
+			name = k
 		}
 		in.Histograms[name] = h
 	}

@@ -179,6 +179,9 @@ func scenarioNames(ev *Evidence, steps []stepSeries) []string {
 			rest = append(rest, sc)
 		}
 	}
+	for sc := range scenarioBytes(ev.Counters) {
+		rest = append(rest, sc)
+	}
 	sort.Strings(rest)
 	for _, n := range rest {
 		add(n)
