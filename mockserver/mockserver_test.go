@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	"github.com/coder/websocket"
 	refserverv0 "github.com/dipjyotimetia/pulseforge/refserver/gen/v0"
 	"google.golang.org/grpc"
@@ -371,5 +372,44 @@ func TestCompare(t *testing.T) {
 	var buf bytes.Buffer
 	if n := WriteRows(&buf, rows); n != 3 || !strings.Contains(buf.String(), "MISMATCH") {
 		t.Fatalf("WriteRows %d\n%s", n, buf.String())
+	}
+}
+
+// Two steps that call one endpoint: their percentiles cannot be averaged
+// (here the weighted p99 would be 60ms against a true 100ms), so the
+// comparison uses the merged histograms, or only the mean without them.
+func TestCompareMergesStepHistograms(t *testing.T) {
+	fast, slow := hdr.New(1, 60e9, 3), hdr.New(1, 60e9, 3)
+	all := hdr.New(1, 60e9, 3)
+	for i := range 100 {
+		v := int64(10e6 + i*1000) // ~10ms
+		_ = fast.RecordValue(v)
+		_ = all.RecordValue(v)
+		w := int64(100e6 + i*1000) // ~100ms
+		_ = slow.RecordValue(w)
+		_ = all.RecordValue(w)
+	}
+	ms := func(ns int64) float64 { return float64(ns) / 1e6 }
+	snap := Snapshot{Endpoints: map[string]EndpointSnapshot{EPTemporalSignal: {
+		Count: 200, P50MS: ms(all.ValueAtQuantile(50)), P95MS: ms(all.ValueAtQuantile(95)),
+		P99MS: ms(all.ValueAtQuantile(99)), MeanMS: all.Mean() / 1e6,
+	}}}
+	sum := ClientSummary{Metrics: map[string]clientMetric{
+		"f.pack.latency_nano": {Count: 100, P50MS: ms(fast.ValueAtQuantile(50)), P95MS: ms(fast.ValueAtQuantile(95)), P99MS: ms(fast.ValueAtQuantile(99)), MeanMS: fast.Mean() / 1e6},
+		"f.done.latency_nano": {Count: 100, P50MS: ms(slow.ValueAtQuantile(50)), P95MS: ms(slow.ValueAtQuantile(95)), P99MS: ms(slow.ValueAtQuantile(99)), MeanMS: slow.Mean() / 1e6},
+	}}
+	maps := []Mapping{{Endpoint: EPTemporalSignal, Steps: []string{"f.pack", "f.done"}}}
+
+	rows := Compare(sum, snap, maps, DefaultTolerance)
+	if !rows[0].OK() || !rows[0].MeanOnly {
+		t.Fatalf("without histograms: mean only, and it matches: %+v", rows[0])
+	}
+	sum.Histograms = map[string]*hdr.Histogram{"f.pack.latency_nano": fast, "f.done.latency_nano": slow}
+	rows = Compare(sum, snap, maps, DefaultTolerance)
+	if !rows[0].OK() || rows[0].MeanOnly {
+		t.Fatalf("merged histograms: %+v", rows[0])
+	}
+	if p99 := rows[0].Client[2]; p99 < 99 {
+		t.Fatalf("merged p99 %.2fms, want ~100", p99)
 	}
 }

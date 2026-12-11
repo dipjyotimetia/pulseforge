@@ -3,10 +3,19 @@ package mockserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
+
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	"google.golang.org/protobuf/proto"
+
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 
 	"github.com/goccy/go-yaml"
 )
@@ -58,6 +67,64 @@ type clientMetric struct {
 // ClientSummary is the subset of summary.json (summary/v1) used here.
 type ClientSummary struct {
 	Metrics map[string]clientMetric `json:"metrics"`
+	// Histograms are the run's latency histograms by metric key, from the
+	// evidence directory (LoadHistograms). With them an endpoint that
+	// several steps call is compared on the merged histogram: the steps'
+	// percentiles cannot be combined from the summary's figures.
+	Histograms map[string]*hdr.Histogram `json:"-"`
+}
+
+// LoadHistograms reads, from the evidence directory beside summary.json,
+// the latency histogram of every step that shares an endpoint with
+// another. A step without one is left out; Compare then checks only that
+// endpoint's mean, the one figure the summary lets it combine exactly.
+func (s *ClientSummary) LoadHistograms(evidenceDir string, maps []Mapping) error {
+	for _, m := range maps {
+		if len(m.Steps) < 2 {
+			continue
+		}
+		for _, step := range m.Steps {
+			key := step + ".latency_nano"
+			raw, err := os.ReadFile(filepath.Join(evidenceDir, "histograms", key+".pb"))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			var msg evidencev0.Histogram
+			if err := proto.Unmarshal(raw, &msg); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+			h, err := iev.Decompress(msg.GetHdrCompressed())
+			if err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+			if s.Histograms == nil {
+				s.Histograms = map[string]*hdr.Histogram{}
+			}
+			s.Histograms[key] = h
+		}
+	}
+	return nil
+}
+
+// merged is the steps' combined latency histogram, or nil unless every
+// step has one.
+func (s ClientSummary) merged(steps []string) *hdr.Histogram {
+	var out *hdr.Histogram
+	for _, step := range steps {
+		h := s.Histograms[step+".latency_nano"]
+		if h == nil {
+			return nil
+		}
+		if out == nil {
+			out = hdr.Import(h.Export())
+			continue
+		}
+		out.Merge(h)
+	}
+	return out
 }
 
 // ReadClientSummary reads a run's summary.json.
@@ -95,8 +162,11 @@ type Row struct {
 	ClientErrs  int64
 	Latency     bool
 	// Server and client p50, p95, p99 and mean, in ms. With several steps
-	// the client figure is the request-weighted mean of the steps'.
+	// the client figures come from the steps' merged histogram; without
+	// histograms only the mean (request-weighted) is exact, and only it is
+	// checked (MeanOnly).
 	Server, Client [4]float64
+	MeanOnly       bool
 	Problems       []string
 }
 
@@ -136,6 +206,17 @@ func Compare(sum ClientSummary, snap Snapshot, maps []Mapping, tol Tolerance) []
 				row.Client[i] /= weights
 			}
 		}
+		if len(m.Steps) > 1 {
+			if h := sum.merged(m.Steps); h != nil {
+				ms := func(ns float64) float64 { return ns / 1e6 }
+				row.Client = [4]float64{
+					ms(float64(h.ValueAtQuantile(50))), ms(float64(h.ValueAtQuantile(95))),
+					ms(float64(h.ValueAtQuantile(99))), ms(h.Mean()),
+				}
+			} else {
+				row.MeanOnly = true
+			}
+		}
 		if row.ClientCount != row.ServerCount {
 			row.Problems = append(row.Problems, fmt.Sprintf("requests: client %d, server %d", row.ClientCount, row.ServerCount))
 		}
@@ -144,6 +225,9 @@ func Compare(sum ClientSummary, snap Snapshot, maps []Mapping, tol Tolerance) []
 		}
 		if row.Latency && weights > 0 && ok {
 			for i, name := range []string{"p50", "p95", "p99", "mean"} {
+				if row.MeanOnly && name != "mean" {
+					continue
+				}
 				d := row.Client[i] - row.Server[i]
 				over := tol.OverheadMS
 				if tol.TailOverheadMS > 0 && (name == "p95" || name == "p99") {
@@ -172,7 +256,9 @@ func WriteRows(w io.Writer, rows []Row) int {
 		lat := func(v [4]float64) string { return fmt.Sprintf("%.2f / %.2f / %.2f", v[0], v[1], v[2]) }
 		gap := "-"
 		cl := "(not one request per op)"
-		if r.Latency {
+		if r.Latency && r.MeanOnly {
+			cl = fmt.Sprintf("mean %.2f (no histograms)", r.Client[3])
+		} else if r.Latency {
 			gap = fmt.Sprintf("%+.2f ms", r.Client[1]-r.Server[1])
 			cl = lat(r.Client)
 		}

@@ -171,7 +171,10 @@ type franzBroker struct {
 	mu   sync.Mutex
 	base []kgo.Opt
 	prod *closableClient
-	cons []*closableClient
+	// groups holds one long-lived consumer per (topic, group). Joining a
+	// group costs a rebalance (seconds on a real cluster), so consume ops
+	// share the member instead of joining and leaving once per op.
+	groups map[cursorKey]*groupConsumer
 	// closed is set by Close.
 	closed bool
 }
@@ -324,61 +327,158 @@ func (f *franzBroker) Consume(ctx context.Context, topic, group string) (<-chan 
 	if strings.TrimSpace(group) == "" {
 		group = "default"
 	}
+	key := cursorKey{topic: topic, group: group}
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.closed {
-		f.mu.Unlock()
 		return nil, errBrokerClosed
 	}
-	opts := append([]kgo.Opt(nil), f.base...)
-	f.mu.Unlock()
-
-	opts = append(opts,
-		kgo.ConsumeTopics(topic),
-		kgo.ConsumerGroup(group),
-		// Commit only records handed to the reader. Plain autocommit commits
-		// whatever was polled, so records fetched but dropped on cancel
-		// would be lost to the group's next consumer.
-		kgo.AutoCommitMarks(),
-	)
-	cl, err := kgo.NewClient(opts...)
-	if err != nil {
-		return nil, err
+	gc := f.groups[key]
+	if gc == nil {
+		opts := append(append([]kgo.Opt(nil), f.base...),
+			kgo.ConsumeTopics(topic),
+			kgo.ConsumerGroup(group),
+			// Commit only records handed to a reader. Plain autocommit
+			// commits whatever was polled, so records fetched but not yet
+			// delivered would be lost to the group's other members.
+			kgo.AutoCommitMarks(),
+		)
+		cl, err := kgo.NewClient(opts...)
+		if err != nil {
+			return nil, err
+		}
+		gc = newGroupConsumer(&closableClient{cl: cl})
+		if f.groups == nil {
+			f.groups = make(map[cursorKey]*groupConsumer)
+		}
+		f.groups[key] = gc
+		go gc.poll()
 	}
-	wrapped := &closableClient{cl: cl}
-
-	f.mu.Lock()
-	if f.closed {
-		f.mu.Unlock()
-		wrapped.Close()
-		return nil, errBrokerClosed
-	}
-	f.cons = append(f.cons, wrapped)
-	f.mu.Unlock()
-
-	out := make(chan Record)
-	go f.poll(ctx, wrapped, out)
-	return out, nil
+	return gc.subscribe(ctx)
 }
 
 // commitTimeout bounds the final commit of delivered records on shutdown.
 const commitTimeout = 5 * time.Second
 
-func (f *franzBroker) poll(ctx context.Context, cl *closableClient, out chan<- Record) {
-	defer close(out)
-	defer f.release(cl)
+// groupConsumer is one consumer-group member shared by every consume op on
+// its (topic, group). Its poll loop hands each record to one waiting op, in
+// the order the ops subscribed, and marks it for commit only once that op
+// took it: a record polled while no op waits stays buffered for the next.
+type groupConsumer struct {
+	cl *closableClient
+
+	mu      sync.Mutex
+	waiters []*waiter
+	closed  bool
+	// ready is signalled (non-blocking) when a waiter is added.
+	ready chan struct{}
+	// stop ends the poll loop; done is closed once it has returned.
+	stop chan struct{}
+	done chan struct{}
+}
+
+type waiter struct {
+	ctx context.Context
+	out chan Record
+}
+
+func newGroupConsumer(cl *closableClient) *groupConsumer {
+	return &groupConsumer{cl: cl, ready: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
+}
+
+// subscribe adds a waiter whose channel receives records until ctx ends
+// or the consumer closes, when the channel is closed.
+func (g *groupConsumer) subscribe(ctx context.Context) (<-chan Record, error) {
+	w := &waiter{ctx: ctx, out: make(chan Record)}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return nil, errBrokerClosed
+	}
+	g.waiters = append(g.waiters, w)
+	g.mu.Unlock()
+	// An op that ends while queued is closed at once, not when the next
+	// record comes. While the poll loop holds w it sees ctx end itself.
+	context.AfterFunc(ctx, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for i, q := range g.waiters {
+			if q == w {
+				g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
+				close(w.out)
+				return
+			}
+		}
+	})
+	select {
+	case g.ready <- struct{}{}:
+	default:
+	}
+	return w.out, nil
+}
+
+// next blocks until a live waiter is queued and removes it; nil once the
+// consumer is stopping. Waiters whose context ended are closed and skipped.
+func (g *groupConsumer) next() *waiter {
+	for {
+		g.mu.Lock()
+		for len(g.waiters) > 0 {
+			w := g.waiters[0]
+			g.waiters = g.waiters[1:]
+			if w.ctx.Err() != nil {
+				close(w.out)
+				continue
+			}
+			g.mu.Unlock()
+			return w
+		}
+		g.mu.Unlock()
+		select {
+		case <-g.stop:
+			return nil
+		case <-g.ready:
+		}
+	}
+}
+
+func (g *groupConsumer) poll() {
+	defer close(g.done)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-g.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	defer func() {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
-		defer cancel()
-		_ = cl.cl.CommitMarkedOffsets(cctx)
+		cctx, ccancel := context.WithTimeout(context.Background(), commitTimeout)
+		defer ccancel()
+		_ = g.cl.cl.CommitMarkedOffsets(cctx)
+		g.cl.Close()
+		g.mu.Lock()
+		g.closed = true
+		for _, w := range g.waiters {
+			close(w.out)
+		}
+		g.waiters = nil
+		g.mu.Unlock()
+	}()
+	var w *waiter
+	defer func() {
+		if w != nil {
+			close(w.out)
+		}
 	}()
 	for {
-		fetches := cl.cl.PollFetches(ctx)
+		fetches := g.cl.cl.PollFetches(ctx)
 		if ctx.Err() != nil || fetches.IsClientClosed() {
 			return
 		}
-		n := 0
+		stopped := false
 		fetches.EachRecord(func(r *kgo.Record) {
-			if ctx.Err() != nil {
+			if stopped {
 				return
 			}
 			rec := Record{
@@ -388,20 +488,49 @@ func (f *franzBroker) poll(ctx context.Context, cl *closableClient, out chan<- R
 				Partition: r.Partition,
 				Offset:    r.Offset,
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case out <- rec:
-				cl.cl.MarkCommitRecords(r)
-				n++
+			for {
+				if w == nil {
+					if w = g.next(); w == nil {
+						stopped = true
+						return
+					}
+				}
+				select {
+				case <-g.stop:
+					stopped = true
+					return
+				case <-w.ctx.Done():
+					close(w.out)
+					w = nil
+				case w.out <- rec:
+					g.cl.cl.MarkCommitRecords(r)
+					// w keeps receiving until its op has what it wants
+					// and ends; the next op in line follows.
+					return
+				}
 			}
 		})
-		if ctx.Err() != nil {
+		if stopped {
 			return
 		}
-		if n == 0 && fetches.Err() != nil {
+		// Between batches w goes back to the front of the line, where an
+		// end of its op closes it at once.
+		if w != nil {
+			g.mu.Lock()
+			// ctx.Err is set before AfterFunc runs: an op that ended
+			// while held is closed here, one that ends later is found
+			// in the queue by its AfterFunc.
+			if w.ctx.Err() != nil {
+				close(w.out)
+			} else {
+				g.waiters = append([]*waiter{w}, g.waiters...)
+			}
+			g.mu.Unlock()
+			w = nil
+		}
+		if fetches.NumRecords() == 0 && fetches.Err() != nil {
 			select {
-			case <-ctx.Done():
+			case <-g.stop:
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
@@ -409,30 +538,32 @@ func (f *franzBroker) poll(ctx context.Context, cl *closableClient, out chan<- R
 	}
 }
 
-// release closes a consumer whose poll loop ended and forgets it, so a
-// long-lived broker does not keep one entry per Subscribe forever.
-func (f *franzBroker) release(cl *closableClient) {
-	cl.Close()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i, c := range f.cons {
-		if c == cl {
-			f.cons = append(f.cons[:i], f.cons[i+1:]...)
-			break
-		}
+// Close stops the poll loop, commits what was delivered and leaves the
+// group. It waits for the loop to return.
+func (g *groupConsumer) Close() {
+	g.mu.Lock()
+	select {
+	case <-g.stop:
+	default:
+		close(g.stop)
 	}
+	g.mu.Unlock()
+	<-g.done
 }
 
 func (f *franzBroker) Close() error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.closed {
+		f.mu.Unlock()
 		return nil
 	}
 	f.closed = true
+	groups := f.groups
+	f.groups = nil
 	f.prod.Close()
-	for _, c := range f.cons {
-		c.Close()
+	f.mu.Unlock()
+	for _, g := range groups {
+		g.Close()
 	}
 	return nil
 }

@@ -208,8 +208,10 @@ does not match fails the journey as `capture_missing`.
 **Data sources** fill slots before the journey starts: the columns of every
 source, in order, take slots 0, 1, 2 and so on. `csv` needs a header row;
 `jsonl` uses the keys of the first line; `generator` with `range:A-B` yields
-one column (`n`). `selection` is `cycle` (default), `sequential`, `unique`
-(each row once; the run ends as `data_exhausted` when they run out) or
+one column (`n`), made on demand, so a range of any size costs no memory.
+`selection` is `cycle` (default), `sequential`, `unique` (each row once;
+journeys that find none fail as `data_exhausted`, and a closed-loop user
+that hits it stops rather than loop on the same failure) or
 `random`; `partition` (`shard`, `unique`, `none`, `shared`) controls how
 distributed workers split the rows.
 
@@ -258,7 +260,10 @@ are templates like `url`:
 ```
 
 `consume` captures the first record's `topic`, `partition`, `offset`, `key`
-and `value`, plus `messages` and `count`. A gRPC `json` request needs the
+and `value`, plus `messages` and `count`. Consume ops on one topic and
+group share a single group member for the run, so an op does not wait for a
+group join; each record goes to one op, and only records an op took are
+committed. A gRPC `json` request needs the
 method's schema: from `adapters.grpc.protoset` (a `FileDescriptorSet` from
 `buf build -o x.binpb` or `protoc --include_imports --descriptor_set_out`)
 or, by default, the server's reflection service. The response is then in
@@ -418,7 +423,10 @@ sees: `shard` (the default) deals rows round-robin so shards get disjoint
 rows, `unique` splits by the first column's hash after removing duplicates,
 and `none` (or `shared`) gives every shard every row. A partitioned source
 with fewer rows than shards is loaded with a warning, since some shards get
-no rows. `selection: unique` cannot be combined with `partition: none`.
+no rows. `selection: unique` cannot be combined with `partition: none`. A
+`generator` range is split by position (value i goes to shard i mod N)
+under both `shard` and `unique`: its values are distinct, so the parts are
+disjoint and cover the range.
 
 ### Live metrics
 

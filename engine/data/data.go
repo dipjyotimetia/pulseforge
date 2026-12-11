@@ -13,6 +13,7 @@ import (
 	"hash/fnv"
 	"io"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -69,8 +70,59 @@ type source struct {
 	rows      []map[string]string
 	columns   []string // column names in file order
 	total     int      // rows in the file, before shard filtering
-	cursor    int
+	cursor    int64
 	rng       *rand.Rand
+	// gen, for a generator, computes rows on demand instead of holding
+	// them: a 100M-value range costs nothing until it is read.
+	gen *genRange
+}
+
+// genRange is this shard's slice of a generator range: values
+// first, first+stride, first+2*stride ... count of them.
+type genRange struct {
+	first, stride, count int64
+}
+
+func (g *genRange) row(k int64) map[string]string {
+	return map[string]string{"n": strconv.FormatInt(g.first+k*g.stride, 10)}
+}
+
+// newGenRange is shard shardID's part of [start, end]. A shared partition
+// gives every shard every value; otherwise value i (counting from start)
+// belongs to shard i mod shardCount, so the shards' parts are disjoint and
+// together cover the range. The values of a range are distinct, so the
+// unique partition splits them the same way.
+func newGenRange(start, end int64, partition string, shardID, shardCount uint32) *genRange {
+	n := end - start + 1
+	if sharedPartition(partition) {
+		return &genRange{first: start, stride: 1, count: n}
+	}
+	if shardCount <= 1 {
+		if shardID != 0 {
+			return &genRange{stride: 1}
+		}
+		return &genRange{first: start, stride: 1, count: n}
+	}
+	id, sc := int64(shardID), int64(shardCount)
+	if id >= n {
+		return &genRange{stride: sc}
+	}
+	return &genRange{first: start + id, stride: sc, count: (n - id + sc - 1) / sc}
+}
+
+// len is the number of rows this shard may read.
+func (src *source) len() int64 {
+	if src.gen != nil {
+		return src.gen.count
+	}
+	return int64(len(src.rows))
+}
+
+func (src *source) row(k int64) map[string]string {
+	if src.gen != nil {
+		return src.gen.row(k)
+	}
+	return cloneMap(src.rows[k])
 }
 
 // Load reads every data source and keeps the rows that belong to this shard.
@@ -148,6 +200,15 @@ func newSource(ds *planv0.DataSource, baseDir string, shardID, shardCount uint32
 			src.path = filepath.Join(baseDir, ds.GetLocation())
 		}
 	}
+	if format == "generator" {
+		start, end, err := parseRange(src.location)
+		if err != nil {
+			return source{}, err
+		}
+		src.gen = newGenRange(start, end, src.partition, shardID, shardCount)
+		src.columns = []string{"n"}
+		return src, nil
+	}
 	all, firsts, cols, err := src.parseAll()
 	if err != nil {
 		return source{}, err
@@ -198,20 +259,19 @@ func (s *Set) Next(sourceIndex int) (map[string]string, error) {
 		return nil, fmt.Errorf("data: source index %d out of range", sourceIndex)
 	}
 	src := &s.sources[sourceIndex]
-	if src.mode == "cycle" && len(src.rows) > 0 && src.cursor >= len(src.rows) {
+	n := src.len()
+	if src.mode == "cycle" && n > 0 && src.cursor >= n {
 		src.cursor = 0
 	}
-	if len(src.rows) == 0 || (src.mode != "random" && src.cursor >= len(src.rows)) {
+	if n == 0 || (src.mode != "random" && src.cursor >= n) {
 		return nil, io.EOF
 	}
-	var row map[string]string
 	if src.mode == "random" {
-		row = src.rows[src.rng.IntN(len(src.rows))]
-	} else {
-		row = src.rows[src.cursor]
-		src.cursor++
+		return src.row(src.rng.Int64N(n)), nil
 	}
-	return cloneMap(row), nil
+	row := src.row(src.cursor)
+	src.cursor++
+	return row, nil
 }
 
 // Reload re-reads every source. The sequential cursor is kept, so an appended
@@ -225,6 +285,9 @@ func (s *Set) Reload() error {
 	// configuration, never rows or cursor.
 	next := make([][]map[string]string, len(s.sources))
 	for i := range s.sources {
+		if s.sources[i].gen != nil {
+			continue // a range does not change
+		}
 		rows, _, err := s.sources[i].read(s.shardID, s.shardCount)
 		if err != nil {
 			return err
@@ -237,7 +300,9 @@ func (s *Set) Reload() error {
 		return ErrClosed
 	}
 	for i := range s.sources {
-		s.sources[i].rows = next[i]
+		if s.sources[i].gen == nil {
+			s.sources[i].rows = next[i]
+		}
 	}
 	return nil
 }
@@ -283,9 +348,6 @@ func (src source) parseAll() ([]map[string]string, []string, []string, error) {
 			return nil, nil, nil, err
 		}
 		return rows, firsts, jsonlKeys(b), nil
-	case "generator":
-		rows, firsts, err := parseRange(src.location)
-		return rows, firsts, []string{"n"}, err
 	default:
 		return nil, nil, nil, fmt.Errorf("data: unknown format %q", src.format)
 	}
@@ -495,34 +557,28 @@ func scalarString(v any) string {
 
 var rangePattern = regexp.MustCompile(`^range:(-?\d+)-(-?\d+)$`)
 
-func parseRange(location string) ([]map[string]string, []string, error) {
+// parseRange reads a generator's range:A-B bounds. The values are made
+// on demand, so the size is not limited beyond fitting an int64 count.
+func parseRange(location string) (int64, int64, error) {
 	m := rangePattern.FindStringSubmatch(strings.TrimSpace(location))
 	if m == nil {
-		return nil, nil, fmt.Errorf("data: generator location %q", location)
+		return 0, 0, fmt.Errorf("data: generator location %q", location)
 	}
 	start, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
-		return nil, nil, fmt.Errorf("data: generator: %w", err)
+		return 0, 0, fmt.Errorf("data: generator: %w", err)
 	}
 	end, err := strconv.ParseInt(m[2], 10, 64)
 	if err != nil {
-		return nil, nil, fmt.Errorf("data: generator: %w", err)
+		return 0, 0, fmt.Errorf("data: generator: %w", err)
 	}
 	if end < start {
-		return nil, nil, fmt.Errorf("data: generator: empty range %d-%d", start, end)
+		return 0, 0, fmt.Errorf("data: generator: empty range %d-%d", start, end)
 	}
-	if end-start > 10_000_000 {
-		return nil, nil, fmt.Errorf("data: generator: range too large")
+	if n := end - start; n < 0 || n == math.MaxInt64 {
+		return 0, 0, fmt.Errorf("data: generator: range %d-%d has more values than an int64 counts", start, end)
 	}
-	n := int(end-start) + 1
-	rows := make([]map[string]string, 0, n)
-	firsts := make([]string, 0, n)
-	for v := start; v <= end; v++ {
-		s := strconv.FormatInt(v, 10)
-		rows = append(rows, map[string]string{"n": s})
-		firsts = append(firsts, s)
-	}
-	return rows, firsts, nil
+	return start, end, nil
 }
 
 // Digest is a SHA-256 over the plan's file-backed data sources, in plan
