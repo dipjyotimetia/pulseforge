@@ -91,12 +91,24 @@ func TestKindsPhasesAndSynthetic(t *testing.T) {
 		t.Fatalf("idempotency key %q", sawKey)
 	}
 
+	// A 4xx/5xx is an error by default, with the status kept for captures.
 	out := mustExec(t, a, "", "get", map[string]any{"url": srv.URL + "/missing"})
-	if out.GetStatus() != adapterv0.Status_OK {
-		t.Fatalf("non-2xx status %s", out.GetStatus())
+	if out.GetStatus() != adapterv0.Status_ERROR || out.GetErrorClass() != "http_status" || out.GetNativeCode() != 404 {
+		t.Fatalf("404: status %s class %q code %d", out.GetStatus(), out.GetErrorClass(), out.GetNativeCode())
 	}
 	if decode(t, out).Status != 404 {
 		t.Fatalf("capture %+v", decode(t, out))
+	}
+	// expect_status makes a listed code or class a success.
+	for _, exp := range [][]string{{"404"}, {"2xx", "4xx"}} {
+		out = mustExec(t, a, "", "get", map[string]any{"url": srv.URL + "/missing", "expect_status": exp})
+		if out.GetStatus() != adapterv0.Status_OK {
+			t.Fatalf("expect %v: status %s", exp, out.GetStatus())
+		}
+	}
+	out = mustExec(t, a, "", "get", map[string]any{"url": srv.URL + "/", "expect_status": []string{"201"}})
+	if out.GetStatus() != adapterv0.Status_ERROR {
+		t.Fatalf("200 with expect 201: status %s", out.GetStatus())
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,10 +40,32 @@ import (
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 )
 
-const (
-	defaultHardEnd     = 30 * time.Second
-	defaultMaxArrivals = 10_000
-)
+const defaultHardEnd = 30 * time.Second
+
+// perScenarioCap is each scenario's arrivals under a budget of limit.
+func perScenarioCap(plan *planv0.Plan, window time.Duration, only []uint32, limit uint64) []uint64 {
+	var out []uint64
+	for i := range plan.GetScenarios() {
+		_, n, err := scheduler.ExpectedArrivals(&planv0.Plan{Scenarios: plan.GetScenarios()[i : i+1]}, window, nil)
+		if err != nil || !scenarioSelected(only, uint32(i)) {
+			continue
+		}
+		out = append(out, min(n, limit))
+	}
+	return out
+}
+
+func scenarioSelected(only []uint32, i uint32) bool {
+	if len(only) == 0 {
+		return true
+	}
+	for _, id := range only {
+		if id == i {
+			return true
+		}
+	}
+	return false
+}
 
 // SafetyCap is the arrival count above which a run needs an explicit
 // high-load opt-in.
@@ -112,7 +135,9 @@ type Summary struct {
 	Completed uint64
 	// Interrupted counts journeys the hard end cut off.
 	Interrupted uint64
-	Trace       []interp.StepTrace
+	// Counters is the run's counter table, as written to the bundle.
+	Counters map[string]uint64
+	Trace    []interp.StepTrace
 }
 
 // Execute runs the plan to a hard end and writes an evidence bundle.
@@ -139,19 +164,51 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	if hard <= 0 {
 		hard = defaultHardEnd
 	}
+	// The arrival budget follows the profile: every open-loop scenario gets
+	// what it schedules over the window, so a run is never cut short
+	// silently. The safety cap guards the total the profile would send.
+	window := hard
+	if cfg.HardEndUnix > 0 {
+		if remain := time.Until(time.Unix(0, cfg.HardEndUnix)); remain < window {
+			window = remain
+		}
+	}
+	expectTotal, expectPer, err := scheduler.ExpectedArrivals(cfg.Plan, window, cfg.Scenarios)
+	if err != nil {
+		return Summary{ExitCode: 3}, err
+	}
 	maxArrivals := cfg.MaxArrivals
-	if maxArrivals == 0 {
-		maxArrivals = defaultMaxArrivals
+	explicitBudget := maxArrivals > 0
+	if !explicitBudget {
+		maxArrivals = expectPer
+		if maxArrivals == 0 {
+			maxArrivals = 1
+		}
 	}
 	if cfg.Debug {
 		maxArrivals = 1
 		cfg.Executors = 1
+		explicitBudget = true
 	}
-	if maxArrivals > safetyCap && !cfg.AllowHighLoad {
-		return Summary{ExitCode: 3}, fmt.Errorf("run: max arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, safetyCap)
+	planned := expectTotal
+	if explicitBudget && maxArrivals < expectPer {
+		planned = 0
+		for _, n := range perScenarioCap(cfg.Plan, window, cfg.Scenarios, maxArrivals) {
+			planned += n
+		}
 	}
-	if maxArrivals > safetyCap && cfg.AllowHighLoad && cfg.Status != nil {
+	if (maxArrivals > safetyCap || planned > safetyCap) && !cfg.AllowHighLoad {
+		return Summary{ExitCode: 3}, fmt.Errorf("run: this profile schedules about %d arrivals over %s, above the local safety cap of %d; pass --allow-high-load to run it", max(planned, maxArrivals), window.Round(time.Millisecond), safetyCap)
+	}
+	if (maxArrivals > safetyCap || planned > safetyCap) && cfg.AllowHighLoad && cfg.Status != nil {
 		fmt.Fprintf(cfg.Status, "warning: --allow-high-load is set; local safety cap of %d arrivals is bypassed\n", safetyCap)
+	}
+	truncated := uint64(0)
+	if explicitBudget && !cfg.Debug && maxArrivals < expectPer {
+		truncated = expectTotal - planned
+		if cfg.Status != nil {
+			fmt.Fprintf(cfg.Status, "warning: --max-arrivals %d stops a scenario early: the profile schedules about %d arrivals over %s, so about %d are never sent\n", maxArrivals, expectPer, window.Round(time.Millisecond), truncated)
+		}
 	}
 
 	allow := allowSet(cfg.Plan, cfg.AllowHosts)
@@ -192,6 +249,11 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	defer tables.Close()
 
 	rec := record.New()
+	if truncated > 0 {
+		// An explicit budget below the profile: record how much of the
+		// designed load was never scheduled, so the bundle shows it.
+		rec.Add("arrivals.truncated", truncated)
+	}
 	if cfg.MetricsListen != "" {
 		addr, merr := serveMetrics(ctx, cfg.MetricsListen, cfg.RunID, rec)
 		if merr != nil {
@@ -203,6 +265,9 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 	clock := port.NewSystem()
 	h := host.New(host.Options{
+		// Each executor can have an op in flight per adapter, and forks add
+		// more: the credit window must not be the run's concurrency limit.
+		CreditWindow:   max(256, 4*cfg.Executors),
 		Clock:          clock,
 		OnCreditStarve: func() { rec.NoteCreditStarvation() },
 	})
@@ -258,11 +323,14 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		"allow_hosts": strings.Join(allowList(allow), ","),
 		"lab":         fmt.Sprintf("%t", cfg.Lab),
 		"synthetic":   "true",
+		// Keep an idle connection per executor so connections are reused.
+		"max_idle_per_host": strconv.Itoa(max(cfg.Executors, 32)),
 	}
 	wrapped := &markingPort{
 		inner: adapterPort,
 		grpc:  grpcPort,
 		runID: cfg.RunID,
+		nonce: newNonce(),
 		byKind: map[string]port.AdapterPort{
 			"bidi":           streamPort,
 			"websocket":      wsPort,
@@ -378,7 +446,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		started.Add(1)
 		ok := err == nil && res.Status == interp.StatusCompleted
 		for _, op := range res.Ops {
-			if !op.OK {
+			if !op.OK && !op.Tolerated {
 				ok = false
 			}
 		}
@@ -410,6 +478,19 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 			rec.Add("ops.errors", 1)
 		}
 		for _, op := range res.Ops {
+			// Per-op counters: requests sent, failures by class and by
+			// protocol status. An op cut off by the hard end is not
+			// counted as a failure of the target.
+			if !(interrupted && !op.OK) {
+				rec.Add("ops.total", 1)
+				if !op.OK {
+					rec.Add("ops.failed", 1)
+					rec.Add("ops.failed."+op.ErrorClass, 1)
+				}
+				if op.NativeCode != 0 {
+					rec.Add("ops.status."+itoa(uint64(op.NativeCode)), 1)
+				}
+			}
 			if op.Intended <= 0 || op.Completed < op.Intended {
 				continue
 			}
@@ -666,6 +747,7 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, werr
 	}
 	return Summary{
+		Counters:    rec.Counters(),
 		ExitCode:    report.ExitCode,
 		Report:      report,
 		BundleDir:   cfg.OutDir,

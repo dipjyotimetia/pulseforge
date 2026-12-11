@@ -580,3 +580,44 @@ func TestSidecarSessionsWithSameOpID(t *testing.T) {
 		}
 	}
 }
+
+// foreignClockBuiltin stamps outcomes from its own process-start clock, the
+// way adapters that keep a private monotonic origin do.
+type foreignClockBuiltin struct{ noopBuiltin }
+
+func (foreignClockBuiltin) Execute(_ context.Context, _ string, op *adapterv0.Operation) (*adapterv0.Outcome, error) {
+	time.Sleep(2 * time.Millisecond)
+	return &adapterv0.Outcome{
+		OpId:               op.GetOpId(),
+		Status:             adapterv0.Status_OK,
+		DispatchedMonoNano: 1_000,
+		FirstByteMonoNano:  1_500_000,
+		CompletedMonoNano:  2_001_000,
+	}, nil
+}
+
+func TestForeignClockStampsAreRebased(t *testing.T) {
+	clock := port.NewSystem()
+	h := host.New(host.Options{Clock: clock})
+	h.Register("foreign", foreignClockBuiltin{})
+	p, err := h.Port("foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := clock.Mono()
+	out, err := p.Execute(context.Background(), port.ExecuteRequest{OpID: 7, Kind: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := clock.Mono()
+	d, fb, c := out.GetDispatchedMonoNano(), out.GetFirstByteMonoNano(), out.GetCompletedMonoNano()
+	if d < before || c > after {
+		t.Fatalf("stamps [%d,%d] outside host bracket [%d,%d]", d, c, before, after)
+	}
+	if c-d != 2_000_000 {
+		t.Fatalf("duration %d, want the adapter's 2ms", c-d)
+	}
+	if fb-d != 1_499_000 {
+		t.Fatalf("first byte offset %d, want 1.499ms", fb-d)
+	}
+}

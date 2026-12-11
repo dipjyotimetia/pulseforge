@@ -522,8 +522,14 @@ var stepVerbs = map[string]bool{
 
 var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
-	"method": true, "headers": true, "body": true,
+	"method": true, "headers": true, "body": true, "expectStatus": true,
+	"onError": true,
 }
+
+// failClassOp is the failure class an op step records when its operation
+// fails. A step with onError: continue keeps class 0, which lets the journey
+// carry on past a failed operation.
+const failClassOp = 1
 
 func (b *builder) emitStep(n *yNode, field string, slots uint32) {
 	if n == nil || n.kind != yMap {
@@ -638,7 +644,17 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if !okID {
 		return
 	}
-	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter}
+	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter, FailureClass: failClassOp}
+	if oe := n.get("onError"); oe != nil {
+		v, _ := oe.str()
+		switch v {
+		case "fail":
+		case "continue":
+			st.FailureClass = 0
+		default:
+			b.diagf(oe, "PF009", field+".onError", "onError must be fail or continue")
+		}
+	}
 	if k := n.get("kind"); k != nil {
 		s, ok := k.str()
 		if !ok {
@@ -660,7 +676,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if urlNode == nil {
 		urlNode = n
 	}
-	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil {
+	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
 	} else {
 		// A bare URL keeps its original one-template form, so plans that
@@ -1542,10 +1558,60 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 			str(v, bn, field+".body")
 		}
 	}
+	if en := n.get("expectStatus"); en != nil {
+		codes := b.expectStatus(en, field+".expectStatus")
+		if len(codes) > 0 {
+			add(`,"expect_status":["` + strings.Join(codes, `","`) + `"]`)
+		}
+	}
 	add("}")
 	id := uint32(len(b.plan.Templates))
 	b.plan.Templates = append(b.plan.Templates, &planv0.Template{Segments: mergeLiterals(segs)})
 	return id
+}
+
+// expectStatus reads a step's expectStatus: one code or class, or a sequence
+// of them. A code is 100..599; a class is "1xx".."5xx".
+func (b *builder) expectStatus(n *yNode, field string) []string {
+	items := []*yNode{n}
+	if n.kind == ySeq {
+		items = n.items
+	}
+	if len(items) == 0 {
+		b.diagf(n, "PF009", field, "expectStatus must list at least one status")
+		return nil
+	}
+	var out []string
+	for i, it := range items {
+		f := field
+		if n.kind == ySeq {
+			f = fmt.Sprintf("%s[%d]", field, i)
+		}
+		s, ok := "", false
+		if it != nil {
+			s, ok = it.str()
+			if v, isInt := it.uint32(); !ok && isInt {
+				s, ok = strconv.FormatUint(uint64(v), 10), true
+			}
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		if !ok || !validStatusSpec(s) {
+			b.diagf(it, "PF009", f, "expectStatus entries are codes 100-599 or classes like 2xx")
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func validStatusSpec(s string) bool {
+	if len(s) != 3 || s[0] < '1' || s[0] > '5' {
+		return false
+	}
+	if s[1:] == "xx" {
+		return true
+	}
+	return s[1] >= '0' && s[1] <= '9' && s[2] >= '0' && s[2] <= '9'
 }
 
 // mergeLiterals joins adjacent literal segments.

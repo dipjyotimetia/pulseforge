@@ -39,6 +39,13 @@ type OpSample struct {
 	FirstByte  int64
 	Completed  int64
 	OK         bool
+	// Tolerated marks a failed op whose step said onError: continue. It is
+	// still counted as an op error, but does not fail the journey.
+	Tolerated bool
+	// ErrorClass is the adapter's error class for a failed op.
+	ErrorClass string
+	// NativeCode is the protocol status (HTTP status, gRPC code) if any.
+	NativeCode int32
 	// FirstOfJourney marks the op the scheduler dispatched: the first op of a
 	// journey, outside any fork. Only its Dispatched-Intended is scheduler lag.
 	FirstOfJourney bool

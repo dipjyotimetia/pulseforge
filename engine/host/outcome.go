@@ -89,6 +89,48 @@ func monoNow(clock port.Clock) int64 {
 	return time.Now().UnixNano()
 }
 
+// rebase moves an outcome's timestamps onto the host clock when the adapter
+// stamped them from a different clock. before and after bracket the call on
+// the host clock. Stamps that already fall inside the bracket are kept, so
+// adapters that share the host clock (and their pool or queue waits) are left
+// alone. Otherwise every stamp is shifted by one delta that puts completion at
+// after, which keeps the adapter's measured durations intact.
+func rebase(out *adapterv0.Outcome, before, after int64) {
+	if out == nil || before <= 0 || after < before {
+		return
+	}
+	d, c := out.GetDispatchedMonoNano(), out.GetCompletedMonoNano()
+	if d == 0 && c == 0 {
+		return
+	}
+	if c == 0 {
+		c = d
+	}
+	if d == 0 {
+		d = c
+	}
+	if d >= before && c <= after && d <= c {
+		return
+	}
+	delta := after - c
+	shift := func(v int64) int64 {
+		if v == 0 {
+			return 0
+		}
+		v += delta
+		if v < before {
+			v = before
+		}
+		if v > after {
+			v = after
+		}
+		return v
+	}
+	out.DispatchedMonoNano = shift(out.GetDispatchedMonoNano())
+	out.FirstByteMonoNano = shift(out.GetFirstByteMonoNano())
+	out.CompletedMonoNano = shift(out.GetCompletedMonoNano())
+}
+
 func stamp(out *adapterv0.Outcome, opID uint64, clock port.Clock) *adapterv0.Outcome {
 	if out == nil {
 		out = &adapterv0.Outcome{OpId: opID, Status: adapterv0.Status_OK}

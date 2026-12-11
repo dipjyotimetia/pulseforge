@@ -210,6 +210,7 @@ func (a *adapter) executeBuiltin(ctx context.Context, req port.ExecuteRequest) (
 	}
 
 	resCh := make(chan execResult, 1)
+	before := monoNow(a.clock)
 	var once sync.Once
 	release := func() { once.Do(a.release) }
 	go func() {
@@ -230,6 +231,7 @@ func (a *adapter) executeBuiltin(ctx context.Context, req port.ExecuteRequest) (
 
 	select {
 	case r := <-resCh:
+		rebase(r.out, before, monoNow(a.clock))
 		return normalizeBuiltin(r, ctx, req, a.clock), nil
 	case <-ctx.Done():
 		release()
@@ -293,6 +295,7 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 
 	op := operationFrom(req)
 	op.OpId = wire // stamp puts req.OpID back on the outcome
+	before := monoNow(a.clock)
 	frame := &adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Op{Op: op}}
 	select {
 	case sendCh <- frame:
@@ -306,11 +309,11 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 
 	select {
 	case out := <-ch:
-		return a.fromWire(out, req.OpID), nil
+		return a.fromWire(out, req.OpID, before), nil
 	case <-ctx.Done():
 		select {
 		case out := <-ch:
-			return a.fromWire(out, req.OpID), nil
+			return a.fromWire(out, req.OpID, before), nil
 		default:
 		}
 		a.dropPending(wire)
@@ -318,7 +321,7 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 	case <-sctx.Done():
 		select {
 		case out := <-ch:
-			return a.fromWire(out, req.OpID), nil
+			return a.fromWire(out, req.OpID, before), nil
 		default:
 		}
 		a.dropPending(wire)
@@ -328,9 +331,10 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 
 // fromWire puts the caller's op id back on an outcome that carries the wire
 // id it was sent under.
-func (a *adapter) fromWire(out *adapterv0.Outcome, opID uint64) *adapterv0.Outcome {
+func (a *adapter) fromWire(out *adapterv0.Outcome, opID uint64, before int64) *adapterv0.Outcome {
 	if out != nil {
 		out.OpId = opID
+		rebase(out, before, monoNow(a.clock))
 	}
 	return stamp(out, opID, a.clock)
 }

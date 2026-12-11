@@ -78,13 +78,48 @@ type policy struct {
 	synthetic   bool
 	idempotency string
 	maxBody     int64
+	// timeout bounds a request whose op carries no deadline of its own.
+	timeout time.Duration
+}
+
+// defaultRequestTimeout bounds requests from steps that set no timeout, as
+// k6 does, so a black-holed target cannot hold a user until the hard end.
+const defaultRequestTimeout = 60 * time.Second
+
+func intConfig(config map[string]string, key string, def int) (int, error) {
+	raw := strings.TrimSpace(config[key])
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s: invalid", key)
+	}
+	return n, nil
 }
 
 type requestPayload struct {
-	URL     string            `json:"url"`
-	Method  string            `json:"method"`
-	Headers map[string]string `json:"headers"`
-	Body    string            `json:"body"`
+	URL          string            `json:"url"`
+	Method       string            `json:"method"`
+	Headers      map[string]string `json:"headers"`
+	Body         string            `json:"body"`
+	ExpectStatus []string          `json:"expect_status"`
+}
+
+// statusExpected reports whether code is an expected response status. With
+// no expectation, any status below 400 is expected, as in k6 and JMeter.
+// An entry is an exact code ("404") or a class ("2xx").
+func statusExpected(code int, expect []string) bool {
+	if len(expect) == 0 {
+		return code > 0 && code < 400
+	}
+	c := strconv.Itoa(code)
+	for _, e := range expect {
+		if e == c || (len(e) == 3 && strings.HasSuffix(e, "xx") && len(c) == 3 && e[0] == c[0]) {
+			return true
+		}
+	}
+	return false
 }
 
 type captured struct {
@@ -169,6 +204,26 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		synthetic:   !flagFalsePresent(config, "synthetic"),
 		idempotency: config["idempotency_key"],
 		maxBody:     maxBody,
+		timeout:     defaultRequestTimeout,
+	}
+	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return fmt.Errorf("default_timeout: invalid")
+		}
+		pol.timeout = d
+	}
+	// No per-host connection cap by default: a load generator must open as
+	// many connections as it has requests in flight, or the pool queue is
+	// charged to the target's latency. Idle connections kept per host follow
+	// the run's concurrency so they are reused rather than churned.
+	maxConns, err := intConfig(config, "max_conns_per_host", 0)
+	if err != nil {
+		return err
+	}
+	maxIdle, err := intConfig(config, "max_idle_per_host", 256)
+	if err != nil {
+		return err
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if http2 {
@@ -177,10 +232,11 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	tr := &http.Transport{
 		Proxy:                 proxy,
 		DialContext:           a.dialContext,
-		MaxIdleConns:          128,
-		MaxIdleConnsPerHost:   32,
-		MaxConnsPerHost:       64,
-		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          0,
+		MaxIdleConnsPerHost:   maxIdle,
+		MaxConnsPerHost:       maxConns,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
 		TLSClientConfig:       tlsCfg,
 		ForceAttemptHTTP2:     http2,
 		ExpectContinueTimeout: time.Second,
@@ -245,6 +301,11 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		return a.finish(ctx, op, nil, &policyError{msg: "invalid url"}, nil, dispatched, nil), nil
 	}
 	pol := a.policy()
+	if _, has := ctx.Deadline(); !has && pol.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, pol.timeout)
+		defer cancel()
+	}
 	if strings.EqualFold(u.Scheme, "file") {
 		if err := a.authorize(ctx, u); err != nil {
 			return a.finish(ctx, op, nil, err, nil, dispatched, nil), nil
@@ -320,15 +381,22 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		}
 		return out, nil
 	}
-	return &adapterv0.Outcome{
+	out := &adapterv0.Outcome{
 		OpId:               op.GetOpId(),
 		Status:             adapterv0.Status_OK,
+		NativeCode:         int32(resp.StatusCode),
 		CapturesJson:       capBody,
 		PhasesNano:         phases,
 		DispatchedMonoNano: dispatched,
 		FirstByteMonoNano:  firstOr(pt, dispatched),
 		CompletedMonoNano:  done,
-	}, nil
+	}
+	if !statusExpected(resp.StatusCode, payload.ExpectStatus) {
+		out.Status = adapterv0.Status_ERROR
+		out.ErrorClass = "http_status"
+		out.ErrorMessage = "unexpected status " + resp.Status
+	}
+	return out, nil
 }
 
 // Shutdown closes idle connections.

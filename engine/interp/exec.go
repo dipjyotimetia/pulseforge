@@ -3,6 +3,7 @@ package interp
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -398,6 +399,9 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		FirstByte:      out.FirstByteMonoNano,
 		Completed:      out.CompletedMonoNano,
 		OK:             out.Status == adapterv0.Status_OK,
+		Tolerated:      out.Status != adapterv0.Status_OK && step.FailureClass == 0,
+		ErrorClass:     errorClass(out),
+		NativeCode:     out.NativeCode,
 		MetricID:       step.MetricId,
 	})
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
@@ -608,4 +612,15 @@ func (s *Session) build(status Status, class uint32) Result {
 		res.Slots = append([]string(nil), s.slots...)
 	}
 	return res
+}
+
+// errorClass names why an op failed: the adapter's class, or its status.
+func errorClass(out *adapterv0.Outcome) string {
+	if out.Status == adapterv0.Status_OK {
+		return ""
+	}
+	if c := out.GetErrorClass(); c != "" {
+		return c
+	}
+	return strings.ToLower(out.Status.String())
 }

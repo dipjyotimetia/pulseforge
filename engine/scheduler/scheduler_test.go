@@ -851,3 +851,24 @@ func TestExtremeLowRateDoesNotWrap(t *testing.T) {
 		}
 	}
 }
+
+// With a window, ramp:A-B/s moves the rate over time, not over the budget:
+// 10/s to 100/s over 10s schedules about 550 arrivals, the last near 10s.
+func TestRampOverWindow(t *testing.T) {
+	end := int64(10 * time.Second)
+	ds, _, err := Simulate(planWith("ramp:10-100/s", "Queue"), Config{MaxArrivals: 100_000, StartMono: 0, EndMono: end, ExecutorCount: 1024, QueueCap: 100_000}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ds); n < 540 || n > 560 {
+		t.Fatalf("ramp scheduled %d arrivals, want about 550", n)
+	}
+	last := ds[len(ds)-2].Arrival.IntendedMono
+	if last < end-int64(100*time.Millisecond) {
+		t.Fatalf("last in-window arrival at %s, want near 10s", time.Duration(last))
+	}
+	total, per, err := ExpectedArrivals(planWith("ramp:10-100/s", "Queue"), 10*time.Second, nil)
+	if err != nil || total != per || total < 550 || total > 552 {
+		t.Fatalf("expected %d/%d %v", total, per, err)
+	}
+}

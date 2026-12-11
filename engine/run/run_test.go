@@ -24,10 +24,12 @@ func TestExecuteAgainstHTTP(t *testing.T) {
 	var mu sync.Mutex
 	var paths []string
 	var idem string
+	keys := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		idem = r.Header.Get("Idempotency-Key")
+		keys[idem]++
 		mu.Unlock()
 		_, _ = w.Write([]byte("ok"))
 	}))
@@ -74,6 +76,11 @@ func TestExecuteAgainstHTTP(t *testing.T) {
 	defer mu.Unlock()
 	if !contains(paths, "/ping") {
 		t.Fatalf("paths %v", paths)
+	}
+	for k, n := range keys {
+		if n > 1 {
+			t.Fatalf("idempotency key %q sent %d times; each request needs its own", k, n)
+		}
 	}
 	if !strings.HasPrefix(idem, "e2e-run-") {
 		t.Fatalf("idempotency %q", idem)

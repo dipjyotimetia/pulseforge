@@ -76,6 +76,11 @@ func TestExecuteGRPCUnary(t *testing.T) {
 	if summary.Dispatched == 0 || summary.Failed != 0 || summary.ExitCode != 0 {
 		t.Fatalf("dispatched %d failed %d exit %d", summary.Dispatched, summary.Failed, summary.ExitCode)
 	}
+	// The gRPC adapter stamps outcomes from its own clock; the host must
+	// rebase them so the latency sample is kept.
+	if _, err := os.Stat(filepath.Join(dir, "evidence", "histograms", "echo.call.latency_nano.pb")); err != nil {
+		t.Fatalf("no gRPC latency series: %v", err)
+	}
 }
 
 type runCodec struct{}
@@ -160,4 +165,6 @@ scenarios:
         url: '{"target":"ADDR","method":"/echo.Echo/Echo","body":"ping"}'
         timeout: 2s
       - end: true
+metrics:
+  - {scenario: echo, step: call, measure: latency_nano}
 `
