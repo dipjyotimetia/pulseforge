@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -513,6 +514,7 @@ var stepVerbs = map[string]bool{
 
 var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
+	"method": true, "headers": true, "body": true,
 }
 
 func (b *builder) emitStep(n *yNode, field string, slots uint32) {
@@ -650,7 +652,13 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if urlNode == nil {
 		urlNode = n
 	}
-	st.TemplateId = b.splitTemplate(url, slots, urlNode, field+".url")
+	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil {
+		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
+	} else {
+		// A bare URL keeps its original one-template form, so plans that
+		// set no headers or body keep their digest.
+		st.TemplateId = b.splitTemplate(url, slots, urlNode, field+".url")
+	}
 	if t := n.get("timeout"); t != nil && t.kind != yNull {
 		d, ok := durationNanos(t)
 		if !ok {
@@ -1359,4 +1367,80 @@ func (b *builder) stagesWorkload(item, n *yNode, field string) (string, bool) {
 		return "", false
 	}
 	return s, true
+}
+
+// requestTemplate builds a JSON request payload template,
+// {"url":...,"method":...,"headers":{...},"body":...}, for an op that sets a
+// method, headers or a body. Every string may hold {{slot}} substitutions;
+// the slot values are JSON-escaped when rendered.
+func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *yNode, field string) uint32 {
+	var segs []*planv0.TemplateSegment
+	add := func(s string) { segs = append(segs, literalSegment(s)) }
+	str := func(raw string, at *yNode, f string) {
+		add(`"`)
+		segs = append(segs, b.templateSegments(raw, slots, at, f, true)...)
+		add(`"`)
+	}
+	add(`{"url":`)
+	str(url, urlNode, field+".url")
+	if mn := n.get("method"); mn != nil {
+		m, ok := mn.str()
+		if !ok || m == "" {
+			b.diagf(mn, "PF009", field+".method", "method must be a non-empty string")
+		} else {
+			add(`,"method":`)
+			add(`"` + jsonInner(strings.ToUpper(m)) + `"`)
+		}
+	}
+	if hn := n.get("headers"); hn != nil {
+		if hn.kind != yMap {
+			b.diagf(hn, "PF009", field+".headers", "headers must be a mapping of name to value")
+		} else {
+			add(`,"headers":{`)
+			keys := append([]string(nil), hn.keys...)
+			sort.Strings(keys)
+			for i, k := range keys {
+				v, ok := hn.vals[k].str()
+				if !ok {
+					b.diagf(hn.vals[k], "PF009", field+".headers."+k, "header value must be a string")
+					continue
+				}
+				if i > 0 {
+					add(",")
+				}
+				add(`"` + jsonInner(k) + `":`)
+				str(v, hn.vals[k], field+".headers."+k)
+			}
+			add("}")
+		}
+	}
+	if bn := n.get("body"); bn != nil {
+		v, ok := bn.str()
+		if !ok {
+			b.diagf(bn, "PF009", field+".body", "body must be a string (use a YAML block scalar for JSON)")
+		} else {
+			add(`,"body":`)
+			str(v, bn, field+".body")
+		}
+	}
+	add("}")
+	id := uint32(len(b.plan.Templates))
+	b.plan.Templates = append(b.plan.Templates, &planv0.Template{Segments: mergeLiterals(segs)})
+	return id
+}
+
+// mergeLiterals joins adjacent literal segments.
+func mergeLiterals(segs []*planv0.TemplateSegment) []*planv0.TemplateSegment {
+	out := segs[:0:0]
+	for _, s := range segs {
+		if l, ok := s.GetPart().(*planv0.TemplateSegment_Literal); ok && len(out) > 0 {
+			if prev, ok := out[len(out)-1].GetPart().(*planv0.TemplateSegment_Literal); ok {
+				joined := append(append([]byte(nil), prev.Literal...), l.Literal...)
+				out[len(out)-1] = literalSegment(string(joined))
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out
 }

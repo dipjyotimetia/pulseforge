@@ -34,7 +34,11 @@ func (s *Session) render(id uint32) bool {
 			if int(part.Slot) >= len(s.slots) {
 				return false
 			}
-			if !s.appendCaptureStr(s.slots[part.Slot], limit) {
+			v := s.slots[part.Slot]
+			if seg.GetJsonEscape() {
+				v = jsonEscape(v)
+			}
+			if !s.appendCaptureStr(v, limit) {
 				return false
 			}
 		}
@@ -256,4 +260,23 @@ func asciiFold(a, b string) bool {
 		}
 	}
 	return true
+}
+
+// jsonEscape returns v escaped for the inside of a JSON string.
+func jsonEscape(v string) string {
+	if !needsJSONEscape(v) {
+		return v
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw[1 : len(raw)-1])
+}
+
+func needsJSONEscape(v string) bool {
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c < 0x20 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' || c >= 0x80 {
+			return true
+		}
+	}
+	return false
 }

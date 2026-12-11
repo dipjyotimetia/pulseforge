@@ -703,7 +703,11 @@ type TemplateSegment struct {
 	//
 	//	*TemplateSegment_Literal
 	//	*TemplateSegment_Slot
-	Part          isTemplateSegment_Part `protobuf_oneof:"part"`
+	Part isTemplateSegment_Part `protobuf_oneof:"part"`
+	// When set on a slot segment, the slot value is escaped for the inside of
+	// a JSON string. The compiler sets it for slots placed in a JSON payload
+	// (HTTP headers and bodies) so a value holding a quote cannot break it.
+	JsonEscape    bool `protobuf:"varint,3,opt,name=json_escape,json=jsonEscape,proto3" json:"json_escape,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -761,6 +765,13 @@ func (x *TemplateSegment) GetSlot() uint32 {
 		}
 	}
 	return 0
+}
+
+func (x *TemplateSegment) GetJsonEscape() bool {
+	if x != nil {
+		return x.JsonEscape
+	}
+	return false
 }
 
 type isTemplateSegment_Part interface {
@@ -1233,10 +1244,12 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\rfailure_class\x18\x11 \x01(\rR\ffailureClass\x12\"\n" +
 	"\rtxn_metric_id\x18\x12 \x01(\rR\vtxnMetricId\"K\n" +
 	"\bTemplate\x12?\n" +
-	"\bsegments\x18\x01 \x03(\v2#.pulseforge.plan.v0.TemplateSegmentR\bsegments\"K\n" +
+	"\bsegments\x18\x01 \x03(\v2#.pulseforge.plan.v0.TemplateSegmentR\bsegments\"l\n" +
 	"\x0fTemplateSegment\x12\x1a\n" +
 	"\aliteral\x18\x01 \x01(\fH\x00R\aliteral\x12\x14\n" +
-	"\x04slot\x18\x02 \x01(\rH\x00R\x04slotB\x06\n" +
+	"\x04slot\x18\x02 \x01(\rH\x00R\x04slot\x12\x1f\n" +
+	"\vjson_escape\x18\x03 \x01(\bR\n" +
+	"jsonEscapeB\x06\n" +
 	"\x04part\"?\n" +
 	"\n" +
 	"Expression\x12\x10\n" +

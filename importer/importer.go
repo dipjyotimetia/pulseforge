@@ -1,14 +1,17 @@
-// Package importer turns a small subset of Vegeta targets and k6 scripts into
-// PulseForge scenario YAML.
+// Package importer turns Vegeta targets, simple k6 scripts, HAR captures and
+// JMeter test plans into PulseForge scenario YAML.
 package importer
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
-var k6Call = regexp.MustCompile(`http\.(get|post)\("([^"]*)"`)
+var k6Call = regexp.MustCompile("http\\.(get|post|put|patch|del)\\(\\s*[\"'`]([^\"'`]*)[\"'`]")
 
 type httpReq struct {
 	kind string
@@ -45,7 +48,9 @@ func Vegeta(text string) (string, error) {
 	return scenarioYAML(reqs), nil
 }
 
-// K6 finds http.get("url") and http.post("url" calls and emits one step each.
+// K6 finds http.get/post/put/patch/del("url" ...) calls and emits one step
+// each. Options "vus: N" and "duration: '30s'" become closed-loop users and
+// the hard end; anything else in the script is not translated.
 func K6(text string) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("k6: empty input")
@@ -60,9 +65,35 @@ func K6(text string) (string, error) {
 		if url == "" {
 			return "", fmt.Errorf("k6: empty url")
 		}
-		reqs = append(reqs, httpReq{kind: strings.ToLower(m[1]), url: url})
+		kind := strings.ToLower(m[1])
+		if kind == "del" {
+			kind = "delete"
+		}
+		reqs = append(reqs, httpReq{kind: kind, url: url})
 	}
-	return scenarioYAML(reqs), nil
+	workload, hard := k6Options(text)
+	return simpleDoc(reqs, workload, hard).YAML(), nil
+}
+
+var (
+	k6VUs      = regexp.MustCompile(`\bvus\s*:\s*(\d+)`)
+	k6Duration = regexp.MustCompile("\\bduration\\s*:\\s*['\"`](\\d+(?:ms|s|m|h))['\"`]")
+)
+
+// k6Options maps "vus: N" and "duration: '30s'" from a k6 options block onto
+// closed-loop users and the hard end.
+func k6Options(text string) (string, time.Duration) {
+	workload := ""
+	if m := k6VUs.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			workload = fmt.Sprintf("vus:%d", n)
+		}
+	}
+	var hard time.Duration
+	if m := k6Duration.FindStringSubmatch(text); m != nil {
+		hard, _ = time.ParseDuration(m[1])
+	}
+	return workload, hard
 }
 
 func methodToken(s string) bool {
@@ -78,50 +109,33 @@ func methodToken(s string) bool {
 }
 
 func scenarioYAML(reqs []httpReq) string {
-	var b strings.Builder
-	b.WriteString("name: imported\n")
-	b.WriteString("seed: 1\n")
-	b.WriteString("hardEnd: 30s\n")
-	b.WriteString("allowHosts: [127.0.0.1]\n")
-	b.WriteString("scenarios:\n")
-	b.WriteString("  - name: imported\n")
-	b.WriteString("    workload: constant:1/s\n")
-	b.WriteString("    overload: Drop\n")
-	b.WriteString("    slots: 1\n")
-	b.WriteString("    inFlight: 4\n")
-	b.WriteString("    steps:\n")
-	for i, r := range reqs {
-		fmt.Fprintf(&b, "      - name: step%d\n", i+1)
-		b.WriteString("        op: http\n")
-		fmt.Fprintf(&b, "        kind: %s\n", r.kind)
-		fmt.Fprintf(&b, "        url: %s\n", yamlScalar(r.url))
-		b.WriteString("        timeout: 2s\n")
-	}
-	b.WriteString("      - end: true\n")
-	return b.String()
+	return simpleDoc(reqs, "", 0).YAML()
 }
 
+func simpleDoc(reqs []httpReq, workload string, hard time.Duration) Doc {
+	sc := Scenario{Name: "imported", Workload: workload}
+	for _, r := range reqs {
+		sc.Requests = append(sc.Requests, Request{Method: r.kind, URL: r.url})
+	}
+	return Doc{Name: "imported", HardEnd: hard, Scenarios: []Scenario{sc}}
+}
+
+var plainScalar = regexp.MustCompile(`^[A-Za-z0-9_./][A-Za-z0-9_./:?=&%+~@-]*$`)
+
+// yamlScalar leaves plain-safe text bare and double-quotes the rest (a JSON
+// string is a valid YAML double-quoted scalar).
 func yamlScalar(s string) string {
-	if s == "" || strings.ContainsAny(s, " \t#\"'{}[]|>!&*?") || strings.Contains(s, ": ") {
-		return strconvQuote(s)
+	plain := plainScalar.MatchString(s) && !strings.HasSuffix(s, ":")
+	switch strings.ToLower(s) {
+	case "true", "false", "yes", "no", "on", "off", "null", "y", "n", "~":
+		plain = false
 	}
-	return s
-}
-
-func strconvQuote(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '\\', '"':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case '\n':
-			b.WriteString(`\n`)
-		default:
-			b.WriteRune(r)
-		}
+	if _, err := strconv.ParseFloat(s, 64); err == nil {
+		plain = false
 	}
-	b.WriteByte('"')
-	return b.String()
+	if plain {
+		return s
+	}
+	raw, _ := json.Marshal(s)
+	return string(raw)
 }

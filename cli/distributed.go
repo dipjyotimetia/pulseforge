@@ -474,9 +474,10 @@ func newHistory() *cobra.Command {
 }
 
 func newImport() *cobra.Command {
+	var assets, pauses bool
 	cmd := &cobra.Command{
-		Use:   "import <vegeta|k6> <file>",
-		Short: "Convert a vegeta target list or a k6 snippet into scenario YAML",
+		Use:   "import <vegeta|k6|har|jmeter> <file>",
+		Short: "Convert a Vegeta target list, k6 script, HAR capture or JMeter .jmx into scenario YAML",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, err := os.ReadFile(args[1])
@@ -489,6 +490,10 @@ func newImport() *cobra.Command {
 				yaml, err = importer.Vegeta(string(raw))
 			case "k6":
 				yaml, err = importer.K6(string(raw))
+			case "har":
+				yaml, err = importer.HAR(string(raw), importer.HAROptions{IncludeAssets: assets, KeepPauses: pauses})
+			case "jmeter", "jmx":
+				yaml, err = importer.JMeter(string(raw))
 			default:
 				return &ExitError{Code: 3, Err: fmt.Errorf("import: unknown format %s", args[0])}
 			}
@@ -499,6 +504,8 @@ func newImport() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&assets, "include-assets", false, "har: keep images, stylesheets, fonts and scripts")
+	cmd.Flags().BoolVar(&pauses, "keep-pauses", false, "har: replay the recorded gaps between requests as pauses")
 	return cmd
 }
 
