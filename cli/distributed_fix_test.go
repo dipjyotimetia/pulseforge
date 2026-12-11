@@ -145,3 +145,50 @@ func TestControllerWarnsPlaintextNonLoopback(t *testing.T) {
 		t.Fatalf("no plaintext warning:\n%s", buf.String())
 	}
 }
+
+// A minted join token outlives a run longer than a day, so a pod that
+// replaces an evicted worker late in a soak run can still register.
+func TestProvisionMintJoinTokenOutlivesLongRun(t *testing.T) {
+	scenario := initScenario(t)
+	raw, err := os.ReadFile(scenario)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := []byte("hardEnd: 48h\n")
+	if bytes.Contains(raw, []byte("hardEnd:")) {
+		lines := strings.Split(string(raw), "\n")
+		for i, l := range lines {
+			if strings.HasPrefix(l, "hardEnd:") {
+				lines[i] = strings.TrimSpace(string(long))
+			}
+		}
+		raw = []byte(strings.Join(lines, "\n"))
+	} else {
+		raw = append(long, raw...)
+	}
+	if err := os.WriteFile(scenario, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "manifest.yaml")
+	t.Setenv("PULSEFORGE_SECRET", longSecret)
+	if code := cli.Execute([]string{"provision", "--image", "img:1", "--mint-join-token", "--out", out, scenario}); code != 0 {
+		t.Fatalf("provision exit %d", code)
+	}
+	manifest, _ := os.ReadFile(out)
+	var token string
+	for _, l := range strings.Split(string(manifest), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "token: "); ok {
+			token = strings.Trim(v, `"'`)
+		}
+	}
+	if token == "" {
+		t.Fatalf("no join token in the manifest:\n%s", manifest)
+	}
+	id, err := controller.ParseToken(longSecret, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(id.Expiry); left < 48*time.Hour {
+		t.Fatalf("join token expires in %s, before the 48h run ends", left)
+	}
+}

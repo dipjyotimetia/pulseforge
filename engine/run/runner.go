@@ -59,8 +59,8 @@ type runner struct {
 	obs     *observer
 	pipe    *pfotel.Pipeline
 	adapter *markingPort
-	// closeJourney ends a journey's WebSocket connections; nil when the
-	// plan opens none.
+	// closeJourney ends a journey's adapter sessions (HTTP cookie jar,
+	// WebSocket connections).
 	closeJourney func(key string)
 	correlator   *correlator.Engine
 	keys         metricRouter
@@ -288,10 +288,21 @@ func (r *runner) startAdapters() error {
 		extraPrep["kafka"] = kprep
 	}
 	r.adapter = newMarkingPort(cfg.RunID, ports, kafkaPort)
-	// A journey's WebSocket connections end with the journey.
+	// A journey's per-session state ends with the journey: the HTTP
+	// adapter's cookie jar and any WebSocket connections. Without this the
+	// HTTP adapter kept one cookie jar per journey for the life of the run,
+	// which grew without bound in a long run.
+	var closers []port.AdapterPort
+	if p := ports["http"]; p != nil {
+		closers = append(closers, p)
+	}
 	if kinds["ws_connect"] {
-		wsPort := ports["websocket"]
-		r.closeJourney = func(key string) { _ = wsPort.CloseSession(context.Background(), key) }
+		closers = append(closers, ports["websocket"])
+	}
+	r.closeJourney = func(key string) {
+		for _, p := range closers {
+			_ = p.CloseSession(context.Background(), key)
+		}
 	}
 	// Each adapter gets the run's settings plus the plan's adapters.<name>
 	// options (TLS, HTTP/2, timeouts, limits, brokers).

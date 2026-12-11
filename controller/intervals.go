@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -93,13 +92,13 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	if origin == 0 || earliest < origin-width/2 {
 		origin = earliest
 	}
-	type bucket struct {
-		counters map[string]uint64
-		hists    map[string]*hdr.Histogram
-		maxEnd   int64
-	}
-	var buckets []*bucket
-	for _, s := range all {
+	// Place every snapshot first, then build one bucket at a time. A
+	// decoded histogram is ~200 KB, so holding every bucket's decoded
+	// histograms at once took buckets x series x 200 KB: gigabytes for an
+	// hour-long run, hundreds for a day. Only one bucket is decoded now.
+	idxs := make([]int, len(all))
+	maxIdx := 0
+	for i, s := range all {
 		mid := s.start + (s.end-s.start)/2
 		idx := 0
 		if mid > origin {
@@ -108,54 +107,65 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 		if idx > maxBundleIntervals {
 			return nil, fmt.Errorf("controller: interval at %d is too far past the run start", s.start)
 		}
-		for len(buckets) <= idx {
-			buckets = append(buckets, &bucket{counters: map[string]uint64{}, hists: map[string]*hdr.Histogram{}})
-		}
-		b := buckets[idx]
-		b.maxEnd = max(b.maxEnd, s.end)
-		values := s.snap.GetCounters().GetValues()
-		for k, v := range values {
-			b.counters[k] += v
-		}
-		if s.worker != "" {
-			for _, k := range perWorkerCounters {
-				if v := values[k]; v > 0 {
-					b.counters[WorkerCounterKey(s.worker, k)] += v
+		idxs[i] = idx
+		maxIdx = max(maxIdx, idx)
+	}
+	order := make([]int, len(all))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return idxs[order[a]] < idxs[order[b]] })
+
+	out := make([]*evidencev0.IntervalSnapshot, 0, maxIdx+1)
+	next := 0
+	for idx := 0; idx <= maxIdx; idx++ {
+		counters := map[string]uint64{}
+		hists := map[string]*hdr.Histogram{}
+		var maxEnd int64
+		for ; next < len(order) && idxs[order[next]] == idx; next++ {
+			s := all[order[next]]
+			maxEnd = max(maxEnd, s.end)
+			values := s.snap.GetCounters().GetValues()
+			for k, v := range values {
+				counters[k] += v
+			}
+			if s.worker != "" {
+				for _, k := range perWorkerCounters {
+					if v := values[k]; v > 0 {
+						counters[WorkerCounterKey(s.worker, k)] += v
+					}
+				}
+			}
+			for _, hm := range s.snap.GetHistograms() {
+				h, err := iev.Decompress(hm.GetHdrCompressed())
+				if err != nil {
+					return nil, fmt.Errorf("controller: interval histogram %q: %w", hm.GetSeriesKey(), err)
+				}
+				key := hm.GetSeriesKey()
+				if dst, ok := hists[key]; ok {
+					dst.Merge(h)
+				} else {
+					hists[key] = h
 				}
 			}
 		}
-		for _, hm := range s.snap.GetHistograms() {
-			h, err := iev.Decompress(hm.GetHdrCompressed())
-			if err != nil {
-				return nil, fmt.Errorf("controller: interval histogram %q: %w", hm.GetSeriesKey(), err)
-			}
-			key := hm.GetSeriesKey()
-			if dst, ok := b.hists[key]; ok {
-				dst.Merge(h)
-			} else {
-				b.hists[key] = h
-			}
-		}
-	}
-	out := make([]*evidencev0.IntervalSnapshot, 0, len(buckets))
-	for i, b := range buckets {
-		start := origin + int64(i)*width
+		start := origin + int64(idx)*width
 		end := start + width
-		if i == len(buckets)-1 && b.maxEnd > start && b.maxEnd < end {
-			end = b.maxEnd
+		if idx == maxIdx && maxEnd > start && maxEnd < end {
+			end = maxEnd
 		}
-		keys := make([]string, 0, len(b.hists))
-		for k := range b.hists {
+		keys := make([]string, 0, len(hists))
+		for k := range hists {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		snap := &evidencev0.IntervalSnapshot{
 			StartUnixNano: start,
 			EndUnixNano:   end,
-			Counters:      &evidencev0.Counters{Values: b.counters},
+			Counters:      &evidencev0.Counters{Values: counters},
 		}
 		for _, k := range keys {
-			msg, err := iev.ToProto(k, b.hists[k])
+			msg, err := iev.ToProto(k, hists[k])
 			if err != nil {
 				return nil, err
 			}
@@ -259,19 +269,7 @@ func (m *Manager) perWorkerLocked() map[string]workerSummary {
 		s.Uploaded = true
 		s.Requests = b.counters["ops.total"]
 		s.Errors = b.counters["ops.failed"]
-		var all *hdr.Histogram
-		for k, h := range b.histograms {
-			if h == nil || !strings.HasSuffix(k, ".latency_nano") || strings.Contains(k, "@") {
-				continue
-			}
-			if all == nil {
-				all = iev.NewLatencyHistogram()
-			}
-			all.Merge(h)
-		}
-		if all != nil && all.TotalCount() > 0 {
-			s.P99Nano = all.ValueAtPercentile(99)
-		}
+		s.P99Nano = b.p99Nano
 		out[id] = s
 	}
 	return out

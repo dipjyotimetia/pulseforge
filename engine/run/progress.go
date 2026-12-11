@@ -34,17 +34,31 @@ type Progress struct {
 
 // IntervalFor is the default evidence interval for a run of length hard:
 // about 120 points across the run, at least 1s and at most 10s apart, so a
-// short run still gets a usable time series.
+// short run still gets a usable time series. Past four hours the interval
+// widens again so a run keeps at most maxIntervals of them: every interval
+// stays in memory until the run ends, and a worker uploads them all, so a
+// 24-hour run at 10s (8,640 intervals of every series) outgrew the upload
+// limit and the controller's memory.
 func IntervalFor(hard time.Duration) time.Duration {
 	every := hard / 120
 	switch {
 	case every < time.Second:
 		return time.Second
 	case every > defaultInterval:
-		return defaultInterval
+		every = max(defaultInterval, hard/maxIntervals)
+		// Round up so the run still fits in maxIntervals.
+		if r := every.Round(time.Second); r < every {
+			every = r + time.Second
+		} else {
+			every = r
+		}
+		return every
 	}
 	return every.Round(time.Second)
 }
+
+// maxIntervals bounds the default interval count of one run.
+const maxIntervals = 1440
 
 // liveWindow is op latency since the last read, for the live p95. Two
 // windows are kept: one read every second for OnProgress, one read when

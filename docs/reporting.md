@@ -175,6 +175,8 @@ threshold (default 500ms; tolerating is 4x that), `--title` the page title,
 `--text` prints the end-of-run summary.
 
 Interval length scales with the run, about 120 points (1s to 10s apart).
+Runs longer than four hours keep at most 1,440 intervals (a 24-hour run
+gets one a minute), so a soak run's evidence stays bounded.
 Distributed runs merge every worker's intervals by time, after correcting
 each worker's clock offset.
 
