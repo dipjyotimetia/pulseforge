@@ -41,7 +41,7 @@ flowchart LR
 | CLI | `cli/` | `pulseforge run`, plan validate, bundle inspect |
 | Provisioner | `provisioner/` | Kubernetes manifests/jobs for distributed runs (M3) |
 | refserver | `refserver/` | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)) |
-| Contracts | `contracts/` | Plan, Adapter, Evidence, Worker v0 protos + TIMING.md |
+| Contracts | `contracts/` | Plan, Adapter, Evidence, Worker v0 protos + TIMING.md; compatibility rules in [contracts/README.md](../contracts/README.md) |
 | Conformance | `conformance/` | Cross-language contract tests |
 | SDK | `sdk/plan` | Go plan authoring with digest parity (a TypeScript SDK is not started) |
 
@@ -281,4 +281,4 @@ pulseforge/
 | Integration (M1+) | `examples/` + CLI | End-to-end scenarios |
 | Distributed (M3+) | `controller/` tests + `pulseforge provision` | Leases, failover, TLS, multi-worker |
 
-CI runs proto compile, unit, conformance, and lint on every PR ([SPEC-01](specs/SPEC-01.md)).
+CI runs on every PR ([SPEC-01](specs/SPEC-01.md)): Buf lint (STANDARD and COMMENTS), format and FILE-level breaking checks against the base branch, a generated-code freshness check, unit tests under `-race`, conformance, the accuracy harness, `go vet`, gofmt, staticcheck, govulncheck, cross-platform builds and the container image. Changes to the engine, adapters, CLI or Go modules also run the dockerised demo accuracy check (`deploy/demo`). The contract rules are in [contracts/README.md](../contracts/README.md).

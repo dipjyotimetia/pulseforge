@@ -124,10 +124,16 @@ M1 CLI enforces these; M0 documents the intent here and in specs.
 
 ```bash
 make proto        # regenerate Go code from contracts with Buf
+make proto-check  # fail if checked-in generated code is stale
 make proto-lint   # buf lint, format and breaking checks
 make test         # go test ./...
 make conformance  # contract conformance suites
 make lint         # go vet ./...
+make vuln         # govulncheck
 ```
+
+The protobuf contracts are frozen on the wire at v0; see
+[contracts/README.md](contracts/README.md) for the compatibility rules and
+how CI enforces them.
 
 Milestone 0 ([SPEC-01](docs/specs/SPEC-01.md)–[SPEC-07](docs/specs/SPEC-07.md)) delivered contracts, reference server, accuracy harness, and the language gate. Milestone 1 is the standalone engine. Milestone 2 is the gRPC adapter, correlator, Kafka sidecar, adapter SDK, and optional OTLP export (`--otel-endpoint`).

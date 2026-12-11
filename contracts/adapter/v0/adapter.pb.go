@@ -13,10 +13,11 @@
 // are added with new numbers. Lifecycle, credits, cancel and deadline rules
 // are in spec.md next to this file.
 //
-// Clocks: *_mono_nano is a monotonic reading in nanoseconds. The host
-// stamps deadlines on its own clock; an adapter may stamp outcome times on
-// its own monotonic clock, and the host maps times that fall outside its
-// own dispatch window back into it.
+// Clocks: despite the name, *_mono_nano values the host sends are Unix
+// nanoseconds: the host clock starts at the wall time and then advances
+// monotonically, so a sidecar can treat a deadline as an absolute Unix time
+// (the Go SDK does). Outcome times may come from the adapter's own clock;
+// the host maps times that fall outside its dispatch window back into it.
 
 package adapterv0
 
@@ -158,10 +159,10 @@ type AdapterDescriptor struct {
 	// "session" when operations run inside sessions opened on Sessions,
 	// "none" when they need none.
 	SessionModel string `protobuf:"bytes,4,opt,name=session_model,json=sessionModel,proto3" json:"session_model,omitempty"`
-	// Advertised limits, as strings. Keys the host reads: credit_window
-	// (starting in-flight window), stats_interval_nano (AdapterStats period)
-	// and deadline_grace_nano (flush grace after a deadline). Adapters may
-	// add their own keys.
+	// Advertised limits, as strings. Conventional keys are credit_window,
+	// stats_interval_nano and deadline_grace_nano (see spec.md); adapters may
+	// add their own. The v0 host does not read them: its
+	// credit window is its own setting (256 by default).
 	Limits        map[string]string `protobuf:"bytes,5,rep,name=limits,proto3" json:"limits,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -523,7 +524,9 @@ type ShutdownRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Why, for logs.
 	Reason string `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
-	// How long the adapter may take to flush, in nanoseconds.
+	// How long the adapter may take to flush, in nanoseconds (a duration,
+	// despite the name). The v0 host sends zero and bounds the call with its
+	// own timeout instead.
 	GraceMonoNano int64 `protobuf:"varint,2,opt,name=grace_mono_nano,json=graceMonoNano,proto3" json:"grace_mono_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -818,7 +821,7 @@ func (x *SessionClose) GetSessionKey() string {
 // SessionPing probes the Sessions stream.
 type SessionPing struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The host's monotonic clock at send; echoed in SessionPong.
+	// The host's clock at send; echoed in SessionPong.
 	MonoNano      int64 `protobuf:"varint,1,opt,name=mono_nano,json=monoNano,proto3" json:"mono_nano,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1236,8 +1239,8 @@ type Operation struct {
 	// The rendered payload, as the kind's schema describes it (JSON for the
 	// built-in adapters).
 	Payload []byte `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
-	// Abort and report TIMEOUT after this host monotonic time. Zero means no
-	// deadline.
+	// Abort and report TIMEOUT after this host time (Unix nanoseconds; see
+	// the package comment). Zero means no deadline.
 	DeadlineMonoNano int64 `protobuf:"varint,4,opt,name=deadline_mono_nano,json=deadlineMonoNano,proto3" json:"deadline_mono_nano,omitempty"`
 	// Values to extract from the response into Outcome.captures_json.
 	Captures []*CaptureRule `protobuf:"bytes,5,rep,name=captures,proto3" json:"captures,omitempty"`
@@ -1575,13 +1578,12 @@ type OutcomeFrame_Outcome struct {
 }
 
 type OutcomeFrame_Credit struct {
-	// Credit returned to the host; the host does not rely on it.
+	// Credit returned to the host. The v0 host ignores it.
 	Credit *Credit `protobuf:"bytes,2,opt,name=credit,proto3,oneof"`
 }
 
 type OutcomeFrame_Stats struct {
-	// Periodic adapter health, at least every stats_interval_nano while
-	// operations are outstanding.
+	// Periodic adapter health. The v0 host ignores it.
 	Stats *AdapterStats `protobuf:"bytes,3,opt,name=stats,proto3,oneof"`
 }
 
@@ -1819,7 +1821,7 @@ type SubscribeRequest struct {
 	// The subscribe operation's JSON payload (channel or topic, count,
 	// match), for adapters that filter at the source.
 	FilterJson []byte `protobuf:"bytes,3,opt,name=filter_json,json=filterJson,proto3" json:"filter_json,omitempty"`
-	// End the stream at this host monotonic time. Zero means no deadline.
+	// End the stream at this host time. Zero means no deadline.
 	DeadlineMonoNano int64 `protobuf:"varint,4,opt,name=deadline_mono_nano,json=deadlineMonoNano,proto3" json:"deadline_mono_nano,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache

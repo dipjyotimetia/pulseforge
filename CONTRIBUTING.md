@@ -28,22 +28,41 @@ Benchmarking and comparison (SPEC-06) use installed CLIs and black-box behaviour
 From the repository root:
 
 ```bash
-make proto         # protoc + go generate for contracts/
+make proto         # regenerate Go code from contracts/ with Buf
+make proto-check   # fail if checked-in generated code is stale
+make proto-lint    # buf lint (STANDARD + COMMENTS), buf format, buf breaking vs main
 make test          # go test ./...
+make test-race     # go test -race ./...
 make conformance   # go test ./conformance/...
 make lint          # go vet ./...
+make vuln          # govulncheck ./...
 ```
 
 Install tooling:
 
-- Go **1.22+**
-- `protoc` (protobuf compiler) and Go plugins (`protoc-gen-go`, `protoc-gen-go-grpc`) — `make proto` documents exact invocations in the [Makefile](Makefile).
+- Go **1.27.5** (the version in `go.mod`; CI pins the same).
+- Nothing else for contracts: `make proto` runs Buf with `go run` at the version
+  pinned in the Makefile, and the protoc plugins (`protoc-gen-go`,
+  `protoc-gen-go-grpc`, `protoc-gen-connect-go`) are Go tool dependencies in
+  `go.mod`, so generation needs no network after the first module download.
+  `make proto-python` (the echo sidecar's Python stubs) uses Buf Schema Registry
+  remote plugins and needs network access.
 
 CI runs the same targets on Ubuntu ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 
-## Contract code generation
+## Contract changes
 
-Do not hand-edit generated stubs under language-specific `gen/` trees once generation is enabled. Regenerate with `make proto` and commit outputs when the engine language gate ([SPEC-07](docs/specs/SPEC-07.md)) lands.
+The contracts under `contracts/` are frozen on the wire at v0. Read
+[contracts/README.md](contracts/README.md) before touching a `.proto` file. In short:
+
+- Add fields with new numbers; never renumber, rename, retype or remove one.
+- Comment every new element (Buf's COMMENTS lint enforces it) and say what its
+  zero value means, because peers on older builds send zero.
+- Run `make proto` and commit the generated code; CI's `proto` job fails on stale
+  output and the `buf` job fails on any change that breaks the FILE category
+  against the PR's base branch.
+
+Do not hand-edit generated `*.pb.go`, `*_grpc.pb.go` or `*.connect.go` files.
 
 ## Adapter contributions
 

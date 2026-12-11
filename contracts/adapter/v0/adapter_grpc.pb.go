@@ -13,10 +13,11 @@
 // are added with new numbers. Lifecycle, credits, cancel and deadline rules
 // are in spec.md next to this file.
 //
-// Clocks: *_mono_nano is a monotonic reading in nanoseconds. The host
-// stamps deadlines on its own clock; an adapter may stamp outcome times on
-// its own monotonic clock, and the host maps times that fall outside its
-// own dispatch window back into it.
+// Clocks: despite the name, *_mono_nano values the host sends are Unix
+// nanoseconds: the host clock starts at the wall time and then advances
+// monotonically, so a sidecar can treat a deadline as an absolute Unix time
+// (the Go SDK does). Outcome times may come from the adapter's own clock;
+// the host maps times that fall outside its dispatch window back into it.
 
 package adapterv0
 

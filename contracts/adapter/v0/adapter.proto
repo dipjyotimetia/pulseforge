@@ -9,10 +9,11 @@ syntax = "proto3";
 // are added with new numbers. Lifecycle, credits, cancel and deadline rules
 // are in spec.md next to this file.
 //
-// Clocks: *_mono_nano is a monotonic reading in nanoseconds. The host
-// stamps deadlines on its own clock; an adapter may stamp outcome times on
-// its own monotonic clock, and the host maps times that fall outside its
-// own dispatch window back into it.
+// Clocks: despite the name, *_mono_nano values the host sends are Unix
+// nanoseconds: the host clock starts at the wall time and then advances
+// monotonically, so a sidecar can treat a deadline as an absolute Unix time
+// (the Go SDK does). Outcome times may come from the adapter's own clock;
+// the host maps times that fall outside its dispatch window back into it.
 package pulseforge.adapter.v0;
 
 option go_package = "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0;adapterv0";
@@ -57,10 +58,10 @@ message AdapterDescriptor {
   // "session" when operations run inside sessions opened on Sessions,
   // "none" when they need none.
   string session_model = 4;
-  // Advertised limits, as strings. Keys the host reads: credit_window
-  // (starting in-flight window), stats_interval_nano (AdapterStats period)
-  // and deadline_grace_nano (flush grace after a deadline). Adapters may
-  // add their own keys.
+  // Advertised limits, as strings. Conventional keys are credit_window,
+  // stats_interval_nano and deadline_grace_nano (see spec.md); adapters may
+  // add their own. The v0 host does not read them: its
+  // credit window is its own setting (256 by default).
   map<string, string> limits = 5;
 }
 
@@ -112,7 +113,9 @@ message PrepareResponse {
 message ShutdownRequest {
   // Why, for logs.
   string reason = 1;
-  // How long the adapter may take to flush, in nanoseconds.
+  // How long the adapter may take to flush, in nanoseconds (a duration,
+  // despite the name). The v0 host sends zero and bounds the call with its
+  // own timeout instead.
   int64 grace_mono_nano = 2;
 }
 
@@ -148,7 +151,7 @@ message SessionClose {
 
 // SessionPing probes the Sessions stream.
 message SessionPing {
-  // The host's monotonic clock at send; echoed in SessionPong.
+  // The host's clock at send; echoed in SessionPong.
   int64 mono_nano = 1;
 }
 
@@ -210,8 +213,8 @@ message Operation {
   // The rendered payload, as the kind's schema describes it (JSON for the
   // built-in adapters).
   bytes payload = 3;
-  // Abort and report TIMEOUT after this host monotonic time. Zero means no
-  // deadline.
+  // Abort and report TIMEOUT after this host time (Unix nanoseconds; see
+  // the package comment). Zero means no deadline.
   int64 deadline_mono_nano = 4;
   // Values to extract from the response into Outcome.captures_json.
   repeated CaptureRule captures = 5;
@@ -254,10 +257,9 @@ message OutcomeFrame {
   oneof frame {
     // The result of one operation.
     Outcome outcome = 1;
-    // Credit returned to the host; the host does not rely on it.
+    // Credit returned to the host. The v0 host ignores it.
     Credit credit = 2;
-    // Periodic adapter health, at least every stats_interval_nano while
-    // operations are outstanding.
+    // Periodic adapter health. The v0 host ignores it.
     AdapterStats stats = 3;
   }
 }
@@ -340,7 +342,7 @@ message SubscribeRequest {
   // The subscribe operation's JSON payload (channel or topic, count,
   // match), for adapters that filter at the source.
   bytes filter_json = 3;
-  // End the stream at this host monotonic time. Zero means no deadline.
+  // End the stream at this host time. Zero means no deadline.
   int64 deadline_mono_nano = 4;
 }
 
