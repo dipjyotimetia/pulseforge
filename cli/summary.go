@@ -18,7 +18,7 @@ import (
 func writeHuman(w io.Writer, s run.Summary) {
 	c := s.Counters
 	fmt.Fprintln(w, "")
-	verdictWord := map[int]string{0: "PASS", 1: "FAIL (objective or journeys)", 2: "INVALID (the generator did not keep its schedule)", 3: "ERROR"}[s.ExitCode]
+	verdictWord := map[int]string{0: "PASS", 1: "FAIL (objective or journeys)", 2: "INVALID (the evidence cannot vouch for the load; see the invalid lines)", 3: "ERROR"}[s.ExitCode]
 	fmt.Fprintf(w, "verdict      %s\n", verdictWord)
 	fmt.Fprintf(w, "journeys     %d started, %d completed, %d failed, %d interrupted\n",
 		s.Dispatched, s.Completed, s.Failed, s.Interrupted)

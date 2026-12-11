@@ -86,6 +86,7 @@ func newRoot() *cobra.Command {
 		newCompare(),
 		newAdapters(),
 		newController(),
+		newLocal(),
 		newToken(),
 		newWorker(),
 		newCorrelator(),

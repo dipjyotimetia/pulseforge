@@ -154,9 +154,13 @@ Prometheus metrics for the length of the run: every counter as
 
 ### Arrival cap
 
-A single run is capped at 10,000 arrivals per scenario unless you pass
-`--max-arrivals N --allow-high-load`. The cap guards against typos like
-`constant:50000/s`.
+A scenario whose profile schedules more than 10,000 arrivals is refused
+before any load is sent, with the number it would schedule, unless you pass
+`--max-arrivals N --allow-high-load` with N at least that number. The cap
+guards against typos like `constant:50000/s`. An explicit `--max-arrivals`
+below what the profile schedules is honoured, with a warning, and the
+arrivals it cuts are counted as `arrivals.truncated` in the evidence and the
+summary, so a short run never passes for a full one.
 
 ## Verdicts and exit codes
 
@@ -172,6 +176,37 @@ The evidence directory holds the plan, counters, HDR histograms per metric,
 <dir>` recomputes the summary from it.
 
 ## Distributed runs
+
+### On one machine, or a few, in one command
+
+`pulseforge local` is the lightweight way to go distributed: no Kubernetes,
+no secrets to manage. It starts a controller in-process and worker
+processes on this machine (one per core, up to 8, by default), shards the
+plan across them, merges their evidence and exits with the fleet verdict:
+
+```bash
+pulseforge local checkout.yaml --processes 4
+```
+
+Separate processes spread the load over cores and each gets its own
+connection pools and garbage collector, as Locust's `--processes` does.
+To add other machines, give them slots with `--remote`; the command prints
+what each machine runs, with a join token good for this run only:
+
+```bash
+pulseforge local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090 --advertise 10.0.0.5:9090
+# printed for you, run on each remote machine from a copy of the scenario files:
+pulseforge worker --controller 10.0.0.5:9090 --token <join token> --subject <unique name> checkout.yaml
+```
+
+Remote machines need the same scenario and data files and the same
+PulseForge build; the controller refuses a worker whose build or data
+digest differs from the rest of the fleet. A worker process that dies after
+the start leaves the others to finish, and the verdict is invalid (exit 2).
+The plain-text control traffic of `local` suits a trusted network; for
+anything else, use the controller and worker commands below with TLS.
+
+### Controller and workers
 
 One controller shards the plan across workers; each worker runs its shard
 and uploads evidence; the controller merges histograms and computes one

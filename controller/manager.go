@@ -11,6 +11,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
@@ -122,7 +123,11 @@ type Manager struct {
 	bundles     map[string]storedEvidence
 	merged      map[string]uint64
 	mergedHists map[string]*hdr.Histogram
-	report      *verdict.Report
+	// mergedJourneys and mergedSpan are the fleet's journey outcomes and
+	// the length of its collection window, from the last Finish.
+	mergedJourneys *evidencev0.JourneyOutcomes
+	mergedSpan     time.Duration
+	report         *verdict.Report
 }
 
 // slotState is one expected worker position and its current holder.
@@ -404,6 +409,27 @@ func (m *Manager) MergedCounters() map[string]uint64 {
 		out[k] = v
 	}
 	return out
+}
+
+// MergedHistograms returns copies of the fleet's merged latency
+// histograms from the last successful Finish.
+func (m *Manager) MergedHistograms() map[string]*hdr.Histogram {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]*hdr.Histogram, len(m.mergedHists))
+	for k, h := range m.mergedHists {
+		out[k] = hdr.Import(h.Export())
+	}
+	return out
+}
+
+// MergedJourneys returns the fleet's journey outcomes and the length of
+// the run's collection window from the last successful Finish.
+func (m *Manager) MergedJourneys() (started, completed, failed, interrupted uint64, span time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.mergedJourneys
+	return j.GetJourneysStarted(), j.GetJourneysCompleted(), j.GetJourneysFailed(), j.GetJourneysInterrupted(), m.mergedSpan
 }
 
 // Report is the fleet verdict computed by the last successful Finish.

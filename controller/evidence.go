@@ -288,6 +288,16 @@ func (m *Manager) mergeAndWriteLocked(partial bool) error {
 	}
 	m.merged = merged
 	m.mergedHists = hists
+	m.mergedJourneys = journeys
+	if !m.startAt.IsZero() {
+		end := time.Now()
+		if hard := m.startAt.Add(m.hardEnd); end.After(hard) {
+			end = hard
+		}
+		if end.After(m.startAt) {
+			m.mergedSpan = end.Sub(m.startAt)
+		}
+	}
 	m.report = &report
 	if m.dir == "" || m.runID == "" {
 		return nil

@@ -141,7 +141,7 @@ finished partially and judged invalid.`,
 			}()
 			var runErr error
 			if auto {
-				runErr = runAuto(cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace)
+				runErr = runAuto(cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil)
 			} else {
 				runInteractive(cmd, mgr, op, runID)
 			}
@@ -235,7 +235,13 @@ func runInteractive(cmd *cobra.Command, mgr *controller.Manager, op controller.I
 }
 
 // runAuto drives one run to completion without an operator.
-func runAuto(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration) error {
+// lost, when not nil, counts worker slots known to be gone for good after
+// the start (a local worker process that died): runAuto stops waiting for
+// their uploads and finishes partially, so the verdict is invalid.
+func runAuto(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration, lost func() int) error {
+	if lost == nil {
+		lost = func() int { return 0 }
+	}
 	out := cmd.OutOrStdout()
 	poll := func(until time.Time, done func(controller.Progress) bool) (controller.Progress, bool, error) {
 		t := time.NewTicker(200 * time.Millisecond)
@@ -272,11 +278,14 @@ func runAuto(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, o
 	}
 	p = mgr.Progress(time.Now())
 	fmt.Fprintf(out, "started %d workers; hard end %s\n", p.Slots, p.Deadline.Format(time.RFC3339))
-	p, ok, err = poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded >= p.Slots })
+	p, ok, err = poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded+lost() >= p.Slots })
 	if err != nil {
 		return abort(err)
 	}
-	if ok {
+	if ok && p.Uploaded < p.Slots {
+		fmt.Fprintf(cmd.ErrOrStderr(), "controller: %d of %d workers were lost; finishing partially\n", p.Slots-p.Uploaded, p.Slots)
+		err = mgr.FinishPartial(op, runID)
+	} else if ok {
 		err = mgr.Finish(op, runID)
 	} else {
 		fmt.Fprintf(cmd.ErrOrStderr(), "controller: %d of %d uploads after the grace period; finishing partially\n", p.Uploaded, p.Slots)

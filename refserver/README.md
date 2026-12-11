@@ -11,8 +11,8 @@ bin/refserver -http :8088 -grpc :9088 -truth-log /tmp/refserver-truth.jsonl
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `-http` | `:8088` | HTTP + control |
-| `-grpc` | `:9088` | gRPC Echo |
+| `-http` | `127.0.0.1:8088` | HTTP + control |
+| `-grpc` | `127.0.0.1:9088` | gRPC Echo |
 | `-truth-log` | (empty) | Optional JSONL append log |
 
 ## Control API

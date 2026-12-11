@@ -11,8 +11,8 @@ import (
 )
 
 func main() {
-	httpAddr := flag.String("http", ":8088", "HTTP listen address")
-	grpcAddr := flag.String("grpc", ":9088", "gRPC listen address")
+	httpAddr := flag.String("http", "127.0.0.1:8088", "HTTP listen address")
+	grpcAddr := flag.String("grpc", "127.0.0.1:9088", "gRPC listen address")
 	truthPath := flag.String("truth-log", "", "optional JSONL path for ground-truth service times")
 	flag.Parse()
 
