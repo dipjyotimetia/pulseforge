@@ -144,7 +144,18 @@ finished partially and judged invalid.`,
 			if runErr != nil {
 				return runErr
 			}
-			if rep, ok := mgr.Report(); ok && rep.ExitCode != 0 {
+			rep, ok := mgr.Report()
+			if !ok {
+				// A run that never started sent no load, so quitting is fine.
+				// Aborted, or stdin ended mid-run: there is no verdict to
+				// vouch for the load that was sent, so do not report success.
+				ph, _ := mgr.Phase(runID, op)
+				if ph == controller.PhaseValidated || ph == controller.PhaseCreated {
+					return nil
+				}
+				return &ExitError{Code: 2, Err: fmt.Errorf("controller: run ended in phase %s without a verdict", ph)}
+			}
+			if rep.ExitCode != 0 {
 				return &ExitError{Code: rep.ExitCode}
 			}
 			return nil
@@ -375,7 +386,11 @@ func newCorrelator() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "listening %s\n", lis.Addr())
-			srv := &http.Server{Handler: role.Handler()}
+			srv := &http.Server{
+				Handler:           role.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       2 * time.Minute,
+			}
 			go func() {
 				<-cmd.Context().Done()
 				_ = srv.Close()

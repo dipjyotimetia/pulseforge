@@ -320,14 +320,17 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
 		return nil, err
 	}
+	// Check the lease first so a stale worker's bytes are never unzipped,
+	// then inspect and write without the lock: a bundle can be hundreds of
+	// MiB, and heartbeats, Register and status must not wait on it. The
+	// lease is checked again before the bundle counts.
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.runID != "" && req.GetRunId() != "" && req.GetRunId() != m.runID {
-		return rejected("unknown run")
-	}
-	if reason := m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), time.Now()); reason != "" {
+	runID := m.runID
+	if reason := m.uploadRejectionLocked(req); reason != "" {
+		m.mu.Unlock()
 		return rejected(reason)
 	}
+	m.mu.Unlock()
 	switch req.GetPayload().(type) {
 	case *workerv0.UploadEvidenceRequest_BundleUri:
 		return rejected("uri payload rejected")
@@ -335,17 +338,40 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	default:
 		return rejected("missing bundle bytes")
 	}
-	body := append([]byte(nil), req.GetBundleBytes()...)
+	body := req.GetBundleBytes()
 	// Inspect before writing so a malformed bundle never replaces a good one on disk.
 	ev, ierr := inspectBundle(body)
 	if ierr != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
 	}
-	path := m.bundlePath(m.runID, req.GetWorkerId())
+	path := m.bundlePath(runID, req.GetWorkerId())
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
-	if err := os.WriteFile(path, body, 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".upload-*")
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runID != runID {
+		return rejected("unknown run")
+	}
+	if reason := m.uploadRejectionLocked(req); reason != "" {
+		return rejected(reason)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
 	if m.bundles == nil {
@@ -361,6 +387,14 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		Accepted:             true,
 		StoredManifestDigest: digest,
 	}, nil
+}
+
+// uploadRejectionLocked says why req may not store evidence now, or "".
+func (m *Manager) uploadRejectionLocked(req *workerv0.UploadEvidenceRequest) string {
+	if m.runID != "" && req.GetRunId() != "" && req.GetRunId() != m.runID {
+		return "unknown run"
+	}
+	return m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), time.Now())
 }
 
 func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, error) {

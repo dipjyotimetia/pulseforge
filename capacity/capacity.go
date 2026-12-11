@@ -2,8 +2,11 @@
 package capacity
 
 import (
+	"strconv"
+
 	"context"
 	"fmt"
+	"google.golang.org/protobuf/proto"
 	"math"
 	"time"
 
@@ -73,13 +76,15 @@ func resultOf(orig, low, high float64, steps []Step) Result {
 	return Result{Low: low, High: high, Knee: knee, Steps: steps}
 }
 
-// ExecuteProbe returns a Probe that runs plan through run.Execute.
-// MaxArrivals is rate * window seconds, at least 1. HardEnd is window.
-// The probe is ok when Execute returns a nil error and exit code 0.
+// ExecuteProbe returns a Probe that runs plan through run.Execute at the
+// probed rate: every scenario's workload becomes constant:<rate>/s on a
+// copy of the plan. MaxArrivals is rate * window seconds, at least 1.
+// HardEnd is window. The probe is ok when Execute returns a nil error and
+// exit code 0.
 func ExecuteProbe(plan *planv0.Plan, base run.Config, window time.Duration) Probe {
 	return func(ctx context.Context, rate float64) (bool, string) {
 		cfg := base
-		cfg.Plan = plan
+		cfg.Plan = atRate(plan, rate)
 		n := arrivals(rate, window)
 		cfg.MaxArrivals = n
 		cfg.HardEnd = window
@@ -106,4 +111,18 @@ func arrivals(rate float64, window time.Duration) uint64 {
 		return math.MaxUint64
 	}
 	return uint64(v)
+}
+
+// atRate copies plan with every scenario's workload set to a constant
+// arrival rate. A nil plan stays nil.
+func atRate(plan *planv0.Plan, rate float64) *planv0.Plan {
+	if plan == nil {
+		return nil
+	}
+	out := proto.Clone(plan).(*planv0.Plan)
+	model := "constant:" + strconv.FormatFloat(rate, 'f', -1, 64) + "/s"
+	for _, sc := range out.GetScenarios() {
+		sc.WorkloadModel = model
+	}
+	return out
 }
