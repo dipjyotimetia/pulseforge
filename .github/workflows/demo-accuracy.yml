@@ -1,0 +1,66 @@
+name: Demo accuracy
+
+# Runs the dockerised demo stack (deploy/demo: cross-protocol mock server,
+# Kafka, Jaeger, Prometheus) with a real `pulseforge run` against it, then
+# checks the reported numbers against the mock server's own record and
+# against what Prometheus (and so Grafana) holds. See deploy/demo/ci-check.sh.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/demo-accuracy.yml"
+      - "Dockerfile"
+      - "go.mod"
+      - "go.sum"
+      - "adapters/**"
+      - "cli/**"
+      - "cmd/**"
+      - "compiler/**"
+      - "deploy/demo/**"
+      - "engine/**"
+      - "mockserver/**"
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: "How long the load generator runs (Go duration, e.g. 2m or 10m)"
+        default: "2m"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-accuracy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEMO_DURATION: ${{ inputs.duration || '2m' }}
+    defaults:
+      run:
+        working-directory: deploy/demo
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the image
+        run: docker compose -f docker-compose.yaml -f ci.yaml build loadgen
+      - name: Start the stack and run the plan
+        run: docker compose -f docker-compose.yaml -f ci.yaml up -d loadgen prometheus
+      - name: Wait for the run to finish
+        run: |
+          id=$(docker compose -f docker-compose.yaml -f ci.yaml ps -a -q loadgen)
+          echo "loadgen exited $(docker wait "$id")"
+          docker logs "$id" 2>&1 | tail -60
+      - name: Check accuracy
+        run: ./ci-check.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.yaml -f ci.yaml logs --no-color --tail 200
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f docker-compose.yaml -f ci.yaml down -v

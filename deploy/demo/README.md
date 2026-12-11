@@ -46,7 +46,10 @@ docker compose -f deploy/demo/docker-compose.yaml run --rm --no-deps loadgen \
 ([truth-map.yaml](truth-map.yaml)) and checks that the run's request and
 error counts equal the server's, and that each p50, p95, p99 and mean is at
 most `--overhead` (5 ms) above the server's service time: the gap is the
-network and both protocol stacks. A one-minute run on one machine:
+network and both protocol stacks. An endpoint that several steps call (the
+Temporal signal) is compared on the steps' merged latency histograms from
+the evidence directory, since percentiles cannot be averaged. A one-minute
+run on one machine:
 
 ```
 endpoint          server n  client n  errors  server p50/p95/p99 ms      client p50/p95/p99 ms      p95 gap
@@ -56,6 +59,24 @@ ws.message             600       600   0/0    6.63 / 9.41 / 10.54        6.75 / 
 grpc.echo             1200      1200   0/0    4.49 / 10.80 / 14.31       5.45 / 12.35 / 16.23       +1.54 ms   ok
 ...
 all 14 endpoints match the server's record
+```
+
+## In CI
+
+[.github/workflows/demo-accuracy.yml](../../.github/workflows/demo-accuracy.yml)
+runs this stack on every pull request that touches the engine, adapters,
+CLI or demo, with [ci.yaml](ci.yaml) shortening the run to 2 minutes (set
+the `duration` input to run it longer by hand). [ci-check.sh](ci-check.sh)
+then fails the job unless the run was valid with every threshold met,
+`mock-server verify` matches every endpoint, and Prometheus (what Grafana
+reads) holds exactly the summary's request and journey totals. The verify
+table lands in the job summary. To run the same check locally:
+
+```sh
+cd deploy/demo
+DEMO_DURATION=1m docker compose -f docker-compose.yaml -f ci.yaml up -d --build loadgen prometheus
+docker wait "$(docker compose -f docker-compose.yaml -f ci.yaml ps -a -q loadgen)"
+./ci-check.sh
 ```
 
 The mock server's record covers every request since it started; reset it

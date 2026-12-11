@@ -86,3 +86,25 @@ func TestVirtualUsersRamp(t *testing.T) {
 		})
 	}
 }
+
+// A closed-loop user whose unique data ran out stops: it records the one
+// journey that found no row as data_exhausted instead of failing again on
+// every loop (hot, with no think time) until the hard end.
+func TestVirtualUsersStopWhenDataRunsOut(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\n"+
+		"dataSources:\n  - {location: \"range:1-10\", format: generator, selection: unique}\n"+
+		"scenarios:\n"+
+		"  - name: s\n    workload: vus:3\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n        timeout: 2s\n"+
+		"      - end: true\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ten rows make ten journeys; each of the 3 users then fails once.
+	if sum.Completed != 10 || sum.Failed != 3 {
+		t.Fatalf("completed %d failed %d, want 10 and 3", sum.Completed, sum.Failed)
+	}
+}

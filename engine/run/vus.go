@@ -135,7 +135,13 @@ func (r *runner) runVU(u vuUser) {
 		index := u.journeyIndex(iter, id, count)
 		iter++
 		r.rec.Add("vu_iterations", 1)
-		r.runJourney(u.scenario, index, clock.Mono())
+		if r.runJourney(u.scenario, index, clock.Mono()) {
+			// The data ran out: every later iteration would fail the
+			// same way, so the user stops after recording this one
+			// rather than loop on data_exhausted (hot, with no think
+			// time) until the schedule ends.
+			return
+		}
 		if cfg.Debug {
 			// --debug traces one journey per user, not an unbounded
 			// stream of them.

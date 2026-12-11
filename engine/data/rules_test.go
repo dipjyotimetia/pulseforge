@@ -100,7 +100,7 @@ func TestLoadRejectsBadSources(t *testing.T) {
 		{"missing jsonl", &planv0.DataSource{Location: "nope.jsonl", Format: "jsonl"}, "no such file"},
 		{"bad generator", &planv0.DataSource{Location: "range:5", Format: "generator"}, "generator location"},
 		{"empty generator range", &planv0.DataSource{Location: "range:5-1", Format: "generator"}, "empty range 5-1"},
-		{"huge generator range", &planv0.DataSource{Location: "range:0-10000001", Format: "generator"}, "range too large"},
+		{"int64-wide generator range", &planv0.DataSource{Location: "range:-9223372036854775808-9223372036854775807", Format: "generator"}, "more values than an int64 counts"},
 		{"generator overflow", &planv0.DataSource{Location: "range:0-99999999999999999999", Format: "generator"}, "data: generator:"},
 	}
 	for _, tt := range tests {

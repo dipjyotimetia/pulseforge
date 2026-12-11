@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -408,5 +409,81 @@ func TestCycleAndColumnOrder(t *testing.T) {
 	}
 	if strings.Join(users, ",") != "alice,bob,alice,bob,alice" {
 		t.Fatalf("cycle %v", users)
+	}
+}
+
+// A generator range is not materialised: a billion values load at once, and
+// the shards split the range into disjoint parts that cover it.
+func TestGeneratorLazyAndSharded(t *testing.T) {
+	big := &planv0.Plan{DataSources: []*planv0.DataSource{{Location: "range:1-1000000000", Format: "generator", SelectionMode: "unique"}}}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	s, err := Load(big, "", 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+		t.Fatalf("loading a 1e9 range allocated %d bytes", grew)
+	}
+	if row, err := s.Next(0); err != nil || row["n"] != "1" {
+		t.Fatalf("first row %v %v", row, err)
+	}
+
+	for _, part := range []string{"shard", "unique"} {
+		const shards = 3
+		seen := map[string]int{}
+		for id := range uint32(shards) {
+			p := &planv0.Plan{DataSources: []*planv0.DataSource{{Location: "range:10-20", Format: "generator", SelectionMode: "sequential", PartitionRule: part}}}
+			s, err := Load(p, "", id, shards, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for {
+				row, err := s.Next(0)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				seen[row["n"]]++
+			}
+		}
+		if len(seen) != 11 {
+			t.Fatalf("%s: shards covered %d of 11 values: %v", part, len(seen), seen)
+		}
+		for v, c := range seen {
+			if c != 1 {
+				t.Fatalf("%s: value %s on %d shards", part, v, c)
+			}
+		}
+	}
+
+	shared := &planv0.Plan{DataSources: []*planv0.DataSource{{Location: "range:1-3", Format: "generator", SelectionMode: "sequential", PartitionRule: "shared"}}}
+	s, err = Load(shared, "", 2, 3, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for {
+		row, err := s.Next(0)
+		if err != nil {
+			break
+		}
+		got = append(got, row["n"])
+	}
+	if strings.Join(got, ",") != "1,2,3" {
+		t.Fatalf("shared generator on shard 2: %v", got)
+	}
+
+	few := &planv0.Plan{DataSources: []*planv0.DataSource{{Location: "range:1-2", Format: "generator", SelectionMode: "sequential"}}}
+	s, err = Load(few, "", 2, 3, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Next(0); !errors.Is(err, io.EOF) {
+		t.Fatalf("shard past a short range: %v", err)
 	}
 }

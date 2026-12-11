@@ -144,3 +144,32 @@ func TestDemoDashboardMetrics(t *testing.T) {
 		}
 	}
 }
+
+// The CI override (demo/ci.yaml, run by .github/workflows/demo-accuracy.yml)
+// must run the same command as the demo, only shorter and with a short
+// metrics linger, so CI checks what people run.
+func TestDemoCIOverrideMatchesDemo(t *testing.T) {
+	var base, ci demoCompose
+	readYAML(t, "demo/docker-compose.yaml", &base)
+	readYAML(t, "demo/ci.yaml", &ci)
+	strip := func(cmd []string) []string {
+		var out []string
+		for _, a := range cmd {
+			if strings.HasPrefix(a, "--duration=") || strings.HasPrefix(a, "--metrics-linger=") {
+				continue
+			}
+			out = append(out, a)
+		}
+		return out
+	}
+	got, want := strip(ci.Services["loadgen"].Command), strip(base.Services["loadgen"].Command)
+	if !slices.Equal(got, want) {
+		t.Errorf("ci.yaml loadgen command\n  %v\nwant the demo's\n  %v", got, want)
+	}
+	if !slices.ContainsFunc(ci.Services["loadgen"].Command, func(a string) bool { return strings.HasPrefix(a, "--duration=") }) {
+		t.Error("ci.yaml does not shorten the run")
+	}
+	if _, err := os.Stat("demo/ci-check.sh"); err != nil {
+		t.Error(err)
+	}
+}

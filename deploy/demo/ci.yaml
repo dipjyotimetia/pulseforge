@@ -1,0 +1,24 @@
+# CI override for the demo stack (.github/workflows/demo-accuracy.yml):
+#
+#   docker compose -f docker-compose.yaml -f ci.yaml up -d --build loadgen prometheus
+#
+# The load generator runs the same plan for $DEMO_DURATION (default 2m)
+# instead of 10m, and keeps /metrics up just long enough for Prometheus to
+# take its final scrape (every 5s), so ci-check.sh can compare Prometheus's
+# totals with the run's own summary. Jaeger still receives spans; Grafana is
+# not started.
+services:
+  loadgen:
+    command:
+      - run
+      - /plans/shop.yaml
+      - --duration=${DEMO_DURATION:-2m}
+      - --metrics-listen=:9464
+      - --metrics-linger=20s
+      - --otel-endpoint=jaeger:4318
+      - --otel-insecure
+      - --otel-metrics=false
+      - --out=/home/nonroot/evidence
+      - --force
+      - --html=/home/nonroot/report.html
+      - --allow-high-load

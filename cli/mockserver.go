@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/dipjyotimetia/pulseforge/mockserver"
@@ -105,6 +106,9 @@ endpoint in --map, the requests and errors the run reported must equal what
 the server handled, and each client p50, p95, p99 and mean must be no more
 than --overhead above the server's service time (the network and both HTTP
 or gRPC stacks) and no more than --under below it (histogram rounding).
+An endpoint that several steps call is compared on the steps' merged
+latency histograms, read from the evidence directory beside summary.json;
+without them only its mean is checked.
 
 Reset the server's record before the run (POST /mock/reset) so it holds
 only that run. Exits 1 when anything differs.`,
@@ -122,6 +126,9 @@ only that run. Exits 1 when anything differs.`,
 			sum, err := mockserver.ReadClientSummary(f)
 			if err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("%s: %w", summaryPath, err)}
+			}
+			if err := sum.LoadHistograms(filepath.Dir(summaryPath), maps); err != nil {
+				return &ExitError{Code: 3, Err: err}
 			}
 			snap, err := mockserver.FetchSnapshot(cmd.Context(), statsURL)
 			if err != nil {

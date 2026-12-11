@@ -12,8 +12,9 @@ import (
 // runJourney runs one session of scenario and records its outcome. Arrival
 // journeys come from the scheduler, which records their lag at hand-over;
 // closed-loop (vus) iterations start when the user is ready, so they have
-// no lag.
-func (r *runner) runJourney(scenario uint32, index uint64, intended int64) {
+// no lag. It reports whether the journey could not start because a
+// sequential or unique data source ran out.
+func (r *runner) runJourney(scenario uint32, index uint64, intended int64) (exhausted bool) {
 	cfg := r.cfg
 	ctx := r.ctx
 	r.live.inFlight.Add(1)
@@ -30,7 +31,7 @@ func (r *runner) runJourney(scenario uint32, index uint64, intended int64) {
 	slots, derr := rowSlots(r.tables)
 	if derr != nil {
 		r.dataExhausted(scenario)
-		return
+		return true
 	}
 	sctx, endSpan := r.pipe.StartSession(ctx, "journey", r.obs.journeyAttrs(scenario, index)...)
 	defer endSpan()
@@ -67,6 +68,7 @@ func (r *runner) runJourney(scenario uint32, index uint64, intended int64) {
 		r.traces = append(r.traces, res.Trace...)
 		r.mu.Unlock()
 	}
+	return false
 }
 
 // sessionKey names a journey's adapter session, unique per run, scenario
