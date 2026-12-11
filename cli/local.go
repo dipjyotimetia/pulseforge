@@ -26,6 +26,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/compiler"
 	"github.com/dipjyotimetia/pulseforge/controller"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/logging"
 )
 
 // workerExecutable is the binary `local` starts for each worker process.
@@ -96,6 +97,7 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: err}
 			}
 			applyDuration(plan, duration)
+			logIDs(cmd, controller.PlanRunID(plan), "")
 			secret, err := randomSecret()
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -141,6 +143,7 @@ printed at the start.`,
 				TLS:             tlsCfg,
 				JoinNonce:       nonce,
 				Gates:           parsedGates,
+				Logger:          logging.FromContext(cmd.Context()),
 			})
 			op := controller.Identity{Role: controller.RoleOperator, Subject: "local"}
 			if err := mgr.Open(op, plan); err != nil {
@@ -231,6 +234,7 @@ printed at the start.`,
 				name := fmt.Sprintf("local-%d", i+1)
 				wargs := []string{"worker", "--controller", local}
 				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, executors)...)
+				wargs = append(wargs, workerLogArgs(cmd)...)
 				if metricsBase != "" {
 					addr, err := workerMetricsAddr(metricsBase, i)
 					if err != nil {
@@ -252,8 +256,8 @@ printed at the start.`,
 				procs = append(procs, wp)
 				var pipes sync.WaitGroup
 				pipes.Add(2)
-				go func() { defer pipes.Done(); prefixLines(errOut, "["+name+"] ", stdout, quiet) }()
-				go func() { defer pipes.Done(); prefixLines(errOut, "["+name+"] ", stderr, quiet) }()
+				go func() { defer pipes.Done(); relayWorker(errOut, name, stdout, quiet) }()
+				go func() { defer pipes.Done(); relayWorker(errOut, name, stderr, quiet) }()
 				wg.Go(func() {
 					defer close(wp.done)
 					pipes.Wait()

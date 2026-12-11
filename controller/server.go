@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/logging"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -71,6 +74,23 @@ func (m *Manager) Stop() {
 
 // Register checks the worker token, plan digest, and worker limit, then grants a lease.
 func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
+	res, err := m.register(ctx, req)
+	if err != nil {
+		code, reason := statusReason(err)
+		// The worker retries Unavailable, ResourceExhausted and
+		// AlreadyExists (a slot not free yet), so those are routine.
+		level := slog.LevelWarn
+		switch code {
+		case codes.ResourceExhausted.String(), codes.AlreadyExists.String():
+			level = slog.LevelInfo
+		}
+		m.event(level, evWorkerRefused, "worker registration refused",
+			workerAttr(req.GetWorkerInstanceId()), slog.String("code", code), slog.String("reason", reason))
+	}
+	return res, err
+}
+
+func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
 	id, err := m.authorizeCtx(ctx, ActionRegister)
 	if err != nil {
 		return nil, err
@@ -139,6 +159,7 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	// count, say) leave nothing behind.
 	w := m.workers[workerID]
 	fresh := w == nil
+	rejoin := !fresh && w.bound && !w.evicted
 	if fresh {
 		w = &workerState{id: workerID, slot: -1, inbox: newFrameQueue(inboxDepth)}
 	}
@@ -167,7 +188,23 @@ func (m *Manager) Register(ctx context.Context, req *workerv0.RegisterRequest) (
 	token, exp := m.grantLocked(m.runID, workerID, w.scenario, w.shard, w.count, m.leaseTTL, now)
 	w.token = token
 	w.expiry = exp
-	if (m.phase == PhaseRunning || m.phase == PhasePaused) && !m.startAt.IsZero() {
+	late := (m.phase == PhaseRunning || m.phase == PhasePaused) && !m.startAt.IsZero()
+	m.event(slog.LevelInfo, evWorkerRegistered, "worker registered",
+		workerAttr(workerID),
+		slog.Int("slot", w.slot),
+		scenariosAttr(w.scenarios),
+		slog.Uint64("shard", uint64(w.shard)),
+		slog.Uint64("shard_count", uint64(w.count)),
+		slog.Uint64("vu_shard", uint64(w.vuShard)),
+		slog.Uint64("vu_shard_count", uint64(w.vuCount)),
+		slog.Uint64("fence", token),
+		logging.Millis("lease_ttl_ms", m.leaseTTL),
+		slog.Bool("join", join),
+		slog.Bool("rejoin", rejoin),
+		slog.Bool("late", late),
+		slog.String("engine_version", req.GetEngineVersion()),
+	)
+	if late {
 		// A worker that joins after Start (late, or as a replacement) would
 		// otherwise wait forever for a StartScenario that was only queued to
 		// workers known at Start time. A paused run pauses it straight away.
@@ -269,7 +306,8 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	// A worker that reconnects while its old stream lingers would otherwise
 	// have two streams draining one inbox, each frame reaching only one of
 	// them. The newest stream wins; the older one ends.
-	if w.sessCancel != nil {
+	supersedes := w.sessCancel != nil
+	if supersedes {
 		w.sessCancel()
 	}
 	sctx, cancel := context.WithCancel(ctx)
@@ -277,6 +315,16 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	gen := w.sessGen
 	w.sessCancel = cancel
 	m.mu.Unlock()
+	if supersedes {
+		m.event(slog.LevelInfo, evSessionSuperseded, "older session superseded by a new one", workerAttr(workerID), slog.Uint64("session", gen))
+	}
+	if gen > 1 {
+		m.event(slog.LevelInfo, evWorkerReconnected, "worker session reconnected", workerAttr(workerID), slog.Uint64("session", gen))
+	} else {
+		m.event(slog.LevelDebug, evSessionOpened, "worker session opened", workerAttr(workerID), slog.Uint64("session", gen))
+	}
+	opened := time.Now()
+	var endErr error
 	defer func() {
 		m.mu.Lock()
 		if w.sessGen == gen {
@@ -284,6 +332,12 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		}
 		m.mu.Unlock()
 		cancel()
+		attrs := []slog.Attr{workerAttr(workerID), slog.Uint64("session", gen), sinceMs("duration_ms", opened)}
+		if endErr != nil {
+			_, reason := statusReason(endErr)
+			attrs = append(attrs, slog.String("reason", reason))
+		}
+		m.event(slog.LevelDebug, evSessionClosed, "worker session closed", attrs...)
 	}()
 	superseded := func() bool { return sctx.Err() != nil && ctx.Err() == nil }
 	// drain sends every queued frame. A frame this stream cannot send goes
@@ -311,6 +365,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		}
 	}
 	if err := drain(); err != nil {
+		endErr = err
 		return err
 	}
 
@@ -344,18 +399,22 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		// A superseded stream must stop taking frames even when the inbox is
 		// also ready, since select picks among ready cases at random.
 		if superseded() {
-			return status.Error(codes.Aborted, "superseded by a newer session")
+			endErr = status.Error(codes.Aborted, "superseded by a newer session")
+			return endErr
 		}
 		select {
 		case <-sctx.Done():
 			if ctx.Err() == nil {
-				return status.Error(codes.Aborted, "superseded by a newer session")
+				endErr = status.Error(codes.Aborted, "superseded by a newer session")
+				return endErr
 			}
-			return status.FromContextError(ctx.Err()).Err()
+			endErr = status.FromContextError(ctx.Err()).Err()
+			return endErr
 		case err := <-errCh:
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
+			endErr = err
 			return err
 		case hb := <-hbCh:
 			now := hb.recv
@@ -366,34 +425,97 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			if p := hb.GetProgress(); p != nil {
 				w.progress = p
 			}
+			firstClock := false
 			if hb.GetClockMeasured() {
+				firstClock = !w.clockMeasured
 				w.clockOffset = time.Duration(hb.GetClockOffsetNano())
 				w.clockRTT = time.Duration(hb.GetClockRttNano())
 				w.clockMeasured = true
 			}
 			m.mu.Unlock()
+			m.logHeartbeat(workerID, hb.WorkerHeartbeat, firstClock)
 			exp, rerr := m.Renew(workerID, token, m.now())
 			if rerr != nil {
-				return status.Error(codes.Aborted, "lease rejected")
+				m.event(slog.LevelWarn, evWorkerFenced, "lease renewal refused; the worker must stop", workerAttr(workerID), slog.String("reason", rerr.Error()))
+				endErr = status.Error(codes.Aborted, "lease rejected")
+				return endErr
 			}
 			ack := ackFrame(hb.GetMonoNano(), exp.UnixNano(), now.UnixNano())
 			m.mu.Lock()
 			m.desiredStateLocked(w, ack.GetHeartbeatAck())
 			m.mu.Unlock()
 			if err := stream.Send(ack); err != nil {
+				endErr = err
 				return err
 			}
 		case <-inbox.ready:
 			if err := drain(); err != nil {
+				endErr = err
 				return err
 			}
 		}
 	}
 }
 
+// logHeartbeat logs a heartbeat at debug and, the first time a worker
+// reports a clock measurement, its offset at info (warn when the offset
+// is less certain than --max-clock-skew allows).
+func (m *Manager) logHeartbeat(workerID string, hb *workerv0.WorkerHeartbeat, firstClock bool) {
+	offset := time.Duration(hb.GetClockOffsetNano())
+	rtt := time.Duration(hb.GetClockRttNano())
+	if firstClock {
+		level := slog.LevelInfo
+		uncertainty := rtt / 2
+		if m.maxSkew > 0 && uncertainty > m.maxSkew {
+			level = slog.LevelWarn
+		}
+		m.event(level, evClockOffset, "worker clock offset measured",
+			workerAttr(workerID),
+			logging.Millis("offset_ms", offset),
+			logging.Millis("rtt_ms", rtt),
+			logging.Millis("uncertainty_ms", uncertainty),
+			logging.Millis("skew_bound_ms", skewBound(offset, rtt)),
+		)
+	}
+	if !m.debugOn() {
+		return
+	}
+	attrs := []slog.Attr{
+		workerAttr(workerID),
+		slog.Uint64("in_flight", uint64(hb.GetInFlightOps())),
+		slog.Float64("cpu", hb.GetCpuUtilization()),
+	}
+	if hb.GetClockMeasured() {
+		attrs = append(attrs, logging.Millis("clock_offset_ms", offset), logging.Millis("clock_rtt_ms", rtt))
+	}
+	m.event(slog.LevelDebug, evHeartbeat, "worker heartbeat", attrs...)
+}
+
 // UploadEvidence writes an active worker's bundle bytes and returns their SHA-256.
 // Expired, released, and unknown workers are rejected without writing.
 func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
+	began := time.Now()
+	res, err := m.uploadEvidence(ctx, req)
+	attrs := []slog.Attr{
+		workerAttr(req.GetWorkerId()),
+		slog.Int("bytes", len(req.GetBundleBytes())),
+		slog.Uint64("fence", req.GetFencingToken()),
+	}
+	switch {
+	case err != nil:
+		code, reason := statusReason(err)
+		m.event(slog.LevelWarn, evUploadRefused, "evidence upload refused", append(attrs, slog.String("code", code), slog.String("reason", reason))...)
+	case !res.GetAccepted():
+		m.event(slog.LevelWarn, evUploadRefused, "evidence upload refused", append(attrs, slog.String("reason", res.GetRejectionReason()))...)
+	default:
+		m.event(slog.LevelInfo, evUploadReceived, "evidence upload received", append(attrs,
+			slog.String("sha256", hex.EncodeToString(res.GetStoredManifestDigest())),
+			sinceMs("store_ms", began))...)
+	}
+	return res, err
+}
+
+func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
 	id, err := m.authorizeCtx(ctx, ActionUpload)
 	if err != nil {
 		return nil, err
@@ -587,6 +709,13 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 				old.slot = -1
 			}
 			m.failovers++
+			m.event(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
+				slog.Int("slot", i),
+				workerAttr(workerID),
+				slog.String("previous_worker_id", sl.holder),
+				slog.Int("failovers", m.failovers),
+				slog.String("phase", string(m.phase)),
+			)
 			pick = i
 			break
 		}

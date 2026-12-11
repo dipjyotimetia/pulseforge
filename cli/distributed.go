@@ -18,6 +18,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/controller"
 	"github.com/dipjyotimetia/pulseforge/engine/correlator"
 	"github.com/dipjyotimetia/pulseforge/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/logging"
 	"github.com/dipjyotimetia/pulseforge/mcp"
 	"github.com/dipjyotimetia/pulseforge/provisioner"
 	"github.com/spf13/cobra"
@@ -146,6 +147,7 @@ state or controller failover.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
+			logIDs(cmd, controller.PlanRunID(plan), "")
 			var tlsCfg *tls.Config
 			if tlsCert != "" || tlsKey != "" || tlsClientCA != "" {
 				tlsCfg, err = controller.ServerTLS(tlsCert, tlsKey, tlsClientCA)
@@ -172,6 +174,7 @@ state or controller failover.`,
 				JoinNonce:       joinNonce,
 				AllowPausedLoad: allowPause,
 				Gates:           parsedGates,
+				Logger:          logging.FromContext(cmd.Context()),
 				Limits: controller.Limits{
 					MaxWorkers:      maxWorkers,
 					MaxVirtualUsers: maxVU,
@@ -537,6 +540,7 @@ func newWorker() *cobra.Command {
 			// The controller's plan digest covers the hard end, so a
 			// --duration override must match the controller's.
 			applyDuration(plan, duration)
+			logIDs(cmd, controller.PlanRunID(plan), workerLogID(token, subject, joining))
 			ctx := cmd.Context()
 			if joining {
 				ctx = controller.WithInstanceID(ctx, subject)

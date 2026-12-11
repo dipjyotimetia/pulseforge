@@ -196,6 +196,19 @@ func macEqual(secret, role, subject, hexMAC string) bool {
 	return subtle.ConstantTimeCompare(got, sum[:]) == 1
 }
 
+// TokenWorkerID is the worker id a worker token registers as: its subject,
+// without the run and expiry of a scoped token. It is "" for a join token
+// (the worker names itself) or a token it cannot parse. The MAC is not
+// checked, and the result never includes it.
+func TokenWorkerID(token string) string {
+	role, sub, _, ok := splitToken(token)
+	if !ok || sub == "" || role == RoleJoin {
+		return ""
+	}
+	sub, _, _ = strings.Cut(sub, scopeSep)
+	return sub
+}
+
 func splitToken(token string) (role, subject, mac string, ok bool) {
 	i := strings.IndexByte(token, ':')
 	j := strings.LastIndexByte(token, ':')

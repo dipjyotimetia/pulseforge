@@ -6,10 +6,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -19,6 +21,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/engine/verdict"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/pulseforge/internal/logging"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -140,6 +143,11 @@ type Options struct {
 	// Now is the controller's clock for leases, the scheduled start and
 	// the merged window. Nil uses time.Now.
 	Now func() time.Time
+	// Logger receives the run's lifecycle events (worker registered, run
+	// started, verdict and so on; see docs/logging.md). Records carry
+	// component=controller and, once a plan is open, run_id. Nil logs
+	// nothing.
+	Logger *slog.Logger
 }
 
 // Manager owns one run, its worker leases, and the WorkerControl server.
@@ -214,6 +222,11 @@ type Manager struct {
 	mergedJourneys *evidencev0.JourneyOutcomes
 	mergedSpan     time.Duration
 	report         *verdict.Report
+
+	// baseLog is Options.Logger with component=controller; log adds the
+	// run id once a plan is open.
+	baseLog *slog.Logger
+	log     atomic.Pointer[slog.Logger]
 }
 
 // slotState is one expected worker position and its current holder.
@@ -309,8 +322,10 @@ func New(opts Options) *Manager {
 	if now == nil {
 		now = time.Now
 	}
-	return &Manager{
+	base := logging.OrDiscard(opts.Logger).With(logging.KeyComponent, logging.ComponentController)
+	m := &Manager{
 		now:           now,
+		baseLog:       base,
 		engineVersion: opts.EngineVersion,
 		dir:           opts.Dir,
 		secret:        opts.Secret,
@@ -334,6 +349,8 @@ func New(opts Options) *Manager {
 		fence:         make(map[shardKey]uint64),
 		bundles:       make(map[string]storedEvidence),
 	}
+	m.log.Store(base)
+	return m
 }
 
 // Open stores the plan and moves created to validated.
@@ -409,6 +426,13 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.report = nil
 	m.phase = PhaseValidated
 	m.stateVersion++
+	m.log.Store(m.baseLog.With(logging.KeyRunID, m.runID))
+	m.event(slog.LevelInfo, evRunOpened, "run opened",
+		slog.Int("expected_workers", m.expected),
+		logging.Millis("hard_end_ms", hard),
+		logging.Millis("lease_ttl_ms", m.leaseTTL),
+		slog.Int("scenarios", len(plan.GetScenarios())),
+	)
 	return nil
 }
 
@@ -421,26 +445,42 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 // inbox returns an error, queues nothing and leaves the phase validated.
 func (m *Manager) Start(id Identity, runID string) error {
 	var at time.Time
-	return m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
+	var workers int
+	err := m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = m.now().Add(m.lead)
-		return m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
+		ds := m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return startFrame(w.scenario, at, m.hardEnd, m.budget)
 		})
+		workers = len(ds)
+		return ds
 	}, func() { m.startAt = at })
+	if err == nil {
+		m.event(slog.LevelInfo, evRunStarted, "run started",
+			slog.Int("workers", workers),
+			slog.Time("scheduled_start", at),
+			slog.Time("hard_end", at.Add(m.hardEnd)),
+			logging.Millis("start_lead_ms", m.lead),
+		)
+	}
+	return err
 }
 
 // Pause moves running to paused and queues PauseScenario.
 func (m *Manager) Pause(id Identity, runID string) error {
-	return m.mutate(id, ActionPause, runID, PhaseRunning, PhasePaused, func() []delivery {
+	err := m.mutate(id, ActionPause, runID, PhaseRunning, PhasePaused, func() []delivery {
 		return withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return pauseFrame()
 		}), deliverState)
 	}, nil)
+	if err == nil {
+		m.event(slog.LevelInfo, evRunPaused, "run paused", slog.Bool("allow_pause", m.allowPause))
+	}
+	return err
 }
 
 // Resume moves paused to running and queues ResumeScenario.
 func (m *Manager) Resume(id Identity, runID string) error {
-	return m.mutate(id, ActionResume, runID, PhasePaused, PhaseRunning, func() []delivery {
+	err := m.mutate(id, ActionResume, runID, PhasePaused, PhaseRunning, func() []delivery {
 		return withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return scenarioFrame(&workerv0.ScenarioCommand{
 				Command: &workerv0.ScenarioCommand_Resume{
@@ -449,13 +489,17 @@ func (m *Manager) Resume(id Identity, runID string) error {
 			})
 		}), deliverState)
 	}, nil)
+	if err == nil {
+		m.event(slog.LevelInfo, evRunResumed, "run resumed")
+	}
+	return err
 }
 
 // Abort moves the run to aborted and queues AbortScenario plus StopWorker.
 // It never fails on a full inbox: queued commands are dropped for it, and
 // every heartbeat ack after it carries Stop as well.
 func (m *Manager) Abort(id Identity, runID string) error {
-	return m.mutate(id, ActionAbort, runID, "", PhaseAborted, func() []delivery {
+	err := m.mutate(id, ActionAbort, runID, "", PhaseAborted, func() []delivery {
 		var out []delivery
 		for _, w := range m.workers {
 			if w.evicted {
@@ -470,6 +514,10 @@ func (m *Manager) Abort(id Identity, runID string) error {
 		}
 		return out
 	}, nil)
+	if err == nil {
+		m.event(slog.LevelWarn, evRunAborted, "run aborted")
+	}
+	return err
 }
 
 // Interrupt cuts a running or paused run short (the operator's SIGINT or
@@ -510,7 +558,11 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 		})
 		frames = append(frames, delivery{inbox: w.inbox, id: w.id, mode: deliverUrgent, frame: f})
 	}
-	return pushAll(frames)
+	if err := pushAll(frames); err != nil {
+		return err
+	}
+	m.event(slog.LevelWarn, evRunInterrupted, "run interrupted; stopping load and collecting evidence", slog.Int("workers", len(frames)))
+	return nil
 }
 
 func withMode(ds []delivery, mode deliveryMode) []delivery {
@@ -549,6 +601,7 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 	if err != nil {
 		return err
 	}
+	began := time.Now()
 	run, err := mergeFleet(in)
 	if err == nil {
 		err = writeMerged(in, run)
@@ -564,6 +617,21 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 	if err != nil {
 		return err
 	}
+	level := slog.LevelInfo
+	if in.missing > 0 {
+		level = slog.LevelWarn
+	}
+	m.event(level, evRunFinished, "run finished; evidence merged",
+		slog.Bool("partial", partial),
+		slog.Int("uploads", len(in.ids)),
+		slog.Int("slots", in.slots),
+		slog.Int("missing", in.missing),
+		slog.Int("failovers", in.failovers),
+		logging.Millis("span_ms", in.span),
+		sinceMs("merge_ms", began),
+		slog.String("merged_dir", in.dir),
+	)
+	m.logVerdict(run.report)
 	return pushAll(frames)
 }
 
@@ -610,7 +678,11 @@ func (m *Manager) completeLocked(in *finishInput, run *mergedRun) ([]delivery, e
 
 // Fail moves the run to failed when that transition is legal.
 func (m *Manager) Fail(id Identity, runID string) error {
-	return m.mutate(id, ActionFail, runID, "", PhaseFailed, nil, nil)
+	err := m.mutate(id, ActionFail, runID, "", PhaseFailed, nil, nil)
+	if err == nil {
+		m.event(slog.LevelError, evRunFailed, "run failed")
+	}
+	return err
 }
 
 // MergedDir is where Finish writes the merged evidence, or "" when the
@@ -720,7 +792,11 @@ func (m *Manager) Tick(now time.Time) error {
 	if !now.After(deadline) {
 		return nil
 	}
-	return m.transitionLocked(PhaseFinalizing)
+	if err := m.transitionLocked(PhaseFinalizing); err != nil {
+		return err
+	}
+	m.event(slog.LevelInfo, evRunFinalizing, "hard end reached; waiting for uploads", slog.Time("hard_end", deadline))
+	return nil
 }
 
 // Phase reports the run phase. The caller must be allowed to read.
