@@ -308,8 +308,7 @@ func (e *Env) EvalWithBudget(expr string, vars map[string]any, budget uint64) (a
 	}
 	out, _, err := prg.Eval(vars)
 	if err != nil {
-		var cancelled interpreter.EvalCancelledError
-		if errors.As(err, &cancelled) && cancelled.Cause == interpreter.CostLimitExceeded {
+		if cancelled, ok := errors.AsType[interpreter.EvalCancelledError](err); ok && cancelled.Cause == interpreter.CostLimitExceeded {
 			return nil, costLimitError{err}
 		}
 		return nil, err

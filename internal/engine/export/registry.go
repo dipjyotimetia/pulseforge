@@ -29,9 +29,11 @@
 package export
 
 import (
+	"cmp"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -570,7 +572,7 @@ func (h *Histogram) observe(nanos int64) (bucket int, clamped int64) {
 	if nanos < 0 {
 		nanos = 0
 	}
-	i := sort.Search(len(h.nanos), func(i int) bool { return h.nanos[i] >= nanos })
+	i, _ := slices.BinarySearch(h.nanos, nanos)
 	h.counts[i].Add(1)
 	h.sum.Add(nanos)
 	return i, nanos
@@ -677,7 +679,7 @@ func (r *Registry) Gather() []Family {
 		})
 		return true
 	})
-	sort.Slice(dur.Hists, func(i, j int) bool { return labelsLess(dur.Hists[i].Labels, dur.Hists[j].Labels) })
+	slices.SortFunc(dur.Hists, func(a, b HistSample) int { return labelsCompare(a.Labels, b.Labels) })
 	fams = append(fams, dur)
 
 	ph := Family{Name: NamePhase, Type: "histogram", Help: "Time an operation spent in each phase (blocked, dns, connect, tls, sending, waiting, receiving, or a protocol-specific name), in seconds, as reported by the adapter."}
@@ -690,7 +692,7 @@ func (r *Registry) Gather() []Family {
 		})
 		return true
 	})
-	sort.Slice(ph.Hists, func(i, j int) bool { return labelsLess(ph.Hists[i].Labels, ph.Hists[j].Labels) })
+	slices.SortFunc(ph.Hists, func(a, b HistSample) int { return labelsCompare(a.Labels, b.Labels) })
 	fams = append(fams, ph)
 
 	jr := Family{Name: NameJourneys, Type: "counter", Help: "Journeys by outcome: completed, failed, interrupted (cut by the hard end), missed (never started), paused (skipped while paused)."}
@@ -706,7 +708,7 @@ func (r *Registry) Gather() []Family {
 		jd.Hists = append(jd.Hists, HistSample{Labels: base(Label{"scenario", k}), HistSnapshot: v.Snapshot()})
 		return true
 	})
-	sort.Slice(jd.Hists, func(i, j int) bool { return labelsLess(jd.Hists[i].Labels, jd.Hists[j].Labels) })
+	slices.SortFunc(jd.Hists, func(a, b HistSample) int { return labelsCompare(a.Labels, b.Labels) })
 	fams = append(fams, jd)
 
 	ck := Family{Name: NameChecks, Type: "counter", Help: "Soft check outcomes by scenario, check name and result (pass or fail)."}
@@ -774,16 +776,16 @@ func (r *Registry) Gather() []Family {
 }
 
 func sortSamples(s []Sample) {
-	sort.Slice(s, func(i, j int) bool { return labelsLess(s[i].Labels, s[j].Labels) })
+	slices.SortFunc(s, func(a, b Sample) int { return labelsCompare(a.Labels, b.Labels) })
 }
 
-func labelsLess(a, b []Label) bool {
+func labelsCompare(a, b []Label) int {
 	for i := 0; i < len(a) && i < len(b); i++ {
-		if a[i].Value != b[i].Value {
-			return a[i].Value < b[i].Value
+		if c := strings.Compare(a[i].Value, b[i].Value); c != 0 {
+			return c
 		}
 	}
-	return len(a) < len(b)
+	return cmp.Compare(len(a), len(b))
 }
 
 // StatusLabel is the status label for an op: its protocol code when it has

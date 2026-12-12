@@ -13,7 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,7 +327,7 @@ func TestHistogramBuckets(t *testing.T) {
 		})
 	}
 	for _, b := range [][]float64{DurationBuckets, LagBuckets, JourneyBuckets} {
-		if !sort.Float64sAreSorted(b) {
+		if !slices.IsSorted(b) {
 			t.Fatalf("bounds not ascending: %v", b)
 		}
 	}
@@ -456,7 +456,7 @@ func decodeWriteRequest(t *testing.T, b []byte) []decodedSeries {
 				}
 			}
 		}
-		if !sort.StringsAreSorted(order) {
+		if !slices.IsSorted(order) {
 			t.Fatalf("labels not sorted: %v", order)
 		}
 		out = append(out, s)
