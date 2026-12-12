@@ -66,9 +66,36 @@ func (m *Manager) logger() *slog.Logger {
 	return logging.Discard()
 }
 
-// event logs a controller lifecycle event.
+// event logs a controller lifecycle event. Call it without mu held; under
+// mu use eventLocked.
 func (m *Manager) event(level slog.Level, event, msg string, attrs ...slog.Attr) {
 	logging.Event(m.logger(), level, event, msg, attrs...)
+}
+
+// pendingEvent is a lifecycle event decided under mu and logged after it.
+type pendingEvent struct {
+	level      slog.Level
+	event, msg string
+	attrs      []slog.Attr
+}
+
+// eventLocked queues a lifecycle event while mu is held; unlock logs it
+// once mu is released. A log sink may block (a full pipe, a slow
+// collector), and heartbeats, Register and status all wait on mu.
+func (m *Manager) eventLocked(level slog.Level, event, msg string, attrs ...slog.Attr) {
+	m.pending = append(m.pending, pendingEvent{level: level, event: event, msg: msg, attrs: attrs})
+}
+
+// unlock releases mu, then logs the events queued under it, in order.
+// Every release of mu goes through it, so no queued event waits for a
+// later call.
+func (m *Manager) unlock() {
+	evs := m.pending
+	m.pending = nil
+	m.mu.Unlock()
+	for _, e := range evs {
+		m.event(e.level, e.event, e.msg, e.attrs...)
+	}
 }
 
 // debugOn reports whether debug records are written, so per-heartbeat

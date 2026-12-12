@@ -236,6 +236,9 @@ type Manager struct {
 	// run id once a plan is open.
 	baseLog *slog.Logger
 	log     atomic.Pointer[slog.Logger]
+	// pending holds the events queued under mu (eventLocked) until unlock
+	// logs them.
+	pending []pendingEvent
 }
 
 // slotState is one expected worker position and its current holder.
@@ -376,7 +379,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		return err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if !canTransition(m.phase, PhaseValidated) {
 		return transitionError(m.phase, PhaseValidated)
 	}
@@ -449,7 +452,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.phase = PhaseValidated
 	m.stateVersion++
 	m.log.Store(m.baseLog.With(logging.KeyRunID, m.runID))
-	m.event(slog.LevelInfo, evRunOpened, "run opened",
+	m.eventLocked(slog.LevelInfo, evRunOpened, "run opened",
 		slog.Int("expected_workers", m.expected),
 		logging.Millis("hard_end_ms", hard),
 		logging.Millis("lease_ttl_ms", m.leaseTTL),
@@ -554,7 +557,7 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
 		return err
 	}
@@ -583,7 +586,7 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 	if err := pushAll(frames); err != nil {
 		return err
 	}
-	m.event(slog.LevelWarn, evRunInterrupted, "run interrupted; stopping load and collecting evidence", slog.Int("workers", len(frames)))
+	m.eventLocked(slog.LevelWarn, evRunInterrupted, "run interrupted; stopping load and collecting evidence", slog.Int("workers", len(frames)))
 	return nil
 }
 
@@ -631,11 +634,11 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 	m.mu.Lock()
 	m.finishing = false
 	if err != nil {
-		m.mu.Unlock()
+		m.unlock()
 		return err
 	}
 	frames, err := m.completeLocked(in, run)
-	m.mu.Unlock()
+	m.unlock()
 	if err != nil {
 		return err
 	}
@@ -660,7 +663,7 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 // beginFinish checks that the run can finish and copies what it merges.
 func (m *Manager) beginFinish(runID string, partial bool) (*finishInput, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
 		return nil, err
 	}
@@ -711,7 +714,7 @@ func (m *Manager) Fail(id Identity, runID string) error {
 // manager has no evidence directory or the run is not open.
 func (m *Manager) MergedDir() string {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.dir == "" || m.runID == "" {
 		return ""
 	}
@@ -721,7 +724,7 @@ func (m *Manager) MergedDir() string {
 // MergedCounters is the counter map written by the last successful Finish.
 func (m *Manager) MergedCounters() map[string]uint64 {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	out := make(map[string]uint64, len(m.merged))
 	maps.Copy(out, m.merged)
 	return out
@@ -731,7 +734,7 @@ func (m *Manager) MergedCounters() map[string]uint64 {
 // histograms from the last successful Finish.
 func (m *Manager) MergedHistograms() map[string]*hdr.Histogram {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	out := make(map[string]*hdr.Histogram, len(m.mergedHists))
 	for k, h := range m.mergedHists {
 		out[k] = hdr.Import(h.Export())
@@ -743,7 +746,7 @@ func (m *Manager) MergedHistograms() map[string]*hdr.Histogram {
 // the run's collection window from the last successful Finish.
 func (m *Manager) MergedJourneys() (started, completed, failed, interrupted uint64, span time.Duration) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	j := m.mergedJourneys
 	return j.GetJourneysStarted(), j.GetJourneysCompleted(), j.GetJourneysFailed(), j.GetJourneysInterrupted(), m.mergedSpan
 }
@@ -752,7 +755,7 @@ func (m *Manager) MergedJourneys() (started, completed, failed, interrupted uint
 // ok is false before then.
 func (m *Manager) Report() (verdict.Report, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.report == nil {
 		return verdict.Report{}, false
 	}
@@ -777,7 +780,7 @@ type Progress struct {
 // Progress reports the run phase and how many worker slots are filled.
 func (m *Manager) Progress(now time.Time) Progress {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	p := Progress{Phase: m.phase, Slots: len(m.slots), Failovers: m.failovers}
 	if !m.startAt.IsZero() {
 		p.Deadline = m.startAt.Add(m.hardEnd)
@@ -802,7 +805,7 @@ func (m *Manager) Progress(now time.Time) Progress {
 // is past the hard end, counted from the scheduled start.
 func (m *Manager) Tick(now time.Time) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	m.expireDueLocked(now)
 	if m.phase != PhaseRunning && m.phase != PhasePaused {
 		return nil
@@ -817,7 +820,7 @@ func (m *Manager) Tick(now time.Time) error {
 	if err := m.transitionLocked(PhaseFinalizing); err != nil {
 		return err
 	}
-	m.event(slog.LevelInfo, evRunFinalizing, "hard end reached; waiting for uploads", slog.Time("hard_end", deadline))
+	m.eventLocked(slog.LevelInfo, evRunFinalizing, "hard end reached; waiting for uploads", slog.Time("hard_end", deadline))
 	return nil
 }
 
@@ -827,7 +830,7 @@ func (m *Manager) Phase(runID string, id Identity) (Phase, error) {
 		return "", err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.runID != "" && runID != m.runID {
 		return "", ErrUnknownRun
 	}
@@ -837,7 +840,7 @@ func (m *Manager) Phase(runID string, id Identity) (Phase, error) {
 // WorkerAssignment returns the scenario shard stored for workerID.
 func (m *Manager) WorkerAssignment(workerID string) (scenario, shard, count uint32, ok bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	w := m.workers[workerID]
 	if w == nil || !w.bound {
 		return 0, 0, 0, false
@@ -855,7 +858,7 @@ func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, coll
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
 		return err
 	}

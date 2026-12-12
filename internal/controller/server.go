@@ -58,7 +58,7 @@ func (m *Manager) Serve(lis net.Listener) error {
 	}
 	m.mu.Lock()
 	m.httpSrv = srv
-	m.mu.Unlock()
+	m.unlock()
 	var err error
 	if m.tlsCfg != nil {
 		err = srv.ServeTLS(lis, "", "")
@@ -75,7 +75,7 @@ func (m *Manager) Serve(lis net.Listener) error {
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	s := m.httpSrv
-	m.mu.Unlock()
+	m.unlock()
 	if s != nil {
 		_ = s.Close()
 	}
@@ -108,7 +108,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		return nil, status.Error(codes.InvalidArgument, "missing request")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if len(m.digest) == 0 || m.runID == "" {
 		return nil, status.Error(codes.FailedPrecondition, "run is not open")
 	}
@@ -199,7 +199,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 	w.token = token
 	w.expiry = exp
 	late := (m.phase == PhaseRunning || m.phase == PhasePaused) && !m.startAt.IsZero()
-	m.event(slog.LevelInfo, evWorkerRegistered, "worker registered",
+	m.eventLocked(slog.LevelInfo, evWorkerRegistered, "worker registered",
 		workerAttr(workerID),
 		slog.Int("slot", w.slot),
 		scenariosAttr(w.scenarios),
@@ -309,11 +309,11 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	m.mu.Lock()
 	w := m.lookupWorkerLocked(id, md)
 	if w == nil {
-		m.mu.Unlock()
+		m.unlock()
 		return status.Error(codes.FailedPrecondition, "unknown worker")
 	}
 	if err := checkWorkerID(id, w.id); err != nil {
-		m.mu.Unlock()
+		m.unlock()
 		return err
 	}
 	inbox := w.inbox
@@ -331,7 +331,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	w.sessGen++
 	gen := w.sessGen
 	w.sessCancel = cancel
-	m.mu.Unlock()
+	m.unlock()
 	if supersedes {
 		m.event(slog.LevelInfo, evSessionSuperseded, "older session superseded by a new one", workerAttr(workerID), slog.Uint64("session", gen))
 	}
@@ -347,7 +347,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		if w.sessGen == gen {
 			w.sessCancel = nil
 		}
-		m.mu.Unlock()
+		m.unlock()
 		cancel()
 		attrs := []slog.Attr{workerAttr(workerID), slog.Uint64("session", gen), sinceMs("duration_ms", opened)}
 		if endErr != nil {
@@ -445,7 +445,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			m.mu.Lock()
 			dead := m.leaseDeadLocked(workerID, now)
 			next := w.expiry
-			m.mu.Unlock()
+			m.unlock()
 			if !dead {
 				// Renewed under another stream or a new registration.
 				leaseTimer.Reset(next.Sub(now))
@@ -469,7 +469,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 				w.clockRTT = time.Duration(hb.GetClockRttNano())
 				w.clockMeasured = true
 			}
-			m.mu.Unlock()
+			m.unlock()
 			m.logHeartbeat(workerID, hb.WorkerHeartbeat, firstClock)
 			exp, rerr := m.Renew(workerID, token, m.now())
 			if rerr != nil {
@@ -481,7 +481,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			ack := ackFrame(hb.GetMonoNano(), exp.UnixNano(), now.UnixNano())
 			m.mu.Lock()
 			m.desiredStateLocked(w, ack.GetHeartbeatAck())
-			m.mu.Unlock()
+			m.unlock()
 			if err := stream.Send(ack); err != nil {
 				endErr = err
 				return err
@@ -571,10 +571,10 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	m.mu.Lock()
 	runID := m.runID
 	if reason := m.uploadRejectionLocked(req); reason != "" {
-		m.mu.Unlock()
+		m.unlock()
 		return rejected(reason)
 	}
-	m.mu.Unlock()
+	m.unlock()
 	switch req.GetPayload().(type) {
 	case *workerv0.UploadEvidenceRequest_BundleUri:
 		return rejected("uri payload rejected")
@@ -605,7 +605,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.runID != runID {
 		return rejected("unknown run")
 	}
@@ -677,7 +677,7 @@ func (m *Manager) authorizeToken(tok, action string) (Identity, error) {
 	if id.Run != "" {
 		m.mu.Lock()
 		run := m.runID
-		m.mu.Unlock()
+		m.unlock()
 		if id.Run != run {
 			return Identity{}, errUnauthorized
 		}
@@ -768,7 +768,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 			// Start does a lost share of the load invalidate the verdict.
 			if m.startedLocked() {
 				m.failovers++
-				m.event(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
+				m.eventLocked(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
 					slog.Int("slot", i),
 					workerAttr(workerID),
 					slog.String("previous_worker_id", sl.holder),

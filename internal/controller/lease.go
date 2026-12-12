@@ -40,7 +40,7 @@ func (m *Manager) Grant(runID, workerID string, scenario, shard, count uint32, t
 		return 0, time.Time{}, fmt.Errorf("controller: run and worker are required")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	token, exp := m.grantLocked(runID, workerID, scenario, shard, count, ttl, now)
 	return token, exp, nil
 }
@@ -49,14 +49,14 @@ func (m *Manager) Grant(runID, workerID string, scenario, shard, count uint32, t
 // A stale token or an expired lease returns the previous expiry and an error.
 func (m *Manager) Renew(workerID string, token uint64, now time.Time) (time.Time, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	return m.renewLocked(workerID, token, now)
 }
 
 // ExpireDue marks active leases with expiry <= now as expired so the shard is free.
 func (m *Manager) ExpireDue(now time.Time) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	m.expireDueLocked(now)
 }
 
@@ -80,16 +80,16 @@ func (m *Manager) expireLocked(l *lease) {
 	_, uploaded := m.bundles[l.workerID]
 	switch {
 	case uploaded, m.phase == PhaseCompleted, m.phase == PhaseAborted, m.phase == PhaseFailed:
-		m.event(slog.LevelDebug, evLeaseExpired, "worker lease expired", attrs...)
+		m.eventLocked(slog.LevelDebug, evLeaseExpired, "worker lease expired", attrs...)
 	default:
-		m.event(slog.LevelWarn, evWorkerLost, "worker lost: lease expired without a heartbeat", attrs...)
+		m.eventLocked(slog.LevelWarn, evWorkerLost, "worker lost: lease expired without a heartbeat", attrs...)
 	}
 }
 
 // Revoke releases an active lease immediately and frees its shard.
 func (m *Manager) Revoke(workerID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if l := m.leases[workerID]; l != nil && l.state == leaseActive {
 		l.state = leaseReleased
 	}

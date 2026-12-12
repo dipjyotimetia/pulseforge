@@ -24,7 +24,7 @@ const defaultWatchInterval = time.Second
 // holder and lease, and the verdict once there is one.
 func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	st := &workerv0.RunStatus{
 		RunId:     m.runID,
 		Phase:     string(m.phase),
