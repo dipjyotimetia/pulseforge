@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 )
 
@@ -14,7 +15,7 @@ import (
 func Owned(dir string) bool {
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	var m manifestJSON
-	if err != nil || json.Unmarshal(raw, &m) != nil || m.ContractVersion != contractVersion {
+	if err != nil || json.Unmarshal(raw, &m) != nil || m.ContractVersion != contracts.Version {
 		return false
 	}
 	expected := make(map[string]bundleFile, len(m.Files))

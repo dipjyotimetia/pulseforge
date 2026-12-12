@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
@@ -28,10 +29,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const (
-	contractVersion = "0.1.0"
-	mediaType       = "application/octet-stream"
-)
+const mediaType = "application/octet-stream"
 
 // Files is the run output written into one evidence bundle.
 type Files struct {
@@ -408,7 +406,7 @@ func (t *tree) writeManifest(f Files) error {
 		})
 	}
 	manifest := manifestJSON{
-		ContractVersion:         contractVersion,
+		ContractVersion:         contracts.Version,
 		RunID:                   f.RunID,
 		PlanContentDigest:       planDigest,
 		CollectionStartUnixNano: f.StartUnixNano,

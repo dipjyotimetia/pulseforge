@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
@@ -88,7 +89,7 @@ func (b *builder) diagf(n *yNode, code, field, format string, args ...any) {
 
 func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b := &builder{
-		plan:        &planv0.Plan{Header: &planv0.Header{ContractVersion: contractVersion}},
+		plan:        &planv0.Plan{Header: &planv0.Header{ContractVersion: contracts.Version}},
 		env:         env,
 		cardinality: 32,
 	}

@@ -9,8 +9,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-const contractVersion = "0.1.0"
-
 // Options controls compilation. BaseDir is the include root; an empty
 // BaseDir means the directory of paths[0]. Includes are resolved relative
 // to the file that names them. When BaseDir is set, relative input paths
