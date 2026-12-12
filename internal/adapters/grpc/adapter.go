@@ -57,7 +57,6 @@ type Adapter struct {
 	conns    map[string]*connSet
 	pol      policy
 	shut     bool
-	reflect  reflectionCache
 }
 
 // connSet is a pool of client connections to one target. Calls take them in
@@ -89,6 +88,9 @@ type policy struct {
 	// asks the server for methods the protoset does not have.
 	protoset   *schema
 	reflection bool
+	// reflect caches schemas fetched by reflection. Prepare installs a
+	// fresh one; ops use the one in their policy snapshot.
+	reflect *reflectionCache
 }
 
 // defaultCallTimeout bounds calls from steps that set no timeout, so a
@@ -248,11 +250,11 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		timeout:    timeout,
 		protoset:   ps,
 		reflection: reflection,
+		reflect:    &reflectionCache{},
 	}
 	// Connections carry the TLS settings they were made with.
 	old := a.conns
 	a.conns = map[string]*connSet{}
-	a.reflect = reflectionCache{}
 	a.mu.Unlock()
 	for _, set := range old {
 		for _, pc := range set.conns {
@@ -393,7 +395,10 @@ func (a *Adapter) describe(ctx context.Context, pc *pooledConn, connKey, method 
 	if err != nil {
 		return nil, nil, err
 	}
-	sch, err := a.reflect.get(ctx, connKey+"|"+svc, pc.conn, svc)
+	if pol.reflect == nil {
+		return nil, nil, errors.New("json request needs Prepare before server reflection")
+	}
+	sch, err := pol.reflect.get(ctx, connKey+"|"+svc, pc.conn, svc)
 	if err != nil {
 		return nil, nil, err
 	}
