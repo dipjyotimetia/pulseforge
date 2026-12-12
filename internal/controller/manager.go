@@ -880,13 +880,19 @@ func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, coll
 // effect within one heartbeat.
 func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck) {
 	ack.StateVersion = m.stateVersion
+	if m.interrupted {
+		// Interrupt sent AbortScenario; repeat it as Stop so a worker
+		// that lost the frame stops its load too.
+		ack.Stop = true
+		return
+	}
 	switch m.phase {
 	case PhaseRunning, PhasePaused, PhaseFinalizing:
 		if !m.startAt.IsZero() && w.bound && !w.evicted {
 			ack.Start = startFrame(w.scenario, m.startAt, m.hardEnd, m.budget).GetScenarioCommand().GetStart()
 		}
 		ack.Paused = m.phase == PhasePaused
-	case PhaseAborted, PhaseFailed:
+	case PhaseAborted, PhaseFailed, PhaseCompleted:
 		ack.Stop = true
 	}
 }

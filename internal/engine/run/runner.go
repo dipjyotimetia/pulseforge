@@ -263,7 +263,15 @@ func (r *runner) startAdapters() error {
 	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
 		return "", errors.New("driver: no step handler configured")
 	}))
-	r.onClose(func() { _ = h.Shutdown(context.Background()) })
+	// Shut the host down before the in-process Kafka server stops, so the
+	// Shutdown RPC reaches it and its broker clients close.
+	var stopKafka func()
+	r.onClose(func() {
+		_ = h.Shutdown(context.Background())
+		if stopKafka != nil {
+			stopKafka()
+		}
+	})
 
 	ports := make(map[string]port.AdapterPort, len(adapterNames)+1)
 	for _, name := range adapterNames {
@@ -288,11 +296,11 @@ func (r *runner) startAdapters() error {
 	if usesAny(kinds, "produce", "consume") {
 		// Kafka runs in this process behind the adapter contract; without
 		// it produce would fall through to the HTTP adapter.
-		kp, kprep, stopKafka, kerr := startKafka(r.ctx, cfg, h, r.allow, cfg.Status)
+		kp, kprep, stop, kerr := startKafka(r.ctx, cfg, h, r.allow, cfg.Status)
 		if kerr != nil {
 			return kerr
 		}
-		r.onClose(stopKafka)
+		stopKafka = stop
 		kafkaPort = kp
 		extraPrep["kafka"] = kprep
 	}

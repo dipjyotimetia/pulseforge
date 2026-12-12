@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -122,7 +123,13 @@ func (s *schema) decodeJSON(md protoreflect.MethodDescriptor, raw []byte) json.R
 type reflectionCache struct {
 	mu      sync.Mutex
 	entries map[string]*reflectEntry
+	// fetch asks a server for a service's schema; nil means
+	// fetchReflection. Tests replace it.
+	fetch func(context.Context, *grpc.ClientConn, string) (*schema, error)
 }
+
+// reflectTimeout bounds one shared reflection fetch.
+const reflectTimeout = 30 * time.Second
 
 type reflectEntry struct {
 	done chan struct{}
@@ -139,19 +146,31 @@ func (c *reflectionCache) get(ctx context.Context, key string, conn *grpc.Client
 	if e == nil {
 		e = &reflectEntry{done: make(chan struct{})}
 		c.entries[key] = e
-		c.mu.Unlock()
-		e.s, e.err = fetchReflection(ctx, conn, service)
-		close(e.done)
-		if e.err != nil {
-			// A failed lookup (a timeout, a server still starting) is
-			// retried by the next op rather than cached for the run.
-			c.mu.Lock()
-			delete(c.entries, key)
-			c.mu.Unlock()
+		fetch := c.fetch
+		if fetch == nil {
+			fetch = fetchReflection
 		}
-		return e.s, e.err
+		c.mu.Unlock()
+		// Every op waiting on this key shares the fetch, so it runs under
+		// its own bound rather than the deadline of the op that started it.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reflectTimeout)
+		go func() {
+			defer cancel()
+			e.s, e.err = fetch(fctx, conn, service)
+			if e.err != nil {
+				// A failed lookup (a timeout, a server still starting) is
+				// retried by the next op rather than cached for the run.
+				c.mu.Lock()
+				if c.entries[key] == e {
+					delete(c.entries, key)
+				}
+				c.mu.Unlock()
+			}
+			close(e.done)
+		}()
+	} else {
+		c.mu.Unlock()
 	}
-	c.mu.Unlock()
 	select {
 	case <-e.done:
 		return e.s, e.err

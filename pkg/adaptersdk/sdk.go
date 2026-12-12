@@ -17,6 +17,11 @@ import (
 
 const statsInterval = time.Second
 
+// shutdownGrace bounds how long Serve waits for RPCs in flight once its
+// context ends. Execute streams end as soon as the context does; this is
+// the backstop for handlers that ignore their context.
+const shutdownGrace = 5 * time.Second
+
 // Handler implements one adapter operation at a time.
 // Stream framing, credits, and cancellation stay inside Serve.
 type Handler interface {
@@ -28,8 +33,9 @@ type Handler interface {
 }
 
 // Serve registers an adapter.v0 server on lis and blocks until ctx is
-// cancelled or lis is closed. Handler.Shutdown is called once before Serve
-// returns.
+// cancelled or lis is closed. Cancelling ctx ends open Execute streams and
+// cancels their operations; RPCs still running after a short grace are cut
+// off. Handler.Shutdown is called once before Serve returns.
 func Serve(ctx context.Context, lis net.Listener, h Handler) error {
 	if ctx == nil {
 		return errors.New("nil context")
@@ -42,7 +48,7 @@ func Serve(ctx context.Context, lis net.Listener, h Handler) error {
 	}
 
 	gs := grpc.NewServer()
-	adapterv0.RegisterAdapterServer(gs, &adapterSvc{h: h, origin: time.Now()})
+	adapterv0.RegisterAdapterServer(gs, &adapterSvc{h: h, origin: time.Now(), life: ctx.Done()})
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -52,7 +58,9 @@ func Serve(ctx context.Context, lis net.Listener, h Handler) error {
 	var serveErr error
 	select {
 	case <-ctx.Done():
+		force := time.AfterFunc(shutdownGrace, gs.Stop)
 		gs.GracefulStop()
+		force.Stop()
 		<-errCh
 		serveErr = ctx.Err()
 	case serveErr = <-errCh:
@@ -74,6 +82,8 @@ type adapterSvc struct {
 	adapterv0.UnimplementedAdapterServer
 	h      Handler
 	origin time.Time
+	// life closes when Serve's context ends.
+	life <-chan struct{}
 }
 
 func (a *adapterSvc) mono() int64 {
@@ -187,7 +197,23 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 	}()
 
 	var sendErr error
-	for frame := range frames {
+	stopping := false
+loop:
+	for {
+		var frame *adapterv0.ExecuteFrame
+		select {
+		case f, ok := <-frames:
+			if !ok {
+				break loop
+			}
+			frame = f
+		case <-a.life:
+			// Serve is stopping: end the stream and cancel its ops
+			// rather than wait for the host to close it.
+			stopping = true
+			cancel()
+			break loop
+		}
 		if frame == nil {
 			continue
 		}
@@ -201,11 +227,15 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 		}
 		if sendErr != nil {
 			cancel()
-			break
+			break loop
 		}
 	}
 	statsStop()
 	st.wg.Wait()
+	if stopping {
+		// The reader may still be running, so recvErr is not read here.
+		return status.Error(codes.Unavailable, "adapter is shutting down")
+	}
 	if sendErr != nil {
 		// The reader may still be running, so recvErr is not read here.
 		return fmt.Errorf("sdk: send credit ack: %w", sendErr)
