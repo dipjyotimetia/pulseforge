@@ -337,10 +337,10 @@ func (m *Manager) recordFleetIdentityLocked(req *workerv0.RegisterRequest) {
 // unscoped join token (from an older release) never expires and is refused.
 func (m *Manager) checkJoinLocked(id Identity, workerID string) error {
 	if id.Run != m.runID || id.Expiry.IsZero() {
-		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
 	}
 	if m.joinNonce != "" && subtle.ConstantTimeCompare([]byte(id.Subject), []byte(m.joinNonce)) != 1 {
-		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
 	}
 	if len(m.slots) == 0 {
 		// The expected worker count is what caps join registrations.
@@ -714,14 +714,14 @@ func (m *Manager) uploadRejectionLocked(req *workerv0.UploadEvidenceRequest) str
 func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, error) {
 	tok, err := bearerToken(ctx)
 	if err != nil {
-		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+		return Identity{}, status.Error(codes.Unauthenticated, ErrBadToken.Error())
 	}
 	id, err := m.authorizeToken(tok, action)
 	switch {
-	case errors.Is(err, errBadToken):
-		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+	case errors.Is(err, ErrBadToken):
+		return Identity{}, status.Error(codes.Unauthenticated, ErrBadToken.Error())
 	case err != nil:
-		return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return Identity{}, status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
 	}
 	return id, nil
 }
@@ -730,21 +730,21 @@ func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, er
 // a bearer token: its MAC and expiry, its role's right to action, and, for
 // a token scoped to a run, that the run is the open one. A viewer token for
 // another run under the same secret must read nothing here. It returns
-// errBadToken or errUnauthorized, which never carry the token.
+// ErrBadToken or ErrUnauthorized, which never carry the token.
 func (m *Manager) authorizeToken(tok, action string) (Identity, error) {
 	id, err := ParseToken(m.secret, tok)
 	if err != nil {
-		return Identity{}, errBadToken
+		return Identity{}, ErrBadToken
 	}
 	if err := Authorize(id, action); err != nil {
-		return Identity{}, errUnauthorized
+		return Identity{}, ErrUnauthorized
 	}
 	if id.Run != "" {
 		m.mu.Lock()
 		run := m.runID
 		m.unlock()
 		if id.Run != run {
-			return Identity{}, errUnauthorized
+			return Identity{}, ErrUnauthorized
 		}
 	}
 	return id, nil
@@ -753,20 +753,20 @@ func (m *Manager) authorizeToken(tok, action string) (Identity, error) {
 func bearerToken(ctx context.Context) (string, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	vals := md.Get("authorization")
 	if len(vals) == 0 {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	const prefix = "Bearer "
 	v := strings.TrimSpace(vals[0])
 	if !strings.HasPrefix(v, prefix) {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	tok := strings.TrimSpace(v[len(prefix):])
 	if tok == "" {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	return tok, nil
 }
@@ -932,7 +932,7 @@ func checkWorkerID(id Identity, workerID string) error {
 		return status.Error(codes.InvalidArgument, "invalid worker id")
 	}
 	if id.Role == RoleWorker && id.Subject != "" && workerID != id.Subject {
-		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
 	}
 	return nil
 }

@@ -41,6 +41,24 @@ func TestLifecycleSentinelErrors(t *testing.T) {
 	}
 }
 
+// The token errors are exported sentinels too: Authorize, ParseToken and
+// the lifecycle calls return them for errors.Is.
+func TestAuthSentinelErrors(t *testing.T) {
+	t.Parallel()
+	secret := "sentinel-test-secret-0123456789abcdef-x"
+	if _, err := ParseToken(secret, "viewer:v:00"); !errors.Is(err, ErrBadToken) {
+		t.Fatalf("ParseToken of a forged token: %v", err)
+	}
+	viewer := Identity{Role: RoleViewer, Subject: "v"}
+	if err := Authorize(viewer, ActionStart); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("Authorize viewer start: %v", err)
+	}
+	m := New(Options{Secret: secret, Dir: t.TempDir()})
+	if err := m.Open(viewer, testPlan("s", int64(time.Minute), 1)); !errors.Is(err, ErrUnauthorized) || err.Error() != "unauthorized" {
+		t.Fatalf("Open as viewer: %v", err)
+	}
+}
+
 func TestSessionStreamSendMsgRejectsWrongType(t *testing.T) {
 	t.Parallel()
 	s := &sessionStream{}

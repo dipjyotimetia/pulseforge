@@ -170,7 +170,7 @@ func (m *Manager) serveStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	// The same check as the Watch RPC, run scope included.
 	if _, err := m.authorizeToken(strings.TrimSpace(tok), ActionRead); err != nil {
-		if errors.Is(err, errBadToken) {
+		if errors.Is(err, ErrBadToken) {
 			http.Error(w, "bad token", http.StatusUnauthorized)
 		} else {
 			http.Error(w, "forbidden", http.StatusForbidden)
