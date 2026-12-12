@@ -13,8 +13,6 @@ import (
 	"hash/fnv"
 	"math"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"cel.dev/cel-go/cel"
@@ -22,6 +20,8 @@ import (
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/interpreter"
+
+	"github.com/dipjyotimetia/pulseforge/internal/syncmap"
 )
 
 // DefaultStepBudget is the maximum evaluation cost for a single expression.
@@ -45,8 +45,7 @@ type Env struct {
 	// progs caches compiled programs by budget and source. A plan has a
 	// fixed set of expressions, so the cache stays small, and compiling
 	// (parse, type-check, plan) costs far more than evaluating.
-	progs sync.Map // progKey -> cel.Program
-	nProg atomic.Int64
+	progs *syncmap.BoundedCache[progKey, cel.Program]
 }
 
 type progKey struct {
@@ -61,7 +60,7 @@ const maxCachedPrograms = 4096
 func (e *Env) program(expr string, budget uint64) (cel.Program, error) {
 	key := progKey{expr, budget}
 	if p, ok := e.progs.Load(key); ok {
-		return p.(cel.Program), nil
+		return p, nil
 	}
 	ast, err := e.CompileWithBudget(expr, budget)
 	if err != nil {
@@ -71,11 +70,7 @@ func (e *Env) program(expr string, budget uint64) (cel.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.nProg.Load() < maxCachedPrograms {
-		if _, loaded := e.progs.LoadOrStore(key, prg); !loaded {
-			e.nProg.Add(1)
-		}
-	}
+	e.progs.Add(key, prg)
 	return prg, nil
 }
 
@@ -112,7 +107,7 @@ func NewEnv() (*Env, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Env{inner: e}, nil
+	return &Env{inner: e, progs: syncmap.NewBoundedCache[progKey, cel.Program](maxCachedPrograms)}, nil
 }
 
 func sha256Fn(v ref.Val) ref.Val {
