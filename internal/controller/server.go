@@ -177,6 +177,11 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 	if err := m.checkFleetIdentityLocked(req); err != nil {
 		return nil, err
 	}
+	if m.execID != "" {
+		if err := m.checkStrictIdentityLocked(req); err != nil {
+			return nil, err
+		}
+	}
 	workerID := req.GetWorkerInstanceId()
 	join := id.Role == RoleJoin
 	if join {
@@ -630,6 +635,9 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	}
 	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
 		return nil, err
+	}
+	if m.execID != "" {
+		return m.uploadStrict(req)
 	}
 	// Check the lease first so a stale worker's bytes are never unzipped,
 	// then inspect and write without the lock: a bundle can be hundreds of

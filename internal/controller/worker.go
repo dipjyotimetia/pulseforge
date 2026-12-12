@@ -31,6 +31,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/execid"
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
 )
 
@@ -57,6 +58,10 @@ type WorkerConfig struct {
 	// TLS dials the controller over TLS (HTTP/2) instead of plaintext h2c.
 	// Build it with ClientTLS.
 	TLS *tls.Config
+	// ExecutionID, when set, is the strict execution this worker joins: it
+	// is the run id the worker registers, uploads and labels its evidence
+	// with, instead of the plan name. It must match the controller's.
+	ExecutionID string
 	// Dial, when set, replaces the plain TCP dial.
 	Dial DialFunc
 	// Tune is applied to the engine config after the controller's binding
@@ -151,7 +156,14 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	if cfg.InstanceID != "" {
 		subject = cfg.InstanceID
 	}
-	baseLog := logging.FromContext(ctx).With(logging.KeyComponent, logging.ComponentWorker, logging.KeyRunID, planRunID(plan))
+	runID := planRunID(plan)
+	if cfg.ExecutionID != "" {
+		if err := execid.Check(cfg.ExecutionID); err != nil {
+			return fmt.Errorf("controller: %w", err)
+		}
+		runID = cfg.ExecutionID
+	}
+	baseLog := logging.FromContext(ctx).With(logging.KeyComponent, logging.ComponentWorker, logging.KeyRunID, runID)
 	log := baseLog.With(logging.KeyWorkerID, subject)
 	ctx = logging.NewContext(ctx, log)
 	sum, err := canonical.Digest(plan)
@@ -175,7 +187,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
 		slog.String("controller", redactURL(controllerURL(addr, cfg.TLS != nil))))
 	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
-		RunId:             planRunID(plan),
+		RunId:             runID,
 		WorkerInstanceId:  subject,
 		PlanContentDigest: append([]byte(nil), sum[:]...),
 		EngineVersion:     cfg.EngineVersion,
@@ -221,7 +233,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		ctl:        ctl,
 		done:       make(chan struct{}),
 		clockReady: make(chan struct{}),
-		live:       export.NewRegistry(planRunID(plan), reg.GetWorkerId()),
+		live:       export.NewRegistry(runID, reg.GetWorkerId()),
 		cpu:        export.NewCPUSampler(),
 	}
 	sess.setLease(reg.GetLeaseExpiryUnixNano())
@@ -346,7 +358,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		// from the first stage.
 		StartUnixNano: scheduled,
 		Pause:         ctl.paused.Load,
-		RunID:         planRunID(plan),
+		RunID:         runID,
 	}
 	// The run feeds the session's registry, so heartbeats report its
 	// in-flight ops and /metrics carries this worker's id.

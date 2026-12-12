@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -18,7 +19,9 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/compiler"
 	"github.com/dipjyotimetia/pulseforge/internal/controller"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/correlator"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/execid"
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
 	"github.com/dipjyotimetia/pulseforge/internal/mcp"
 	"github.com/dipjyotimetia/pulseforge/internal/provisioner"
@@ -31,6 +34,22 @@ const secretEnv = "PULSEFORGE_SECRET"
 
 // joinNonceEnv carries the per-run join nonce for the controller.
 const joinNonceEnv = "PULSEFORGE_JOIN_NONCE"
+
+// executionEnv carries a strict execution id to the controller and workers.
+const executionEnv = "PULSEFORGE_EXECUTION_ID"
+
+// resolveExecution returns the --execution-id flag or its environment
+// variable, checked; empty means the legacy (non-strict) profile.
+func resolveExecution(flag string) (string, error) {
+	id := cmp.Or(flag, os.Getenv(executionEnv))
+	if id == "" {
+		return "", nil
+	}
+	if err := execid.Check(id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
 
 // validNonce allows 16-128 characters of [A-Za-z0-9._-].
 func validNonce(s string) bool {
@@ -83,6 +102,7 @@ func newController() *cobra.Command {
 	var auto bool
 	var leaseTTL time.Duration
 	var joinNonce, htmlPath, outDir string
+	var executionID, image string
 	var gates []string
 	var allowPause, force bool
 	cmd := &cobra.Command{
@@ -116,9 +136,19 @@ Join tokens (pulseforge token --role join) carry an expiry and a nonce;
 join tokens minted with that nonce, so a token for an earlier run of the
 same name cannot join this one.
 
+--execution-id (or PULSEFORGE_EXECUTION_ID) selects the strict profile: the
+execution id, not the scenario name, is the run id, and the controller claims
+<evidence-dir>/<execution id> once and for all. It refuses an execution that
+was already admitted there, writes a start intent before any worker may
+start, commits each worker slot's first bundle with a receipt, and publishes
+final.json last. ` + "`pulseforge collect`" + ` reads the result back from that
+directory even after this process is gone. Workers must run this build and
+the same data files. See docs/strict-execution.md.
+
 Limitation: controller state lives in memory. A controller that restarts
 loses the run (workers' leases lapse and they stop); there is no persisted
-state or controller failover.`,
+state or controller failover. In the strict profile the evidence volume
+keeps what was committed, and the execution is never run again.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			secret = resolveSecret(secret)
@@ -161,7 +191,26 @@ state or controller failover.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			logIDs(cmd, controller.PlanRunID(plan), "")
+			executionID, err = resolveExecution(executionID)
+			if err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
+			}
+			runID := controller.PlanRunID(plan)
+			var dataDigest []byte
+			if executionID != "" {
+				if evidenceDir == "" {
+					return &ExitError{Code: 3, Err: fmt.Errorf("controller: --execution-id needs --evidence-dir")}
+				}
+				runID = executionID
+				// The submitted data, read as the workers read it (next to
+				// the first scenario): workers must match it, not only
+				// each other.
+				dataDigest, err = data.Digest(plan, filepath.Dir(args[0]))
+				if err != nil {
+					return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
+				}
+			}
+			logIDs(cmd, runID, "")
 			var tlsCfg *tls.Config
 			if tlsCert != "" || tlsKey != "" || tlsClientCA != "" {
 				tlsCfg, err = controller.ServerTLS(tlsCert, tlsKey, tlsClientCA)
@@ -186,6 +235,9 @@ state or controller failover.`,
 				MaxClockSkew:    maxSkew,
 				LeaseTTL:        leaseTTL,
 				JoinNonce:       joinNonce,
+				ExecutionID:     executionID,
+				Image:           image,
+				DataDigest:      dataDigest,
 				AllowPausedLoad: allowPause,
 				Gates:           parsedGates,
 				Logger:          logging.FromContext(cmd.Context()),
@@ -199,7 +251,6 @@ state or controller failover.`,
 			if err := mgr.Open(op, plan); err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			runID := controller.PlanRunID(plan)
 			fmt.Fprintf(cmd.OutOrStdout(), "listening %s run %s (dashboard and /metrics on the same address)\n", lis.Addr(), runID)
 			// The server and the lifecycle share one cancel scope: a server
 			// that fails ends the run at once, instead of leaving it waiting
@@ -294,6 +345,8 @@ state or controller failover.`,
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for every worker slot to register")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads")
 	cmd.Flags().DurationVar(&linger, "linger", 0, "stay up this long after the verdict (evidence can be copied; SIGTERM ends it early)")
+	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
+	cmd.Flags().StringVar(&image, "image", "", "strict profile: the container image, recorded in the admission record")
 	return cmd
 }
 
@@ -567,6 +620,7 @@ func newWorker() *cobra.Command {
 	var allows []string
 	var duration time.Duration
 	var allowHigh bool
+	var executionID string
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
 		Short: "Register with a controller and execute the assigned shard",
@@ -602,12 +656,17 @@ func newWorker() *cobra.Command {
 			// The controller's plan digest covers the hard end, so a
 			// --duration override must match the controller's.
 			applyDuration(plan, duration)
-			logIDs(cmd, controller.PlanRunID(plan), workerLogID(token, subject, joining))
+			executionID, err = resolveExecution(executionID)
+			if err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("worker: %w", err)}
+			}
+			logIDs(cmd, cmp.Or(executionID, controller.PlanRunID(plan)), workerLogID(token, subject, joining))
 			wcfg := controller.WorkerConfig{
 				Addr:          addr,
 				Plan:          plan,
 				Token:         token,
 				EngineVersion: engineVersion(),
+				ExecutionID:   executionID,
 			}
 			if joining {
 				wcfg.InstanceID = subject
@@ -678,6 +737,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
 	cmd.Flags().StringVar(&tlsServerName, "tls-server-name", "", "name to verify on the controller certificate")
+	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: the execution to join (or set "+executionEnv+"); must match the controller's")
 	cmd.Flags().Uint32Var(&shard, "shard", 0, "ignored; the controller binding sets the shard id")
 	cmd.Flags().Uint32Var(&count, "shard-count", 1, "ignored; the controller binding sets the shard count")
 	return cmd
@@ -737,7 +797,8 @@ const joinTTLSlack = 2 * time.Hour
 func newProvision() *cobra.Command {
 	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret, corrSecret string
 	var workers int
-	var correlatorOn, mintJoin bool
+	var correlatorOn, mintJoin, strict bool
+	var executionID string
 	var hard provisionHardening
 	cmd := &cobra.Command{
 		Use:   "provision <scenario...>",
@@ -775,7 +836,17 @@ are removed after a day (controller) or an hour (workers).
 
 The scenario files, the files they include and their csv and jsonl data
 sources ship in the ConfigMap with their relative layout kept (1 MB in all).
-The controller Job exits with the fleet verdict code.`,
+The controller Job exits with the fleet verdict code.
+
+--strict renders a strict execution (docs/strict-execution.md): a fresh
+opaque execution id (or --execution-id) names and labels every object
+instead of the scenario name, and is printed before anything is submitted.
+The controller claims the execution on a PersistentVolumeClaim of its own
+(--evidence-size is required) and commits its result there; read it back
+with ` + "`pulseforge collect`" + `, not from the Job's status. The image must be
+pinned by digest. Submit with ` + "`kubectl create -f`" + ` (create-only); the printed
+cleanup spares the claim, and the printed purge deletes it after export. A
+join token's subject is the execution id.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var visited []string
@@ -790,6 +861,25 @@ The controller Job exits with the fleet verdict code.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
+			if executionID != "" {
+				strict = true
+			}
+			if strict && executionID == "" {
+				if executionID, err = execid.New(); err != nil {
+					return &ExitError{Code: 3, Err: err}
+				}
+			}
+			if strict {
+				if err := execid.Check(executionID); err != nil {
+					return &ExitError{Code: 3, Err: fmt.Errorf("provision: %w", err)}
+				}
+				// Printed before anything is submitted, so the execution
+				// can be collected by id whatever happens to the CI job.
+				fmt.Fprintf(cmd.ErrOrStderr(), "execution id: %s\n", executionID)
+			}
+			// A join token is scoped to the run id the workers register:
+			// the execution id in the strict profile.
+			runID := cmp.Or(executionID, controller.PlanRunID(plan))
 			var joinToken, joinNonce string
 			if mintJoin {
 				secret = resolveSecret(secret)
@@ -811,7 +901,7 @@ The controller Job exits with the fleet verdict code.`,
 				// worker is evicted, so it must outlive the run: a fixed
 				// 24h stopped failover half way through a 48h soak run.
 				ttl := max(controller.DefaultJoinTTL, provisioner.HardEnd(plan)+joinTTLSlack)
-				joinToken = controller.IssueJoinToken(secret, controller.PlanRunID(plan), joinNonce, time.Now().Add(ttl))
+				joinToken = controller.IssueJoinToken(secret, runID, joinNonce, time.Now().Add(ttl))
 			}
 			files := make([]provisioner.ScenarioFile, 0, len(args))
 			for _, path := range args {
@@ -825,6 +915,7 @@ The controller Job exits with the fleet verdict code.`,
 				Image:            image,
 				Namespace:        namespace,
 				RunID:            plan.GetHeader().GetName(),
+				ExecutionID:      executionID,
 				Workers:          workers,
 				Plan:             plan,
 				Scenarios:        files,
@@ -873,6 +964,8 @@ The controller Job exits with the fleet verdict code.`,
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Service and Deployment")
 	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "pulseforge-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
+	cmd.Flags().BoolVar(&strict, "strict", false, "render a strict execution with a fresh execution id (see docs/strict-execution.md)")
+	cmd.Flags().StringVar(&executionID, "execution-id", "", "render a strict execution with this id instead of a fresh one")
 	hard.register(cmd)
 	return cmd
 }

@@ -149,6 +149,23 @@ type Options struct {
 	// Now is the controller's clock for leases, the scheduled start and
 	// the merged window. Nil uses time.Now.
 	Now func() time.Time
+	// ExecutionID, when set, selects the strict profile (see strict.go):
+	// the run id on the wire and the evidence directory are this id, not
+	// the plan name. Open claims <Dir>/<ExecutionID> once and for all,
+	// Start publishes a start intent before any worker can see it, each
+	// slot's first accepted bundle is committed with a receipt, and Finish
+	// publishes final.json last. It needs Dir and an expected worker count.
+	ExecutionID string
+	// Image is the container image the execution runs, recorded in its
+	// admission record. Strict only.
+	Image string
+	// DataDigest is the digest of the submitted data files (data.Digest).
+	// A strict execution refuses a worker whose data digest differs,
+	// including one that reports none when the run has data.
+	DataDigest []byte
+	// Owner names the controller in the admission record. Empty uses the
+	// host name and process id.
+	Owner string
 	// Logger receives the run's lifecycle events (worker registered, run
 	// started, verdict and so on; see docs/logging.md). Records carry
 	// component=controller and, once a plan is open, run_id. Nil logs
@@ -161,6 +178,9 @@ type Manager struct {
 	workerv0.UnimplementedWorkerControlServer
 
 	mu sync.Mutex
+	// commitMu orders strict evidence commits with Finish (see
+	// uploadStrict). Lock order: lifeMu, commitMu, mu.
+	commitMu sync.Mutex
 	// lifeMu serializes the calls that move the run's phase. Finish holds
 	// it, and not mu, while it merges and writes the evidence, so phase
 	// changes wait for it as they did when the write held mu, while
@@ -191,8 +211,15 @@ type Manager struct {
 	// the old holder (see leaseFencedLocked).
 	fenceMargin time.Duration
 	joinNonce   string
-	allowPause  bool
-	gates       map[string]verdict.Gate
+	// Strict profile (Options.ExecutionID); execID is empty otherwise.
+	execID     string
+	image      string
+	dataDigest []byte
+	owner      string
+	// receipts are the strict slots' committed uploads, by slot.
+	receipts   map[int]*uploadReceipt
+	allowPause bool
+	gates      map[string]verdict.Gate
 	// interrupted is set by Interrupt: the fleet verdict is then invalid.
 	interrupted bool
 	// uploads is a semaphore on concurrent evidence uploads.
@@ -359,6 +386,10 @@ func New(opts Options) *Manager {
 		maxUp:         opts.MaxUploadBytes,
 		maxSkew:       opts.MaxClockSkew,
 		joinNonce:     opts.JoinNonce,
+		execID:        opts.ExecutionID,
+		image:         opts.Image,
+		dataDigest:    bytes.Clone(opts.DataDigest),
+		owner:         opts.Owner,
 		allowPause:    opts.AllowPausedLoad,
 		gates:         opts.Gates,
 		uploads:       make(chan struct{}, upN),
@@ -375,6 +406,10 @@ func New(opts Options) *Manager {
 	// the operator set, and it then needs a moment to cancel its load. Its
 	// slot is handed on only once all three have passed, so the old and the
 	// new holder never send the same share of the load at once.
+	if m.execID != "" && m.owner == "" {
+		host, _ := os.Hostname()
+		m.owner = fmt.Sprintf("%s/%d", host, os.Getpid())
+	}
 	m.fenceMargin = leaseCheckEvery(m.hbEvery) + max(m.maxSkew, 0) + workerStopSlack
 	m.log.Store(base)
 	return m
@@ -429,11 +464,20 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		}
 	}
 	runID := planRunID(plan)
-	if err := checkRunID(runID); err != nil {
-		return err
-	}
-	if err := m.clearRunEvidence(runID); err != nil {
-		return err
+	if m.execID != "" {
+		// Strict: the execution id names the run, and the claim replaces
+		// the legacy clearing of an earlier run's evidence.
+		runID = m.execID
+		if err := m.admit(plan, sum, hard); err != nil {
+			return err
+		}
+	} else {
+		if err := checkRunID(runID); err != nil {
+			return err
+		}
+		if err := m.clearRunEvidence(runID); err != nil {
+			return err
+		}
 	}
 	if plan.Header == nil {
 		plan.Header = &planv0.Header{}
@@ -477,10 +521,23 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 // Queueing, the start instant and the phase change happen under one lock,
 // so a worker that registers meanwhile gets the frame exactly once. A full
 // inbox returns an error, queues nothing and leaves the phase validated.
+//
+// A strict execution publishes its start intent first: if that fails,
+// Start fails and no worker is told to start.
 func (m *Manager) Start(id Identity, runID string) error {
+	if err := Authorize(id, ActionStart); err != nil {
+		return err
+	}
+	m.lifeMu.Lock()
+	defer m.lifeMu.Unlock()
+	if m.execID != "" {
+		if err := m.writeStartIntent(runID); err != nil {
+			return err
+		}
+	}
 	var at time.Time
 	var workers int
-	err := m.mutate(id, ActionStart, runID, PhaseValidated, PhaseRunning, func() []delivery {
+	err := m.mutateLife(runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = m.now().Add(m.lead)
 		ds := m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return startFrame(w.scenario, at, m.hardEnd, m.budget)
@@ -640,6 +697,9 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 	if err == nil {
 		err = writeMerged(in, run)
 	}
+	if err == nil && in.strict != nil {
+		err = commitFinal(in, run, m.now())
+	}
 	m.mu.Lock()
 	m.finishing = false
 	if err != nil {
@@ -671,6 +731,9 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 
 // beginFinish checks that the run can finish and copies what it merges.
 func (m *Manager) beginFinish(runID string, partial bool) (*finishInput, error) {
+	// A strict commit under way lands before the uploads are copied.
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
@@ -866,6 +929,11 @@ func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, coll
 	}
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
+	return m.mutateLife(runID, from, to, collect, commit)
+}
+
+// mutateLife is mutate for a caller that holds lifeMu and has authorized.
+func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []delivery, commit func()) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {

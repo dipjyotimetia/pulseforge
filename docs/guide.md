@@ -694,6 +694,14 @@ The run id is the scenario's `name:` field. Object names carry it
 (`pulseforge-<run id>-controller`, `-worker`, `-scenarios`), so several runs
 can share a namespace.
 
+For CI, `provision --strict` renders a *strict execution* instead: an
+opaque execution id replaces the scenario name as the run id, the
+controller claims the execution once on a volume of its own, commits each
+worker's bundle and the final verdict there, and `pulseforge collect` reads
+the verdict back even after every pod is gone. Rerunning the same scenario
+never clears an earlier execution's evidence. See
+[strict executions](strict-execution.md).
+
 Security defaults:
 
 - **TLS.** `provision` generates a throwaway CA and a certificate for

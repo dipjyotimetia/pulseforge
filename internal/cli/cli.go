@@ -110,6 +110,7 @@ func newRoot() *cobra.Command {
 		withLogging(newWorker(), "worker"),
 		newCorrelator(),
 		newProvision(),
+		newCollect(),
 		newHistory(),
 		newImport(),
 		newMCP(),

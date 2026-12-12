@@ -41,6 +41,11 @@ type Manifest struct {
 	// Sensitive is true when the manifest holds a credential (a generated
 	// TLS private key or a minted join token); write it owner-only.
 	Sensitive bool
+	// ExecutionID is the strict execution the manifest runs, or "".
+	ExecutionID string
+	// Purge deletes a strict execution's evidence claim. Run it only after
+	// `pulseforge collect` exported the evidence.
+	Purge string
 }
 
 // ContainerResources overrides a container's requests and limits. Empty
@@ -357,11 +362,21 @@ type monitorSecretRef struct {
 // header is the comment block at the top of the manifest.
 func header(runID, ns string, m Manifest) []byte {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# PulseForge run %q in namespace %q.\n", runID, ns)
-	b.WriteString("# Apply with server-side apply (client-side apply fails for ConfigMaps over 256 KiB):\n")
-	b.WriteString("#   kubectl apply --server-side -f <this file>\n")
-	b.WriteString("# Delete every object of this run (copy the evidence first):\n")
-	fmt.Fprintf(&b, "#   %s\n", m.Cleanup)
+	if m.ExecutionID != "" {
+		fmt.Fprintf(&b, "# PulseForge strict execution %q in namespace %q.\n", m.ExecutionID, ns)
+		b.WriteString("# Submit create-only, so nothing of another execution is ever replaced:\n")
+		b.WriteString("#   kubectl create -f <this file>\n")
+		b.WriteString("# Delete the execution's compute objects (its evidence claim stays):\n")
+		fmt.Fprintf(&b, "#   %s\n", m.Cleanup)
+		b.WriteString("# Purge the evidence claim only after `pulseforge collect` exported it:\n")
+		fmt.Fprintf(&b, "#   %s\n", m.Purge)
+	} else {
+		fmt.Fprintf(&b, "# PulseForge run %q in namespace %q.\n", runID, ns)
+		b.WriteString("# Apply with server-side apply (client-side apply fails for ConfigMaps over 256 KiB):\n")
+		b.WriteString("#   kubectl apply --server-side -f <this file>\n")
+		b.WriteString("# Delete every object of this run (copy the evidence first):\n")
+		fmt.Fprintf(&b, "#   %s\n", m.Cleanup)
+	}
 	for _, w := range m.Warnings {
 		fmt.Fprintf(&b, "# WARNING: %s\n", w)
 	}
