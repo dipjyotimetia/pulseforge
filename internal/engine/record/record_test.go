@@ -169,9 +169,7 @@ func TestSnapshotConcurrent(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for _, p := range parts {
-		wg.Add(1)
-		go func(p *Recorder) {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := 0; i < 400; i++ {
 				p.Add("ops", 1)
 				p.Observe("op.latency_nano", 50_000+int64(i%10)*1_000)
@@ -180,18 +178,16 @@ func TestSnapshotConcurrent(t *testing.T) {
 					_ = p.Snapshot(int64(i), int64(i+1))
 				}
 			}
-		}(p)
+		})
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; i < 80; i++ {
 			m := Merge(parts...)
 			_ = m.Counters()
 			_ = m.Gauges()
 			_ = m.Histograms()
 		}
-	}()
+	})
 	wg.Wait()
 	merged := Merge(parts...)
 	if merged.Counters()["ops"] == 0 {

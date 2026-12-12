@@ -11,9 +11,7 @@ func TestUpdateBatchesUnderOneLock(t *testing.T) {
 	r := New()
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := 0; i < 1000; i++ {
 				r.Update(func(tx Tx) {
 					tx.Add("ops.total", 1)
@@ -22,7 +20,7 @@ func TestUpdateBatchesUnderOneLock(t *testing.T) {
 					tx.NoteMiss("queue_full")
 				})
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	c := r.Counters()

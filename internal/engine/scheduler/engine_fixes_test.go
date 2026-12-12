@@ -64,8 +64,7 @@ func TestQueueCeilingWaitIsReported(t *testing.T) {
 		MaxArrivals: 20, ExecutorCount: 4, QueueCap: 4, StartMono: start, EndMono: start + int64(200*time.Millisecond),
 		OnCeilingWait: func(Arrival) { mu.Lock(); waits++; mu.Unlock() },
 	}, clock, func(d Dispatch) {
-		wg.Add(1)
-		go func() { defer wg.Done(); time.Sleep(20 * time.Millisecond); d.Done() }()
+		wg.Go(func() { time.Sleep(20 * time.Millisecond); d.Done() })
 	})
 	wg.Wait()
 	if err != nil {

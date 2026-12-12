@@ -15,14 +15,14 @@ import (
 // closing r.jobs.
 func (r *runner) startExecutors() *sync.WaitGroup {
 	var wg sync.WaitGroup
+	jobs := r.jobs
 	for i := range r.cfg.Executors {
-		wg.Add(1)
-		go func(ch <-chan queuedArrival, rec *record.Recorder) {
-			defer wg.Done()
-			for q := range ch {
+		rec := r.lane(i)
+		wg.Go(func() {
+			for q := range jobs {
 				r.execute(rec, q)
 			}
-		}(r.jobs, r.lane(i))
+		})
 	}
 	return &wg
 }

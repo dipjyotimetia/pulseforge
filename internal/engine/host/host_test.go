@@ -115,15 +115,14 @@ func TestCreditWindowAndCancel(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func(id uint64) {
-			defer wg.Done()
+		id := uint64(i + 1)
+		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if _, err := p.Execute(ctx, port.ExecuteRequest{OpID: id, Kind: "hold"}); err != nil {
 				t.Errorf("execute: %v", err)
 			}
-		}(uint64(i + 1))
+		})
 	}
 	for i := 0; i < 2; i++ {
 		select {
