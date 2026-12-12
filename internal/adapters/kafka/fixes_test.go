@@ -95,9 +95,9 @@ func TestFranzTLSAndSASL(t *testing.T) {
 		t.Fatalf("prepare: %v %s", err, resp.GetErrorMessage())
 	}
 	defer s.Shutdown(ctx, &adapterv0.ShutdownRequest{})
-	s.mu.Lock()
-	b := s.broker
-	s.mu.Unlock()
+	s.h.mu.Lock()
+	b := s.h.broker
+	s.h.mu.Unlock()
 	if _, err := b.Produce(ctx, Record{Topic: "orders", Value: []byte("x")}); err != nil {
 		t.Fatalf("produce over TLS+SASL: %v", err)
 	}
@@ -107,9 +107,9 @@ func TestFranzTLSAndSASL(t *testing.T) {
 	defer pcancel()
 	resp, _ = bad.Prepare(pctx, &adapterv0.PrepareRequest{Config: cfg, Secrets: map[string]string{"sasl.password": "wrong"}})
 	if resp.GetReady() {
-		bad.mu.Lock()
-		bb := bad.broker
-		bad.mu.Unlock()
+		bad.h.mu.Lock()
+		bb := bad.h.broker
+		bad.h.mu.Unlock()
 		if _, err := bb.Produce(pctx, Record{Topic: "orders", Value: []byte("x")}); err == nil {
 			t.Fatal("produce with a wrong SASL password succeeded")
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,5 +176,56 @@ func TestExecuteCancel(t *testing.T) {
 		case <-timeout:
 			t.Fatal("timed out waiting for CANCELLED")
 		}
+	}
+}
+
+// countingBlock blocks until its context ends and counts its calls.
+type countingBlock struct {
+	blockHandler
+	calls atomic.Int32
+}
+
+func (h *countingBlock) Execute(ctx context.Context, op *adapterv0.Operation) (*adapterv0.Outcome, error) {
+	h.calls.Add(1)
+	return h.blockHandler.Execute(ctx, op)
+}
+
+// Regression: an op that runs past its deadline is TIMEOUT, not ERROR,
+// and one whose deadline passed before it was dispatched never reaches
+// the handler.
+func TestDeadlineIsTimeout(t *testing.T) {
+	h := &countingBlock{}
+	conn := serveBuf(t, h)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stream, err := adapterv0.NewAdapterClient(conn).Execute(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := []*adapterv0.ExecuteFrame{
+		{Frame: &adapterv0.ExecuteFrame_Credit{Credit: &adapterv0.Credit{WindowOps: 2}}},
+		{Frame: &adapterv0.ExecuteFrame_Op{Op: &adapterv0.Operation{OpId: 1, Kind: "echo", DeadlineMonoNano: time.Now().Add(-time.Second).UnixNano()}}},
+		{Frame: &adapterv0.ExecuteFrame_Op{Op: &adapterv0.Operation{OpId: 2, Kind: "echo", DeadlineMonoNano: time.Now().Add(20 * time.Millisecond).UnixNano()}}},
+	}
+	for _, f := range frames {
+		if err := stream.Send(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[uint64]adapterv0.Status{}
+	for len(got) < 2 {
+		fr, err := stream.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := fr.GetOutcome(); out != nil {
+			got[out.GetOpId()] = out.GetStatus()
+		}
+	}
+	if got[1] != adapterv0.Status_TIMEOUT || got[2] != adapterv0.Status_TIMEOUT {
+		t.Fatalf("statuses %v, want TIMEOUT for both", got)
+	}
+	if n := h.calls.Load(); n != 1 {
+		t.Fatalf("handler ran %d times, want 1 (the expired op must not run)", n)
 	}
 }

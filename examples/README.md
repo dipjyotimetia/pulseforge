@@ -8,7 +8,7 @@ socket ([contracts/adapter/v0](../contracts/adapter/v0/adapter.proto)):
 
 | Language | Path | Notes |
 | --- | --- | --- |
-| Go | [`echo-adapter/go`](echo-adapter/go/) | Hand-written against the generated stubs; the conformance suites and engine tests run it |
+| Go | [`echo-adapter/go`](echo-adapter/go/) | A [`pkg/adaptersdk`](../pkg/adaptersdk/doc.go) handler; the conformance suites and engine tests run it |
 | Python | [`echo-adapter/python`](echo-adapter/python/README.md) | Stubs from `make proto-python` |
 
 Run the Go one:
@@ -18,9 +18,10 @@ go build -o bin/echo-adapter ./examples/echo-adapter/go
 bin/echo-adapter -socket /tmp/pulseforge-echo.sock
 ```
 
-For a new Go adapter, start from [`pkg/adaptersdk`](../pkg/adaptersdk/doc.go)
-instead: it owns credits, sessions, cancellation and stream framing, so a
-handler only runs one operation. Check any adapter, in any language, against
+For a new Go adapter, start from the Go echo adapter:
+[`pkg/adaptersdk`](../pkg/adaptersdk/doc.go) owns credits, sessions,
+cancellation, deadlines and stream framing, so a handler only runs one
+operation. Check any adapter, in any language, against
 the contract with [`pkg/adapterkit`](../pkg/adapterkit/kit.go).
 
 ## Scenarios

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
@@ -277,7 +278,7 @@ func (acceptHook) OnProduceRecordPartitioned(r *kgo.Record, _ int32) {
 		return
 	}
 	if s, _ := r.Context.Value(stampKey{}).(*produceStamp); s != nil {
-		s.accepted.CompareAndSwap(0, monoNano())
+		s.accepted.CompareAndSwap(0, adaptersdk.MonoNano())
 	}
 }
 
