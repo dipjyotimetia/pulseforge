@@ -193,7 +193,7 @@ func tinyFiles(t *testing.T) (Files, verdict.Report) {
 		lat = int64(5_000_000)
 	)
 	rec := record.New()
-	for i := 0; i < n; i++ {
+	for range n {
 		rec.Observe(key, lat)
 		rec.Add(key, 1)
 	}

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -279,11 +279,12 @@ func slotsUsed(reqs []Request) int {
 		for _, c := range r.Captures {
 			hi = max(hi, c.Slot)
 		}
-		text := r.URL + r.Body
+		var text strings.Builder
+		text.WriteString(r.URL + r.Body)
 		for _, h := range r.Headers {
-			text += h[1]
+			text.WriteString(h[1])
 		}
-		for _, m := range slotRefRe.FindAllStringSubmatch(text, -1) {
+		for _, m := range slotRefRe.FindAllStringSubmatch(text.String(), -1) {
 			if v, err := strconv.Atoi(m[1]); err == nil {
 				hi = max(hi, v)
 			}
@@ -335,7 +336,7 @@ func (d Doc) hosts() []string {
 	for h := range set {
 		out = append(out, yamlScalar(h))
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	if len(out) == 0 {
 		out = []string{"127.0.0.1"}
 	}

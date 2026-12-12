@@ -7,7 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -192,7 +192,7 @@ func Flatten(fams []Family) []Series {
 		if extra != nil {
 			ls = append(ls, *extra)
 		}
-		sort.Slice(ls, func(i, j int) bool { return ls[i].Name < ls[j].Name })
+		slices.SortFunc(ls, func(a, b Label) int { return strings.Compare(a.Name, b.Name) })
 		out = append(out, Series{Labels: ls, Value: v})
 	}
 	for _, f := range fams {

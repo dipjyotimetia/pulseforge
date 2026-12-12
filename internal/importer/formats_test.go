@@ -182,7 +182,7 @@ func TestJMeterNamesCannotInjectKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(y, "\n") {
+	for line := range strings.SplitSeq(y, "\n") {
 		if strings.HasPrefix(line, "includes:") || strings.HasPrefix(line, "hardEnd: 999h") {
 			t.Fatalf("injected key %q in\n%s", line, y)
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -29,30 +30,28 @@ func TestDeliverThenAwaitCopiesBytes(t *testing.T) {
 }
 
 func TestAwaitThenDeliver(t *testing.T) {
-	e := New()
-	type result struct {
-		p   []byte
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		p, err := e.Await(context.Background(), "k", time.Second)
-		ch <- result{p, err}
-	}()
-	waitForWaiters(t, e, "k", 1)
-	if !e.Deliver("k", []byte("pong")) {
-		t.Fatal("Deliver rejected a key")
-	}
-	res := <-ch
-	if res.err != nil {
-		t.Fatal(res.err)
-	}
-	if string(res.p) != "pong" {
-		t.Fatalf("payload = %q, want pong", res.p)
-	}
-	if e.Stats().Matched != 1 {
-		t.Fatalf("Matched = %d", e.Stats().Matched)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := New()
+		ch := make(chan result, 1)
+		go func() {
+			p, err := e.Await(context.Background(), "k", time.Second)
+			ch <- result{p, err}
+		}()
+		waitForWaiters(t, e, "k", 1)
+		if !e.Deliver("k", []byte("pong")) {
+			t.Fatal("Deliver rejected a key")
+		}
+		res := <-ch
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		if string(res.p) != "pong" {
+			t.Fatalf("payload = %q, want pong", res.p)
+		}
+		if e.Stats().Matched != 1 {
+			t.Fatalf("Matched = %d", e.Stats().Matched)
+		}
+	})
 }
 
 func TestOrder(t *testing.T) {
@@ -76,59 +75,67 @@ func TestOrder(t *testing.T) {
 	})
 
 	t.Run("waiters", func(t *testing.T) {
-		e := New()
-		const key = "k"
-		out := make([]chan result, 2)
-		for i := range out {
-			out[i] = make(chan result, 1)
-			go func(i int) {
-				p, err := e.Await(context.Background(), key, 2*time.Second)
-				out[i] <- result{p, err}
-			}(i)
-			waitForWaiters(t, e, key, i+1)
-		}
-		if !e.Deliver(key, []byte("first")) || !e.Deliver(key, []byte("second")) {
-			t.Fatal("Deliver rejected a key")
-		}
-		want := []string{"first", "second"}
-		for i := range want {
-			select {
-			case got := <-out[i]:
-				if got.err != nil {
-					t.Fatal(got.err)
-				}
-				if string(got.p) != want[i] {
-					t.Fatalf("waiter %d got %q, want %s", i, got.p, want[i])
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatalf("waiter %d blocked", i)
+		synctest.Test(t, func(t *testing.T) {
+			e := New()
+			const key = "k"
+			out := make([]chan result, 2)
+			for i := range out {
+				out[i] = make(chan result, 1)
+				go func(i int) {
+					p, err := e.Await(context.Background(), key, 2*time.Second)
+					out[i] <- result{p, err}
+				}(i)
+				waitForWaiters(t, e, key, i+1)
 			}
-		}
+			if !e.Deliver(key, []byte("first")) || !e.Deliver(key, []byte("second")) {
+				t.Fatal("Deliver rejected a key")
+			}
+			want := []string{"first", "second"}
+			for i := range want {
+				select {
+				case got := <-out[i]:
+					if got.err != nil {
+						t.Fatal(got.err)
+					}
+					if string(got.p) != want[i] {
+						t.Fatalf("waiter %d got %q, want %s", i, got.p, want[i])
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("waiter %d blocked", i)
+				}
+			}
+		})
 	})
 }
 
 func TestTimeoutLeavesLaterPayload(t *testing.T) {
-	e := New()
-	_, err := e.Await(context.Background(), "k", 15*time.Millisecond)
-	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("err = %v, want ErrTimeout", err)
-	}
-	if e.Stats().Expired == 0 {
-		t.Fatal("Expired was not incremented")
-	}
-	if !e.Deliver("k", []byte("later")) {
-		t.Fatal("Deliver rejected a key")
-	}
-	got, err := e.Await(context.Background(), "k", time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "later" {
-		t.Fatalf("payload = %q, want later", got)
-	}
-	if e.Stats().Matched != 1 || e.Stats().Expired != 1 {
-		t.Fatalf("stats = %+v", e.Stats())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := New()
+		start := time.Now()
+		_, err := e.Await(context.Background(), "k", 15*time.Millisecond)
+		if !errors.Is(err, ErrTimeout) {
+			t.Fatalf("err = %v, want ErrTimeout", err)
+		}
+		if waited := time.Since(start); waited != 15*time.Millisecond {
+			t.Fatalf("Await timed out after %s, want 15ms", waited)
+		}
+		if e.Stats().Expired == 0 {
+			t.Fatal("Expired was not incremented")
+		}
+		if !e.Deliver("k", []byte("later")) {
+			t.Fatal("Deliver rejected a key")
+		}
+		got, err := e.Await(context.Background(), "k", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "later" {
+			t.Fatalf("payload = %q, want later", got)
+		}
+		if e.Stats().Matched != 1 || e.Stats().Expired != 1 {
+			t.Fatalf("stats = %+v", e.Stats())
+		}
+	})
 }
 
 func TestNonPositiveTimeout(t *testing.T) {
@@ -146,36 +153,38 @@ func TestNonPositiveTimeout(t *testing.T) {
 }
 
 func TestCancelUnblocks(t *testing.T) {
-	e := New()
-	ctx, cancel := context.WithCancel(context.Background())
-	errc := make(chan error, 1)
-	go func() {
-		_, err := e.Await(ctx, "k", time.Minute)
-		errc <- err
-	}()
-	waitForWaiters(t, e, "k", 1)
-	cancel()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
+	synctest.Test(t, func(t *testing.T) {
+		e := New()
+		ctx, cancel := context.WithCancel(context.Background())
+		errc := make(chan error, 1)
+		go func() {
+			_, err := e.Await(ctx, "k", time.Minute)
+			errc <- err
+		}()
+		waitForWaiters(t, e, "k", 1)
+		cancel()
+		select {
+		case err := <-errc:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Await did not return after cancel")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Await did not return after cancel")
-	}
-	if e.Stats().Expired != 0 {
-		t.Fatalf("Expired = %d after cancel", e.Stats().Expired)
-	}
-	if !e.Deliver("k", []byte("after")) {
-		t.Fatal("Deliver rejected a key")
-	}
-	got, err := e.Await(context.Background(), "k", time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "after" {
-		t.Fatalf("payload = %q, want after", got)
-	}
+		if e.Stats().Expired != 0 {
+			t.Fatalf("Expired = %d after cancel", e.Stats().Expired)
+		}
+		if !e.Deliver("k", []byte("after")) {
+			t.Fatal("Deliver rejected a key")
+		}
+		got, err := e.Await(context.Background(), "k", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "after" {
+			t.Fatalf("payload = %q, want after", got)
+		}
+	})
 }
 
 func TestCancelledContextWithQueuedPayload(t *testing.T) {
@@ -248,25 +257,28 @@ type result struct {
 	err error
 }
 
+// waitForWaiters waits until every other goroutine in the synctest bubble
+// is blocked, then checks that n Awaits on key are parked. It must run
+// inside synctest.Test.
 func waitForWaiters(t *testing.T, e *Engine, key string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		e.mu.Lock()
-		got := len(e.waiters[key])
-		e.mu.Unlock()
-		if got >= n {
-			return
-		}
-		time.Sleep(time.Millisecond)
+	synctest.Wait()
+	e.mu.Lock()
+	got := len(e.waiters[key])
+	e.mu.Unlock()
+	if got != n {
+		t.Fatalf("%d waiters parked on %q, want %d", got, key, n)
 	}
-	t.Fatalf("timed out waiting for %d waiters on %q", n, key)
 }
 
 func TestDeliverRefusesPastQueueCap(t *testing.T) {
+	synctest.Test(t, testDeliverRefusesPastQueueCap)
+}
+
+func testDeliverRefusesPastQueueCap(t *testing.T) {
 	e := New()
 	e.SetMaxQueuedBytes(3 * (64 + 4))
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if !e.Deliver(fmt.Sprintf("k%d", i), []byte("abcd")) {
 			t.Fatalf("delivery %d refused under the cap", i)
 		}
@@ -290,12 +302,9 @@ func TestDeliverRefusesPastQueueCap(t *testing.T) {
 		p, _ := e.Await(context.Background(), "w", 5*time.Second)
 		done <- p
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for !e.Deliver("w", []byte("direct")) {
-		if time.Now().After(deadline) {
-			t.Fatal("waiter never took the payload")
-		}
-		time.Sleep(time.Millisecond)
+	waitForWaiters(t, e, "w", 1)
+	if !e.Deliver("w", []byte("direct")) {
+		t.Fatal("waiter did not take the payload")
 	}
 	if p := <-done; string(p) != "direct" {
 		t.Fatalf("payload %q", p)

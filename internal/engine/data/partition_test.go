@@ -33,7 +33,7 @@ func TestSharedPartitionGivesEveryShardEveryRow(t *testing.T) {
 	}
 	for _, rule := range []string{"none", "shared"} {
 		plan := &planv0.Plan{DataSources: []*planv0.DataSource{{Location: "ids.csv", Format: "csv", SelectionMode: "sequential", PartitionRule: rule}}}
-		for shard := uint32(0); shard < 3; shard++ {
+		for shard := range uint32(3) {
 			s, err := Load(plan, dir, shard, 3, 1)
 			if err != nil {
 				t.Fatal(err)

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -393,7 +393,7 @@ func writeRequest(b *strings.Builder, r *Request) {
 	if len(r.headers) > 0 {
 		b.WriteString("        headers:\n")
 		hs := append([][2]string(nil), r.headers...)
-		sort.SliceStable(hs, func(i, j int) bool { return hs[i][0] < hs[j][0] })
+		slices.SortStableFunc(hs, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
 		for _, h := range hs {
 			fmt.Fprintf(b, "          %s: %s\n", q(h[0]), q(h[1]))
 		}

@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -322,7 +321,7 @@ func jsonFind(v any, tok, at string) (string, bool) {
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			esc := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
 			if p, ok := jsonFind(x[k], tok, at+"/"+esc); ok {

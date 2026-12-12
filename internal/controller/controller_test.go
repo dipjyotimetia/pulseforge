@@ -229,10 +229,7 @@ func TestAssign(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Assign(%d,%d): %v", tc.workers, tc.scenarios, err)
 		}
-		wantLen := tc.workers
-		if tc.scenarios > tc.workers {
-			wantLen = tc.scenarios
-		}
+		wantLen := max(tc.scenarios, tc.workers)
 		if len(got) != wantLen {
 			t.Fatalf("Assign(%d,%d) len %d", tc.workers, tc.scenarios, len(got))
 		}
@@ -769,7 +766,7 @@ func TestAbortSendsStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sawAbort, sawStop bool
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		frame, err := stream.Recv()
 		if err != nil {
 			t.Fatal(err)
@@ -1042,7 +1039,7 @@ func TestStartFailsWhenInboxFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := m.workers["a"]
-	for i := 0; i < inboxDepth; i++ {
+	for range inboxDepth {
 		w.inbox.push(stopFrame("pad"))
 	}
 	err = m.Start(op, "demo")

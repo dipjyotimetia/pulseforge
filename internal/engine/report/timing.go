@@ -1,11 +1,12 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
 	"html"
 	"html/template"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -232,7 +233,7 @@ func stepsWhere(steps []phases.StepPhases, test func(phaseShares) (bool, float64
 			hits = append(hits, hit{s.Label(), share})
 		}
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].share > hits[j].share })
+	slices.SortStableFunc(hits, func(a, b hit) int { return cmp.Compare(b.share, a.share) })
 	var parts []string
 	for i, h := range hits {
 		if i == 3 {

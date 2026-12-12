@@ -17,14 +17,14 @@ import (
 func TestMergeIntervalsBoundedMemory(t *testing.T) {
 	const workers, intervals, series = 2, 60, 30
 	h := iev.NewLatencyHistogram()
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		h.RecordValue(int64(1_000_000 + i*1000))
 	}
 	parts := make([]IntervalPart, workers)
 	for w := range parts {
-		for i := 0; i < intervals; i++ {
+		for i := range intervals {
 			s := &evidencev0.IntervalSnapshot{StartUnixNano: int64(i) * int64(10*time.Second), EndUnixNano: int64(i+1) * int64(10*time.Second), Counters: &evidencev0.Counters{Values: map[string]uint64{"ops.total": 1}}}
-			for k := 0; k < series; k++ {
+			for k := range series {
 				m, _ := iev.ToProto(fmt.Sprintf("s%d", k), h)
 				s.Histograms = append(s.Histograms, m)
 			}

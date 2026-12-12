@@ -17,10 +17,11 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,9 +224,7 @@ func Build(in Input) *Summary {
 		}
 	}
 	secs := in.Duration.Seconds()
-	for k, m := range in.Digests {
-		s.Metrics[k] = m
-	}
+	maps.Copy(s.Metrics, in.Digests)
 	for k, h := range in.Histograms {
 		if h == nil {
 			continue
@@ -296,7 +295,7 @@ func scenarioNames(s *Summary) []string {
 			}
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -436,7 +435,7 @@ func checks(c map[string]uint64) []Check {
 		}
 		out = append(out, ch)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b Check) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -510,9 +509,7 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		if err := proto.Unmarshal(raw, &c); err != nil {
 			return nil, fmt.Errorf("counters.pb: %w", err)
 		}
-		for k, v := range c.GetValues() {
-			in.Counters[k] = v
-		}
+		maps.Copy(in.Counters, c.GetValues())
 	} else if raw, err := os.ReadFile(filepath.Join(dir, "counters.json")); err == nil {
 		if err := json.Unmarshal(raw, &in.Counters); err != nil {
 			return nil, fmt.Errorf("counters.json: %w", err)
@@ -588,7 +585,7 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 			for id := range fl.PerWorker {
 				ids = append(ids, id)
 			}
-			sort.Strings(ids)
+			slices.Sort(ids)
 			for _, id := range ids {
 				if p := fl.PerWorker[id]; !p.Uploaded && !p.Evicted {
 					in.MissingWorkers = append(in.MissingWorkers, id)
@@ -815,7 +812,7 @@ func latencyJSON(path string) (map[string]Metric, error) {
 	for k := range doc {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		d := doc[k]
 		out[k] = Metric{Count: d.Count, MinMs: ms(d.Min), MeanMs: ms(d.Mean), P50Ms: ms(d.P50), P90Ms: ms(d.P90), P95Ms: ms(d.P95), P99Ms: ms(d.P99), P999Ms: ms(d.P999), MaxMs: ms(d.Max)}

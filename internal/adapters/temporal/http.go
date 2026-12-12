@@ -244,8 +244,8 @@ func (e *apiError) Error() string {
 
 // IsNotFound reports a missing workflow or namespace.
 func IsNotFound(err error) bool {
-	var ae *apiError
-	return errors.As(err, &ae) && ae.Status == http.StatusNotFound
+	ae, ok := errors.AsType[*apiError](err)
+	return ok && ae.Status == http.StatusNotFound
 }
 
 func randomHex(n int) string {

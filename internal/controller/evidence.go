@@ -11,7 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -338,7 +338,7 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 	for id := range m.bundles {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	in := &finishInput{
 		plan:          m.plan,
 		gates:         m.gates,
@@ -516,7 +516,7 @@ func writeMergedHistograms(dir string, hists map[string]*hdr.Histogram) error {
 	for k := range hists {
 		series = append(series, k)
 	}
-	sort.Strings(series)
+	slices.Sort(series)
 	summary := make(map[string]SeriesSummary, len(hists))
 	for _, k := range series {
 		if !validSeries(k) {
@@ -588,7 +588,7 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 			sigs = append(sigs, sig)
 		}
 	}
-	sort.Strings(sigs)
+	slices.Sort(sigs)
 	for _, sig := range sigs {
 		fail(sig, float64(workerFailed[sig]))
 	}

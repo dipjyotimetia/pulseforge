@@ -3,7 +3,7 @@ package importer
 import (
 	"fmt"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -519,7 +519,7 @@ func headersOf(params jsVal, unknown func(string)) [][2]string {
 		return nil
 	}
 	keys := append([]string(nil), h.keys...)
-	sort.Strings(keys)
+	slices.Sort(keys)
 	var out [][2]string
 	for _, k := range keys {
 		out = append(out, [2]string{k, h.obj[k].text()})

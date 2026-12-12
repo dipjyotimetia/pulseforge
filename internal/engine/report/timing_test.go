@@ -202,7 +202,7 @@ func TestPhaseHints(t *testing.T) {
 func TestPhaseBarsSize(t *testing.T) {
 	for _, n := range []int{1, 5, 30} {
 		var b phases.Breakdown
-		for i := 0; i < n; i++ {
+		for i := range n {
 			b.Steps = append(b.Steps, phases.StepPhases{Scenario: "s", Step: "step-" + strconv.Itoa(i), Phases: []phases.Stat{{Phase: "waiting", Count: 1, Avg: float64(i+1) * 1e6}}})
 			b.Run = []phases.Stat{{Phase: "waiting", Count: 1, Avg: 1e6}}
 		}

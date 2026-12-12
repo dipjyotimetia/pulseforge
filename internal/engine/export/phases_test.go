@@ -180,7 +180,7 @@ func TestOpenMetricsExpositionWithExemplars(t *testing.T) {
 	// A later op in the same bucket replaces the exemplar; time.Now is used,
 	// so set one directly through the histogram for a fixed timestamp.
 	h, _ := r.duration.Load(stepKey{"browse", "get"})
-	h.(*Histogram).ObserveExemplar(int64(4500*time.Microsecond), tid, at)
+	h.ObserveExemplar(int64(4500*time.Microsecond), tid, at)
 
 	var buf bytes.Buffer
 	if err := WriteOpenMetrics(&buf, r.Gather()); err != nil {

@@ -4,7 +4,7 @@ package record
 
 import (
 	"maps"
-	"sort"
+	"slices"
 	"sync"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -220,7 +220,7 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 	for k := range hs {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	var hists []*evidencev0.Histogram
 	done := make([]*hdr.Histogram, 0, len(hs))
 	for _, k := range keys {
@@ -267,9 +267,7 @@ func (r *Recorder) Counters() map[string]uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[string]uint64, len(r.counters))
-	for k, v := range r.counters {
-		out[k] = v
-	}
+	maps.Copy(out, r.counters)
 	for _, l := range r.lanes {
 		for k, v := range l.Counters() {
 			out[k] += v
@@ -283,9 +281,7 @@ func (r *Recorder) Gauges() map[string]float64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[string]float64, len(r.gauges))
-	for k, v := range r.gauges {
-		out[k] = v
-	}
+	maps.Copy(out, r.gauges)
 	return out
 }
 
@@ -300,9 +296,7 @@ func (r *Recorder) Histograms() map[string]*hdr.Histogram {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[string]*hdr.Histogram, len(r.histograms))
-	for k, h := range r.histograms {
-		out[k] = h
-	}
+	maps.Copy(out, r.histograms)
 	// Only a series both sides recorded is copied, under the lock so the
 	// copy does not race the hot path.
 	cloned := map[string]bool{}
@@ -442,9 +436,7 @@ func (r *Recorder) Quantiles(percentiles ...float64) map[string]SeriesQuantiles 
 	// under both, so nothing here races the hot path.
 	r.mu.Lock()
 	hists := make(map[string]*hdr.Histogram, len(r.histograms))
-	for k, h := range r.histograms {
-		hists[k] = h
-	}
+	maps.Copy(hists, r.histograms)
 	lanes := r.lanes
 	if len(lanes) > 0 {
 		for k, h := range hists {

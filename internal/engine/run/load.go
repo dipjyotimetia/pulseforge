@@ -3,6 +3,7 @@ package run
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,9 +41,7 @@ func LoadBundle(dir string) (Bundle, error) {
 	if err := proto.Unmarshal(raw, &c); err != nil {
 		return Bundle{}, fmt.Errorf("counters.pb: %w", err)
 	}
-	for k, v := range c.GetValues() {
-		b.Counters[k] = v
-	}
+	maps.Copy(b.Counters, c.GetValues())
 	if raw, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
 		var info struct {
 			Start int64 `json:"start_unix_nano"`

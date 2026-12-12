@@ -3,6 +3,7 @@ package grpcadapter
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -45,9 +46,7 @@ func startHealth(t *testing.T, withReflection bool, opts ...grpc.ServerOption) s
 
 func jsonOp(target string, extra map[string]any) *adapterv0.Operation {
 	p := map[string]any{"target": target, "method": "/grpc.health.v1.Health/Check", "json": map[string]any{"service": "orders"}}
-	for k, v := range extra {
-		p[k] = v
-	}
+	maps.Copy(p, extra)
 	raw, _ := json.Marshal(p)
 	return &adapterv0.Operation{Kind: "unary", Payload: raw}
 }

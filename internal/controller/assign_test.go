@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -118,12 +119,7 @@ func TestAssignSlotsOpenLoopMatchesAssignWeighted(t *testing.T) {
 }
 
 func containsIndex(xs []uint32, x uint32) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(xs, x)
 }
 
 func TestAssignSlotsErrors(t *testing.T) {

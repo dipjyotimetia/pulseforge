@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
@@ -88,7 +89,7 @@ func (b *builder) diagf(n *yNode, code, field, format string, args ...any) {
 
 func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b := &builder{
-		plan:        &planv0.Plan{Header: &planv0.Header{ContractVersion: contractVersion}},
+		plan:        &planv0.Plan{Header: &planv0.Header{ContractVersion: contracts.Version}},
 		env:         env,
 		cardinality: 32,
 	}
@@ -1608,12 +1609,7 @@ func limitShown(n *yNode) string {
 var Measures = []string{"latency_nano", "service_nano", "ttfb_nano"}
 
 func knownMeasure(m string) bool {
-	for _, x := range Measures {
-		if x == m {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(Measures, m)
 }
 
 // timeStatistic reports whether a threshold statistic reads a time
@@ -1721,12 +1717,7 @@ var (
 )
 
 func oneOf(v string, set ...string) bool {
-	for _, s := range set {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(set, v)
 }
 
 func (b *builder) buildSecrets(doc *yNode) {
@@ -2038,7 +2029,7 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 		} else {
 			add(`,"headers":{`)
 			keys := append([]string(nil), hn.keys...)
-			sort.Strings(keys)
+			slices.Sort(keys)
 			for i, k := range keys {
 				v, ok := hn.vals[k].str()
 				if !ok {

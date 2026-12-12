@@ -127,7 +127,7 @@ func (s *Server) handleProducts(w http.ResponseWriter, r *http.Request) {
 	}
 	const per = 20
 	items := make([]product, 0, per)
-	for i := 0; i < per; i++ {
+	for i := range per {
 		id := ((page-1)*per+i)%catalogSize + 1
 		items = append(items, productByID(id))
 	}

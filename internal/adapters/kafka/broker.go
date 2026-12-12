@@ -109,17 +109,13 @@ func (m *memoryBroker) Consume(ctx context.Context, topic, group string) (<-chan
 
 func (m *memoryBroker) deliver(ctx context.Context, key cursorKey, out chan<- Record) {
 	defer close(out)
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		select {
-		case <-ctx.Done():
-			m.mu.Lock()
-			m.cond.Broadcast()
-			m.mu.Unlock()
-		case <-stop:
-		}
-	}()
+	// Wake the cond wait below when ctx ends.
+	stopWake := context.AfterFunc(ctx, func() {
+		m.mu.Lock()
+		m.cond.Broadcast()
+		m.mu.Unlock()
+	})
+	defer stopWake()
 
 	for {
 		m.mu.Lock()

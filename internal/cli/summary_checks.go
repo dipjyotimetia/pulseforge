@@ -1,9 +1,10 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
@@ -37,11 +38,8 @@ func writeFailures(w io.Writer, c map[string]uint64) {
 	for r := range totals {
 		reasons = append(reasons, r)
 	}
-	sort.Slice(reasons, func(i, j int) bool {
-		if totals[reasons[i]] != totals[reasons[j]] {
-			return totals[reasons[i]] > totals[reasons[j]]
-		}
-		return reasons[i] < reasons[j]
+	slices.SortFunc(reasons, func(a, b string) int {
+		return cmp.Or(cmp.Compare(totals[b], totals[a]), strings.Compare(a, b))
 	})
 	parts := make([]string, len(reasons))
 	for i, r := range reasons {
@@ -50,11 +48,8 @@ func writeFailures(w io.Writer, c map[string]uint64) {
 	fmt.Fprintf(w, "failures     %s\n", strings.Join(parts, ", "))
 	for _, r := range reasons {
 		steps := at[r]
-		sort.Slice(steps, func(i, j int) bool {
-			if steps[i].n != steps[j].n {
-				return steps[i].n > steps[j].n
-			}
-			return steps[i].name < steps[j].name
+		slices.SortFunc(steps, func(a, b entry) int {
+			return cmp.Or(cmp.Compare(b.n, a.n), strings.Compare(a.name, b.name))
 		})
 		for _, e := range steps {
 			fmt.Fprintf(w, "               %s at %s: %d\n", r, e.name, e.n)
@@ -78,7 +73,7 @@ func writeChecks(w io.Writer, c map[string]uint64) {
 			}
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	width := 0
 	for _, n := range names {
 		width = max(width, len(n))

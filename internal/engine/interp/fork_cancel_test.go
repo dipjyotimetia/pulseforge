@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -64,8 +65,13 @@ func execWithin(t *testing.T, plan *planv0.Plan, ad port.AdapterPort, limit time
 	return res
 }
 
+// The subtests run in synctest bubbles: the 5 s block op and the 50 ms slow
+// op take no real time, and a journey's duration is exact.
 func TestForkAbortCancelsSiblings(t *testing.T) {
-	t.Run("failed branch under fork policy abort", func(t *testing.T) {
+	run := func(name string, f func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) { synctest.Test(t, f) })
+	}
+	run("failed branch under fork policy abort", func(t *testing.T) {
 		ad := &branchAdapter{}
 		res := execWithin(t, forkPlan(1, 1, "block"), ad, 2*time.Second)
 		if res.Status != StatusFailed || res.FailureClass != 4 {
@@ -77,13 +83,13 @@ func TestForkAbortCancelsSiblings(t *testing.T) {
 			t.Fatalf("cut sibling left %d op samples", len(res.Ops))
 		}
 	})
-	t.Run("join policy abort over fork policy wait", func(t *testing.T) {
+	run("join policy abort over fork policy wait", func(t *testing.T) {
 		res := execWithin(t, forkPlan(0, 1, "block"), &branchAdapter{}, 2*time.Second)
 		if res.Status != StatusFailed || res.FailureClass != 4 {
 			t.Fatalf("status %s class %d, want failed class 4", res.Status, res.FailureClass)
 		}
 	})
-	t.Run("failed parent under fork policy abort", func(t *testing.T) {
+	run("failed parent under fork policy abort", func(t *testing.T) {
 		plan := basePlan(
 			&planv0.Step{Opcode: planv0.Opcode_FORK, TargetStep: 3, JoinPolicy: 1},
 			&planv0.Step{Opcode: planv0.Opcode_ASSERT, ExprId: 0, FailureClass: 5},
@@ -103,7 +109,7 @@ func TestForkAbortCancelsSiblings(t *testing.T) {
 			t.Fatalf("branch ops started %d, cancelled %d", ad.started.Load(), ad.cancelled.Load())
 		}
 	})
-	t.Run("policy wait lets siblings finish", func(t *testing.T) {
+	run("policy wait lets siblings finish", func(t *testing.T) {
 		ad := &branchAdapter{}
 		res := execWithin(t, forkPlan(0, 0, "slow"), ad, 2*time.Second)
 		if res.Status != StatusCompleted {

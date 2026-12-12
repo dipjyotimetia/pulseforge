@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -89,10 +89,7 @@ func Percentile(sorted []int64, p float64) int64 {
 	if len(sorted) == 0 {
 		return 0
 	}
-	idx := int(float64(len(sorted)-1) * p)
-	if idx < 0 {
-		idx = 0
-	}
+	idx := max(int(float64(len(sorted)-1)*p), 0)
 	return sorted[idx]
 }
 
@@ -110,8 +107,8 @@ func CompareLatency(arrivalsNS []int64, truth []TruthRecord, baselineNS int64, t
 	if len(service) < 10 {
 		return fmt.Errorf("too few truth samples: %d", len(service))
 	}
-	sort.Slice(arrivalsNS, func(i, j int) bool { return arrivalsNS[i] < arrivalsNS[j] })
-	sort.Slice(service, func(i, j int) bool { return service[i] < service[j] })
+	slices.Sort(arrivalsNS)
+	slices.Sort(service)
 
 	for _, p := range []float64{0.5, 0.9} {
 		a := Percentile(arrivalsNS, p)

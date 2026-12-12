@@ -10,9 +10,9 @@ import (
 func TestUpdateBatchesUnderOneLock(t *testing.T) {
 	r := New()
 	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
+	for range 8 {
 		wg.Go(func() {
-			for i := 0; i < 1000; i++ {
+			for range 1000 {
 				r.Update(func(tx Tx) {
 					tx.Add("ops.total", 1)
 					tx.Observe("s.get.latency_nano", 1_000_000)

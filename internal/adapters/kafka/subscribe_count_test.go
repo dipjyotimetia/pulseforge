@@ -22,7 +22,7 @@ import (
 // consumed (and, with franz, marked for commit) without any op seeing them.
 func TestSubscribeStopsAtCount(t *testing.T) {
 	c := startServer(t)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		out := produce(t, c, "produce", map[string]string{"topic": "orders", "key": "k", "value": "v"})
 		if out.GetStatus() != adapterv0.Status_OK {
 			t.Fatalf("produce %d: %s", i, out.GetStatus())

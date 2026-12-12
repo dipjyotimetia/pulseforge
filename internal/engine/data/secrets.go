@@ -2,13 +2,16 @@ package data
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -124,11 +127,39 @@ func (f FileResolver) Resolve(ctx context.Context, uri string) (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("file resolver: rejected path")
 	}
-	b, err := os.ReadFile(full)
+	// os.OpenInRoot also refuses a symlink under Dir that points outside it.
+	fh, err := os.OpenInRoot(root, clean)
+	if err != nil {
+		if symlinkEscapes(root, full) {
+			return "", fmt.Errorf("file resolver: rejected path")
+		}
+		if pe, ok := errors.AsType[*fs.PathError](err); ok {
+			pe.Op, pe.Path = "open", full
+		}
+		return "", err
+	}
+	defer fh.Close()
+	b, err := io.ReadAll(fh)
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimRight(string(b), "\r\n"), nil
+}
+
+// symlinkEscapes reports whether path, once symlinks are resolved, lies
+// outside root. It only picks the error message: os.OpenInRoot enforces
+// containment.
+func symlinkEscapes(root, path string) bool {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(realRoot, real)
+	return err != nil || !filepath.IsLocal(rel)
 }
 
 const redacted = "[REDACTED]"
@@ -144,7 +175,7 @@ func ScrubWriter(w io.Writer, secrets []string) io.WriteCloser {
 			seen = append(seen, s)
 		}
 	}
-	sort.Slice(seen, func(i, j int) bool { return len(seen[i]) > len(seen[j]) })
+	slices.SortFunc(seen, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	needles := make([][]byte, len(seen))
 	for i, s := range seen {
 		needles[i] = []byte(s)

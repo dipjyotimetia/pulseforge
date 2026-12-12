@@ -5,8 +5,9 @@
 package reasons
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
@@ -157,7 +158,7 @@ func Compute(in Input) []Reason {
 		out = append(out, Reason{Kind: KindFailover, Severity: Warn, Count: uint64(in.Failovers),
 			Message: humanize.Plural(uint64(in.Failovers), "worker failed", "workers failed") + " over to a replacement during the run."})
 	}
-	sort.SliceStable(out, func(a, b int) bool { return out[a].Severity.rank() < out[b].Severity.rank() })
+	slices.SortStableFunc(out, func(a, b Reason) int { return cmp.Compare(a.Severity.rank(), b.Severity.rank()) })
 	if in.ExitCode != 0 && !explains(out, in.ExitCode) {
 		out = append(out, Reason{Kind: KindUnexplained, Severity: severityFor(in.ExitCode),
 			Message: fmt.Sprintf("The run exited %d, but the evidence records no failed objective, validity signal or journey.", in.ExitCode)})
@@ -238,14 +239,12 @@ func Failures(c map[string]uint64) []Failure {
 		r, s, _ := strings.Cut(rest, "@")
 		out = append(out, Failure{Reason: r, Step: s, Count: v})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		if out[i].Reason != out[j].Reason {
-			return out[i].Reason < out[j].Reason
-		}
-		return out[i].Step < out[j].Step
+	slices.SortFunc(out, func(a, b Failure) int {
+		return cmp.Or(
+			cmp.Compare(b.Count, a.Count),
+			strings.Compare(a.Reason, b.Reason),
+			strings.Compare(a.Step, b.Step),
+		)
 	})
 	return out
 }

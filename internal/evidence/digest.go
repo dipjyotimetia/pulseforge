@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 )
 
 // FileDigest returns SHA-256 of file bytes.
@@ -30,7 +30,7 @@ func BundleDigest(memberDigests map[string][]byte) []byte {
 	for p := range memberDigests {
 		paths = append(paths, p)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	h := sha256.New()
 	for _, p := range paths {
 		_, _ = h.Write(memberDigests[p])

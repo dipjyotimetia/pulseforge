@@ -2,6 +2,7 @@ package mockserver
 
 import (
 	"context"
+	"maps"
 	"net"
 	"net/http"
 	"sync"
@@ -41,12 +42,8 @@ func New(cfg Config) (*Server, error) {
 	// Endpoints left out of a hand-built config behave as the defaults.
 	def := DefaultConfig()
 	eps := make(map[string]Endpoint, len(def.Endpoints))
-	for k, v := range def.Endpoints {
-		eps[k] = v
-	}
-	for k, v := range cfg.Endpoints {
-		eps[k] = v
-	}
+	maps.Copy(eps, def.Endpoints)
+	maps.Copy(eps, cfg.Endpoints)
 	cfg.Endpoints = eps
 	if cfg.QueueLimit == 0 {
 		cfg.QueueLimit = def.QueueLimit

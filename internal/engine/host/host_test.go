@@ -115,7 +115,7 @@ func TestCreditWindowAndCancel(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		id := uint64(i + 1)
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -125,7 +125,7 @@ func TestCreditWindowAndCancel(t *testing.T) {
 			}
 		})
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case <-g.started:
 		case <-time.After(2 * time.Second):
@@ -505,7 +505,7 @@ func TestCreditStarvationNotified(t *testing.T) {
 	if starved.Load() == 0 {
 		t.Fatal("credit starvation was not reported")
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-errCh; err != nil {
 			t.Fatal(err)
 		}

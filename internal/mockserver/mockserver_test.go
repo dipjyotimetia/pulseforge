@@ -69,7 +69,7 @@ func quantile(v []float64, q float64) float64 {
 func TestErrorRate(t *testing.T) {
 	b := newBehaviour(Config{Seed: 3, Endpoints: map[string]Endpoint{"x": {ErrorRate: 0.1}}})
 	fails := 0
-	for i := 0; i < 100_000; i++ {
+	for range 100_000 {
 		if _, f := b.draw("x"); f {
 			fails++
 		}

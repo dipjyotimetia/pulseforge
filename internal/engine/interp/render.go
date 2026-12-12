@@ -7,11 +7,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/syncmap"
 )
 
 // render writes template id into the capture arena. A template index past
@@ -162,23 +161,19 @@ func capturePointer(raw []byte, pointer string) (string, bool) {
 // maxRegexCache bounds the compiled capture patterns kept per process.
 const maxRegexCache = 1024
 
-var regexCache sync.Map // string -> *regexp.Regexp
+var regexCache = syncmap.NewBoundedCache[string, *regexp.Regexp](maxRegexCache)
 
 // regexValue matches a regular expression against the response body and
 // returns its first capture group, or the whole match without one.
 func regexValue(raw []byte, rule string) (string, bool) {
-	var re *regexp.Regexp
-	if v, ok := regexCache.Load(rule); ok {
-		re = v.(*regexp.Regexp)
-	} else {
+	re, ok := regexCache.Load(rule)
+	if !ok {
 		r, err := regexp.Compile(rule)
 		if err != nil {
 			return "", false
 		}
 		re = r
-		if regexCount.Add(1) <= maxRegexCache {
-			regexCache.Store(rule, r)
-		}
+		regexCache.Add(rule, r)
 	}
 	body, ok := bodyValue(raw)
 	if !ok {
@@ -193,8 +188,6 @@ func regexValue(raw []byte, rule string) (string, bool) {
 	}
 	return m[0], true
 }
-
-var regexCount atomic.Int64
 
 func jsonPointer(doc []byte, pointer string) (string, bool) {
 	cur, ok := decodeJSONNumbers(doc)

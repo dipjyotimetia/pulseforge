@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -77,7 +77,7 @@ func Parse(config map[string]string) (*Set, error) {
 	for k := range config {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		if !strings.HasPrefix(k, Prefix) {
 			continue

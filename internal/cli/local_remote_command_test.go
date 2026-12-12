@@ -34,7 +34,7 @@ func TestLocalRemoteCommandIsShellSafe(t *testing.T) {
 		"--register-timeout", "500ms", "--evidence-dir", filepath.Join(dir, "ev"), scenario}, &out, &errb)
 
 	var line string
-	for _, l := range strings.Split(errb.String(), "\n") {
+	for l := range strings.SplitSeq(errb.String(), "\n") {
 		if strings.Contains(l, "pulseforge worker --controller") {
 			line = strings.TrimSpace(l)
 		}

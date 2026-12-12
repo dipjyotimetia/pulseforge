@@ -3,7 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,7 +66,7 @@ func writeHuman(w io.Writer, s run.Summary) {
 		}
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		h := s.Histograms[k]
 		if h == nil || h.TotalCount() == 0 {
@@ -97,7 +97,7 @@ func breakdown(c map[string]uint64, prefix string) []string {
 			out = append(out, fmt.Sprintf("%s=%d", name, v))
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -196,7 +196,7 @@ func listHistory(w io.Writer, dir string) error {
 		for k := range rec.Metrics {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			m := rec.Metrics[k]
 			if m.NoSamples {

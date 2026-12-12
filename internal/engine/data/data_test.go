@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -20,7 +21,7 @@ func TestUniqueEightShards(t *testing.T) {
 	dir := t.TempDir()
 	var b strings.Builder
 	b.WriteString("id,name\n")
-	for i := 0; i < 80; i++ {
+	for i := range 80 {
 		fmt.Fprintf(&b, "user-%02d,row\n", i)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "users.csv"), []byte(b.String()), 0o644); err != nil {
@@ -33,7 +34,7 @@ func TestUniqueEightShards(t *testing.T) {
 		PartitionRule: "shard",
 	}}}
 	seen := map[string]int{}
-	for shard := uint32(0); shard < 8; shard++ {
+	for shard := range uint32(8) {
 		s, err := Load(plan, dir, shard, 8, 99)
 		if err != nil {
 			t.Fatal(err)
@@ -210,7 +211,7 @@ func TestJSONLAndRandom(t *testing.T) {
 	}
 	defer a.Close()
 	defer b.Close()
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		ra, err := a.Next(0)
 		if err != nil {
 			t.Fatal(err)
@@ -297,6 +298,40 @@ func TestSecrets(t *testing.T) {
 	}
 }
 
+func TestFileResolverRejectsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.WriteFile(outside, []byte("leaked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "secrets")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "db")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	got, err := (FileResolver{Dir: dir}).Resolve(context.Background(), "secret://file/db")
+	if err == nil {
+		t.Fatalf("file resolver followed a symlink out of Dir and read %q", got)
+	}
+	if !strings.Contains(err.Error(), "rejected path") {
+		t.Fatalf("err = %v, want a rejected path error", err)
+	}
+
+	// A symlink that stays inside Dir still resolves.
+	if err := os.WriteFile(filepath.Join(dir, "real"), []byte("inside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = (FileResolver{Dir: dir}).Resolve(context.Background(), "secret://file/alias")
+	if err != nil || got != "inside" {
+		t.Fatalf("inside symlink resolve %q %v", got, err)
+	}
+}
+
 func TestTeardownAll(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -362,14 +397,14 @@ func TestReloadDuringNext(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			if _, err := s.Next(0); err != nil {
 				t.Error(err)
 				return
 			}
 		}
 	}()
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		if err := s.Reload(); err != nil {
 			t.Fatal(err)
 		}
@@ -399,14 +434,14 @@ func TestReloadDuringNextCycle(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 2000; i++ {
+		for range 2000 {
 			if _, err := s.Next(0); err != nil {
 				t.Error(err)
 				return
 			}
 		}
 	}()
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		if err := s.Reload(); err != nil {
 			t.Fatal(err)
 		}
@@ -440,7 +475,7 @@ func TestCycleAndColumnOrder(t *testing.T) {
 		t.Fatalf("columns %s", got)
 	}
 	var users []string
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		row, err := set.Next(0)
 		if err != nil {
 			t.Fatal(err)
@@ -531,6 +566,10 @@ func TestGeneratorLazyAndSharded(t *testing.T) {
 // Teardown hooks ignore the caller's cancellation but keep its deadline,
 // so the engine's teardown budget bounds a hook that hangs.
 func TestTeardownAllKeepsDeadline(t *testing.T) {
+	synctest.Test(t, testTeardownAllKeepsDeadline)
+}
+
+func testTeardownAllKeepsDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	var sawDeadline bool
@@ -545,8 +584,8 @@ func TestTeardownAllKeepsDeadline(t *testing.T) {
 	}}}}
 	start := time.Now()
 	err := l.TeardownAll(ctx)
-	if took := time.Since(start); took > 2*time.Second {
-		t.Fatalf("teardown took %s: the hook did not see the deadline", took)
+	if took := time.Since(start); took != 50*time.Millisecond {
+		t.Fatalf("teardown took %s, want 50ms: the hook did not see the deadline", took)
 	}
 	if !sawDeadline || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline seen %t, err %v", sawDeadline, err)

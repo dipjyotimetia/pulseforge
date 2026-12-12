@@ -56,9 +56,8 @@ func (g *Generator) Run(ctx context.Context, startAt ...time.Time) ([]int64, err
 			case <-time.After(delay):
 			}
 		}
-		wg.Add(1)
-		go func(intended time.Time, intendedMono int64) {
-			defer wg.Done()
+		intendedMono := intended.UnixNano()
+		wg.Go(func() {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.URL, nil)
 			if err != nil {
 				return
@@ -78,7 +77,7 @@ func (g *Generator) Run(ctx context.Context, startAt ...time.Time) ([]int64, err
 			mu.Lock()
 			lat = append(lat, arr)
 			mu.Unlock()
-		}(intended, intended.UnixNano())
+		})
 	}
 	wg.Wait()
 	return lat, nil

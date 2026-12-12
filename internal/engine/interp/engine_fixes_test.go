@@ -3,6 +3,7 @@ package interp
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -29,6 +30,10 @@ func (h hangAdapter) Execute(ctx context.Context, req port.ExecuteRequest) (*ada
 // An op step without a timeout is bounded by the session's default, so a
 // target that never answers fails the op instead of hanging the journey.
 func TestDefaultOpTimeoutBoundsUntimedSteps(t *testing.T) {
+	synctest.Test(t, testDefaultOpTimeoutBoundsUntimedSteps)
+}
+
+func testDefaultOpTimeoutBoundsUntimedSteps(t *testing.T) {
 	plan := basePlan(
 		&planv0.Step{Opcode: planv0.Opcode_OP, Kind: "http", FailureClass: 1},
 		&planv0.Step{Opcode: planv0.Opcode_END},
@@ -39,8 +44,8 @@ func TestDefaultOpTimeoutBoundsUntimedSteps(t *testing.T) {
 		res, _ := Execute(context.Background(), Request{Plan: plan, Adapter: ad, OpTimeout: 50 * time.Millisecond})
 		done <- res
 	}()
-	if d := <-ad.deadline; d <= 0 || d > time.Second {
-		t.Fatalf("op context deadline in %s, want about 50ms", d)
+	if d := <-ad.deadline; d != 50*time.Millisecond {
+		t.Fatalf("op context deadline in %s, want 50ms", d)
 	}
 	select {
 	case res := <-done:
@@ -55,8 +60,8 @@ func TestDefaultOpTimeoutBoundsUntimedSteps(t *testing.T) {
 	ad = hangAdapter{deadline: make(chan time.Duration, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { _, _ = Execute(ctx, Request{Plan: plan, Adapter: ad}) }()
-	if d := <-ad.deadline; d < 50*time.Second || d > DefaultOpTimeout {
-		t.Fatalf("default deadline in %s, want about %s", d, DefaultOpTimeout)
+	if d := <-ad.deadline; d != DefaultOpTimeout {
+		t.Fatalf("default deadline in %s, want %s", d, DefaultOpTimeout)
 	}
 	cancel()
 	ad = hangAdapter{deadline: make(chan time.Duration, 1)}
@@ -83,7 +88,7 @@ func TestPauseRangeIsDeterministicAndInRange(t *testing.T) {
 		return time.Duration(clock.Mono())
 	}
 	seen := map[time.Duration]bool{}
-	for a := int64(0); a < 50; a++ {
+	for a := range int64(50) {
 		d := pause(a)
 		if d < lo || d > hi {
 			t.Fatalf("arrival %d paused %s, outside [%s, %s]", a, d, lo, hi)

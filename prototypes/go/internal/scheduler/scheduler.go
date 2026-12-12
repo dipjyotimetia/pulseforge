@@ -86,7 +86,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 
 	var (
 		attempted, completed, dropped, cancelled uint64
-		inFlight                                 int64
+		inFlight                                 atomic.Int64
 	)
 
 	perWorker := make([]WorkerHistograms, cfg.Workers)
@@ -117,10 +117,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 						return
 					}
 					started := time.Now()
-					lagNs := started.Sub(j.scheduled).Nanoseconds()
-					if lagNs < 0 {
-						lagNs = 0
-					}
+					lagNs := max(started.Sub(j.scheduled).Nanoseconds(), 0)
 					_ = h.SchedulerLag.RecordValue(lagNs)
 
 					opCtx := runCtx
@@ -134,7 +131,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 						opCancel()
 					}
 					finished := time.Now()
-					atomic.AddInt64(&inFlight, -1)
+					inFlight.Add(-1)
 
 					if err != nil {
 						if opCtx.Err() != nil {
@@ -143,10 +140,7 @@ func Run(ctx context.Context, cfg Config) (Report, error) {
 						continue
 					}
 					atomic.AddUint64(&completed, 1)
-					latNs := finished.Sub(j.scheduled).Nanoseconds()
-					if latNs < 0 {
-						latNs = 0
-					}
+					latNs := max(finished.Sub(j.scheduled).Nanoseconds(), 0)
 					_ = h.ArrivalLat.RecordValue(latNs)
 				}
 			}
@@ -197,18 +191,18 @@ arrivals:
 		}
 
 		atomic.AddUint64(&attempted, 1)
-		if atomic.LoadInt64(&inFlight) >= int64(cfg.MaxInflight) {
+		if inFlight.Load() >= int64(cfg.MaxInflight) {
 			atomic.AddUint64(&dropped, 1)
 			continue
 		}
-		atomic.AddInt64(&inFlight, 1)
+		inFlight.Add(1)
 		select {
 		case jobs <- job{scheduled: next, seq: attempted}:
 		case <-runCtx.Done():
-			atomic.AddInt64(&inFlight, -1)
+			inFlight.Add(-1)
 		default:
 			atomic.AddUint64(&dropped, 1)
-			atomic.AddInt64(&inFlight, -1)
+			inFlight.Add(-1)
 		}
 	}
 
@@ -289,7 +283,7 @@ func readRSS() int64 {
 	if err != nil {
 		return 0
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if strings.HasPrefix(line, "VmRSS:") {
 			fields := strings.Fields(line)
 			if len(fields) >= 2 {

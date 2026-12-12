@@ -35,7 +35,7 @@ func TestDefaultGatesUseScheduledDenominator(t *testing.T) {
 func TestExitCodesAndReports(t *testing.T) {
 	const key = "browse.fetch.latency_nano"
 	h := iev.NewLatencyHistogram()
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		if err := h.RecordValue(5_000_000); err != nil {
 			t.Fatal(err)
 		}
@@ -193,7 +193,7 @@ func TestStatisticsWindowsAndEmpty(t *testing.T) {
 
 func TestLagGateOnFewSamples(t *testing.T) {
 	h := iev.NewLatencyHistogram()
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		_ = h.RecordValue(100_000)
 	}
 	_ = h.RecordValue(50_000_000) // one cold-start outlier

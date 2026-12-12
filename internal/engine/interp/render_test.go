@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -250,18 +251,20 @@ func TestMemoryCorrelatorAwait(t *testing.T) {
 		}
 	})
 	t.Run("cancelled while waiting", func(t *testing.T) {
-		m := NewMemoryCorrelator()
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() {
-			_, err := m.Await(ctx, "k", time.Hour)
-			done <- err
-		}()
-		waitForWaiter(t, m, "k")
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("got %v, want context.Canceled", err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			m := NewMemoryCorrelator()
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() {
+				_, err := m.Await(ctx, "k", time.Hour)
+				done <- err
+			}()
+			waitForWaiter(t, m, "k")
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v, want context.Canceled", err)
+			}
+		})
 	})
 	t.Run("nil correlator", func(t *testing.T) {
 		var m *MemoryCorrelator
@@ -273,20 +276,16 @@ func TestMemoryCorrelatorAwait(t *testing.T) {
 	})
 }
 
-// waitForWaiter blocks until an Await on key is parked in m.
+// waitForWaiter waits until every other goroutine in the synctest bubble is
+// blocked, then checks that an Await on key is parked in m. It must run
+// inside synctest.Test.
 func waitForWaiter(t *testing.T, m *MemoryCorrelator, key string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		m.mu.Lock()
-		n := len(m.waiters[key])
-		m.mu.Unlock()
-		if n > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no waiter parked")
-		}
-		time.Sleep(time.Millisecond)
+	synctest.Wait()
+	m.mu.Lock()
+	n := len(m.waiters[key])
+	m.mu.Unlock()
+	if n == 0 {
+		t.Fatal("no waiter parked")
 	}
 }

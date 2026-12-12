@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -137,15 +138,9 @@ func prepareAdapters(ctx context.Context, cfg Config, ports map[string]port.Adap
 			return err
 		}
 		merged := make(map[string]string, len(base)+len(opts))
-		for k, v := range base {
-			merged[k] = v
-		}
-		for k, v := range opts {
-			merged[k] = v
-		}
-		for k, v := range extra[name] {
-			merged[k] = v
-		}
+		maps.Copy(merged, base)
+		maps.Copy(merged, opts)
+		maps.Copy(merged, extra[name])
 		if name == "http" && !planUsesBind(cfg.Plan) {
 			merged["captures"] = "on_rules"
 		}
@@ -188,7 +183,7 @@ func startKafka(ctx context.Context, cfg Config, h *host.Host, allow map[string]
 		}
 		prep["broker"] = "memory"
 	} else {
-		for _, b := range strings.Split(brokers, ",") {
+		for b := range strings.SplitSeq(brokers, ",") {
 			b = strings.TrimSpace(b)
 			if b == "" {
 				continue

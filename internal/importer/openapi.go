@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -156,7 +156,7 @@ func OpenAPI(text string) (string, error) {
 	for n := range o.notes {
 		notes = append(notes, "not imported: "+n)
 	}
-	sort.Strings(notes)
+	slices.Sort(notes)
 	doc.Notes = append([]string{"Imported from OpenAPI: one step per operation. Order the steps into a journey and set the workload."}, notes...)
 	return doc.YAML(), nil
 }

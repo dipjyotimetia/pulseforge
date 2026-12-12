@@ -1,11 +1,12 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -60,10 +61,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 				continue
 			}
 			st := s.GetStartUnixNano() + int64(p.Offset)
-			en := s.GetEndUnixNano() + int64(p.Offset)
-			if en < st {
-				en = st
-			}
+			en := max(s.GetEndUnixNano()+int64(p.Offset), st)
 			all = append(all, shifted{st, en, s, p.Worker})
 			if en > st {
 				widths = append(widths, en-st)
@@ -75,7 +73,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	}
 	width := int64(10 * time.Second)
 	if len(widths) > 0 {
-		sort.Slice(widths, func(i, j int) bool { return widths[i] < widths[j] })
+		slices.Sort(widths)
 		// The upper median: each worker's last interval is partial.
 		width = widths[len(widths)/2]
 	}
@@ -114,7 +112,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(a, b int) bool { return idxs[order[a]] < idxs[order[b]] })
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(idxs[a], idxs[b]) })
 
 	out := make([]*evidencev0.IntervalSnapshot, 0, maxIdx+1)
 	next := 0
@@ -158,7 +156,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 		for k := range hists {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		snap := &evidencev0.IntervalSnapshot{
 			StartUnixNano: start,
 			EndUnixNano:   end,

@@ -302,8 +302,7 @@ func TestMemoryCopiesAndGroups(t *testing.T) {
 		}
 	}
 
-	liveCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	liveCtx := t.Context()
 	live, err := b.Consume(liveCtx, "later", "g")
 	if err != nil {
 		t.Fatal(err)

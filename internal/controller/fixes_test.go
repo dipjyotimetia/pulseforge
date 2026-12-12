@@ -92,7 +92,7 @@ func TestCommandsSurviveWorkerThatDoesNotRead(t *testing.T) {
 	if err := m.Start(op, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3*inboxDepth; i++ {
+	for i := range 3 * inboxDepth {
 		var err error
 		if i%2 == 0 {
 			err = m.Pause(op, "demo")
@@ -244,7 +244,7 @@ func TestJoinTokenExpiryNonceAndCap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		if err := reg(good, "extra-"+string(rune('a'+i))); status.Code(err) != codes.ResourceExhausted {
 			t.Fatalf("join past the expected count: %v", err)
 		}

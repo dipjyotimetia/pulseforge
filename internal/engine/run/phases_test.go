@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -85,9 +86,7 @@ func (a *phaseAdapter) Execute(_ context.Context, req port.ExecuteRequest) (*ada
 	n := a.n.Add(1)
 	start := req.Clock.Mono()
 	phases := make(map[string]int64, len(fakePhaseNanos)+1)
-	for k, v := range fakePhaseNanos {
-		phases[k] = v
-	}
+	maps.Copy(phases, fakePhaseNanos)
 	phases[fmt.Sprintf("x%02d", n%12)] = 7_000
 	end := req.Clock.Mono()
 	return &adapterv0.Outcome{

@@ -13,7 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,7 +327,7 @@ func TestHistogramBuckets(t *testing.T) {
 		})
 	}
 	for _, b := range [][]float64{DurationBuckets, LagBuckets, JourneyBuckets} {
-		if !sort.Float64sAreSorted(b) {
+		if !slices.IsSorted(b) {
 			t.Fatalf("bounds not ascending: %v", b)
 		}
 	}
@@ -456,7 +456,7 @@ func decodeWriteRequest(t *testing.T, b []byte) []decodedSeries {
 				}
 			}
 		}
-		if !sort.StringsAreSorted(order) {
+		if !slices.IsSorted(order) {
 			t.Fatalf("labels not sorted: %v", order)
 		}
 		out = append(out, s)
@@ -628,7 +628,7 @@ func TestRawNeverBlocksAndCountsDrops(t *testing.T) {
 	}
 	const n = RawBuffer * 3
 	start := time.Now()
-	for i := 0; i < n; i++ {
+	for range n {
 		w.Write(RawRecord{TS: time.Now(), Scenario: "s"})
 	}
 	if time.Since(start) > 30*time.Second {
@@ -658,7 +658,7 @@ func TestRawSampleRate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 10000; i++ {
+	for range 10000 {
 		w.Write(RawRecord{})
 	}
 	_ = w.Close()
@@ -700,9 +700,9 @@ func TestCPUSampler(t *testing.T) {
 func TestRegistryConcurrent(t *testing.T) {
 	r := NewRegistry("r", "w")
 	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
+	for range 8 {
 		wg.Go(func() {
-			for i := 0; i < 1000; i++ {
+			for i := range 1000 {
 				r.ObserveRequest(Request{Scenario: "s", Step: "x", Status: "200", LatencyNanos: int64(i)})
 				r.AddInFlight(1)
 				r.AddInFlight(-1)

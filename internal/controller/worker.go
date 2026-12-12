@@ -720,12 +720,12 @@ func (s *workerSession) once(ctx context.Context) (delivered bool, err error) {
 	}
 	// Cancelling the request context alone does not always wake a Receive
 	// blocked on an open HTTP/2 stream; closing the stream does.
+	// The deferred cancel always fires this, so it needs no stop.
 	closed := make(chan struct{})
-	go func() {
+	context.AfterFunc(sctx, func() {
 		defer close(closed)
-		<-sctx.Done()
 		_ = stream.Close()
-	}()
+	})
 	defer func() { cancel(); <-closed }()
 	hbDone := make(chan struct{})
 	go func() {

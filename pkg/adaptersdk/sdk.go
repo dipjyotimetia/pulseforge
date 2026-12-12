@@ -332,13 +332,11 @@ func (st *execLoop) drain() {
 		st.inFlight++
 		st.mu.Unlock()
 
-		st.wg.Add(1)
-		go st.run(op, opCtx, opCancel)
+		st.wg.Go(func() { st.run(op, opCtx, opCancel) })
 	}
 }
 
 func (st *execLoop) run(op *adapterv0.Operation, opCtx context.Context, opCancel context.CancelFunc) {
-	defer st.wg.Done()
 	dispatched := MonoNano()
 	var outcome *adapterv0.Outcome
 	if PastDeadline(op.GetDeadlineMonoNano()) {

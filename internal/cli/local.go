@@ -494,10 +494,7 @@ func workerPassThrough(duration time.Duration, allows []string, allowHigh bool, 
 }
 
 func defaultProcesses() int {
-	n := min(runtime.NumCPU(), 8)
-	if n < 1 {
-		n = 1
-	}
+	n := max(min(runtime.NumCPU(), 8), 1)
 	return n
 }
 

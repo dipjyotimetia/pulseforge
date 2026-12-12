@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -103,7 +102,7 @@ func (b *builder) buildAdapters(doc *yNode) {
 		return
 	}
 	names := append([]string(nil), n.keys...)
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, name := range names {
 		field := "adapters." + name
 		node := n.vals[name]
@@ -338,7 +337,7 @@ func (b *builder) payloadSegments(n *yNode, slots uint32, field string) []*planv
 	}
 	var segs []*planv0.TemplateSegment
 	keys := append([]string(nil), n.keys...)
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		if reservedPayloadKeys[k] {
 			b.diagf(n.vals[k], "PF009", field+"."+k, "payload.%s is set by the step's own %s field", k, k)
@@ -390,7 +389,7 @@ func (b *builder) payloadValue(n *yNode, slots uint32, field string, depth int) 
 	case yMap:
 		segs := []*planv0.TemplateSegment{literalSegment("{")}
 		keys := append([]string(nil), n.keys...)
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for i, k := range keys {
 			if i > 0 {
 				segs = append(segs, literalSegment(","))
