@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -329,7 +332,7 @@ func startEcho(t *testing.T) (string, *echoServer) {
 // An op that never reached a connection reports every phase as 0 and its
 // first byte at completion.
 func TestFinishWithoutCall(t *testing.T) {
-	dispatched := mono()
+	dispatched := adaptersdk.MonoNano()
 	out := finish(&adapterv0.Operation{}, dispatched, adapterv0.Status_REJECTED, codes.OK, nil, "rejected", "x", nil)
 	if out.GetFirstByteMonoNano() != out.GetCompletedMonoNano() || out.GetCompletedMonoNano() < dispatched {
 		t.Fatalf("dispatched %d first %d completed %d", dispatched, out.GetFirstByteMonoNano(), out.GetCompletedMonoNano())
@@ -429,5 +432,30 @@ func TestConnPoolRoundRobin(t *testing.T) {
 		if n != 2 {
 			t.Fatalf("uneven spread %v", seen)
 		}
+	}
+}
+
+// Regression: the lab flag reads as the HTTP adapter's does (1, t, y, yes,
+// true in any case), and allow_hosts entries are normalised the same way
+// (port and trailing dot dropped).
+func TestLabFlagAndAllowEntries(t *testing.T) {
+	for _, lab := range []string{"true", "1", "yes", "T"} {
+		a := New()
+		if err := a.Prepare(context.Background(), nil, map[string]string{"lab": lab, "allow_hosts": "169.254.1.1:50051"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.pol.vet("169.254.1.1"); err != nil {
+			t.Errorf("lab=%q: allowlisted link-local target refused: %v", lab, err)
+		}
+	}
+	a := New()
+	if err := a.Prepare(context.Background(), nil, map[string]string{"allow_hosts": "API.example.test.:443"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.pol.vet("api.example.test"); err != nil {
+		t.Errorf("allowlisted host refused: %v", err)
+	}
+	if err := a.pol.vet("169.254.1.1"); !errors.Is(err, netguard.ErrBlocked) {
+		t.Errorf("link-local target = %v, want ErrBlocked", err)
 	}
 }

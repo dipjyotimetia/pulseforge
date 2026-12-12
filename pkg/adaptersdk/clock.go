@@ -15,3 +15,13 @@ func MonoNano() int64 {
 	}
 	return 1
 }
+
+// MonoAt is t on MonoNano's timeline, for times taken elsewhere (a stats
+// handler's events, say). t must carry a monotonic reading, as time.Now's
+// does.
+func MonoAt(t time.Time) int64 {
+	if n := t.Sub(monoOrigin).Nanoseconds(); n > 0 {
+		return n
+	}
+	return 1
+}

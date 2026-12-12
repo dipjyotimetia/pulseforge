@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http/httptrace"
 	"time"
+
+	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 )
 
 const dnsTTL = 5 * time.Second
@@ -61,7 +63,7 @@ func (a *Adapter) dialContext(ctx context.Context, network, addr string) (net.Co
 	if err != nil {
 		return nil, err
 	}
-	host = normHost(host)
+	host = netguard.Host(host)
 	ips, err := a.lookup(ctx, host)
 	if err != nil {
 		return nil, err

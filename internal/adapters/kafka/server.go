@@ -12,6 +12,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
 	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
@@ -19,8 +20,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
-
-const contractVersion = "0.1.0"
 
 const produceSchema = `{"type":"object","properties":{"topic":{"type":"string"},"key":{"type":"string"},"value":{"type":"string"},"value_b64":{"type":"string"},"acks":{"type":"string"}},"required":["topic"]}`
 
@@ -93,7 +92,7 @@ func newHandler(b Broker) *handler {
 func (s *handler) Describe(context.Context) (*adapterv0.AdapterDescriptor, error) {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "kafka",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "session",
 		Kinds: []*adapterv0.OperationKind{
 			{Name: "produce", InteractionShape: "Send", JsonSchema: produceSchema},

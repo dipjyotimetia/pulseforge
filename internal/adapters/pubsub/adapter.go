@@ -8,29 +8,17 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 )
 
-const (
-	contractVersion = "0.1.0"
-	payloadSchema   = `{"type":"object","properties":{"topic":{"type":"string"},"body":{"type":"string"},"group":{"type":"string"}},"required":["topic"]}`
-)
-
-var monoOrigin = time.Now()
-
-func mono() int64 {
-	d := time.Since(monoOrigin)
-	if d < 0 {
-		return 0
-	}
-	return d.Nanoseconds()
-}
+const payloadSchema = `{"type":"object","properties":{"topic":{"type":"string"},"body":{"type":"string"},"group":{"type":"string"}},"required":["topic"]}`
 
 // Backend is where messages go: the in-memory Broker, or Google Cloud
 // Pub/Sub through GCPBackend.
@@ -104,7 +92,7 @@ func (a *Adapter) SetBackend(b Backend) {
 func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "pubsub",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "session",
 		Kinds: []*adapterv0.OperationKind{
 			{Name: "publish", InteractionShape: "Call", JsonSchema: payloadSchema},
@@ -149,7 +137,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
-	dispatched := mono()
+	dispatched := adaptersdk.MonoNano()
 	if err := ctx.Err(); err != nil {
 		st, class, msg := classify(ctx, err)
 		return finish(op, dispatched, st, nil, class, msg), nil
@@ -219,14 +207,14 @@ const phWaiting = "waiting"
 // waiting.
 func timed(ctx context.Context, b Backend, call func(context.Context) error) (func(done int64) map[string]int64, error) {
 	if _, isHTTP := b.(*GCPBackend); isHTTP {
-		tr := httpobs.New(mono)
+		tr := httpobs.New(adaptersdk.MonoNano)
 		err := call(httptrace.WithClientTrace(ctx, tr.ClientTrace()))
-		end := mono()
+		end := adaptersdk.MonoNano()
 		return func(done int64) map[string]int64 { return tr.Phases(min(end, done)) }, err
 	}
-	start := mono()
+	start := adaptersdk.MonoNano()
 	err := call(ctx)
-	end := mono()
+	end := adaptersdk.MonoNano()
 	return func(done int64) map[string]int64 {
 		return map[string]int64{phWaiting: max(min(end, done)-start, 0)}
 	}, err
@@ -279,7 +267,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 	if cap == nil {
 		cap = []byte(`{}`)
 	}
-	done := max(mono(), dispatched)
+	done := max(adaptersdk.MonoNano(), dispatched)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""

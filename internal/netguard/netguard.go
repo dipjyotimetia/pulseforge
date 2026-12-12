@@ -5,7 +5,6 @@ package netguard
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -105,7 +104,8 @@ func embeddedV4s(ip net.IP) []net.IP {
 // link-local (including 169.254.169.254, the cloud metadata service),
 // unspecified, multicast, and the AWS IPv6 metadata address. An IPv6
 // address that embeds an IPv4 address (IPv4-mapped or -compatible, NAT64,
-// 6to4, Teredo) is refused when the embedded address would be.
+// 6to4, Teredo) is refused when the embedded address would be. Every
+// refusal matches ErrBlocked.
 func Check(ip net.IP) error {
 	if ip != nil && ip.To4() == nil {
 		// 0.0.0.0 is what an unused embedding position reads as (the
@@ -122,15 +122,15 @@ func Check(ip net.IP) error {
 	}
 	switch {
 	case ip == nil:
-		return errors.New("netguard: no address")
+		return Blocked("netguard: no address")
 	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast():
-		return fmt.Errorf("netguard: link-local address %s blocked", ip)
+		return Blocked(fmt.Sprintf("netguard: link-local address %s blocked", ip))
 	case ip.IsUnspecified():
-		return fmt.Errorf("netguard: unspecified address %s blocked", ip)
+		return Blocked(fmt.Sprintf("netguard: unspecified address %s blocked", ip))
 	case ip.IsMulticast():
-		return fmt.Errorf("netguard: multicast address %s blocked", ip)
+		return Blocked(fmt.Sprintf("netguard: multicast address %s blocked", ip))
 	case IsMetadata(ip):
-		return fmt.Errorf("netguard: metadata address %s blocked", ip)
+		return Blocked(fmt.Sprintf("netguard: metadata address %s blocked", ip))
 	}
 	return nil
 }

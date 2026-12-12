@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
@@ -33,8 +34,7 @@ import (
 )
 
 const (
-	contractVersion = "0.1.0"
-	defaultMaxBody  = 1 << 20
+	defaultMaxBody = 1 << 20
 	// drainLimit bounds how much of a response past max_body is read and
 	// thrown away to keep the connection reusable. A longer body closes
 	// the connection instead.
@@ -89,7 +89,7 @@ type dnsEntry struct {
 }
 
 type policy struct {
-	allow     map[string]struct{}
+	allow     netguard.Allowlist
 	lab       bool
 	synthetic bool
 	// idempotency, when set, gives every request without an
@@ -155,15 +155,22 @@ type captured struct {
 	Truncated bool `json:"truncated,omitempty"`
 }
 
-type policyError struct{ msg string }
+// policyError is an op the adapter refuses before sending it (REJECTED).
+// err, when set, is the cause: netguard.ErrBlocked for a host or address
+// the run may not reach.
+type policyError struct {
+	msg string
+	err error
+}
 
 func (e *policyError) Error() string { return e.msg }
+func (e *policyError) Unwrap() error { return e.err }
 
 // New returns an HTTP adapter. Prepare must run before Execute.
 func New() *Adapter {
 	a := &Adapter{}
 	a.pol.Store(policy{
-		allow:         map[string]struct{}{},
+		allow:         netguard.Allowlist{},
 		synthetic:     true,
 		maxBody:       defaultMaxBody,
 		captureAlways: true,
@@ -184,7 +191,7 @@ func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
 	}
 	return &adapterv0.AdapterDescriptor{
 		Name:            "http",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "session",
 		Kinds:           kinds,
 		Limits: map[string]string{
@@ -202,13 +209,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if config == nil {
 		config = map[string]string{}
 	}
-	allow := map[string]struct{}{}
-	for part := range strings.SplitSeq(config["allow_hosts"], ",") {
-		host := normHost(part)
-		if host != "" {
-			allow[host] = struct{}{}
-		}
-	}
+	allow := netguard.ParseAllowlist(config["allow_hosts"])
 	maxBody := int64(defaultMaxBody)
 	if raw := strings.TrimSpace(config["max_body"]); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
@@ -237,7 +238,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	}
 	pol := policy{
 		allow:         allow,
-		lab:           flagTrue(config["lab"]),
+		lab:           netguard.Lab(config),
 		synthetic:     !flagFalsePresent(config, "synthetic"),
 		idempotency:   strings.TrimSpace(config["idempotency_key"]) != "" && !flagFalsePresent(config, "idempotency_key"),
 		maxBody:       maxBody,
@@ -302,7 +303,7 @@ type transports struct {
 }
 
 func (t *transports) pick(host string) *http.Transport {
-	host = normHost(host)
+	host = netguard.Host(host)
 	if !t.tls.HostOverride(host) {
 		return t.def
 	}
@@ -586,9 +587,9 @@ func (a *Adapter) authorize(ctx context.Context, u *url.URL) error {
 	default:
 		return &policyError{msg: "unsupported scheme"}
 	}
-	host := normHost(u.Hostname())
+	host := netguard.Host(u.Hostname())
 	if host == "" || !pol.allows(host) {
-		return &policyError{msg: "host not allowlisted"}
+		return &policyError{msg: "host not allowlisted", err: netguard.ErrBlocked}
 	}
 	ips, err := a.lookup(ctx, host)
 	if err != nil {
@@ -620,7 +621,7 @@ func (a *Adapter) jar(key string) http.CookieJar {
 func (a *Adapter) policy() policy {
 	v := a.pol.Load()
 	if v == nil {
-		return policy{synthetic: true, maxBody: defaultMaxBody, allow: map[string]struct{}{}}
+		return policy{synthetic: true, maxBody: defaultMaxBody, allow: netguard.Allowlist{}}
 	}
 	return v.(policy)
 }
@@ -634,8 +635,7 @@ func (a *Adapter) transport() *transports {
 }
 
 func (p policy) allows(host string) bool {
-	_, ok := p.allow[normHost(host)]
-	return ok
+	return p.allow.Allows(host)
 }
 
 // vet applies netguard's address checks (link-local, metadata, unspecified,
@@ -645,11 +645,8 @@ func (p policy) vet(host string, ip net.IP) error {
 	if ip == nil {
 		return &policyError{msg: "missing address"}
 	}
-	if err := netguard.Check(ip); err != nil {
-		if p.lab && p.allows(host) && !ip.IsUnspecified() && !ip.IsMulticast() {
-			return nil
-		}
-		return &policyError{msg: "blocked address: " + err.Error()}
+	if err := p.allow.VetAddr(host, ip, p.lab); err != nil {
+		return &policyError{msg: "blocked address: " + err.Error(), err: err}
 	}
 	return nil
 }
@@ -677,15 +674,6 @@ func methodFor(kind, payloadMethod string) (string, error) {
 	}
 }
 
-func flagTrue(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "t", "true", "y", "yes":
-		return true
-	default:
-		return false
-	}
-}
-
 func flagFalsePresent(config map[string]string, key string) bool {
 	v, ok := config[key]
 	if !ok {
@@ -697,19 +685,6 @@ func flagFalsePresent(config map[string]string, key string) bool {
 	default:
 		return false
 	}
-}
-
-func normHost(h string) string {
-	h = strings.TrimSpace(strings.ToLower(h))
-	h = strings.TrimSuffix(h, ".")
-	h = strings.Trim(h, "[]")
-	if h == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(h); err == nil {
-		return strings.Trim(strings.ToLower(host), "[]")
-	}
-	return h
 }
 
 func readLimited(r io.Reader, n int64) ([]byte, bool, error) {

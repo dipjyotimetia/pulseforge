@@ -11,12 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/grpcobs"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -27,8 +29,7 @@ import (
 )
 
 const (
-	contractVersion = "0.1.0"
-	payloadSchema   = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"messages":{"type":"array","items":{"type":"string"}},"mode":{"enum":["bidi","server","client"]},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target"]}`
+	payloadSchema = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"messages":{"type":"array","items":{"type":"string"}},"mode":{"enum":["bidi","server","client"]},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target"]}`
 
 	// defaultStreamTimeout bounds a stream whose step set no timeout.
 	defaultStreamTimeout = 60 * time.Second
@@ -37,25 +38,10 @@ const (
 	maxFrames = 10000
 )
 
-var monoOrigin = time.Now()
-
-func mono() int64 {
-	return toMono(time.Now())
-}
-
-// toMono converts a time (with its monotonic reading) to mono nanoseconds.
-func toMono(t time.Time) int64 {
-	d := t.Sub(monoOrigin)
-	if d < 0 {
-		return 0
-	}
-	return d.Nanoseconds()
-}
-
 // Adapter is an in-process gRPC bidi client.
 type Adapter struct {
 	mu       sync.Mutex
-	allow    map[string]struct{}
+	allow    netguard.Allowlist
 	conns    map[string]*streamConn
 	sessions map[string]struct{}
 	shut     bool
@@ -87,7 +73,7 @@ type captured struct {
 // New returns a gRPC streaming adapter.
 func New() *Adapter {
 	return &Adapter{
-		allow:    map[string]struct{}{},
+		allow:    netguard.Allowlist{},
 		conns:    map[string]*streamConn{},
 		sessions: map[string]struct{}{},
 	}
@@ -97,7 +83,7 @@ func New() *Adapter {
 func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "grpcstream",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "session",
 		Kinds: []*adapterv0.OperationKind{{
 			Name:             "bidi",
@@ -114,13 +100,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if config == nil {
 		config = map[string]string{}
 	}
-	allow := map[string]struct{}{}
-	for part := range strings.SplitSeq(config["allow_hosts"], ",") {
-		host := normAllow(part)
-		if host != "" {
-			allow[host] = struct{}{}
-		}
-	}
+	allow := netguard.ParseAllowlist(config["allow_hosts"])
 	tlsSet, err := tlsconf.Parse(config)
 	if err != nil {
 		return err
@@ -177,7 +157,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
-	dispatched := mono()
+	dispatched := adaptersdk.MonoNano()
 	if a.closed() {
 		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), nil
 	}
@@ -250,7 +230,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if res.first > 0 {
 		out.FirstByteMonoNano = res.first
 	}
-	out.PhasesNano = call.Phases(out.CompletedMonoNano, toMono)
+	out.PhasesNano = call.Phases(out.CompletedMonoNano, adaptersdk.MonoAt)
 	return out, nil
 }
 
@@ -299,7 +279,9 @@ func (a *Adapter) vet(host string) error {
 	a.mu.Lock()
 	allow := a.allow
 	a.mu.Unlock()
-	return vetHost(host, allow)
+	// Addresses a name resolves to are vetted again when it is dialled.
+	// This adapter has no lab mode.
+	return allow.VetHost(host, false)
 }
 
 // streamConn is a pooled connection and the stats handler that times it.
@@ -366,7 +348,7 @@ type exchangeResult struct {
 
 func (r *exchangeResult) add(b []byte) {
 	if r.count == 0 {
-		r.first = mono()
+		r.first = adaptersdk.MonoNano()
 	}
 	r.count++
 	if len(r.frames) < maxFrames {
@@ -471,55 +453,16 @@ func readToEnd(stream grpc.ClientStream, res *exchangeResult) error {
 	}
 }
 
-func vetHost(host string, allow map[string]struct{}) error {
-	if host == "localhost" {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() {
-			return nil
-		}
-		if ip.IsLinkLocalUnicast() {
-			return errors.New("link-local address blocked")
-		}
-	}
-	if _, ok := allow[host]; !ok {
-		return errors.New("host not allowlisted")
-	}
-	return nil
-}
-
-func normAllow(part string) string {
-	part = strings.TrimSpace(part)
-	if part == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(part); err == nil {
-		part = host
-	}
-	return canonicalHost(part)
-}
-
 func hostOf(target string) (string, error) {
 	host, _, err := net.SplitHostPort(target)
 	if err != nil {
 		return "", err
 	}
-	host = canonicalHost(host)
+	host = netguard.Host(host)
 	if host == "" {
 		return "", errors.New("invalid target")
 	}
 	return host, nil
-}
-
-func canonicalHost(host string) string {
-	host = strings.TrimSpace(host)
-	host = strings.Trim(host, "[]")
-	host = strings.TrimSuffix(host, ".")
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.String()
-	}
-	return strings.ToLower(host)
 }
 
 func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {
@@ -565,7 +508,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 	if cap == nil {
 		cap = []byte(`{}`)
 	}
-	done := max(mono(), dispatched)
+	done := max(adaptersdk.MonoNano(), dispatched)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""
@@ -578,7 +521,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 		FirstByteMonoNano:  done,
 		CompletedMonoNano:  done,
 		// Ops that opened a stream replace these with measured phases.
-		PhasesNano:   (&grpcobs.Call{}).Phases(done, toMono),
+		PhasesNano:   (&grpcobs.Call{}).Phases(done, adaptersdk.MonoAt),
 		ErrorClass:   class,
 		ErrorMessage: msg,
 	}

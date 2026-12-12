@@ -12,12 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 	"google.golang.org/grpc"
 )
-
-const contractVersion = "0.1.0"
 
 // slowDelay is how long the "slow" payload takes, long enough for a Cancel
 // frame to reach it.
@@ -46,7 +45,7 @@ func (s *Server) Register(r grpc.ServiceRegistrar) {
 func (s *Server) Describe(context.Context) (*adapterv0.AdapterDescriptor, error) {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "pulseforge-echo",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "none",
 		Kinds: []*adapterv0.OperationKind{
 			{Name: "echo", InteractionShape: "Call", JsonSchema: `{"type":"object","properties":{"payload":{"type":"string"}}}`},
