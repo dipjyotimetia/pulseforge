@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -565,6 +566,10 @@ func TestGeneratorLazyAndSharded(t *testing.T) {
 // Teardown hooks ignore the caller's cancellation but keep its deadline,
 // so the engine's teardown budget bounds a hook that hangs.
 func TestTeardownAllKeepsDeadline(t *testing.T) {
+	synctest.Test(t, testTeardownAllKeepsDeadline)
+}
+
+func testTeardownAllKeepsDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	var sawDeadline bool
@@ -579,8 +584,8 @@ func TestTeardownAllKeepsDeadline(t *testing.T) {
 	}}}}
 	start := time.Now()
 	err := l.TeardownAll(ctx)
-	if took := time.Since(start); took > 2*time.Second {
-		t.Fatalf("teardown took %s: the hook did not see the deadline", took)
+	if took := time.Since(start); took != 50*time.Millisecond {
+		t.Fatalf("teardown took %s, want 50ms: the hook did not see the deadline", took)
 	}
 	if !sawDeadline || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline seen %t, err %v", sawDeadline, err)

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -54,7 +55,7 @@ func TestOpcodes(t *testing.T) {
 	t.Run("bind header and body", testBINDHeaderBody)
 	t.Run("stream open", testSTREAMOpen)
 	t.Run("txn mismatch", testTXN)
-	t.Run("cancel", testCancel)
+	t.Run("cancel", func(t *testing.T) { synctest.Test(t, testCancel) })
 	t.Run("capture overflow", testCaptureOverflow)
 	t.Run("debug trace", testDebugTrace)
 	t.Run("cel budget", testCELBudget)
@@ -538,8 +539,10 @@ func testCancel(t *testing.T) {
 	if res.Status != StatusAborted {
 		t.Fatalf("pause status %s", res.Status)
 	}
-	if elapsed > time.Second {
-		t.Fatalf("cancel took %s", elapsed)
+	// The bubble's clock moves only when every goroutine is blocked, so a
+	// prompt abort ends exactly when the cancel fires.
+	if elapsed != 30*time.Millisecond {
+		t.Fatalf("pause aborted after %s, want 30ms (when the context was cancelled)", elapsed)
 	}
 }
 
@@ -625,25 +628,27 @@ func TestAwaitCELKey(t *testing.T) {
 }
 
 func TestDeliverDuringAwait(t *testing.T) {
-	corr := NewMemoryCorrelator()
-	type awaited struct {
-		p   []byte
-		err error
-	}
-	done := make(chan awaited, 1)
-	go func() {
-		p, err := corr.Await(context.Background(), "k", 5*time.Second)
-		done <- awaited{p, err}
-	}()
-	waitForWaiter(t, corr, "k")
-	corr.Deliver("k", []byte("x"))
-	got := <-done
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
-	if string(got.p) != "x" {
-		t.Fatalf("payload %q", got.p)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		corr := NewMemoryCorrelator()
+		type awaited struct {
+			p   []byte
+			err error
+		}
+		done := make(chan awaited, 1)
+		go func() {
+			p, err := corr.Await(context.Background(), "k", 5*time.Second)
+			done <- awaited{p, err}
+		}()
+		waitForWaiter(t, corr, "k")
+		corr.Deliver("k", []byte("x"))
+		got := <-done
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if string(got.p) != "x" {
+			t.Fatalf("payload %q", got.p)
+		}
+	})
 }
 
 func TestForbiddenImports(t *testing.T) {
