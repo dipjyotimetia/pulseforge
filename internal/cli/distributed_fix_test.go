@@ -176,7 +176,7 @@ func TestProvisionMintJoinTokenOutlivesLongRun(t *testing.T) {
 	}
 	manifest, _ := os.ReadFile(out)
 	var token string
-	for _, l := range strings.Split(string(manifest), "\n") {
+	for l := range strings.SplitSeq(string(manifest), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "token: "); ok {
 			token = strings.Trim(v, `"'`)
 		}

@@ -83,7 +83,7 @@ func TestPauseRangeIsDeterministicAndInRange(t *testing.T) {
 		return time.Duration(clock.Mono())
 	}
 	seen := map[time.Duration]bool{}
-	for a := int64(0); a < 50; a++ {
+	for a := range int64(50) {
 		d := pause(a)
 		if d < lo || d > hi {
 			t.Fatalf("arrival %d paused %s, outside [%s, %s]", a, d, lo, hi)

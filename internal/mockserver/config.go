@@ -3,6 +3,7 @@ package mockserver
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -264,9 +265,7 @@ func LoadConfig(path string) (Config, error) {
 	if file.Listen != (Listen{}) {
 		cfg.Listen = file.Listen
 	}
-	for k, v := range file.Endpoints {
-		cfg.Endpoints[k] = v
-	}
+	maps.Copy(cfg.Endpoints, file.Endpoints)
 	if file.Subscriptions != nil {
 		cfg.Subscriptions = file.Subscriptions
 	}

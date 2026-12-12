@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1608,12 +1609,7 @@ func limitShown(n *yNode) string {
 var Measures = []string{"latency_nano", "service_nano", "ttfb_nano"}
 
 func knownMeasure(m string) bool {
-	for _, x := range Measures {
-		if x == m {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(Measures, m)
 }
 
 // timeStatistic reports whether a threshold statistic reads a time
@@ -1721,12 +1717,7 @@ var (
 )
 
 func oneOf(v string, set ...string) bool {
-	for _, s := range set {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(set, v)
 }
 
 func (b *builder) buildSecrets(doc *yNode) {

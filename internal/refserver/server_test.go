@@ -2,7 +2,6 @@ package refserver
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"net"
 	"net/http"
@@ -27,8 +26,7 @@ func TestHealthAndEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := srv.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

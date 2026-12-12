@@ -41,7 +41,7 @@ func (b fakeBundle) zip(t *testing.T) []byte {
 	files["counters.pb"] = c
 	for series, v := range b.latency {
 		h := iev.NewLatencyHistogram()
-		for i := 0; i < 100; i++ {
+		for range 100 {
 			if err := h.RecordValue(v); err != nil {
 				t.Fatal(err)
 			}
@@ -353,7 +353,7 @@ func TestRunWorkerPauseResume(t *testing.T) {
 		_ = lis.Close()
 	})
 	go func() {
-		for i := 0; i < 1000; i++ {
+		for range 1000 {
 			if _, _, _, ok := m.WorkerAssignment("w"); ok {
 				_ = m.Start(op, "demo")
 				return
@@ -362,7 +362,7 @@ func TestRunWorkerPauseResume(t *testing.T) {
 		}
 	}()
 	waitFor := func(cond func() bool) bool {
-		for i := 0; i < 1000; i++ {
+		for range 1000 {
 			if cond() {
 				return true
 			}
@@ -430,7 +430,7 @@ func TestRunWorkerStopsOnLeaseLoss(t *testing.T) {
 		_ = lis.Close()
 	})
 	go func() {
-		for i := 0; i < 1000; i++ {
+		for range 1000 {
 			if _, _, _, ok := m.WorkerAssignment("w"); ok {
 				_ = m.Start(op, "demo")
 				return

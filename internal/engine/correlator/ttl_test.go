@@ -15,7 +15,7 @@ func TestUnmatchedDeliveriesExpire(t *testing.T) {
 	now := time.Unix(1000, 0)
 	e.now = func() time.Time { return now }
 	e.SetTTL(time.Minute)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		if !e.Deliver(fmt.Sprintf("k%d", i), []byte("payload")) {
 			t.Fatal("deliver refused")
 		}

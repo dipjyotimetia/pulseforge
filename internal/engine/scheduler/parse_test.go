@@ -154,7 +154,7 @@ func TestThinkFor(t *testing.T) {
 	}
 	ranged := VUs{Think: time.Second, ThinkMax: 2 * time.Second}
 	seen := map[time.Duration]bool{}
-	for iter := uint64(0); iter < 200; iter++ {
+	for iter := range uint64(200) {
 		d := ranged.ThinkFor(7, 1, 3, iter)
 		if d < time.Second || d > 2*time.Second {
 			t.Fatalf("iter %d: %v outside [1s, 2s]", iter, d)

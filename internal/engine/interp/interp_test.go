@@ -585,7 +585,7 @@ func testCELBudget(t *testing.T) {
 	// spends more than DefaultStepBudget at runtime.
 	var b []byte
 	b = append(b, '[')
-	for i := 0; i < 400; i++ {
+	for i := range 400 {
 		if i > 0 {
 			b = append(b, ',')
 		}
@@ -742,7 +742,7 @@ func TestRSSSmoke(t *testing.T) {
 		CaptureLimit: 64 << 10,
 	}
 	ctx := context.Background()
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		if _, err := Execute(ctx, req); err != nil {
 			t.Fatal(err)
 		}
@@ -778,7 +778,7 @@ func TestHourSoak(t *testing.T) {
 		CaptureLimit: 64 << 10,
 	}
 	ctx := context.Background()
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		if _, err := Execute(ctx, req); err != nil {
 			t.Fatal(err)
 		}

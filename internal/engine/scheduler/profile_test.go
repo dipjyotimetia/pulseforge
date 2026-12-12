@@ -82,7 +82,7 @@ func TestParseVUs(t *testing.T) {
 		t.Fatal("constant parsed as vus")
 	}
 	total := 0
-	for s := uint32(0); s < 3; s++ {
+	for s := range uint32(3) {
 		total += ShardUsers(10, s, 3)
 	}
 	if total != 10 || ShardUsers(10, 0, 3) != 4 || ShardUsers(10, 2, 3) != 3 {

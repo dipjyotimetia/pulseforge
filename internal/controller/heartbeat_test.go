@@ -13,7 +13,7 @@ func TestHeartbeatReportsInFlightAndCPU(t *testing.T) {
 	s := &workerSession{live: live, cpu: export.NewCPUSampler()}
 	live.AddInFlight(7)
 	x := 0
-	for i := 0; i < 20_000_000; i++ {
+	for i := range 20_000_000 {
 		x += i
 	}
 	hb := s.heartbeat().GetHeartbeat()

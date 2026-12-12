@@ -27,7 +27,7 @@ var anyToken = regexp.MustCompile(`(?:operator|viewer|worker|join):[^\s":]*:[0-9
 func jsonLines(t *testing.T, raw string) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for _, line := range strings.Split(strings.TrimRight(raw, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(raw, "\n"), "\n") {
 		if line == "" {
 			continue
 		}

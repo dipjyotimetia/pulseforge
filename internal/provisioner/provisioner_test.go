@@ -49,7 +49,7 @@ func TestCalibrateClamp(t *testing.T) {
 		t.Fatalf("floor %+v", empty)
 	}
 	hot := &planv0.Plan{Scenarios: []*planv0.Scenario{{InFlightCeiling: 1000}}}
-	for i := 0; i < 99; i++ {
+	for range 99 {
 		hot.Scenarios = append(hot.Scenarios, &planv0.Scenario{})
 	}
 	capped, err := Calibrate(hot, 1)

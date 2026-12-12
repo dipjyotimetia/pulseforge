@@ -57,7 +57,7 @@ func TestFilterRowsPartitionRules(t *testing.T) {
 		for _, mode := range []string{"unique", "cycle"} {
 			partition := "unique"
 			var all []string
-			for shard := uint32(0); shard < 3; shard++ {
+			for shard := range uint32(3) {
 				for _, id := range ids(filterRows(rows, firsts, mode, partition, shard, 3)) {
 					i, _ := strconv.Atoi(id)
 					if hashShard(firsts[i], 3) != shard {

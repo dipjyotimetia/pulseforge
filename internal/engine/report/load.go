@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -172,9 +173,7 @@ func loadCounters(dir string, into map[string]uint64) error {
 		if err := proto.Unmarshal(raw, &c); err != nil {
 			return fmt.Errorf("counters.pb: %w", err)
 		}
-		for k, v := range c.GetValues() {
-			into[k] = v
-		}
+		maps.Copy(into, c.GetValues())
 		return nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
@@ -251,9 +250,7 @@ func loadIntervals(dir string) ([]Interval, error) {
 			Counters:   map[string]uint64{},
 			Histograms: map[string]*hdr.Histogram{},
 		}
-		for k, v := range snap.GetCounters().GetValues() {
-			iv.Counters[k] = v
-		}
+		maps.Copy(iv.Counters, snap.GetCounters().GetValues())
 		for _, hm := range snap.GetHistograms() {
 			h, err := iev.Decompress(hm.GetHdrCompressed())
 			if err != nil {

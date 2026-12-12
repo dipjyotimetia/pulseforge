@@ -120,7 +120,7 @@ func TestDemoDashboardMetrics(t *testing.T) {
 	var buf bytes.Buffer
 	srv.Stats().WritePrometheus(&buf)
 	mockSeries := map[string]bool{}
-	for _, line := range strings.Split(buf.String(), "\n") {
+	for line := range strings.SplitSeq(buf.String(), "\n") {
 		if name, _, ok := strings.Cut(line, "{"); ok && !strings.HasPrefix(line, "#") {
 			mockSeries[name] = true
 		}

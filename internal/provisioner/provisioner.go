@@ -523,14 +523,14 @@ func (r *run) controllerJob(w wiring) object {
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.ctrlName, r.ns, r.id, "controller"),
 		Spec: jobSpec{
-			BackoffLimit:            ptr(0),
+			BackoffLimit:            new(0),
 			ActiveDeadlineSeconds:   r.deadline,
-			TTLSecondsAfterFinished: ptr(ctrlTTL),
+			TTLSecondsAfterFinished: new(ctrlTTL),
 			Template: podTemplate{
 				Metadata: podMeta{Labels: selectorLabels(r.id, "controller"), Annotations: podAnnotations()},
 				Spec: r.scheduling().apply(podSpec{
 					RestartPolicy:                "Never",
-					AutomountServiceAccountToken: ptr(false),
+					AutomountServiceAccountToken: new(false),
 					SecurityContext:              restrictedPod(),
 					Containers: []container{{
 						Name: "controller", Image: r.in.Image,
@@ -555,11 +555,11 @@ func (r *run) workerJob(w wiring) object {
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.workerName, r.ns, r.id, "worker"),
 		Spec: jobSpec{
-			Parallelism:             ptr(r.res.Replicas),
-			Completions:             ptr(r.res.Replicas),
-			BackoffLimit:            ptr(r.res.Replicas),
+			Parallelism:             new(r.res.Replicas),
+			Completions:             new(r.res.Replicas),
+			BackoffLimit:            new(r.res.Replicas),
 			ActiveDeadlineSeconds:   r.deadline,
-			TTLSecondsAfterFinished: ptr(workerTTL),
+			TTLSecondsAfterFinished: new(workerTTL),
 			// A pod lost to a node drain or preemption is replaced
 			// without using up the backoff budget meant for crashes.
 			PodFailurePolicy: &podFailurePolicy{Rules: []podFailureRule{{
@@ -571,7 +571,7 @@ func (r *run) workerJob(w wiring) object {
 				Spec: r.scheduling().apply(podSpec{
 					RestartPolicy:                "Never",
 					ServiceAccountName:           r.in.ServiceAccount,
-					AutomountServiceAccountToken: ptr(false),
+					AutomountServiceAccountToken: new(false),
 					SecurityContext:              restrictedPod(),
 					// Spread workers over nodes so one node's limits do
 					// not cap the whole fleet.
@@ -613,7 +613,7 @@ func (r *run) disruptionBudget() object {
 		APIVersion: "policy/v1", Kind: "PodDisruptionBudget",
 		Metadata: meta(scopedName(r.id, "pdb"), r.ns, r.id, "run"),
 		Spec: pdbSpec{
-			MaxUnavailable: ptr(0),
+			MaxUnavailable: new(0),
 			Selector: runSelector{
 				MatchLabels: map[string]string{"pulseforge/run-id": r.id, "app.kubernetes.io/name": "pulseforge"},
 				MatchExpressions: []selectorRequirement{{
@@ -642,16 +642,16 @@ func (r *run) correlatorObjects() []any {
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(name, r.ns, r.id, "correlator"),
 		Spec: jobSpec{
-			Parallelism:             ptr(1),
-			Completions:             ptr(1),
-			BackoffLimit:            ptr(3),
+			Parallelism:             new(1),
+			Completions:             new(1),
+			BackoffLimit:            new(3),
 			ActiveDeadlineSeconds:   r.deadline,
-			TTLSecondsAfterFinished: ptr(workerTTL),
+			TTLSecondsAfterFinished: new(workerTTL),
 			Template: podTemplate{
 				Metadata: podMeta{Labels: selectorLabels(r.id, "correlator")},
 				Spec: r.scheduling().apply(podSpec{
 					RestartPolicy:                "OnFailure",
-					AutomountServiceAccountToken: ptr(false),
+					AutomountServiceAccountToken: new(false),
 					SecurityContext:              restrictedPod(),
 					Containers: []container{{
 						Name: "correlator", Image: r.in.Image,
@@ -725,7 +725,8 @@ func encodeManifest(head []byte, docs []any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func ptr[T any](v T) *T { return &v }
+//go:fix inline
+func ptr[T any](v T) *T { return new(v) }
 
 // HardEnd is the run length the rendered Jobs are sized for: the plan's
 // hardEnd, read the way the controller reads it.

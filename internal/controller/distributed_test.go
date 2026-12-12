@@ -242,7 +242,7 @@ func TestFinishMergesHistograms(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := iev.NewLatencyHistogram()
-		for i := 0; i < 100; i++ {
+		for range 100 {
 			if err := h.RecordValue(lat[sub]); err != nil {
 				t.Fatal(err)
 			}
@@ -400,7 +400,7 @@ func TestNewSessionSupersedesOld(t *testing.T) {
 	}
 	waitGen := func(want uint64) {
 		t.Helper()
-		for i := 0; i < 500; i++ {
+		for range 500 {
 			m.mu.Lock()
 			got := m.workers["w"].sessGen
 			m.mu.Unlock()

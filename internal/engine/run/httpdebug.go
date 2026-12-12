@@ -80,7 +80,7 @@ func writeBody(b *strings.Builder, prefix string, body []byte, truncated bool, r
 	}
 	text := r.body(string(body))
 	b.WriteString(prefix + "\n")
-	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(text, "\n"), "\n") {
 		b.WriteString(prefix + line + "\n")
 	}
 	if truncated {

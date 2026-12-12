@@ -144,7 +144,7 @@ func TestAutoDistributedRun(t *testing.T) {
 			workers <- cli.Execute([]string{"worker", "--controller", addr, "--subject", sub, scenario})
 		}(sub)
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		select {
 		case code := <-workers:
 			if code != 0 {

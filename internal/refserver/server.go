@@ -146,10 +146,7 @@ func (s *Server) handleHTTPEcho(w http.ResponseWriter, r *http.Request) {
 		chunk := 512
 		delay := time.Duration(float64(chunk) / float64(sb.BytesPerSec) * float64(time.Second))
 		for i := 0; i < len(body); i += chunk {
-			end := i + chunk
-			if end > len(body) {
-				end = len(body)
-			}
+			end := min(i+chunk, len(body))
 			_, _ = w.Write(body[i:end])
 			if ok {
 				flusher.Flush()

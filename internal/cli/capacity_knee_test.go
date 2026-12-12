@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,10 +24,8 @@ func TestCapacityKneeClaimsUnprobedHighFails(t *testing.T) {
 	}
 	var out bytes.Buffer
 	writeKnee(&out, res)
-	for _, r := range probed {
-		if r == 100 {
-			return
-		}
+	if slices.Contains(probed, 100) {
+		return
 	}
 	if strings.Contains(out.String(), "100.00/s fails") {
 		t.Fatalf("no probe at 100/s failed (probed %v, all passed), but capacity prints: %s", probed, strings.TrimSpace(out.String()))

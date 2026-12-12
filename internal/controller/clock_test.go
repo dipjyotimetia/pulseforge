@@ -45,7 +45,7 @@ func TestClockEstimator(t *testing.T) {
 		t.Fatalf("junk sample changed the estimate: rtt %s", rtt)
 	}
 	// The window slides: once the good sample ages out, newer ones rule.
-	for i := 0; i < clockWindow; i++ {
+	for i := range clockWindow {
 		at := base + int64(i+2)*int64(time.Second)
 		c.observe(at, at+5*ms-3*ms, at+10*ms) // midpoint at+5ms, controller 3ms behind
 	}
@@ -245,7 +245,7 @@ func TestWorkerReconnectsSession(t *testing.T) {
 		_ = lis.Close()
 	})
 	go func() {
-		for i := 0; i < 1000; i++ {
+		for range 1000 {
 			if _, _, _, ok := m.WorkerAssignment("w"); ok {
 				_ = m.Start(op, "demo")
 				return
@@ -254,7 +254,7 @@ func TestWorkerReconnectsSession(t *testing.T) {
 		}
 	}()
 	waitFor := func(cond func() bool) bool {
-		for i := 0; i < 1000; i++ {
+		for range 1000 {
 			if cond() {
 				return true
 			}
@@ -360,7 +360,7 @@ func TestRunControlOrdersFramesAndAcks(t *testing.T) {
 
 // Workers that register while Start runs each get exactly one StartScenario.
 func TestStartRacesRegister(t *testing.T) {
-	for round := 0; round < 20; round++ {
+	for round := range 20 {
 		m := New(Options{Secret: testSecret, Dir: t.TempDir(), ExpectedWorkers: 6, StartLead: -1})
 		op := operator()
 		plan := testPlan("demo", int64(time.Minute), 1)
@@ -371,22 +371,18 @@ func TestStartRacesRegister(t *testing.T) {
 		var wg sync.WaitGroup
 		subs := []string{"a", "b", "c", "d", "e", "f"}
 		for _, sub := range subs {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				tok := IssueToken(testSecret, RoleWorker, sub)
 				if _, err := m.Register(incomingAuth(tok), &workerv0.RegisterRequest{RunId: "demo", WorkerInstanceId: sub, PlanContentDigest: sum[:]}); err != nil {
 					t.Error(err)
 				}
-			}()
+			})
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if err := m.Start(op, "demo"); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 		wg.Wait()
 		for _, sub := range subs {
 			starts := 0

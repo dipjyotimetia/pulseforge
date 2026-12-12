@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -223,9 +224,7 @@ func Build(in Input) *Summary {
 		}
 	}
 	secs := in.Duration.Seconds()
-	for k, m := range in.Digests {
-		s.Metrics[k] = m
-	}
+	maps.Copy(s.Metrics, in.Digests)
 	for k, h := range in.Histograms {
 		if h == nil {
 			continue
@@ -510,9 +509,7 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		if err := proto.Unmarshal(raw, &c); err != nil {
 			return nil, fmt.Errorf("counters.pb: %w", err)
 		}
-		for k, v := range c.GetValues() {
-			in.Counters[k] = v
-		}
+		maps.Copy(in.Counters, c.GetValues())
 	} else if raw, err := os.ReadFile(filepath.Join(dir, "counters.json")); err == nil {
 		if err := json.Unmarshal(raw, &in.Counters); err != nil {
 			return nil, fmt.Errorf("counters.json: %w", err)

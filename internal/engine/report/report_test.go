@@ -37,7 +37,7 @@ func writeRun(t *testing.T) string {
 	totals := map[string]uint64{}
 	total := iev.NewLatencyHistogram()
 	var ivs []*evidencev0.IntervalSnapshot
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		c := map[string]uint64{"ops.total": 100, "ops.failed": uint64(i), "ops.status.200": 100 - uint64(i), step + ".total": 100, step: 100,
 			"journeys.browse.completed": 99, "journeys.browse.failed": 1, "bytes.sent": 10_000, "bytes.received": 250_000,
 			"in_flight": 4 + uint64(i), "vus": 10, "active.browse": 4 + uint64(i), "checks.status ok.total": 100, "checks.status ok.pass": 100 - uint64(i),
@@ -48,7 +48,7 @@ func writeRun(t *testing.T) string {
 			c[step+".errors"] = uint64(i)
 		}
 		h := iev.NewLatencyHistogram()
-		for j := 0; j < 100; j++ {
+		for j := range 100 {
 			v := int64(5_000_000 + j*400_000 + i*20_000_000) // 5ms..
 			_ = h.RecordValue(v)
 			_ = total.RecordValue(v)
@@ -245,7 +245,7 @@ func TestWorkerChart(t *testing.T) {
 	start := time.Unix(1_700_000_000, 0)
 	ev := &Evidence{Fleet: true, Start: start, Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{},
 		Workers: []Worker{{ID: "a", Uploaded: true}, {ID: "b", Uploaded: true}}}
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		ev.Intervals = append(ev.Intervals, Interval{Start: start.Add(time.Duration(i) * time.Second), End: start.Add(time.Duration(i+1) * time.Second),
 			Counters: map[string]uint64{"worker:a:ops.total": 10, "worker:b:ops.total": uint64(5 * i)}, Histograms: map[string]*hdr.Histogram{}})
 	}

@@ -6,6 +6,7 @@ import (
 	"html"
 	"html/template"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -280,14 +281,14 @@ func (cs *chartSet) time(sp timeSpec) template.HTML {
 		}
 	}
 	if sp.Stacked {
-		for i := len(plot) - 1; i >= 0; i-- {
+		for i, p := range slices.Backward(plot) {
 			var lower []float64
 			if i > 0 {
 				lower = plot[i-1]
 			} else {
 				lower = make([]float64, len(xs))
 			}
-			fmt.Fprintf(&b, `<path class="area %s" d="%s"/>`, slotClass(sp.Series[i].Slot), bandPath(xs, lower, plot[i], sx, sy))
+			fmt.Fprintf(&b, `<path class="area %s" d="%s"/>`, slotClass(sp.Series[i].Slot), bandPath(xs, lower, p, sx, sy))
 		}
 	}
 	// Threshold lines go over areas and under data lines.

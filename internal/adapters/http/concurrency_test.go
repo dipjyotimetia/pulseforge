@@ -35,15 +35,13 @@ func TestNoPerHostConnectionCap(t *testing.T) {
 	const n = 200
 	var wg sync.WaitGroup
 	start := time.Now()
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range n {
+		wg.Go(func() {
 			out := mustExec(t, a, "", "get", map[string]any{"url": srv.URL})
 			if out.GetStatus() != adapterv0.Status_OK {
 				t.Errorf("status %s", out.GetStatus())
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if p := peak.Load(); p < n*9/10 {

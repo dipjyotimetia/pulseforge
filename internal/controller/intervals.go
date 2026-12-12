@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -60,10 +61,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 				continue
 			}
 			st := s.GetStartUnixNano() + int64(p.Offset)
-			en := s.GetEndUnixNano() + int64(p.Offset)
-			if en < st {
-				en = st
-			}
+			en := max(s.GetEndUnixNano()+int64(p.Offset), st)
 			all = append(all, shifted{st, en, s, p.Worker})
 			if en > st {
 				widths = append(widths, en-st)
@@ -75,7 +73,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	}
 	width := int64(10 * time.Second)
 	if len(widths) > 0 {
-		sort.Slice(widths, func(i, j int) bool { return widths[i] < widths[j] })
+		slices.Sort(widths)
 		// The upper median: each worker's last interval is partial.
 		width = widths[len(widths)/2]
 	}

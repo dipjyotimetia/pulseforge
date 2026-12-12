@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,12 +56,7 @@ func scenarioSelected(only []uint32, i uint32) bool {
 	if len(only) == 0 {
 		return true
 	}
-	for _, id := range only {
-		if id == i {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(only, i)
 }
 
 // SafetyCap is the arrival count above which a run needs an explicit
@@ -277,12 +273,7 @@ func scenarioActive(only []uint32, index uint32) bool {
 	if len(only) == 0 {
 		return true
 	}
-	for _, s := range only {
-		if s == index {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(only, index)
 }
 
 func sessionSlots(plan *planv0.Plan) int {

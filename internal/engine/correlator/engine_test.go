@@ -266,7 +266,7 @@ func waitForWaiters(t *testing.T, e *Engine, key string, n int) {
 func TestDeliverRefusesPastQueueCap(t *testing.T) {
 	e := New()
 	e.SetMaxQueuedBytes(3 * (64 + 4))
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if !e.Deliver(fmt.Sprintf("k%d", i), []byte("abcd")) {
 			t.Fatalf("delivery %d refused under the cap", i)
 		}

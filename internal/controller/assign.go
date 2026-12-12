@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -219,7 +220,7 @@ func assignSlots(workers int, closed []bool, weights []float64) ([]slotBinding, 
 	}
 	for slot := range out {
 		b := &out[slot]
-		sort.Slice(b.scenarios, func(i, j int) bool { return b.scenarios[i] < b.scenarios[j] })
+		slices.Sort(b.scenarios)
 		b.scenario = primaryScenario(b.scenarios, closed)
 	}
 	return out, nil

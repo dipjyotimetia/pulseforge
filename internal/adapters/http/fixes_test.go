@@ -166,7 +166,7 @@ func TestLargeBodyKeepsStatusAndConnection(t *testing.T) {
 	defer srv.Close()
 	a := New()
 	prep(t, a, map[string]string{"allow_hosts": hostOf(t, srv.URL)})
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		out := mustExec(t, a, "", "get", map[string]any{"url": srv.URL})
 		if out.GetStatus() != adapterv0.Status_OK || out.GetNativeCode() != 202 {
 			t.Fatalf("status %s code %d %s", out.GetStatus(), out.GetNativeCode(), out.GetErrorMessage())

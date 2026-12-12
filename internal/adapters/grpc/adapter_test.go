@@ -418,7 +418,7 @@ func TestConnPoolRoundRobin(t *testing.T) {
 	a := New()
 	defer func() { _ = a.Shutdown(context.Background()) }()
 	seen := map[*pooledConn]int{}
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		pc, err := a.connFor("127.0.0.1:1", "plain", "", false, policy{conns: 4})
 		if err != nil {
 			t.Fatal(err)

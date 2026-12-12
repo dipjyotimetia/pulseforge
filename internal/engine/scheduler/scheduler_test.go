@@ -83,7 +83,7 @@ func TestShardPartition(t *testing.T) {
 		t.Fatalf("unsharded dispatches %d misses %d", len(unsharded), len(misses))
 	}
 	seen := make([]int, n)
-	for shard := uint32(0); shard < 8; shard++ {
+	for shard := range uint32(8) {
 		cfg := base
 		cfg.ShardCount = 8
 		cfg.ShardID = shard
@@ -172,7 +172,6 @@ func TestSimulateDeterministic(t *testing.T) {
 
 func TestConstantGaps(t *testing.T) {
 	for _, rate := range []int64{100, 10000, 50000} {
-		rate := rate
 		t.Run(strconv.FormatInt(rate, 10), func(t *testing.T) {
 			model := "constant:" + strconv.FormatInt(rate, 10) + "/s"
 			ds, misses, err := Simulate(planWith(model, "Drop"), Config{
@@ -230,7 +229,6 @@ func TestPoissonGaps(t *testing.T) {
 		{rate: 50000, minGaps: 20000, n: 30001, meanTol: 0.05},
 	}
 	for _, tc := range cases {
-		tc := tc
 		t.Run(strconv.FormatInt(int64(tc.rate), 10), func(t *testing.T) {
 			model := "poisson:" + strconv.FormatInt(int64(tc.rate), 10) + "/s"
 			ds, misses, err := Simulate(planWith(model, "Drop"), Config{
@@ -853,7 +851,7 @@ func TestExtremeLowRateDoesNotWrap(t *testing.T) {
 		}
 		g := gens[0]
 		prev := int64(0)
-		for idx := uint64(0); idx < 4; idx++ {
+		for idx := range uint64(4) {
 			at := g.intend(idx)
 			if at < 5 || at < prev {
 				t.Fatalf("%s: index %d at %d (prev %d)", w, idx, at, prev)
@@ -924,7 +922,7 @@ func TestShardSkipMatchesUnsharded(t *testing.T) {
 			byIndex[d.Arrival.Index] = d.Arrival.IntendedMono
 		}
 		got := 0
-		for shard := uint32(0); shard < 7; shard++ {
+		for shard := range uint32(7) {
 			cfg := base
 			cfg.ShardCount, cfg.ShardID = 7, shard
 			part, _, err := Simulate(p, cfg, nil)

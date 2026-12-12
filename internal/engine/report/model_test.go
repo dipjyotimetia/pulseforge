@@ -110,7 +110,7 @@ func TestSpectrumPoints(t *testing.T) {
 func hdrOf(t *testing.T, n int, v func(int) int64) *hdr.Histogram {
 	t.Helper()
 	h := hist()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if err := h.RecordValue(v(i)); err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +219,7 @@ func TestTextSummary(t *testing.T) {
 func TestTimelineCapsPoints(t *testing.T) {
 	start := time.Unix(1_700_000_000, 0)
 	ev := &Evidence{Start: start}
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		ev.Intervals = append(ev.Intervals, Interval{Start: start.Add(time.Duration(i) * time.Second), End: start.Add(time.Duration(i+1) * time.Second),
 			Counters: map[string]uint64{"ops.total": 10, "in_flight": uint64(i)}, Histograms: map[string]*hdr.Histogram{"a.b.latency_nano": hist(1e6)}})
 	}

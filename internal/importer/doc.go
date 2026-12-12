@@ -279,11 +279,12 @@ func slotsUsed(reqs []Request) int {
 		for _, c := range r.Captures {
 			hi = max(hi, c.Slot)
 		}
-		text := r.URL + r.Body
+		var text strings.Builder
+		text.WriteString(r.URL + r.Body)
 		for _, h := range r.Headers {
-			text += h[1]
+			text.WriteString(h[1])
 		}
-		for _, m := range slotRefRe.FindAllStringSubmatch(text, -1) {
+		for _, m := range slotRefRe.FindAllStringSubmatch(text.String(), -1) {
 			if v, err := strconv.Atoi(m[1]); err == nil {
 				hi = max(hi, v)
 			}

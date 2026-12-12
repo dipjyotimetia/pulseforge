@@ -169,7 +169,7 @@ func call(t *testing.T, lines []string) string {
 
 func nonEmpty(s string) []string {
 	var out []string
-	for _, line := range strings.Split(s, "\n") {
+	for line := range strings.SplitSeq(s, "\n") {
 		if strings.TrimSpace(line) != "" {
 			out = append(out, line)
 		}
@@ -188,10 +188,8 @@ func TestConcurrentCompilesAreIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 16 {
+		wg.Go(func() {
 			plan, _, err := compileSource(starterYAML)
 			if err != nil {
 				t.Error(err)
@@ -201,7 +199,7 @@ func TestConcurrentCompilesAreIsolated(t *testing.T) {
 				t.Errorf("digest %s want %s", got, want)
 			}
 			_, _ = validateSource("not: [valid")
-		}()
+		})
 	}
 	wg.Wait()
 }

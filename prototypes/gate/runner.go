@@ -145,10 +145,7 @@ func Run(ctx context.Context, cfg Config) (Decision, error) {
 		return Decision{}, err
 	}
 
-	memInflight := cfg.Inflight
-	if memInflight < 1024 {
-		memInflight = 1024
-	}
+	memInflight := max(cfg.Inflight, 1024)
 	memConclusive := memInflight >= 10000
 	goMem, err := runOnce(ctx, goBin, protoArgs("http", url, "", 2000, cfg, memInflight))
 	if err != nil {

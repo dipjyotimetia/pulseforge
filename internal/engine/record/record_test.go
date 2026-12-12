@@ -25,7 +25,7 @@ func TestMergeEightEqualsSerial(t *testing.T) {
 	}
 	serial.SetGauge("load", float64(workers-1))
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		v := int64(1_000_000 + (i%100)*50_000)
 		serial.Observe(series, v)
 		serial.Add("ops", 1)
@@ -170,7 +170,7 @@ func TestSnapshotConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, p := range parts {
 		wg.Go(func() {
-			for i := 0; i < 400; i++ {
+			for i := range 400 {
 				p.Add("ops", 1)
 				p.Observe("op.latency_nano", 50_000+int64(i%10)*1_000)
 				p.SetGauge("q", float64(i))
@@ -181,7 +181,7 @@ func TestSnapshotConcurrent(t *testing.T) {
 		})
 	}
 	wg.Go(func() {
-		for i := 0; i < 80; i++ {
+		for range 80 {
 			m := Merge(parts...)
 			_ = m.Counters()
 			_ = m.Gauges()

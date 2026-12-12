@@ -28,8 +28,7 @@ func runCLI(t *testing.T, args ...string) (string, int) {
 	err := root.Execute()
 	code := 0
 	if err != nil {
-		var exit *ExitError
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[*ExitError](err); ok {
 			code = exit.ExitCode()
 		} else {
 			code = 3

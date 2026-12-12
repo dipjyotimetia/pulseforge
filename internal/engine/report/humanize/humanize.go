@@ -62,10 +62,7 @@ func Dur(d time.Duration) string {
 
 // Clock formats an offset from the run start for an axis ("0:30", "12:05").
 func Clock(sec float64) string {
-	t := int(math.Round(sec))
-	if t < 0 {
-		t = 0
-	}
+	t := max(int(math.Round(sec)), 0)
 	if t < 60 {
 		return strconv.Itoa(t) + "s"
 	}

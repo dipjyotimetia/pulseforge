@@ -20,7 +20,7 @@ func TestUniqueEightShards(t *testing.T) {
 	dir := t.TempDir()
 	var b strings.Builder
 	b.WriteString("id,name\n")
-	for i := 0; i < 80; i++ {
+	for i := range 80 {
 		fmt.Fprintf(&b, "user-%02d,row\n", i)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "users.csv"), []byte(b.String()), 0o644); err != nil {
@@ -33,7 +33,7 @@ func TestUniqueEightShards(t *testing.T) {
 		PartitionRule: "shard",
 	}}}
 	seen := map[string]int{}
-	for shard := uint32(0); shard < 8; shard++ {
+	for shard := range uint32(8) {
 		s, err := Load(plan, dir, shard, 8, 99)
 		if err != nil {
 			t.Fatal(err)
@@ -210,7 +210,7 @@ func TestJSONLAndRandom(t *testing.T) {
 	}
 	defer a.Close()
 	defer b.Close()
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		ra, err := a.Next(0)
 		if err != nil {
 			t.Fatal(err)
@@ -362,14 +362,14 @@ func TestReloadDuringNext(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 200; i++ {
+		for range 200 {
 			if _, err := s.Next(0); err != nil {
 				t.Error(err)
 				return
 			}
 		}
 	}()
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		if err := s.Reload(); err != nil {
 			t.Fatal(err)
 		}
@@ -399,14 +399,14 @@ func TestReloadDuringNextCycle(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 2000; i++ {
+		for range 2000 {
 			if _, err := s.Next(0); err != nil {
 				t.Error(err)
 				return
 			}
 		}
 	}()
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		if err := s.Reload(); err != nil {
 			t.Fatal(err)
 		}
@@ -440,7 +440,7 @@ func TestCycleAndColumnOrder(t *testing.T) {
 		t.Fatalf("columns %s", got)
 	}
 	var users []string
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		row, err := set.Next(0)
 		if err != nil {
 			t.Fatal(err)

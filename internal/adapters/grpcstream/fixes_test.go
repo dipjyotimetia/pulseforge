@@ -43,7 +43,7 @@ func startServerStream(t *testing.T, n int, sawMeta *atomic.Value, opts ...grpc.
 				<-stream.Context().Done()
 				return stream.Context().Err()
 			}
-			for i := 0; i < n; i++ {
+			for i := range n {
 				b := []byte(fmt.Sprintf("%s-%d", req, i))
 				if err := stream.SendMsg(&b); err != nil {
 					return err

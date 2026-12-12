@@ -36,8 +36,8 @@ func TestInvalidFixtures(t *testing.T) {
 			t.Fatal(err)
 		}
 		line := ""
-		if i := bytes.IndexByte(body, '\n'); i >= 0 {
-			line = string(body[:i])
+		if before, _, ok := bytes.Cut(body, []byte{'\n'}); ok {
+			line = string(before)
 		} else {
 			line = string(body)
 		}

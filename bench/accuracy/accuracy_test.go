@@ -65,7 +65,6 @@ func TestAccuracyHealthy(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			base, cleanup, err := StartRefserver(ctx)
 			if err != nil {

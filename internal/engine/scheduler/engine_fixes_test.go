@@ -13,7 +13,7 @@ import (
 func TestSkipBeforeIsNotMissingIndex(t *testing.T) {
 	const sec = int64(time.Second)
 	for _, shards := range []uint32{1, 3} {
-		for id := uint32(0); id < shards; id++ {
+		for id := range shards {
 			acc, err := Account(planWith("constant:100/s", "Drop"), Config{
 				MaxArrivals: 1000, StartMono: 0, EndMono: 2 * sec, SkipBeforeMono: sec,
 				ShardID: id, ShardCount: shards, ExecutorCount: 64, QueueCap: 1000,
@@ -81,7 +81,7 @@ func TestThinkRangeAndGracefulStop(t *testing.T) {
 		t.Fatalf("ParseVUs = %+v %v %v", v, ok, err)
 	}
 	seen := map[time.Duration]bool{}
-	for it := uint64(0); it < 100; it++ {
+	for it := range uint64(100) {
 		d := v.ThinkFor(42, 0, 1, it)
 		if d < time.Second || d > 3*time.Second {
 			t.Fatalf("think %s outside 1s-3s", d)

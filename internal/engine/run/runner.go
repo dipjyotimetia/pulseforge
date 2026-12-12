@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -171,8 +172,8 @@ func (r *runner) close() {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), max(r.grace, minTeardown))
 	defer cancel()
-	for i := len(r.closers) - 1; i >= 0; i-- {
-		r.closers[i](ctx)
+	for _, v := range slices.Backward(r.closers) {
+		v(ctx)
 	}
 	r.closers = nil
 }

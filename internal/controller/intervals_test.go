@@ -26,9 +26,9 @@ const ivSeries = "browse.list.latency_nano"
 func workerSeries(t *testing.T, start time.Time, n int, ops uint64, lat time.Duration) []*evidencev0.IntervalSnapshot {
 	t.Helper()
 	var out []*evidencev0.IntervalSnapshot
-	for i := 0; i < n; i++ {
+	for i := range n {
 		h := iev.NewLatencyHistogram()
-		for j := uint64(0); j < ops; j++ {
+		for range ops {
 			_ = h.RecordValue(int64(lat))
 		}
 		msg, err := iev.ToProto(ivSeries, h)
