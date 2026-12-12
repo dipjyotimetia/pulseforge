@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -160,6 +161,14 @@ func prepareAdapters(ctx context.Context, cfg Config, ports map[string]port.Adap
 // adapters.kafka.brokers or PULSEFORGE_KAFKA_BROKERS and must be
 // allowlisted. Without brokers, a lab run uses the in-memory broker (with
 // a warning) and any other run fails before load starts.
+// kafkaStopGrace bounds how long stopping the in-process Kafka server
+// waits for in-flight RPCs.
+const kafkaStopGrace = 5 * time.Second
+
+// newKafkaServer builds the in-process Kafka adapter. Tests replace it to
+// watch the adapter's lifecycle.
+var newKafkaServer = func() adapterv0.AdapterServer { return kafka.New(kafka.NewMemory()) }
+
 func startKafka(ctx context.Context, cfg Config, h *host.Host, allow map[string]struct{}, warn io.Writer) (port.AdapterPort, map[string]string, func(), error) {
 	opts, _, err := adapterOptions(ctx, cfg, "kafka")
 	if err != nil {
@@ -207,10 +216,13 @@ func startKafka(ctx context.Context, cfg Config, h *host.Host, allow map[string]
 		return nil, nil, nil, fmt.Errorf("run: kafka adapter socket: %w", err)
 	}
 	srv := grpc.NewServer()
-	adapterv0.RegisterAdapterServer(srv, kafka.New(kafka.NewMemory()))
+	adapterv0.RegisterAdapterServer(srv, newKafkaServer())
 	go func() { _ = srv.Serve(lis) }()
 	stop := func() {
-		srv.Stop()
+		// Let in-flight RPCs finish, but never wait on them for long.
+		force := time.AfterFunc(kafkaStopGrace, srv.Stop)
+		srv.GracefulStop()
+		force.Stop()
 		_ = os.RemoveAll(dir)
 	}
 	if err := h.Dial(ctx, "kafka", sock); err != nil {

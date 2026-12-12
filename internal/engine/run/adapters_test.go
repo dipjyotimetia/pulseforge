@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/pubsub"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf/tlstest"
 )
@@ -167,5 +168,39 @@ func TestWebSocketSessionInRun(t *testing.T) {
 	}
 	if conns.Load() != 1 || closed.Load() != 1 {
 		t.Fatalf("connections %d closed %d, want 1 and 1", conns.Load(), closed.Load())
+	}
+}
+
+// shutdownCounter is the in-process Kafka adapter with its Shutdown RPC
+// counted.
+type shutdownCounter struct {
+	adapterv0.AdapterServer
+	calls *atomic.Int32
+}
+
+func (s shutdownCounter) Shutdown(ctx context.Context, req *adapterv0.ShutdownRequest) (*adapterv0.ShutdownResponse, error) {
+	s.calls.Add(1)
+	return s.AdapterServer.Shutdown(ctx, req)
+}
+
+// Regression: the run shuts the host down before it stops the in-process
+// Kafka server, so the adapter's Shutdown RPC arrives and its broker
+// clients close. Before, the server was stopped first and Shutdown never
+// ran, leaking the producer and consumer groups of every run.
+func TestKafkaAdapterShutdownReachesServer(t *testing.T) {
+	t.Setenv(EnvKafkaBrokers, "")
+	var calls atomic.Int32
+	orig := newKafkaServer
+	newKafkaServer = func() adapterv0.AdapterServer { return shutdownCounter{AdapterServer: orig(), calls: &calls} }
+	t.Cleanup(func() { newKafkaServer = orig })
+	var status bytes.Buffer
+	if _, err := Execute(context.Background(), Config{
+		Plan: compileYAML(t, kafkaPlan), OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}, Lab: true, Status: &status,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("kafka adapter Shutdown called %d times, want 1", got)
 	}
 }
