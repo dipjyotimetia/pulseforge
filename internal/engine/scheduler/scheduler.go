@@ -148,9 +148,9 @@ func Simulate(plan *planv0.Plan, cfg Config, stall func(executor int, index uint
 	return d.dispatches, d.misses, nil
 }
 
-// Run drives a clock. Queue policy sleeps 1ms at a time until the executor
-// queue has room, the context is done, or monotonic time reaches EndMono,
-// instead of recording CauseQueueFull. onDispatch runs on the timing thread
+// Run drives a clock. Queue policy waits until a live dispatch releases its
+// slot, the context is done, or monotonic time reaches EndMono, instead of
+// recording CauseQueueFull. onDispatch runs on the timing thread
 // before Run continues. A live dispatch holds a queue slot until Done.
 // Stall is not part of this entry point.
 func Run(ctx context.Context, plan *planv0.Plan, cfg Config, clock port.Clock, onDispatch func(Dispatch)) ([]Miss, error) {
@@ -172,6 +172,7 @@ func run(ctx context.Context, plan *planv0.Plan, cfg Config, stall func(executor
 	d.live = true
 	d.clock = clock
 	d.on = onDispatch
+	d.freed = make(chan struct{}, 1)
 	if _, virtual := clock.(*port.Virtual); !virtual {
 		// The timing thread sleeps through most of each sub-2 ms gap
 		// with a precise kernel sleep where the platform has one; pin it
@@ -232,6 +233,10 @@ type driver struct {
 	live         bool
 	clock        port.Clock
 	on           func(Dispatch)
+	// freed is signalled when a live dispatch releases its slot, so an
+	// arrival held by the Queue policy wakes when there may be room. One
+	// pending signal is enough: the waiter re-checks the counts.
+	freed chan struct{}
 	// pauseFrom and pauseTo bound the latest pause window on the mono clock.
 	pauseFrom, pauseTo int64
 }
@@ -424,7 +429,7 @@ const pausePoll = 5 * time.Millisecond
 //	if intended >= EndMono && EndMono > StartMono: CausePastEnd
 //	if queued[executor] >= cap, or in-flight has reached the scenario ceiling:
 //	    Drop  -> CauseDropPolicy or CauseInFlightCeiling
-//	    Queue -> CauseQueueFull, or Sleep(1ms) when live
+//	    Queue -> CauseQueueFull, or wait for a release when live
 //	    Abort -> Abort, and this arrival is not counted
 //	if stall: CauseExecutorStalled and the slot stays taken
 //	else dispatch. A live dispatch holds the slot until Done.
@@ -493,7 +498,7 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 				}
 				return false, nil
 			}
-			if err := d.clock.Sleep(ctx, time.Millisecond); err != nil {
+			if err := d.waitFreed(ctx); err != nil {
 				return true, err
 			}
 		}
@@ -548,13 +553,44 @@ func (d *driver) occupy(ex int, scenario uint32) {
 
 func (d *driver) release(ex int, scenario uint32) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if ex >= 0 && ex < len(d.queued) && d.queued[ex] > 0 {
 		d.queued[ex]--
 	}
 	if int(scenario) < len(d.inflight) && d.inflight[scenario] > 0 {
 		d.inflight[scenario]--
 	}
+	d.mu.Unlock()
+	// Wake a Queue-policy wait. The send never blocks the executor: a
+	// signal already pending covers this release too.
+	select {
+	case d.freed <- struct{}{}:
+	default:
+	}
+}
+
+// waitFreed blocks an arrival held by the Queue policy until a dispatch
+// releases its slot, the schedule's end bound passes, or ctx ends. It used
+// to poll every 1 ms, which woke the pinned timing thread a thousand times
+// a second while the target was saturated and sent the arrival up to a
+// millisecond after its slot was free. A virtual clock only moves when it
+// is slept on, so there the wait still advances it by 1 ms.
+func (d *driver) waitFreed(ctx context.Context) error {
+	if _, virtual := d.clock.(*port.Virtual); virtual || d.freed == nil {
+		return d.clock.Sleep(ctx, time.Millisecond)
+	}
+	var end <-chan time.Time
+	if d.cfg.EndMono > d.cfg.StartMono {
+		t := time.NewTimer(time.Duration(d.cfg.EndMono - d.clock.Mono()))
+		defer t.Stop()
+		end = t.C
+	}
+	select {
+	case <-d.freed:
+	case <-end:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 func (d *driver) miss(arr Arrival, cause Cause) {
