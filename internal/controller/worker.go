@@ -602,32 +602,61 @@ func leaseCheckEvery(interval time.Duration) time.Duration {
 // uploadWithRetry uploads req, retrying transient failures by policy for
 // as long as sess's lease outlives the wait.
 func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
-	deadline := time.Now().Add(policy.giveUpAfter)
-	backoff := policy.first
-	for {
-		up, err := client.UploadEvidence(withHeader(ctx, header), req)
-		if err == nil {
-			return up, nil
-		}
+	call := func(ctx context.Context) (*workerv0.UploadEvidenceResponse, error) {
+		return client.UploadEvidence(withHeader(ctx, header), req)
+	}
+	return retry(ctx, policy, call, func(err error, wait time.Duration) bool {
 		switch connect.CodeOf(err) {
 		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeUnknown, connect.CodeInternal:
 		default:
-			return nil, err
+			return false
 		}
-		wait := jitter(backoff)
-		if time.Now().Add(wait).After(deadline) || (sess != nil && sess.leaseExpired(time.Now().Add(wait))) {
-			return nil, err
+		// The controller only takes an upload while the lease is live.
+		if sess != nil && sess.leaseExpired(time.Now().Add(wait)) {
+			return false
 		}
 		logging.Event(logging.FromContext(ctx), slog.LevelWarn, evUploadRetry, "evidence upload failed; retrying",
 			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return nil, ctx.Err()
-		case <-t.C:
+		return true
+	})
+}
+
+// retry calls call until it succeeds or a failure is not worth another
+// try. After a failure it draws the jittered backoff to wait; when that
+// wait would run past policy.giveUpAfter, counted from the first call, it
+// gives up. Otherwise retryable decides, from the error and the wait,
+// whether to try again, and logs the retry when it does. A ctx that ends
+// during the wait ends retry with ctx's error. A failure retry gives up on
+// is returned as it is.
+func retry[T any](ctx context.Context, policy retryPolicy, call func(context.Context) (T, error), retryable func(err error, wait time.Duration) bool) (T, error) {
+	deadline := time.Now().Add(policy.giveUpAfter)
+	backoff := policy.first
+	for {
+		v, err := call(ctx)
+		if err == nil {
+			return v, nil
+		}
+		var zero T
+		wait := jitter(backoff)
+		if time.Now().Add(wait).After(deadline) || !retryable(err, wait) {
+			return zero, err
+		}
+		if err := sleepCtx(ctx, wait); err != nil {
+			return zero, err
 		}
 		backoff = policy.next(backoff)
+	}
+}
+
+// sleepCtx waits d, or until ctx ends, and returns ctx's error if it ended.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
 	}
 }
 
@@ -641,6 +670,10 @@ func jitter(d time.Duration) time.Duration {
 	return half + time.Duration(mrand.Int64N(int64(half)))
 }
 
+// run keeps reopening the stream by s.retry. It does not use retry: its
+// outage clock starts afresh whenever a stream delivered, and it gives up
+// once the outage alone has outlasted giveUpAfter, not when the next wait
+// would.
 func (s *workerSession) run(ctx context.Context) {
 	defer close(s.done)
 	backoff := s.retry.first
@@ -684,13 +717,9 @@ func (s *workerSession) run(ctx context.Context) {
 		}
 		logging.Event(s.logger(), slog.LevelWarn, evSessionReconnect, "session broke; reconnecting",
 			slog.String("reason", reason), slog.Int("attempt", attempt+1), logging.Millis("backoff_ms", wait))
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			s.err = ctx.Err()
+		if err := sleepCtx(ctx, wait); err != nil {
+			s.err = err
 			return
-		case <-timer.C:
 		}
 		backoff = s.retry.next(backoff)
 	}
@@ -806,35 +835,21 @@ func permanentSessionError(err error) bool {
 // registerWithRetry registers req, retrying by policy while the controller
 // is unreachable or has no free slot yet.
 func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
-	deadline := time.Now().Add(policy.giveUpAfter)
-	backoff := policy.first
-	for {
-		reg, err := client.Register(withHeader(ctx, header), req)
-		if err == nil {
-			return reg, nil
-		}
+	call := func(ctx context.Context) (*workerv0.RegisterResponse, error) {
+		return client.Register(withHeader(ctx, header), req)
+	}
+	return retry(ctx, policy, call, func(err error, wait time.Duration) bool {
 		code := connect.CodeOf(err)
 		// AlreadyExists: a join registration whose id a live lease still
 		// holds, such as a restarted container in the same pod. The old
 		// lease lapses within its TTL and the id frees up.
 		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted && code != connect.CodeAlreadyExists {
-			return nil, err
-		}
-		wait := jitter(backoff)
-		if time.Now().Add(wait).After(deadline) {
-			return nil, err
+			return false
 		}
 		logging.Event(logging.FromContext(ctx), slog.LevelInfo, evRegisterRetry, "registration not accepted yet; retrying",
 			slog.String("code", code.String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-		backoff = policy.next(backoff)
-	}
+		return true
+	})
 }
 
 // startDelay is how long to wait for a scheduled start, capped at maxStartWait.
