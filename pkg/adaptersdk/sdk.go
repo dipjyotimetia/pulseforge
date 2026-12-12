@@ -15,7 +15,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const statsInterval = time.Second
+// statsInterval is how often an Execute stream reports AdapterStats; a
+// variable only so tests can shorten it.
+var statsInterval = time.Second
 
 // shutdownGrace bounds how long Serve waits for RPCs in flight once its
 // context ends. Execute streams end as soon as the context does; this is
@@ -179,9 +181,12 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 		}
 	}()
 
+	// The stats sender is joined before Execute returns: grpc-go forbids
+	// Send once the handler has returned.
+	var statsWG sync.WaitGroup
 	statsCtx, statsStop := context.WithCancel(ctx)
 	defer statsStop()
-	go func() {
+	statsWG.Go(func() {
 		t := time.NewTicker(statsInterval)
 		defer t.Stop()
 		for {
@@ -194,7 +199,7 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 				}
 			}
 		}
-	}()
+	})
 
 	var sendErr error
 	stopping := false
@@ -232,6 +237,7 @@ loop:
 	}
 	statsStop()
 	st.wg.Wait()
+	statsWG.Wait()
 	if stopping {
 		// The reader may still be running, so recvErr is not read here.
 		return status.Error(codes.Unavailable, "adapter is shutting down")
