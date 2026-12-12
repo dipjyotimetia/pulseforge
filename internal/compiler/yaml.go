@@ -323,8 +323,7 @@ func posCol(n *yNode) int {
 func parseDiag(file string, err error) Diagnostic {
 	line, col := 1, 1
 	msg := err.Error()
-	var se *yaml.SyntaxError
-	if errors.As(err, &se) && se != nil {
+	if se, ok := errors.AsType[*yaml.SyntaxError](err); ok && se != nil {
 		if se.GetMessage() != "" {
 			msg = se.GetMessage()
 		}

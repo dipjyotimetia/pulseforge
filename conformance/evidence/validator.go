@@ -321,8 +321,8 @@ func compare(op string, observed, limit float64) bool {
 
 // IsTampered reports whether validation failed due to digest or counter mismatch.
 func IsTampered(err error) bool {
-	var ve *ValidationError
-	if !errors.As(err, &ve) {
+	ve, ok := errors.AsType[*ValidationError](err)
+	if !ok {
 		return false
 	}
 	for _, r := range ve.Reasons {
