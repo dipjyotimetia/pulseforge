@@ -725,9 +725,6 @@ func encodeManifest(head []byte, docs []any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-//go:fix inline
-func ptr[T any](v T) *T { return new(v) }
-
 // HardEnd is the run length the rendered Jobs are sized for: the plan's
 // hardEnd, read the way the controller reads it.
 func HardEnd(plan *planv0.Plan) time.Duration { return hardEnd(plan) }
