@@ -1,4 +1,4 @@
-.PHONY: proto proto-check proto-python proto-lint test test-race conformance lint vuln gate refserver
+.PHONY: proto proto-check proto-python proto-lint test test-race conformance lint staticcheck vuln gate refserver
 
 export PATH := $(PATH):$(shell go env GOPATH)/bin
 
@@ -39,6 +39,14 @@ conformance:
 
 lint:
 	go vet ./...
+
+# staticcheck is pinned as a Go tool dependency in go.mod and built with the
+# project's toolchain, so it can read go1.27 code. SA1019 (deprecated APIs)
+# is off: the gRPC adapter keeps the v1alpha reflection fallback for older
+# servers on purpose, and the conformance host still dials with DialContext.
+# prototypes/ holds throwaway spikes and is skipped like in the gofmt check.
+staticcheck:
+	go tool staticcheck -checks 'inherit,-SA1019' $$(go list ./... | grep -v '/prototypes/')
 
 vuln:
 	GOTOOLCHAIN=go1.27.5 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

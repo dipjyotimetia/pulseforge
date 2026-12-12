@@ -94,15 +94,10 @@ jobs:
           fi
       - name: govulncheck
         run: make vuln
-      # staticcheck is built with the project's toolchain so it can read
-      # go1.27 code. SA1019 (deprecated APIs) is off: the gRPC adapter keeps
-      # the v1alpha reflection fallback for older servers on purpose, and the
-      # conformance host still dials with DialContext. prototypes/ holds
-      # throwaway spikes and is skipped like in the gofmt check.
+      # staticcheck is a tool dependency in go.mod; see the Makefile target
+      # for the checks it skips and why.
       - name: staticcheck
-        env:
-          GOTOOLCHAIN: go1.27.5
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks 'inherit,-SA1019' $(go list ./... | grep -v '/prototypes/')
+        run: make staticcheck
 
   gate:
     runs-on: ubuntu-latest
