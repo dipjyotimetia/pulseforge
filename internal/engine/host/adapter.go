@@ -493,6 +493,10 @@ func (a *adapter) ensureStream(ctx context.Context) error {
 	}
 
 	sendCh := make(chan *adapterv0.ExecuteFrame, window+32)
+	// Queue the opening credit before the stream is published. The buffer
+	// is fresh and empty, so this cannot block, and it cannot be lost to the
+	// op's deadline: an installed stream always carries its window.
+	sendCh <- creditFrame(window)
 	a.mu.Lock()
 	if a.stream != nil {
 		a.mu.Unlock()
@@ -515,15 +519,7 @@ func (a *adapter) ensureStream(ctx context.Context) error {
 
 	go a.sendLoop(sctx, st, sendCh)
 	go a.recvLoop(sctx, st, sendCh)
-
-	select {
-	case sendCh <- creditFrame(window):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-sctx.Done():
-		return errors.New("execute stream closed")
-	}
+	return ctx.Err()
 }
 
 func (a *adapter) sendLoop(sctx context.Context, stream adapterv0.Adapter_ExecuteClient, sendCh chan *adapterv0.ExecuteFrame) {
