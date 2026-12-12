@@ -40,6 +40,15 @@ func (m *Manager) Serve(lis net.Listener) error {
 		Handler:           m.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		Protocols:         protocols,
+		// Ping an HTTP/2 connection that has gone quiet, and drop it when
+		// the ping goes unanswered, as the worker's transport does from its
+		// side. A worker whose host died leaves a half-open connection that
+		// no read would otherwise notice for many minutes, holding its
+		// Session goroutines. This applies to h2c and to HTTP/2 over TLS.
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 10 * time.Second,
+			PingTimeout:     5 * time.Second,
+		},
 	}
 	if m.tlsCfg != nil {
 		protocols.SetHTTP2(true)
@@ -310,6 +319,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	inbox := w.inbox
 	workerID := w.id
 	token := w.token
+	leaseEnd := w.expiry
 	// A worker that reconnects while its old stream lingers would otherwise
 	// have two streams draining one inbox, each frame reaching only one of
 	// them. The newest stream wins; the older one ends.
@@ -402,6 +412,13 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		}
 	}()
 
+	// The session ends when the worker's lease lapses without a heartbeat.
+	// Lease expiry alone ends nothing else: without this a worker that
+	// froze, or whose connection went half-open, would keep this stream
+	// and its goroutines until the transport noticed. The worker is told
+	// Aborted, as for a refused renewal, if it is still there to hear it.
+	leaseTimer := time.NewTimer(leaseEnd.Sub(m.now()))
+	defer leaseTimer.Stop()
 	for {
 		// A superseded stream must stop taking frames even when the inbox is
 		// also ready, since select picks among ready cases at random.
@@ -423,6 +440,19 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			}
 			endErr = err
 			return err
+		case <-leaseTimer.C:
+			now := m.now()
+			m.mu.Lock()
+			dead := m.leaseDeadLocked(workerID, now)
+			next := w.expiry
+			m.mu.Unlock()
+			if !dead {
+				// Renewed under another stream or a new registration.
+				leaseTimer.Reset(next.Sub(now))
+				continue
+			}
+			endErr = status.Error(codes.Aborted, "lease expired without a heartbeat")
+			return endErr
 		case hb := <-hbCh:
 			now := hb.recv
 			m.mu.Lock()
@@ -447,6 +477,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 				endErr = status.Error(codes.Aborted, "lease rejected")
 				return endErr
 			}
+			leaseTimer.Reset(exp.Sub(m.now()))
 			ack := ackFrame(hb.GetMonoNano(), exp.UnixNano(), now.UnixNano())
 			m.mu.Lock()
 			m.desiredStateLocked(w, ack.GetHeartbeatAck())
