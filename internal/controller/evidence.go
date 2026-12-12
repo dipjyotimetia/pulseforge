@@ -310,6 +310,9 @@ type finishInput struct {
 	// bounds (zeros when the run never started).
 	span   time.Duration
 	window [2]int64
+	// strict is set for a strict execution: Finish then publishes
+	// final.json after the merged files.
+	strict *strictInput
 }
 
 // mergedRun is a merged fleet result. It becomes visible on the Manager
@@ -355,6 +358,7 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		failovers:     m.failovers,
 		perWorker:     m.perWorkerLocked(),
 		span:          m.mergedSpan,
+		strict:        m.strictInputLocked(partial),
 	}
 	if m.dir != "" && m.runID != "" {
 		in.dir = filepath.Join(m.dir, m.runID, "merged")

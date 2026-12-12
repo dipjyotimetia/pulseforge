@@ -133,6 +133,10 @@ func reportManifest(w io.Writer, m provisioner.Manifest) {
 	for _, warn := range m.Warnings {
 		fmt.Fprintf(w, "WARNING: %s\n", warn)
 	}
+	if m.ExecutionID != "" {
+		fmt.Fprintf(w, "submit with: kubectl create -f <manifest>   (create-only)\ncollect:     pulseforge collect <evidence-dir>/%s   (docs/strict-execution.md)\ncleanup:     %s\npurge:       %s   (only after the evidence was exported)\n", m.ExecutionID, m.Cleanup, m.Purge)
+		return
+	}
 	fmt.Fprintf(w, "apply with: kubectl apply --server-side -f <manifest>\ncleanup:    %s\n", m.Cleanup)
 }
 

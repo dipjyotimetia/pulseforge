@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/execid"
 	"github.com/goccy/go-yaml"
 )
 
@@ -157,6 +158,14 @@ type RenderInput struct {
 	// MaxArrivals above the safety cap) and to every worker (a run that
 	// schedules more than the safety cap).
 	AllowHighLoad bool
+	// ExecutionID, when set, renders a strict execution (see
+	// docs/strict-execution.md): every object is named and labelled by
+	// this id instead of RunID, the controller and workers get
+	// --execution-id, and the run's evidence goes to a claim of its own
+	// (EvidenceSize) that the compute cleanup leaves alone. It needs an
+	// image pinned by digest and refuses a shared EvidenceClaim and the
+	// correlator.
+	ExecutionID string
 	// Warnings are the caller's own warnings about the run, reported
 	// first in Manifest.Warnings.
 	Warnings []string
@@ -273,6 +282,14 @@ func RenderManifest(in RenderInput) (Manifest, error) {
 		docs = append(docs, r.joinSecretObject())
 	}
 	m.Cleanup = cleanupCommand(r.ns, r.id, ev.render, in.ServiceMonitor)
+	if in.ExecutionID != "" {
+		// The claim holds the only copy of the execution's evidence: the
+		// compute cleanup spares it, and it is purged by name once the
+		// evidence was collected.
+		m.ExecutionID = in.ExecutionID
+		m.Cleanup = cleanupCommand(r.ns, r.id, false, in.ServiceMonitor)
+		m.Purge = fmt.Sprintf("kubectl delete -n %s persistentvolumeclaim %s", r.ns, ev.claim)
+	}
 	out, err := encodeManifest(header(r.id, r.ns, m), docs)
 	if err != nil {
 		return m, err
@@ -299,6 +316,29 @@ func validateInput(in RenderInput) error {
 	case "", "text", "json":
 	default:
 		return fmt.Errorf("provisioner: log format %q: want text or json", in.LogFormat)
+	}
+	if in.ExecutionID != "" {
+		return validateStrict(in)
+	}
+	return nil
+}
+
+// validateStrict checks what a strict execution needs on top.
+func validateStrict(in RenderInput) error {
+	if err := execid.Check(in.ExecutionID); err != nil {
+		return fmt.Errorf("provisioner: %w", err)
+	}
+	if !digestPinned(in.Image) {
+		return fmt.Errorf("provisioner: a strict execution runs one pinned image; give --image as name@sha256:<digest>, not %q", in.Image)
+	}
+	if in.EvidenceClaim != "" {
+		return errors.New("provisioner: a strict execution gets a claim of its own; use --evidence-size instead of --evidence-claim")
+	}
+	if in.EvidenceSize == "" {
+		return errors.New("provisioner: a strict execution keeps its evidence on a claim of its own; set --evidence-size")
+	}
+	if in.Correlator {
+		return errors.New("provisioner: a strict execution does not support the standalone correlator yet (workers use a local one, so external callbacks cannot reach them)")
 	}
 	return nil
 }
@@ -331,7 +371,7 @@ func newRun(in RenderInput) (*run, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := dnsLabel(in.RunID, "run")
+	id, err := dnsLabel(cmp.Or(in.ExecutionID, in.RunID), "run")
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +486,9 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	if r.in.AllowHighLoad {
 		w.args = append(w.args, "--allow-high-load")
 	}
+	if r.in.ExecutionID != "" {
+		w.args = append(w.args, "--execution-id", r.in.ExecutionID, "--image", r.in.Image)
+	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
 		w.mounts = append(w.mounts, tlsMnt())
@@ -474,6 +517,9 @@ func (r *run) workerWiring(tlsSecret string) wiring {
 	}
 	if r.in.AllowHighLoad {
 		w.args = append(w.args, "--allow-high-load")
+	}
+	if r.in.ExecutionID != "" {
+		w.args = append(w.args, "--execution-id", r.in.ExecutionID)
 	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {

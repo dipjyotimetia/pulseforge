@@ -111,6 +111,7 @@ the evidence are the same in each.
 | A few machines, no Kubernetes | `pulseforge local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090`, then the printed `pulseforge worker ...` line on each machine |
 | Long-lived controller and workers | `pulseforge controller ...` and `pulseforge worker ...` ([guide](docs/guide.md#controller-and-workers)) |
 | Kubernetes | `pulseforge provision checkout.yaml --image IMAGE --workers 8` renders the controller and worker Jobs for `kubectl apply` ([guide](docs/guide.md#controller-and-workers)) |
+| Kubernetes from CI, fail closed | `pulseforge provision checkout.yaml --strict --image IMAGE@sha256:... --evidence-size 1Gi`, then `pulseforge collect` reads the committed verdict back from the run's own volume ([strict executions](docs/strict-execution.md)) |
 
 The controller shards the plan, keeps workers on fenced leases, merges their
 histograms into one fleet verdict, and serves a live dashboard, a status API
