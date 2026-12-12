@@ -278,6 +278,42 @@ func TestRunnerCloseOrder(t *testing.T) {
 	}
 }
 
+// Closers share one teardown context: not cancelled with the run's
+// parent, but bounded by the graceful stop (or minTeardown).
+func TestRunnerTeardownContext(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := runner{parent: parent, grace: time.Minute}
+	var got []context.Context
+	for range 2 {
+		r.onTeardown(func(ctx context.Context) {
+			if ctx.Err() != nil {
+				t.Errorf("teardown context already done: %v", ctx.Err())
+			}
+			got = append(got, ctx)
+		})
+	}
+	start := time.Now()
+	r.close()
+	if len(got) != 2 || got[0] != got[1] {
+		t.Fatal("closers did not share one teardown context")
+	}
+	d, ok := got[0].Deadline()
+	if !ok || d.Before(start.Add(59*time.Second)) || d.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("deadline %v (set %t), want the one-minute graceful stop", d, ok)
+	}
+	if got[0].Err() == nil {
+		t.Fatal("teardown context not released after close")
+	}
+	zero := runner{}
+	zero.onTeardown(func(ctx context.Context) {
+		if d, ok := ctx.Deadline(); !ok || time.Until(d) < minTeardown-time.Second {
+			t.Errorf("zero grace: deadline in %s, want about %s", time.Until(d), minTeardown)
+		}
+	})
+	zero.close()
+}
+
 func TestNewMarkingPortRoutes(t *testing.T) {
 	ports := map[string]port.AdapterPort{}
 	for _, name := range adapterNames {

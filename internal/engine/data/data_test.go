@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 )
@@ -524,5 +525,30 @@ func TestGeneratorLazyAndSharded(t *testing.T) {
 	}
 	if _, err := s.Next(0); !errors.Is(err, io.EOF) {
 		t.Fatalf("shard past a short range: %v", err)
+	}
+}
+
+// Teardown hooks ignore the caller's cancellation but keep its deadline,
+// so the engine's teardown budget bounds a hook that hangs.
+func TestTeardownAllKeepsDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var sawDeadline bool
+	l := Lifecycle{Teardown: []Hook{{Name: "hang", Fn: func(ctx context.Context) error {
+		_, sawDeadline = ctx.Deadline()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return nil
+		}
+	}}}}
+	start := time.Now()
+	err := l.TeardownAll(ctx)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("teardown took %s: the hook did not see the deadline", took)
+	}
+	if !sawDeadline || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline seen %t, err %v", sawDeadline, err)
 	}
 }
