@@ -620,19 +620,35 @@ func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, er
 	if err != nil {
 		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
 	}
+	id, err := m.authorizeToken(tok, action)
+	switch {
+	case errors.Is(err, errBadToken):
+		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+	case err != nil:
+		return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+	}
+	return id, nil
+}
+
+// authorizeToken is the one check every way into the controller applies to
+// a bearer token: its MAC and expiry, its role's right to action, and, for
+// a token scoped to a run, that the run is the open one. A viewer token for
+// another run under the same secret must read nothing here. It returns
+// errBadToken or errUnauthorized, which never carry the token.
+func (m *Manager) authorizeToken(tok, action string) (Identity, error) {
 	id, err := ParseToken(m.secret, tok)
 	if err != nil {
-		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+		return Identity{}, errBadToken
 	}
 	if err := Authorize(id, action); err != nil {
-		return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return Identity{}, errUnauthorized
 	}
 	if id.Run != "" {
 		m.mu.Lock()
 		run := m.runID
 		m.mu.Unlock()
 		if id.Run != run {
-			return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+			return Identity{}, errUnauthorized
 		}
 	}
 	return id, nil

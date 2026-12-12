@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -163,13 +164,13 @@ func (m *Manager) serveStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing bearer token", http.StatusUnauthorized)
 		return
 	}
-	id, err := ParseToken(m.secret, strings.TrimSpace(tok))
-	if err != nil {
-		http.Error(w, "bad token", http.StatusUnauthorized)
-		return
-	}
-	if err := Authorize(id, ActionRead); err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	// The same check as the Watch RPC, run scope included.
+	if _, err := m.authorizeToken(strings.TrimSpace(tok), ActionRead); err != nil {
+		if errors.Is(err, errBadToken) {
+			http.Error(w, "bad token", http.StatusUnauthorized)
+		} else {
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}
 		return
 	}
 	raw, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(m.Status(m.now()))
