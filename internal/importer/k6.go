@@ -3,7 +3,7 @@ package importer
 import (
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -102,7 +102,7 @@ func K6(text string) (string, error) {
 	for n := range notes {
 		unknown = append(unknown, n)
 	}
-	sort.Strings(unknown)
+	slices.Sort(unknown)
 	for _, u := range unknown {
 		doc.Notes = append(doc.Notes, "not resolved, left as ${...}: "+u)
 	}

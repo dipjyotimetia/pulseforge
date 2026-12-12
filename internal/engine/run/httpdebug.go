@@ -2,11 +2,12 @@ package run
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -65,7 +66,7 @@ func writeHeaders(b *strings.Builder, prefix string, h http.Header, r *redactor)
 	for k := range h {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, k := range names {
 		for _, v := range h[k] {
 			fmt.Fprintf(b, "%s%s: %s\n", prefix, k, r.header(k, v))
@@ -102,7 +103,7 @@ func newRedactor(secrets map[string]string) *redactor {
 		}
 	}
 	// Longest first, so a secret that contains another is replaced whole.
-	sort.Slice(r.secrets, func(i, j int) bool { return len(r.secrets[i]) > len(r.secrets[j]) })
+	slices.SortFunc(r.secrets, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	return r
 }
 

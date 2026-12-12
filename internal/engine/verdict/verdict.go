@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -60,7 +59,7 @@ func Evaluate(in Input) Report {
 	for sig := range in.Gates {
 		signals = append(signals, sig)
 	}
-	sort.Strings(signals)
+	slices.Sort(signals)
 
 	invalid := false
 	for _, sig := range signals {

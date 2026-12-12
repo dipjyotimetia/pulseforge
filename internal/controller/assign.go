@@ -1,10 +1,10 @@
 package controller
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -56,7 +56,7 @@ func AssignWeighted(workers int, weights []float64) ([]Assignment, error) {
 		for i := range order {
 			order[i] = i
 		}
-		sort.SliceStable(order, func(a, b int) bool { return w[order[a]] > w[order[b]] })
+		slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(w[b], w[a]) })
 		load := make([]float64, workers)
 		out := make([]Assignment, scenarios)
 		for _, sc := range order {
@@ -129,7 +129,7 @@ func weightedCounts(workers int, w []float64) []uint32 {
 		given += whole
 		rems[i] = rem{idx: i, frac: ideal - float64(whole)}
 	}
-	sort.SliceStable(rems, func(a, b int) bool { return rems[a].frac > rems[b].frac })
+	slices.SortStableFunc(rems, func(a, b rem) int { return cmp.Compare(b.frac, a.frac) })
 	for k := 0; given < extra; k = (k + 1) % n {
 		counts[rems[k].idx]++
 		given++

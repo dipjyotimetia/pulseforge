@@ -3,7 +3,7 @@ package history
 import (
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,7 +113,7 @@ func latencySeries(h map[string]*hdr.Histogram) []string {
 			series = append(series, k)
 		}
 	}
-	sort.Strings(series)
+	slices.Sort(series)
 	return series
 }
 

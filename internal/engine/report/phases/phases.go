@@ -19,7 +19,8 @@
 package phases
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -118,7 +119,7 @@ func newResolver(n Names) resolver {
 		r.steps[p[0]+"/"+p[1]] = p
 	}
 	r.scenarios = append(r.scenarios, n.Scenarios...)
-	sort.SliceStable(r.scenarios, func(i, j int) bool { return len(r.scenarios[i]) > len(r.scenarios[j]) })
+	slices.SortStableFunc(r.scenarios, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	return r
 }
 
@@ -179,12 +180,8 @@ func Sort(names []string) {
 		}
 		return len(opmeta.Phases)
 	}
-	sort.SliceStable(names, func(i, j int) bool {
-		ri, rj := rank(names[i]), rank(names[j])
-		if ri != rj {
-			return ri < rj
-		}
-		return names[i] < names[j]
+	slices.SortStableFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), strings.Compare(a, b))
 	})
 }
 
@@ -258,18 +255,18 @@ func Collect(hists map[string]*hdr.Histogram, names Names) Breakdown {
 	for id := range steps {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool {
-		pi, iok := pos[ids[i]]
-		pj, jok := pos[ids[j]]
+	slices.SortFunc(ids, func(a, b [2]string) int {
+		pa, aok := pos[a]
+		pb, bok := pos[b]
 		switch {
-		case iok && jok:
-			return pi < pj
-		case iok != jok:
-			return iok
-		case ids[i][0] != ids[j][0]:
-			return ids[i][0] < ids[j][0]
+		case aok && bok:
+			return cmp.Compare(pa, pb)
+		case aok:
+			return -1
+		case bok:
+			return 1
 		}
-		return ids[i][1] < ids[j][1]
+		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
 	})
 	for _, id := range ids {
 		sp := StepPhases{Scenario: id[0], Step: id[1]}

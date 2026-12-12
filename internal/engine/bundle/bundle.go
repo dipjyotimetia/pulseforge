@@ -16,7 +16,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strings"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
@@ -354,7 +355,7 @@ func (t *tree) addHistograms(hists map[string]*hdr.Histogram) error {
 	for k := range hists {
 		series = append(series, k)
 	}
-	sort.Strings(series)
+	slices.Sort(series)
 	for _, k := range series {
 		h := hists[k]
 		if h == nil {
@@ -394,7 +395,7 @@ func (t *tree) writeManifest(f Files) error {
 		return err
 	}
 	files := t.files
-	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
+	slices.SortFunc(files, func(a, b writtenFile) int { return strings.Compare(a.path, b.path) })
 	memberDigests := make(map[string][]byte, len(files))
 	manifestFiles := make([]bundleFile, 0, len(files))
 	for i := range files {

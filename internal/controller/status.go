@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,7 +47,7 @@ func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 	for id := range m.workers {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	for _, id := range ids {
 		w := m.workers[id]
 		ws := &workerv0.WorkerStatus{

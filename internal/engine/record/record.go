@@ -4,7 +4,7 @@ package record
 
 import (
 	"maps"
-	"sort"
+	"slices"
 	"sync"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -220,7 +220,7 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 	for k := range hs {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	var hists []*evidencev0.Histogram
 	done := make([]*hdr.Histogram, 0, len(hs))
 	for _, k := range keys {

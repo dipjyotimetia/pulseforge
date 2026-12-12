@@ -2,7 +2,7 @@ package report
 
 import (
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,7 +75,7 @@ func stepKeys(ev *Evidence) []stepSeries {
 			keys = append(keys, base)
 		}
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		first := strings.Index(k, ".")
 		last := strings.LastIndex(k, ".")
@@ -199,7 +199,7 @@ func scenarioNames(ev *Evidence, steps []stepSeries) []string {
 	for sc := range scenarioBytes(ev.Counters) {
 		rest = append(rest, sc)
 	}
-	sort.Strings(rest)
+	slices.Sort(rest)
 	for _, n := range rest {
 		add(n)
 	}
@@ -300,7 +300,7 @@ func checkStats(c map[string]uint64) (all checkStat, each []checkStat) {
 			}
 		}
 	}
-	sort.Slice(each, func(i, j int) bool { return each[i].Name < each[j].Name })
+	slices.SortFunc(each, func(a, b checkStat) int { return strings.Compare(a.Name, b.Name) })
 	if all.Total == 0 {
 		for _, e := range each {
 			all.Total += e.Total

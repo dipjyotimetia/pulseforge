@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -350,7 +349,7 @@ func rowSlots(set *data.Set) ([]string, error) {
 			for k := range row {
 				cols = append(cols, k)
 			}
-			sort.Strings(cols)
+			slices.Sort(cols)
 		}
 		for _, c := range cols {
 			out = append(out, row[c])
@@ -380,7 +379,7 @@ func allowList(set map[string]struct{}) []string {
 	for h := range set {
 		out = append(out, h)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -408,7 +407,7 @@ func unlisted(plan *planv0.Plan, allow map[string]struct{}) []string {
 		seen[host] = struct{}{}
 		missing = append(missing, host)
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	return missing
 }
 

@@ -3,7 +3,7 @@ package data
 import (
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,7 +33,7 @@ func TestJSONLUniqueDedupesOnWrongKey(t *testing.T) {
 {"tenant":"acme","id":"u3"}
 `
 	got := bhLoad(t, "users.jsonl", body, "jsonl", "unique", "")
-	sort.Strings(got)
+	slices.Sort(got)
 	if strings.Join(got, ",") != "u1,u2,u3" {
 		t.Fatalf("unique rows = %v, want [u1 u2 u3] (distinct ids dropped as duplicates)", got)
 	}

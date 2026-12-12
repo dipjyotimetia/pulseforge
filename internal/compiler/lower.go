@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -2029,7 +2028,7 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 		} else {
 			add(`,"headers":{`)
 			keys := append([]string(nil), hn.keys...)
-			sort.Strings(keys)
+			slices.Sort(keys)
 			for i, k := range keys {
 				v, ok := hn.vals[k].str()
 				if !ok {

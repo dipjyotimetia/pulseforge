@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -336,7 +336,7 @@ func (d Doc) hosts() []string {
 	for h := range set {
 		out = append(out, yamlScalar(h))
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	if len(out) == 0 {
 		out = []string{"127.0.0.1"}
 	}

@@ -2,6 +2,7 @@ package data
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -174,7 +175,7 @@ func ScrubWriter(w io.Writer, secrets []string) io.WriteCloser {
 			seen = append(seen, s)
 		}
 	}
-	sort.Slice(seen, func(i, j int) bool { return len(seen[i]) > len(seen[j]) })
+	slices.SortFunc(seen, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	needles := make([][]byte, len(seen))
 	for i, s := range seen {
 		needles[i] = []byte(s)

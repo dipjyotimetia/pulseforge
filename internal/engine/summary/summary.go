@@ -21,7 +21,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -295,7 +295,7 @@ func scenarioNames(s *Summary) []string {
 			}
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -435,7 +435,7 @@ func checks(c map[string]uint64) []Check {
 		}
 		out = append(out, ch)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b Check) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -585,7 +585,7 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 			for id := range fl.PerWorker {
 				ids = append(ids, id)
 			}
-			sort.Strings(ids)
+			slices.Sort(ids)
 			for _, id := range ids {
 				if p := fl.PerWorker[id]; !p.Uploaded && !p.Evicted {
 					in.MissingWorkers = append(in.MissingWorkers, id)
@@ -812,7 +812,7 @@ func latencyJSON(path string) (map[string]Metric, error) {
 	for k := range doc {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		d := doc[k]
 		out[k] = Metric{Count: d.Count, MinMs: ms(d.Min), MeanMs: ms(d.Mean), P50Ms: ms(d.P50), P90Ms: ms(d.P90), P95Ms: ms(d.P95), P99Ms: ms(d.P99), P999Ms: ms(d.P999), MaxMs: ms(d.Max)}

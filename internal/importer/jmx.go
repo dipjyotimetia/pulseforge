@@ -9,7 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -194,7 +194,7 @@ func JMeter(text string) (string, error) {
 	for n := range ctx.notes {
 		doc.Notes = append(doc.Notes, "not imported: "+n)
 	}
-	sort.Strings(doc.Notes)
+	slices.Sort(doc.Notes)
 	doc.Notes = append([]string{"Imported from JMeter. Review the notes below: they list what was approximated or left out."}, doc.Notes...)
 	return doc.YAML(), nil
 }

@@ -1,12 +1,12 @@
 package controller
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
@@ -112,7 +112,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(a, b int) bool { return idxs[order[a]] < idxs[order[b]] })
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(idxs[a], idxs[b]) })
 
 	out := make([]*evidencev0.IntervalSnapshot, 0, maxIdx+1)
 	next := 0
@@ -156,7 +156,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 		for k := range hists {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		snap := &evidencev0.IntervalSnapshot{
 			StartUnixNano: start,
 			EndUnixNano:   end,

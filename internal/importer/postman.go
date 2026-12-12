@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -156,7 +156,7 @@ func Postman(text string) (string, error) {
 	for n := range im.notes {
 		notes = append(notes, "not imported: "+n)
 	}
-	sort.Strings(notes)
+	slices.Sort(notes)
 	doc.Notes = append([]string{"Imported from Postman. Review the notes below."}, notes...)
 	return doc.YAML(), nil
 }

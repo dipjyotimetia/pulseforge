@@ -11,7 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 )
 
 // Record is one run summary appended to history.jsonl.
@@ -218,7 +218,7 @@ func mannWhitney(candidate, baseline []float64) (u, p float64, ranked bool) {
 	all := make([]float64, 0, len(candidate)+len(baseline))
 	all = append(all, candidate...)
 	all = append(all, baseline...)
-	sort.Float64s(all)
+	slices.Sort(all)
 	var tieSum float64
 	for i := 0; i < len(all); {
 		j := i + 1
