@@ -82,6 +82,16 @@ jobs:
         run: make lint
       - name: gofmt
         run: test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^prototypes/'))"
+      # go fix applies the toolchain's modernizers; any suggested rewrite
+      # fails the job so the code stays on current idioms.
+      - name: go fix
+        run: |
+          out="$(go fix -diff ./...)"
+          if [ -n "$out" ]; then
+            echo "$out"
+            echo "go fix has pending rewrites; run 'go fix ./...'" >&2
+            exit 1
+          fi
       - name: govulncheck
         run: make vuln
       # staticcheck is built with the project's toolchain so it can read
