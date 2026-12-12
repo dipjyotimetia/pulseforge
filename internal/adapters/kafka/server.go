@@ -64,6 +64,13 @@ func New(b Broker) *Server {
 	return &Server{AdapterServer: adaptersdk.NewServer(h), h: h}
 }
 
+// NewHandler returns the Kafka adapter as an adaptersdk handler (it also
+// serves Subscribe), for a sidecar that runs it with adaptersdk.Serve. A
+// nil broker selects memory.
+func NewHandler(b Broker) adaptersdk.Handler {
+	return newHandler(b)
+}
+
 // handler implements adaptersdk.Handler and adaptersdk.Subscriber.
 type handler struct {
 	mu      sync.Mutex
