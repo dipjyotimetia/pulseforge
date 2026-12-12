@@ -127,18 +127,22 @@ func (s *handler) Prepare(_ context.Context, req *adapterv0.PrepareRequest) (*ad
 	switch mode {
 	case "memory":
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if s.shut {
+			s.mu.Unlock()
 			return &adapterv0.PrepareResponse{Ready: false, ErrorMessage: "shutdown"}, nil
 		}
 		s.secrets = secrets
+		var prev Broker
 		if s.mode == "franz" {
-			prev := s.broker
+			prev = s.broker
 			s.broker = NewMemory()
 			s.mode = "memory"
-			if prev != nil {
-				_ = prev.Close()
-			}
+		}
+		s.mu.Unlock()
+		// A franz close can take seconds per consumer group; every
+		// outcome takes s.mu to scrub, so close outside it.
+		if prev != nil {
+			_ = prev.Close()
 		}
 		return &adapterv0.PrepareResponse{Ready: true}, nil
 	case "franz":
@@ -398,13 +402,17 @@ func consumeEvent(rec Record) consumeJSON {
 
 func (s *handler) Shutdown(context.Context, *adapterv0.ShutdownRequest) (*adapterv0.ShutdownResponse, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.shut {
+		s.mu.Unlock()
 		return &adapterv0.ShutdownResponse{}, nil
 	}
 	s.shut = true
-	if s.broker != nil {
-		_ = s.broker.Close()
+	b := s.broker
+	s.mu.Unlock()
+	// Closed outside s.mu, as in Prepare: shut already turns new
+	// produces and consumes away.
+	if b != nil {
+		_ = b.Close()
 	}
 	return &adapterv0.ShutdownResponse{}, nil
 }
