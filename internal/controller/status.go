@@ -115,6 +115,10 @@ func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-m.stopping:
+			// The controller is shutting down; Shutdown waits for this
+			// stream to end.
+			return nil
 		case <-t.C:
 		}
 	}

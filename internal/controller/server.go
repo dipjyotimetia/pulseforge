@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,11 +30,24 @@ var _ workerv0.WorkerControlServer = (*Manager)(nil)
 
 var errExpectedFull = errors.New("controller: expected workers already registered")
 
-// Serve answers WorkerControl on lis until Stop: ConnectRPC handlers that
-// also speak gRPC and gRPC-Web, next to the status API, Prometheus metrics
-// and the dashboard (see Handler). Plaintext serves HTTP/1.1 and h2c; with
-// Options.TLS it serves HTTPS with HTTP/2.
+// Serve answers WorkerControl on lis until Shutdown or Stop: ConnectRPC
+// handlers that also speak gRPC and gRPC-Web, next to the status API,
+// Prometheus metrics and the dashboard (see Handler). Plaintext serves
+// HTTP/1.1 and h2c; with Options.TLS it serves HTTPS with HTTP/2. Serve
+// called after Shutdown or Stop returns nil at once.
 func (m *Manager) Serve(lis net.Listener) error {
+	return m.serve(lis, m.tlsCfg)
+}
+
+// ServePlaintext is Serve in plaintext (HTTP/1.1 and h2c) whatever
+// Options.TLS says. `local` serves the loopback listener its own worker
+// processes dial with it, next to a TLS listener for remote workers, so
+// that Shutdown covers both.
+func (m *Manager) ServePlaintext(lis net.Listener) error {
+	return m.serve(lis, nil)
+}
+
+func (m *Manager) serve(lis net.Listener, tlsCfg *tls.Config) error {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	srv := &http.Server{
@@ -50,33 +64,75 @@ func (m *Manager) Serve(lis net.Listener) error {
 			PingTimeout:     5 * time.Second,
 		},
 	}
-	if m.tlsCfg != nil {
+	if tlsCfg != nil {
 		protocols.SetHTTP2(true)
-		srv.TLSConfig = m.tlsCfg.Clone()
+		srv.TLSConfig = tlsCfg.Clone()
 	} else {
 		protocols.SetUnencryptedHTTP2(true)
 	}
 	m.mu.Lock()
-	m.httpSrv = srv
+	if m.stopped {
+		m.unlock()
+		return nil
+	}
+	if m.servers == nil {
+		m.servers = make(map[*http.Server]struct{})
+	}
+	m.servers[srv] = struct{}{}
 	m.unlock()
 	var err error
-	if m.tlsCfg != nil {
+	if tlsCfg != nil {
 		err = srv.ServeTLS(lis, "", "")
 	} else {
 		err = srv.Serve(lis)
 	}
+	m.mu.Lock()
+	delete(m.servers, srv)
+	m.unlock()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-// Stop closes the listener and every open stream, unblocking Serve.
-func (m *Manager) Stop() {
+// beginStop marks the manager stopped, which ends every Session and
+// Watch (see stopping), and returns the servers to stop.
+func (m *Manager) beginStop() []*http.Server {
 	m.mu.Lock()
-	s := m.httpSrv
-	m.unlock()
-	if s != nil {
+	defer m.unlock()
+	if !m.stopped {
+		m.stopped = true
+		close(m.stopping)
+	}
+	out := make([]*http.Server, 0, len(m.servers))
+	for s := range m.servers {
+		out = append(out, s)
+	}
+	return out
+}
+
+// Shutdown stops serving gracefully. Every Session sends the frames still
+// queued for its worker (the StopWorker that Finish or Abort queued, say)
+// and ends cleanly, every Watch ends, the listeners close, and requests
+// under way, such as an evidence upload, run to completion. When ctx ends
+// first the remaining connections are closed at once and Shutdown returns
+// ctx's error. Serve then returns nil.
+func (m *Manager) Shutdown(ctx context.Context) error {
+	var errs []error
+	for _, s := range m.beginStop() {
+		if err := s.Shutdown(ctx); err != nil {
+			_ = s.Close()
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Stop closes the listeners and every open stream at once, unblocking
+// Serve. A frame still queued for a worker, or an upload under way, is
+// cut off; Shutdown is the graceful form.
+func (m *Manager) Stop() {
+	for _, s := range m.beginStop() {
 		_ = s.Close()
 	}
 }
@@ -440,6 +496,15 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			}
 			endErr = err
 			return err
+		case <-m.stopping:
+			// The controller is shutting down: send what is queued for
+			// this worker, such as the StopWorker of a finished run, and
+			// end the stream cleanly.
+			if err := drain(); err != nil {
+				endErr = err
+				return err
+			}
+			return nil
 		case <-leaseTimer.C:
 			now := m.now()
 			m.mu.Lock()

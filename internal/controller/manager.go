@@ -210,7 +210,11 @@ type Manager struct {
 	// deadline counts from it, not from Open.
 	startAt time.Time
 	hardEnd time.Duration
-	httpSrv *http.Server
+	// servers are the HTTP servers Serve runs. stopped is set, and stopping
+	// closed, by Shutdown or Stop: every Session and Watch then ends.
+	servers  map[*http.Server]struct{}
+	stopped  bool
+	stopping chan struct{}
 
 	workers   map[string]*workerState
 	bySubject map[string]string
@@ -360,6 +364,7 @@ func New(opts Options) *Manager {
 		leases:        make(map[string]*lease),
 		fence:         make(map[shardKey]uint64),
 		bundles:       make(map[string]storedEvidence),
+		stopping:      make(chan struct{}),
 	}
 	// A worker compares its lease with the clock every leaseCheckEvery of
 	// its heartbeat, its clock may be off from ours by up to the skew bound

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -44,6 +45,10 @@ func validNonce(s string) bool {
 	}
 	return true
 }
+
+// listenTCP opens the controller's listener. Tests replace it to make the
+// server fail.
+var listenTCP = net.Listen
 
 // tokenEnv carries a pre-issued worker token, so a worker can authenticate
 // without holding the secret that mints operator tokens.
@@ -164,7 +169,7 @@ state or controller failover.`,
 					return &ExitError{Code: 3, Err: err}
 				}
 			}
-			lis, err := net.Listen("tcp", listen)
+			lis, err := listenTCP("tcp", listen)
 			if err != nil {
 				return err
 			}
@@ -196,9 +201,20 @@ state or controller failover.`,
 			}
 			runID := controller.PlanRunID(plan)
 			fmt.Fprintf(cmd.OutOrStdout(), "listening %s run %s (dashboard and /metrics on the same address)\n", lis.Addr(), runID)
+			// The server and the lifecycle share one cancel scope: a server
+			// that fails ends the run at once, instead of leaving it waiting
+			// for workers that can no longer reach it.
+			ctx, serveFailed := context.WithCancelCause(cmd.Context())
+			defer serveFailed(nil)
 			errCh := make(chan error, 1)
-			go func() { errCh <- mgr.Serve(lis) }()
-			tickCtx, tickStop := context.WithCancel(cmd.Context())
+			go func() {
+				err := mgr.Serve(lis)
+				if err != nil && !serverClosed(err) {
+					serveFailed(&ExitError{Code: 3, Err: fmt.Errorf("controller: serve: %w", err)})
+				}
+				errCh <- err
+			}()
+			tickCtx, tickStop := context.WithCancel(ctx)
 			var ticker sync.WaitGroup
 			ticker.Go(func() { tickManager(tickCtx, mgr, managerTickEvery) })
 			defer func() {
@@ -208,20 +224,20 @@ state or controller failover.`,
 			var runErr error
 			var endPhase controller.Phase
 			if auto {
-				runErr = runAuto(cmd.Context(), cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil)
+				runErr = runAuto(ctx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil)
 			} else {
-				endPhase = runInteractive(cmd.Context(), cmd, mgr, op, runID, finishGrace)
+				endPhase = runInteractive(ctx, cmd.Context(), cmd, mgr, op, runID, finishGrace)
 			}
 			// The server keeps serving while lingering, so probes, the
 			// dashboard and /metrics stay up.
-			lingerAfterVerdict(cmd.Context(), cmd.ErrOrStderr(), linger)
-			// Give workers a moment to read StopWorker before the server goes away.
-			time.Sleep(200 * time.Millisecond)
-			mgr.Stop()
+			lingerAfterVerdict(ctx, cmd.ErrOrStderr(), linger)
+			// Shutdown lets every worker read what is still queued for it
+			// (StopWorker) and lets requests under way finish.
+			shutdownServer(cmd.ErrOrStderr(), mgr)
 			_ = lis.Close()
 			err = <-errCh
 			if err != nil && !serverClosed(err) {
-				return err
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: serve: %w", err)}
 			}
 			if runErr != nil {
 				return runErr
@@ -276,13 +292,43 @@ state or controller failover.`,
 	return cmd
 }
 
-// runInteractive reads operator commands from stdin until EOF or a signal.
-// It returns the phase the run was in when input ended, before anything
-// was done about it. Input that ends (EOF) while workers could still be
-// sending load aborts the run, so no worker is left running unattended; a
-// signal interrupts it the way --auto does (stop load, collect evidence,
+// shutdownGrace bounds how long the controller waits, as it exits, for
+// workers to read their last frames and for requests under way to end.
+const shutdownGrace = 10 * time.Second
+
+// shutdownServer stops mgr's server gracefully, within shutdownGrace.
+func shutdownServer(errOut io.Writer, mgr *controller.Manager) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	if err := mgr.Shutdown(ctx); err != nil {
+		fmt.Fprintf(errOut, "controller: shutdown: %v\n", err)
+	}
+}
+
+// abandonRun ends a run nobody can drive any more: one that could still
+// send load is aborted, one waiting to finish is failed, so no worker is
+// left running unattended.
+func abandonRun(errOut io.Writer, mgr *controller.Manager, op controller.Identity, runID string, ph controller.Phase, why string) {
+	switch ph {
+	case controller.PhaseValidated, controller.PhaseRunning, controller.PhasePaused:
+		fmt.Fprintf(errOut, "controller: %s in phase %s; aborting the run\n", why, ph)
+		if err := mgr.Abort(op, runID); err != nil {
+			fmt.Fprintln(errOut, err.Error())
+		}
+	case controller.PhaseFinalizing:
+		fmt.Fprintf(errOut, "controller: %s before finish; failing the run\n", why)
+		_ = mgr.Fail(op, runID)
+	}
+}
+
+// runInteractive reads operator commands from stdin until EOF, a signal
+// (sig ends) or the end of ctx (the server failed). It returns the phase
+// the run was in when input ended, before anything was done about it.
+// Input that ends (EOF), or a server that fails, while workers could still
+// be sending load aborts the run, so no worker is left running unattended;
+// a signal interrupts it the way --auto does (stop load, collect evidence,
 // finish partially, invalid).
-func runInteractive(ctx context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, grace time.Duration) controller.Phase {
+func runInteractive(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, grace time.Duration) controller.Phase {
 	lines := make(chan string)
 	go func() {
 		defer close(lines)
@@ -302,22 +348,19 @@ func runInteractive(ctx context.Context, cmd *cobra.Command, mgr *controller.Man
 		select {
 		case <-ctx.Done():
 			ph, _ := mgr.Phase(runID, op)
+			if sig != nil && sig.Err() == nil {
+				// The server failed: no worker can upload what an
+				// interrupt would wait for.
+				abandonRun(errOut, mgr, op, runID, ph, "the server failed")
+				return ph
+			}
 			interruptRun(cmd, mgr, op, runID, grace, nil)
 			return ph
 		case line, ok = <-lines:
 		}
 		if !ok {
 			ph, _ := mgr.Phase(runID, op)
-			switch ph {
-			case controller.PhaseValidated, controller.PhaseRunning, controller.PhasePaused:
-				fmt.Fprintf(errOut, "controller: input ended in phase %s; aborting the run\n", ph)
-				if err := mgr.Abort(op, runID); err != nil {
-					fmt.Fprintln(errOut, err.Error())
-				}
-			case controller.PhaseFinalizing:
-				fmt.Fprintln(errOut, "controller: input ended before finish; failing the run")
-				_ = mgr.Fail(op, runID)
-			}
+			abandonRun(errOut, mgr, op, runID, ph, "input ended")
 			return ph
 		}
 		fields := strings.Fields(line)
@@ -432,7 +475,7 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 			}
 			select {
 			case <-ctx.Done():
-				return p, false, ctx.Err()
+				return p, false, context.Cause(ctx)
 			case <-t.C:
 			}
 		}
@@ -446,6 +489,9 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 			return &ExitError{Code: 2, Err: fmt.Errorf("controller: interrupted before the run produced a verdict")}
 		}
 		_ = mgr.Abort(op, runID)
+		if ee, ok := errors.AsType[*ExitError](err); ok {
+			return ee
+		}
 		return &ExitError{Code: 3, Err: err}
 	}
 
