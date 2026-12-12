@@ -825,8 +825,9 @@ type RunBinding struct {
 	ScenarioIndex uint32 `protobuf:"varint,3,opt,name=scenario_index,json=scenarioIndex,proto3" json:"scenario_index,omitempty"`
 	// How often to send WorkerHeartbeat. The lease lasts several intervals.
 	HeartbeatIntervalNano int64 `protobuf:"varint,4,opt,name=heartbeat_interval_nano,json=heartbeatIntervalNano,proto3" json:"heartbeat_interval_nano,omitempty"`
-	// This worker's shard of the open-loop scenarios' arrivals and of the
-	// plan's data rows, from 0 to shard_count - 1.
+	// This worker's shard of the open-loop scenarios' arrivals and, unless
+	// data_shard_count is set, of the plan's data rows, from 0 to
+	// shard_count - 1.
 	ShardId uint32 `protobuf:"varint,5,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
 	// The number of open-loop shards. Zero or one means unsharded.
 	ShardCount uint32 `protobuf:"varint,6,opt,name=shard_count,json=shardCount,proto3" json:"shard_count,omitempty"`
@@ -843,9 +844,19 @@ type RunBinding struct {
 	// apply to the closed-loop scenarios too.
 	VuShardId uint32 `protobuf:"varint,9,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
 	// The number of closed-loop shards; see vu_shard_id.
-	VuShardCount  uint32 `protobuf:"varint,10,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	VuShardCount uint32 `protobuf:"varint,10,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
+	// data_shard_id and data_shard_count partition the plan's data rows
+	// across the whole fleet: this worker's slot, from 0 to
+	// data_shard_count - 1, and the number of slots. They then replace
+	// shard_id and shard_count for data, so that `selection: unique` rows
+	// are disjoint between workers that run different scenarios. A zero
+	// data_shard_count (an older controller) means shard_id and shard_count
+	// apply to data.
+	DataShardId uint32 `protobuf:"varint,11,opt,name=data_shard_id,json=dataShardId,proto3" json:"data_shard_id,omitempty"`
+	// The number of data shards; see data_shard_id.
+	DataShardCount uint32 `protobuf:"varint,12,opt,name=data_shard_count,json=dataShardCount,proto3" json:"data_shard_count,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RunBinding) Reset() {
@@ -944,6 +955,20 @@ func (x *RunBinding) GetVuShardId() uint32 {
 func (x *RunBinding) GetVuShardCount() uint32 {
 	if x != nil {
 		return x.VuShardCount
+	}
+	return 0
+}
+
+func (x *RunBinding) GetDataShardId() uint32 {
+	if x != nil {
+		return x.DataShardId
+	}
+	return 0
+}
+
+func (x *RunBinding) GetDataShardCount() uint32 {
+	if x != nil {
+		return x.DataShardCount
 	}
 	return 0
 }
@@ -2258,7 +2283,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x12:\n" +
 	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\x12#\n" +
-	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\"\x89\x03\n" +
+	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\"\xd7\x03\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
@@ -2272,7 +2297,9 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x10max_upload_bytes\x18\b \x01(\x03R\x0emaxUploadBytes\x12\x1e\n" +
 	"\vvu_shard_id\x18\t \x01(\rR\tvuShardId\x12$\n" +
 	"\x0evu_shard_count\x18\n" +
-	" \x01(\rR\fvuShardCount\"\x8b\x04\n" +
+	" \x01(\rR\fvuShardCount\x12\"\n" +
+	"\rdata_shard_id\x18\v \x01(\rR\vdataShardId\x12(\n" +
+	"\x10data_shard_count\x18\f \x01(\rR\x0edataShardCount\"\x8b\x04\n" +
 	"\fSessionFrame\x12E\n" +
 	"\theartbeat\x18\x01 \x01(\v2%.pulseforge.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12I\n" +
 	"\rheartbeat_ack\x18\x02 \x01(\v2\".pulseforge.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12R\n" +

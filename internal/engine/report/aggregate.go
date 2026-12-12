@@ -329,6 +329,8 @@ func reasonInput(ev *Evidence) reasons.Input {
 // apdex scores a latency histogram against T: satisfied at or under T,
 // tolerating up to 4T, frustrated above. Failed requests count as
 // frustrated: satisfied and tolerating are scaled by the success share.
+// A bucket is classified by its lowest equivalent value, so the bucket
+// holding T (or 4T) counts as at or under it, as with Prometheus le.
 func apdex(h *hdr.Histogram, t time.Duration, errs, total uint64) float64 {
 	n := h.TotalCount()
 	if n == 0 {
@@ -340,9 +342,9 @@ func apdex(h *hdr.Histogram, t time.Duration, errs, total uint64) float64 {
 			continue
 		}
 		switch {
-		case bar.To <= int64(t):
+		case bar.From <= int64(t):
 			sat += bar.Count
-		case bar.To <= 4*int64(t):
+		case bar.From <= 4*int64(t):
 			tol += bar.Count
 		}
 	}

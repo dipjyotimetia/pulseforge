@@ -47,6 +47,9 @@ const (
 	// inboxSize bounds messages read but not yet received by an op; a
 	// full inbox stops reading, so the server sees backpressure.
 	inboxSize = 1024
+	// maxRedirects bounds the redirects a handshake follows, as the http
+	// adapter's.
+	maxRedirects = 5
 )
 
 // Canonical phase names (engine/opmeta.Phases) this adapter reports
@@ -76,6 +79,9 @@ type Adapter struct {
 	// dial vets the addresses a host resolves to, so an allowlisted name
 	// cannot lead to a metadata or other link-local address.
 	dial *http.Client
+	// closing counts one-shot close handshakes still running after their
+	// op returned.
+	closing sync.WaitGroup
 }
 
 type requestPayload struct {
@@ -143,7 +149,26 @@ func (a *Adapter) client(set *tlsconf.Set) *http.Client {
 			TLSClientConfig:   set.For(host),
 		}
 	}
-	return &http.Client{Transport: &router{def: mk(""), set: set, mk: mk, hosts: map[string]*http.Transport{}}}
+	return &http.Client{
+		Transport:     &router{def: mk(""), set: set, mk: mk, hosts: map[string]*http.Transport{}},
+		CheckRedirect: a.checkRedirect,
+	}
+}
+
+// checkRedirect vets each redirect hop of a handshake against the
+// allowlist, as open vets the first URL.
+func (a *Adapter) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxRedirects {
+		return &rejectErr{"too many redirects"}
+	}
+	host, err := hostOfURL(req.URL.String())
+	if err != nil {
+		return &rejectErr{"redirect: " + err.Error()}
+	}
+	if err := a.vet(host); err != nil {
+		return &rejectErr{"redirect: " + err.Error()}
+	}
+	return nil
 }
 
 // router sends a handshake through the transport for its host's TLS block.
@@ -671,7 +696,9 @@ func (a *Adapter) Shutdown(context.Context) error {
 	a.sessions = map[string]map[string]*session{}
 	a.mu.Unlock()
 	// The close handshake can take seconds per connection; doing it under
-	// the lock would stall every Execute meanwhile.
+	// the lock would stall every Execute meanwhile. Connections whose
+	// one-shot close is already running are still in open; Close on them
+	// waits for it.
 	var wg sync.WaitGroup
 	for c := range open {
 		wg.Go(func() {
@@ -686,6 +713,7 @@ func (a *Adapter) Shutdown(context.Context) error {
 		}
 	}
 	wg.Wait()
+	a.closing.Wait()
 	return nil
 }
 
@@ -717,11 +745,27 @@ func (a *Adapter) track(c *websocket.Conn) bool {
 	return true
 }
 
+// release closes a one-shot op's connection. The close handshake waits
+// for the peer (up to the library's own 5s, ignoring ctx), so it runs in a
+// tracked goroutine: the op's outcome and return do not wait for it. The
+// connection stays in conns until closed, so Shutdown closes and waits
+// for it.
 func (a *Adapter) release(c *websocket.Conn) {
 	a.mu.Lock()
-	delete(a.conns, c)
+	if _, ok := a.conns[c]; !ok {
+		// Shutdown took it and is closing it.
+		a.mu.Unlock()
+		return
+	}
+	a.closing.Add(1)
 	a.mu.Unlock()
-	_ = c.Close(websocket.StatusNormalClosure, "")
+	go func() {
+		defer a.closing.Done()
+		_ = c.Close(websocket.StatusNormalClosure, "")
+		a.mu.Lock()
+		delete(a.conns, c)
+		a.mu.Unlock()
+	}()
 }
 
 // text returns a message as a JSON-safe string: text frames (and binary

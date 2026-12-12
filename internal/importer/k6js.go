@@ -86,9 +86,13 @@ type jsParser struct {
 	pos     int
 	env     map[string]jsVal
 	unknown map[string]bool
+	// unterminated is set when a string or template literal runs to the
+	// end of the input.
+	unterminated bool
 }
 
 func (p *jsParser) ws() {
+	p.pos = min(p.pos, len(p.src))
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]
 		switch {
@@ -329,8 +333,19 @@ func (p *jsParser) quoted(q byte) string {
 		b.WriteByte(c)
 		p.pos++
 	}
-	p.pos++
+	p.closeLiteral()
 	return b.String()
+}
+
+// closeLiteral steps past a literal's closing quote, or notes that the
+// literal ran to the end of the input.
+func (p *jsParser) closeLiteral() {
+	if p.pos >= len(p.src) {
+		p.pos = len(p.src)
+		p.unterminated = true
+		return
+	}
+	p.pos++
 }
 
 func jsEscape(c byte) string {
@@ -362,7 +377,7 @@ func (p *jsParser) template() jsVal {
 			v := p.expr()
 			p.skipTo('}')
 			if !v.known() {
-				p.noteUnknown(strings.TrimSpace(p.src[start : p.pos-1]))
+				p.noteUnknown(strings.TrimSpace(p.src[start:max(start, p.pos-1)]))
 			}
 			b.WriteString(v.text())
 		default:
@@ -370,7 +385,7 @@ func (p *jsParser) template() jsVal {
 			p.pos++
 		}
 	}
-	p.pos++
+	p.closeLiteral()
 	return jsVal{kind: jsStr, s: b.String()}
 }
 
@@ -485,7 +500,7 @@ func (p *jsParser) skipBalanced(open, close byte) {
 		p.pos++
 		p.skipExpr()
 	}
-	p.pos++
+	p.pos = min(p.pos+1, len(p.src))
 }
 
 // args parses a call's argument list; the parser is just past "(".

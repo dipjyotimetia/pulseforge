@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -119,7 +120,8 @@ func ExecuteProbeWith(plan *planv0.Plan, base run.Config, window time.Duration, 
 		n := arrivals(rate, window)
 		cfg.MaxArrivals = n
 		cfg.HardEnd = window
-		if n > 10000 && opt.AutoHighLoad {
+		// The run's safety cap counts arrivals across all scenarios.
+		if ProbeArrivals(plan, cfg.Scenarios, rate, window) > 10000 && opt.AutoHighLoad {
 			cfg.AllowHighLoad = true
 		}
 		if opt.OutDir != nil {
@@ -138,6 +140,27 @@ func ExecuteProbeWith(plan *planv0.Plan, base run.Config, window time.Duration, 
 		}
 		return false, fmt.Sprintf("exit %d", sum.ExitCode)
 	}
+}
+
+// ProbeArrivals is how many arrivals a probe at rate schedules over window
+// in all: every selected scenario of plan (all when only is empty) runs at
+// rate, and the run's safety cap counts the total.
+func ProbeArrivals(plan *planv0.Plan, only []uint32, rate float64, window time.Duration) uint64 {
+	n := arrivals(rate, window)
+	var k uint64
+	for i, sc := range plan.GetScenarios() {
+		if sc == nil || (len(only) > 0 && !slices.Contains(only, uint32(i))) {
+			continue
+		}
+		k++
+	}
+	if k <= 1 {
+		return n
+	}
+	if n > math.MaxUint64/k {
+		return math.MaxUint64
+	}
+	return n * k
 }
 
 func arrivals(rate float64, window time.Duration) uint64 {

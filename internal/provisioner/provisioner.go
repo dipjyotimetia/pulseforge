@@ -149,6 +149,17 @@ type RenderInput struct {
 	// containers as --log-format (text or json). Empty passes nothing,
 	// so the pods print text status lines.
 	LogFormat string
+	// MaxArrivals, when non-zero, is passed to the controller as
+	// --max-arrivals: it caps each scenario for the whole fleet and lifts
+	// the workers' safety cap.
+	MaxArrivals uint64
+	// AllowHighLoad passes --allow-high-load to the controller (a
+	// MaxArrivals above the safety cap) and to every worker (a run that
+	// schedules more than the safety cap).
+	AllowHighLoad bool
+	// Warnings are the caller's own warnings about the run, reported
+	// first in Manifest.Warnings.
+	Warnings []string
 	// now is the render time (tests).
 	now func() time.Time
 }
@@ -212,6 +223,7 @@ func RenderManifest(in RenderInput) (Manifest, error) {
 	if err != nil {
 		return m, err
 	}
+	m.Warnings = append(m.Warnings, in.Warnings...)
 	if r.layout.size > clientApplyLimit {
 		m.Warnings = append(m.Warnings, fmt.Sprintf("the scenario ConfigMap holds %d bytes, over the 256 KiB that client-side `kubectl apply` can store; apply with `kubectl apply --server-side`", r.layout.size))
 	}
@@ -428,6 +440,12 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	if r.in.Linger > 0 {
 		w.args = append(w.args, "--linger", r.in.Linger.String())
 	}
+	if r.in.MaxArrivals > 0 {
+		w.args = append(w.args, "--max-arrivals", strconv.FormatUint(r.in.MaxArrivals, 10))
+	}
+	if r.in.AllowHighLoad {
+		w.args = append(w.args, "--allow-high-load")
+	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
 		w.mounts = append(w.mounts, tlsMnt())
@@ -453,6 +471,9 @@ func (r *run) workerWiring(tlsSecret string) wiring {
 		args:   []string{"worker", "--controller", addr, "--metrics-listen", fmt.Sprintf(":%d", workerMetricsPort)},
 		mounts: []volumeMount{scenarioMnt(), tmpMnt()},
 		vols:   []volume{r.scenarioVolume(), tmpVolume()},
+	}
+	if r.in.AllowHighLoad {
+		w.args = append(w.args, "--allow-high-load")
 	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {

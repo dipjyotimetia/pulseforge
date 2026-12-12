@@ -297,6 +297,8 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			ScenarioIndices:       append([]uint32(nil), w.scenarios...),
 			VuShardId:             w.vuShard,
 			VuShardCount:          w.vuCount,
+			DataShardId:           w.dataShard,
+			DataShardCount:        w.dataCount,
 			HeartbeatIntervalNano: int64(m.hbEvery),
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
 		},
@@ -635,11 +637,17 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	// lease is checked again before the bundle counts.
 	m.mu.Lock()
 	runID := m.runID
+	maxUp := m.maxUploadLocked()
 	if reason := m.uploadRejectionLocked(req); reason != "" {
 		m.unlock()
 		return rejected(reason)
 	}
 	m.unlock()
+	// The transport limit leaves room for the request envelope; the
+	// bundle itself is held to the advertised max_upload_bytes.
+	if n := len(req.GetBundleBytes()); n > maxUp {
+		return nil, status.Errorf(codes.ResourceExhausted, "controller: evidence bundle is %d bytes, over the %d byte upload limit", n, maxUp)
+	}
 	switch req.GetPayload().(type) {
 	case *workerv0.UploadEvidenceRequest_BundleUri:
 		return rejected("uri payload rejected")
@@ -707,6 +715,12 @@ func (m *Manager) uploadRejectionLocked(req *workerv0.UploadEvidenceRequest) str
 	// a file under the merge.
 	if m.finishing {
 		return "run is finalizing"
+	}
+	// A completed run has published its merged result without this
+	// upload; an aborted or failed run is never merged.
+	switch m.phase {
+	case PhaseCompleted, PhaseAborted, PhaseFailed:
+		return "run is " + string(m.phase)
 	}
 	return m.leaseRejection(req.GetWorkerId(), req.GetRunId(), req.GetFencingToken(), m.now())
 }
@@ -795,6 +809,8 @@ func (w *workerState) bind(b slotBinding) {
 	w.count = b.count
 	w.vuShard = b.vuShard
 	w.vuCount = b.vuCount
+	w.dataShard = b.dataShard
+	w.dataCount = b.dataCount
 	w.bound = true
 }
 

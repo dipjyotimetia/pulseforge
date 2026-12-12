@@ -565,7 +565,27 @@ func templateTarget(t *planv0.Template) (method, urlTemplate string) {
 	if json.Unmarshal([]byte(b.String()), &doc) != nil {
 		return "", ""
 	}
-	return strings.ToUpper(doc.Method), doc.URL
+	return strings.ToUpper(doc.Method), stripURLSecrets(doc.URL)
+}
+
+// stripURLSecrets drops the user info, query and fragment of a URL
+// template, which may carry credentials, and keeps scheme, host and path.
+// It works on the string: a slot in the host makes url.Parse fail.
+func stripURLSecrets(s string) string {
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.Index(s, "://"); i >= 0 {
+		rest := s[i+3:]
+		end := strings.IndexByte(rest, '/')
+		if end < 0 {
+			end = len(rest)
+		}
+		if at := strings.LastIndexByte(rest[:end], '@'); at >= 0 {
+			s = s[:i+3] + rest[at+1:]
+		}
+	}
+	return s
 }
 
 // journeyOutcome names a finished journey's outcome label.

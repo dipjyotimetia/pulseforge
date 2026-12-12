@@ -128,6 +128,10 @@ func (b arrivalBudget) overSafetyCap() bool {
 
 // check refuses a budget above the safety cap without AllowHighLoad and
 // writes the warnings a bypassed cap or a truncating budget deserve.
+// A distributed worker's budget counts its scenarios at the fleet's full
+// rate, not its shard's share: the cap guards what the run as a whole
+// sends, as the guide's "arrivals in all" says, and does not grow with
+// the number of workers.
 func (b arrivalBudget) check(cfg Config) error {
 	if b.overSafetyCap() && !cfg.AllowHighLoad {
 		return fmt.Errorf("run: this profile schedules about %d arrivals over %s, above the local safety cap of %d; pass --allow-high-load to run it", max(b.planned, b.maxArrivals), b.window.Round(time.Millisecond), safetyCap)

@@ -10,6 +10,7 @@ scenarios:
       - end: true
       - name: side
         pause: 1ms
+      - end: true
   - name: fork
     workload: poisson:2/s
     overload: Queue
@@ -20,6 +21,7 @@ scenarios:
       - end: true
       - name: worker
         pause: 1ms
+      - end: true
   - name: nested
     workload: ramp:1-4/s,weight=2
     overload: Abort

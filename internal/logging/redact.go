@@ -19,8 +19,10 @@ const Redacted = "[REDACTED]"
 // same line by ":" and 64 hex digits, so ordinary log lines are untouched;
 // a line holding both a role word with a colon and a later ":<64 hex>"
 // (say "worker:w1 ... sha256:<hex>") is redacted from the role on, which
-// errs on the side of hiding a credential.
-var tokenRe = regexp.MustCompile(`\b(?:operator|viewer|worker|join):[^\r\n"']*?:[0-9a-fA-F]{64}\b`)
+// errs on the side of hiding a credential. A scoped subject,
+// sub|run|expiry, is matched first by its own shape: run ids may hold
+// quotes but never "|" or line breaks, so its run part may hold quotes.
+var tokenRe = regexp.MustCompile(`\b(?:operator|viewer|worker|join):(?:[^\r\n|"']*\|[^\r\n|]*\|\d+|[^\r\n"']*?):[0-9a-fA-F]{64}\b`)
 
 // bearerRe matches an Authorization header value.
 var bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[^\s"']+`)

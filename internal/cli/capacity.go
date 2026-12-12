@@ -57,6 +57,9 @@ nothing about the target), 3 on a tool or configuration error.`,
 			if err != nil {
 				return err
 			}
+			if err := checkProbeLoad(capacity.ProbeArrivals(plan, nil, high, window), highLoad); err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
 			base := filepath.Dir(args[0])
 			ctx, cancel := context.WithCancel(cmd.Context())
 			defer cancel()
@@ -120,7 +123,9 @@ nothing about the target), 3 on a tool or configuration error.`,
 }
 
 // checkCapacityRange checks the search interval, the probe window, and
-// that a probe near high stays under the high-load guard unless allowed.
+// that one scenario's probe near high stays under the high-load guard
+// unless allowed. checkProbeLoad repeats the guard for the plan's total
+// once it is loaded.
 func checkCapacityRange(low, high float64, window time.Duration, highLoad bool) error {
 	if low < 0 || high <= low {
 		return errors.New("capacity: need 0 <= --low < --high")
@@ -128,7 +133,13 @@ func checkCapacityRange(low, high float64, window time.Duration, highLoad bool) 
 	if window <= 0 {
 		return errors.New("capacity: --window must be positive")
 	}
-	if n := capacity.Arrivals(high, window); n > 10000 && !highLoad {
+	return checkProbeLoad(capacity.Arrivals(high, window), highLoad)
+}
+
+// checkProbeLoad refuses a probe of n arrivals in all (every scenario
+// together) above the high-load guard unless allowed.
+func checkProbeLoad(n uint64, highLoad bool) error {
+	if n > 10000 && !highLoad {
 		return fmt.Errorf("capacity: a probe near --high schedules up to %d arrivals; pass --allow-high-load to permit more than 10000", n)
 	}
 	return nil

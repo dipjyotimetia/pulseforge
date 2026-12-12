@@ -52,3 +52,20 @@ func TestTemplateTextBraceBeforeSlot(t *testing.T) {
 		}
 	}
 }
+
+// Recorded names become evidence series "<scenario>.<step>.<measure>",
+// which may not hold '/' or exceed the compiler's length limit. Long names
+// are capped and stay unique after capping.
+func TestImportedNamesFitEvidenceSeries(t *testing.T) {
+	long := strings.Repeat("GET /api/products/", 20)
+	reqs := []Request{
+		{Name: long + "a", Method: "GET", URL: "https://api.test/a", Asserts: []Assert{{Name: long, Expr: "true"}}},
+		{Name: long + "b", Method: "GET", URL: "https://api.test/b"},
+		{Name: "GET /api/products", Method: "GET", URL: "https://api.test/c"},
+	}
+	y := Doc{Name: "n", Scenarios: []Scenario{{Name: long, Requests: reqs}}}.YAML()
+	mustValidate(t, y)
+	if strings.Contains(y, "/api/products/GET") {
+		t.Fatalf("names were not sanitised:\n%s", y)
+	}
+}

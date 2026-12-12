@@ -36,9 +36,15 @@ func (m *Manager) mountConnect(mux *http.ServeMux) {
 	srv := connect.NewServer()
 	workerv0connect.RegisterWorkerControlHandler(srv, &connectService{m: m})
 	inner := http.NewServeMux()
-	connecthttp.Mount(inner, srv, connecthttp.WithReadMaxBytes(limit))
+	connecthttp.Mount(inner, srv, connecthttp.WithReadMaxBytes(limit+uploadEnvelopeBytes))
 	mux.Handle("/pulseforge.worker.v0.WorkerControl/", m.guardBodies(inner, limit))
 }
+
+// uploadEnvelopeBytes is the room the transport read limit leaves above
+// max_upload_bytes for the rest of an UploadEvidence request (run id,
+// worker id, fencing token, framing). UploadEvidence holds the bundle
+// itself to max_upload_bytes exactly.
+const uploadEnvelopeBytes = 64 << 10
 
 // smallRequestBytes bounds a unary request other than UploadEvidence.
 // Register and Watch requests are a few hundred bytes.

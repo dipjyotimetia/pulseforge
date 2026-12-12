@@ -110,7 +110,8 @@ func Num(v float64) string {
 	}
 }
 
-// Pct formats a fraction (0..1) as a percentage.
+// Pct formats a fraction (0..1) as a percentage. A fraction above 0
+// never prints as 0% and one below 1 never prints as 100%.
 func Pct(frac float64) string {
 	p := frac * 100
 	switch a := math.Abs(p); {
@@ -119,6 +120,11 @@ func Pct(frac float64) string {
 	case a < 0.01:
 		return "<0.01%"
 	case a < 10:
+		return TrimZeros(strconv.FormatFloat(p, 'f', 2, 64)) + "%"
+	case p < 100 && p >= 99.995:
+		// Never round a fraction below 1 up to 100%.
+		return ">99.99%"
+	case p < 100 && p >= 99.95:
 		return TrimZeros(strconv.FormatFloat(p, 'f', 2, 64)) + "%"
 	default:
 		return TrimZeros(strconv.FormatFloat(p, 'f', 1, 64)) + "%"

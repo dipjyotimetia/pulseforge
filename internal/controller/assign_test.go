@@ -84,6 +84,14 @@ func TestAssignSlots(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Data rows are split over the whole fleet by slot, whatever
+			// the scenario layout.
+			for slot := range got {
+				if got[slot].dataShard != uint32(slot) || got[slot].dataCount != uint32(tc.workers) {
+					t.Fatalf("slot %d data shard %d/%d, want %d/%d", slot, got[slot].dataShard, got[slot].dataCount, slot, tc.workers)
+				}
+				got[slot].dataShard, got[slot].dataCount = 0, 0
+			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("assignSlots(%d, %v, %v)\n got %+v\nwant %+v", tc.workers, tc.closed, tc.weights, got, tc.want)
 			}
@@ -165,9 +173,9 @@ func TestRegisterBindsClosedLoopShare(t *testing.T) {
 			plan:    vuPlan("constant:30/s", "vus:15"),
 			workers: 3,
 			want: []*workerv0.RunBinding{
-				{ScenarioIndex: 0, ShardId: 0, ShardCount: 3, ScenarioIndices: []uint32{0, 1}, VuShardId: 0, VuShardCount: 3},
-				{ScenarioIndex: 0, ShardId: 1, ShardCount: 3, ScenarioIndices: []uint32{0, 1}, VuShardId: 1, VuShardCount: 3},
-				{ScenarioIndex: 0, ShardId: 2, ShardCount: 3, ScenarioIndices: []uint32{0, 1}, VuShardId: 2, VuShardCount: 3},
+				{ScenarioIndex: 0, ShardId: 0, ShardCount: 3, ScenarioIndices: []uint32{0, 1}, VuShardId: 0, VuShardCount: 3, DataShardId: 0, DataShardCount: 3},
+				{ScenarioIndex: 0, ShardId: 1, ShardCount: 3, ScenarioIndices: []uint32{0, 1}, VuShardId: 1, VuShardCount: 3, DataShardId: 1, DataShardCount: 3},
+				{ScenarioIndex: 0, ShardId: 2, ShardCount: 3, ScenarioIndices: []uint32{0, 1}, VuShardId: 2, VuShardCount: 3, DataShardId: 2, DataShardCount: 3},
 			},
 		},
 		{
@@ -175,8 +183,8 @@ func TestRegisterBindsClosedLoopShare(t *testing.T) {
 			plan:    vuPlan("vus:4", "vus:2,think=1s"),
 			workers: 2,
 			want: []*workerv0.RunBinding{
-				{ScenarioIndex: 0, ShardId: 0, ShardCount: 2, ScenarioIndices: []uint32{0, 1}, VuShardId: 0, VuShardCount: 2},
-				{ScenarioIndex: 0, ShardId: 1, ShardCount: 2, ScenarioIndices: []uint32{0, 1}, VuShardId: 1, VuShardCount: 2},
+				{ScenarioIndex: 0, ShardId: 0, ShardCount: 2, ScenarioIndices: []uint32{0, 1}, VuShardId: 0, VuShardCount: 2, DataShardId: 0, DataShardCount: 2},
+				{ScenarioIndex: 0, ShardId: 1, ShardCount: 2, ScenarioIndices: []uint32{0, 1}, VuShardId: 1, VuShardCount: 2, DataShardId: 1, DataShardCount: 2},
 			},
 		},
 		{

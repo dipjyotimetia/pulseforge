@@ -400,7 +400,8 @@ func scenarios(c map[string]uint64, hists map[string]*hdr.Histogram, secs float6
 	for name, sc := range out {
 		sc.Started = sc.Completed + sc.Failed + sc.Interrupted
 		if sc.Started > 0 {
-			sc.FailureRate = round(float64(sc.Failed)/float64(sc.Started), 6)
+			// Not rounded: a rare failure must not publish as 0.
+			sc.FailureRate = float64(sc.Failed) / float64(sc.Started)
 		}
 		if secs > 0 {
 			sc.RatePerS = round(float64(sc.Completed+sc.Failed)/secs, 3)
@@ -431,7 +432,8 @@ func checks(c map[string]uint64) []Check {
 		pass := min(c["checks."+name+".pass"], total)
 		ch := Check{Name: name, Total: total, Passed: pass, Failed: total - pass}
 		if total > 0 {
-			ch.PassRate = round(float64(pass)/float64(total), 6)
+			// Not rounded: a rare failure must not publish as 1.
+			ch.PassRate = float64(pass) / float64(total)
 		}
 		out = append(out, ch)
 	}

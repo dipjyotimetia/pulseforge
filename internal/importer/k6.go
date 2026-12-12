@@ -88,6 +88,9 @@ func K6(text string) (string, error) {
 		}
 		pos = max(p.pos, end)
 	}
+	if p.unterminated {
+		return "", fmt.Errorf("k6: unterminated string or template literal")
+	}
 	if len(reqs) == 0 {
 		return "", fmt.Errorf("k6: no requests")
 	}

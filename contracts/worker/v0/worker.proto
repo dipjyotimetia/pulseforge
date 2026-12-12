@@ -217,8 +217,9 @@ message RunBinding {
   uint32 scenario_index = 3;
   // How often to send WorkerHeartbeat. The lease lasts several intervals.
   int64 heartbeat_interval_nano = 4;
-  // This worker's shard of the open-loop scenarios' arrivals and of the
-  // plan's data rows, from 0 to shard_count - 1.
+  // This worker's shard of the open-loop scenarios' arrivals and, unless
+  // data_shard_count is set, of the plan's data rows, from 0 to
+  // shard_count - 1.
   uint32 shard_id = 5;
   // The number of open-loop shards. Zero or one means unsharded.
   uint32 shard_count = 6;
@@ -236,6 +237,16 @@ message RunBinding {
   uint32 vu_shard_id = 9;
   // The number of closed-loop shards; see vu_shard_id.
   uint32 vu_shard_count = 10;
+  // data_shard_id and data_shard_count partition the plan's data rows
+  // across the whole fleet: this worker's slot, from 0 to
+  // data_shard_count - 1, and the number of slots. They then replace
+  // shard_id and shard_count for data, so that `selection: unique` rows
+  // are disjoint between workers that run different scenarios. A zero
+  // data_shard_count (an older controller) means shard_id and shard_count
+  // apply to data.
+  uint32 data_shard_id = 11;
+  // The number of data shards; see data_shard_id.
+  uint32 data_shard_count = 12;
 }
 
 // SessionFrame is one message on the Session stream, in either direction.
