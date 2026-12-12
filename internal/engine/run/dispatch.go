@@ -10,39 +10,40 @@ import (
 )
 
 // startExecutors starts cfg.Executors goroutines that run arrivals from
-// the shared job queue until it is closed. Wait on the returned group
-// after closing r.jobs.
+// the shared job queue until it is closed. Executor i records into lane
+// i of the recorder's lanes, round robin. Wait on the returned group after
+// closing r.jobs.
 func (r *runner) startExecutors() *sync.WaitGroup {
 	var wg sync.WaitGroup
-	for range r.cfg.Executors {
+	for i := range r.cfg.Executors {
 		wg.Add(1)
-		go func(ch <-chan queuedArrival) {
+		go func(ch <-chan queuedArrival, rec *record.Recorder) {
 			defer wg.Done()
 			for q := range ch {
-				r.execute(q)
+				r.execute(rec, q)
 			}
-		}(r.jobs)
+		}(r.jobs, r.lane(i))
 	}
 	return &wg
 }
 
 // execute runs one queued arrival, or counts it missed when the hard end
-// came while it waited.
-func (r *runner) execute(q queuedArrival) {
+// came while it waited. rec is the executor's lane.
+func (r *runner) execute(rec *record.Recorder, q queuedArrival) {
 	d := q.d
 	defer d.Done()
 	if r.ctx.Err() != nil {
 		// Still queued at the hard end: it was due but never started, so
 		// it is missed, not a journey.
-		r.rec.Update(func(tx record.Tx) {
+		rec.Update(func(tx record.Tx) {
 			tx.Add("missed", 1)
 			tx.NoteMiss("hard_end")
 		})
 		r.missed.Add(1)
 		return
 	}
-	r.rec.Observe(queueWaitSeries, max(r.clock.Mono()-q.sent, 0))
-	r.runJourney(d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono)
+	rec.Observe(queueWaitSeries, max(r.clock.Mono()-q.sent, 0))
+	r.runJourney(rec, d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono)
 }
 
 // schedule runs the open-loop arrival scheduler until the schedule ends.

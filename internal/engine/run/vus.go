@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
 )
 
@@ -76,17 +77,19 @@ func planVUs(cfg Config) []vuUser {
 
 // startVUs starts every closed-loop user: each runs the journey back to
 // back (with its think time between iterations) until the schedule ends.
-// Wait on the returned group.
+// User i records into lane i of the recorder's lanes, round robin. Wait on
+// the returned group.
 func (r *runner) startVUs() *sync.WaitGroup {
 	var wg sync.WaitGroup
-	for _, u := range planVUs(r.cfg) {
-		wg.Go(func() { r.runVU(u) })
+	for i, u := range planVUs(r.cfg) {
+		rec := r.lane(i)
+		wg.Go(func() { r.runVU(rec, u) })
 	}
 	return &wg
 }
 
-// runVU is one closed-loop user's loop.
-func (r *runner) runVU(u vuUser) {
+// runVU is one closed-loop user's loop. rec is the user's lane.
+func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 	cfg := r.cfg
 	clock := r.clock
 	schedCtx := r.schedCtx
@@ -134,8 +137,8 @@ func (r *runner) runVU(u vuUser) {
 		setActive(true)
 		index := u.journeyIndex(iter, id, count)
 		iter++
-		r.rec.Add("vu_iterations", 1)
-		if r.runJourney(u.scenario, index, clock.Mono()) {
+		rec.Add("vu_iterations", 1)
+		if r.runJourney(rec, u.scenario, index, clock.Mono()) {
 			// The data ran out: every later iteration would fail the
 			// same way, so the user stops after recording this one
 			// rather than loop on data_exhausted (hot, with no think

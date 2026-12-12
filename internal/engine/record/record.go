@@ -59,6 +59,20 @@ func (r *Recorder) Lane() *Recorder {
 	return l
 }
 
+// Lanes returns n new lanes (at least one), for goroutines to share by
+// index: a recorder that every executor updates puts them all in a queue
+// for one lock, while n lanes split that queue n ways. Each lane keeps its
+// own histograms (about 200 KB per series each), so n trades memory for
+// contention and should stay near the number of CPUs, not the number of
+// goroutines. Call it before recording starts.
+func (r *Recorder) Lanes(n int) []*Recorder {
+	out := make([]*Recorder, max(n, 1))
+	for i := range out {
+		out[i] = r.Lane()
+	}
+	return out
+}
+
 // laneList is the lanes, read under the lock.
 func (r *Recorder) laneList() []*Recorder {
 	r.mu.Lock()
@@ -152,11 +166,18 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 	r.intervalCounters = map[string]uint64{}
 	r.intervalHistograms = make(map[string]*hdr.Histogram, len(hs))
 	lanes := r.lanes
+	// The spares go with the swap: a lane's series this recorder did not
+	// record itself this interval is merged into one of them.
+	spares := r.spare
+	r.spare = nil
 	r.mu.Unlock()
 
 	// A lane's interval is cut at the same moment and folded in. Its
 	// histograms are merged into this recorder's (which are reset after
-	// encoding) or adopted, then returned to the lane as spares.
+	// encoding), then reset and returned to the lane as spares. They are
+	// never adopted: when the executors record only into lanes, adopting
+	// left the first lane to allocate a fresh ~200 KB histogram for every
+	// series every interval.
 	type laneSpare struct {
 		lane *Recorder
 		h    *hdr.Histogram
@@ -172,13 +193,20 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 			values[k] += v
 		}
 		for k, h := range lh {
-			if dst, ok := hs[k]; ok {
-				dst.Merge(h)
-				h.Reset()
-				back = append(back, laneSpare{l, h})
-			} else {
-				hs[k] = h
+			dst, ok := hs[k]
+			if !ok {
+				if n := len(spares); n > 0 {
+					dst = spares[n-1]
+					spares[n-1] = nil
+					spares = spares[:n-1]
+				} else {
+					dst = iev.NewLatencyHistogram()
+				}
+				hs[k] = dst
 			}
+			dst.Merge(h)
+			h.Reset()
+			back = append(back, laneSpare{l, h})
 		}
 	}
 	for _, b := range back {
@@ -209,8 +237,10 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 	r.mu.Lock()
 	// Keep at most one interval's worth of spares: a series that stops
 	// reporting does not pin its histogram for the rest of the run.
-	if room := len(hs) - len(r.spare); room > 0 {
-		r.spare = append(r.spare, done[:min(room, len(done))]...)
+	for _, pool := range [][]*hdr.Histogram{spares, done} {
+		if room := len(hs) - len(r.spare); room > 0 {
+			r.spare = append(r.spare, pool[:min(room, len(pool))]...)
+		}
 	}
 	r.mu.Unlock()
 

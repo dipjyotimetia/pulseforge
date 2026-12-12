@@ -12,9 +12,10 @@ import (
 // runJourney runs one session of scenario and records its outcome. Arrival
 // journeys come from the scheduler, which records their lag at hand-over;
 // closed-loop (vus) iterations start when the user is ready, so they have
-// no lag. It reports whether the journey could not start because a
+// no lag. rec is the calling executor's or user's lane of the run's
+// recorder. It reports whether the journey could not start because a
 // sequential or unique data source ran out.
-func (r *runner) runJourney(scenario uint32, index uint64, intended int64) (exhausted bool) {
+func (r *runner) runJourney(rec *record.Recorder, scenario uint32, index uint64, intended int64) (exhausted bool) {
 	cfg := r.cfg
 	ctx := r.ctx
 	r.live.inFlight.Add(1)
@@ -30,7 +31,7 @@ func (r *runner) runJourney(scenario uint32, index uint64, intended int64) (exha
 	_ = r.hooks.SessionAll(ctx)
 	slots, derr := rowSlots(r.tables)
 	if derr != nil {
-		r.dataExhausted(scenario)
+		r.dataExhausted(rec, scenario)
 		return true
 	}
 	sctx, endSpan := r.pipe.StartSession(ctx, "journey", r.obs.journeyAttrs(scenario, index)...)
@@ -58,9 +59,9 @@ func (r *runner) runJourney(scenario uint32, index uint64, intended int64) (exha
 	})
 	r.started.Add(1)
 	ok, interrupted := classifyJourney(res, err, ctx.Err() != nil, r.cutAt)
-	r.recordJourney(ctx, scenario, res, err, ok, interrupted, intended)
+	r.recordJourney(rec, ctx, scenario, res, err, ok, interrupted, intended)
 	for _, op := range res.Ops {
-		r.recordOp(sctx, scenario, index, op, interrupted)
+		r.recordOp(rec, sctx, scenario, index, op, interrupted)
 	}
 	if cfg.Debug && len(res.Trace) > 0 {
 		r.mu.Lock()
@@ -79,14 +80,16 @@ func sessionKey(runID string, scenario uint32, index uint64) string {
 // dataExhausted records a journey that could not start because a
 // sequential or unique data source ran out: it cannot run with the data it
 // was written for, so it counts as failed rather than send empty values.
-func (r *runner) dataExhausted(scenario uint32) {
+func (r *runner) dataExhausted(rec *record.Recorder, scenario uint32) {
 	r.started.Add(1)
-	r.rec.Add("started", 1)
 	r.failed.Add(1)
-	r.rec.Add("ops.errors", 1)
-	r.rec.Add("data_exhausted", 1)
-	r.rec.Add(FailureCounter("data_exhausted", ""), 1)
-	r.rec.Add("journeys."+r.scenNames[scenario]+"."+journeyOutcome(false, false), 1)
+	rec.Update(func(tx record.Tx) {
+		tx.Add("started", 1)
+		tx.Add("ops.errors", 1)
+		tx.Add("data_exhausted", 1)
+		tx.Add(FailureCounter("data_exhausted", ""), 1)
+		tx.Add("journeys."+r.scenNames[scenario]+"."+journeyOutcome(false, false), 1)
+	})
 	r.obs.journey(r.ctx, scenario, journeyOutcome(false, false), 0)
 }
 
@@ -116,8 +119,8 @@ func classifyJourney(res interp.Result, err error, cancelled bool, cutAt func() 
 }
 
 // recordJourney counts the journey's outcome, its end-to-end time and its
-// checks.
-func (r *runner) recordJourney(ctx context.Context, scenario uint32, res interp.Result, err error, ok, interrupted bool, intended int64) {
+// checks into rec, the caller's lane.
+func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenario uint32, res interp.Result, err error, ok, interrupted bool, intended int64) {
 	switch {
 	case ok:
 		r.done.Add(1)
@@ -132,10 +135,10 @@ func (r *runner) recordJourney(ctx context.Context, scenario uint32, res interp.
 		journeyNanos = max(r.clock.Mono()-intended, 0)
 	}
 	name := r.scenNames[scenario]
-	// One lock round trip per journey: at thousands of journeys a second
-	// every extra acquisition of the shared recorder lock adds to the
-	// convoy the executors form on it.
-	r.rec.Update(func(tx record.Tx) {
+	// One lock round trip per journey, on the caller's lane: at thousands
+	// of journeys a second every extra acquisition adds to the convoy the
+	// executors sharing that lock form on it.
+	rec.Update(func(tx record.Tx) {
 		tx.Add("started", 1)
 		switch {
 		case ok:
@@ -159,8 +162,8 @@ func (r *runner) recordJourney(ctx context.Context, scenario uint32, res interp.
 
 // recordOp records one op of a journey: its counters, then its latency
 // series. An op the hard end cut off is not a failure of the target and
-// carries no latency.
-func (r *runner) recordOp(sctx context.Context, scenario uint32, index uint64, op interp.OpSample, interrupted bool) {
+// carries no latency. It records into rec, the caller's lane.
+func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario uint32, index uint64, op interp.OpSample, interrupted bool) {
 	// Extra phase names beyond the run's cap are dropped before any sink
 	// sees them, so evidence, /metrics and OTLP agree.
 	r.phaseNames.Filter(&op.Phases)
@@ -176,7 +179,7 @@ func (r *runner) recordOp(sctx context.Context, scenario uint32, index uint64, o
 		return
 	}
 	// The op's counters and its latency series go in under one lock.
-	r.rec.Update(func(tx record.Tx) {
+	rec.Update(func(tx record.Tx) {
 		r.countOpTx(tx, scenario, &op)
 		if !timed {
 			return

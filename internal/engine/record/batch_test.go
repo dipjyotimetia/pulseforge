@@ -1,7 +1,9 @@
 package record
 
 import (
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -57,5 +59,39 @@ func BenchmarkJourneyUpdates(b *testing.B) {
 				tx.Add("completed", 1)
 			})
 		}
+	})
+}
+
+// BenchmarkParallelJourneyUpdates is the executors' hot path: many
+// goroutines recording a journey's counters and latency at once, into one
+// recorder (every goroutine on one lock) or spread over GOMAXPROCS lanes.
+func BenchmarkParallelJourneyUpdates(b *testing.B) {
+	journey := func(tx Tx) {
+		tx.Add("ops.total", 1)
+		tx.Add("s.get.latency_nano.total", 1)
+		tx.Add("s.get.latency_nano", 1)
+		tx.Observe("s.get.latency_nano", 1_000_000)
+		tx.Add("completed", 1)
+	}
+	b.Run("shared", func(b *testing.B) {
+		r := New()
+		b.SetParallelism(16)
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				r.Update(journey)
+			}
+		})
+	})
+	b.Run("lanes", func(b *testing.B) {
+		r := New()
+		lanes := r.Lanes(runtime.GOMAXPROCS(0))
+		var next atomic.Int64
+		b.SetParallelism(16)
+		b.RunParallel(func(pb *testing.PB) {
+			l := lanes[int(next.Add(1))%len(lanes)]
+			for pb.Next() {
+				l.Update(journey)
+			}
+		})
 	})
 }

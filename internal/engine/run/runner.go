@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,10 @@ type runner struct {
 	// sched is the scheduler timing thread's lane of rec: dispatch and
 	// miss counts and scheduler lag are recorded there, so the timing
 	// thread never waits behind the executors for the recorder's lock.
-	sched   *record.Recorder
+	sched *record.Recorder
+	// lanes are the lanes of rec that executors and closed-loop users
+	// record journeys into, shared round robin (see lane).
+	lanes   []*record.Recorder
 	clock   port.System
 	obs     *observer
 	pipe    *pfotel.Pipeline
@@ -189,6 +193,7 @@ func (r *runner) setup() error {
 
 	r.rec = record.New()
 	r.sched = r.rec.Lane()
+	r.lanes = r.rec.Lanes(recorderLanes())
 	if r.budget.truncated > 0 {
 		// An explicit budget below the profile: record how much of the
 		// designed load was never scheduled, so the bundle shows it.
@@ -226,6 +231,29 @@ func (r *runner) setup() error {
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil
+}
+
+// maxRecorderLanes caps the recorder lanes the executors and users share.
+// Each lane holds its own copy of every latency histogram it records
+// (about 200 KB a series), so lanes beyond the point where the lock stops
+// being contended only cost memory.
+const maxRecorderLanes = 8
+
+// recorderLanes is how many lanes executors and users spread their
+// journeys over: one per CPU the runtime schedules on, up to
+// maxRecorderLanes. Every executor and user on one recorder queued up to
+// 4,096 goroutines for a single lock; with a lane per CPU, at most a few
+// goroutines run on one at a time.
+func recorderLanes() int {
+	return min(runtime.GOMAXPROCS(0), maxRecorderLanes)
+}
+
+// lane is the recorder lane for the i-th executor or user.
+func (r *runner) lane(i int) *record.Recorder {
+	if len(r.lanes) == 0 {
+		return r.rec
+	}
+	return r.lanes[i%len(r.lanes)]
 }
 
 // adapterNames are the in-process adapters every run registers, in the
