@@ -392,9 +392,9 @@ func TestRunWorkerPauseResume(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }
 	auth := IssueToken(testSecret, RoleWorker, "w")
-	if err := RunWorker(ctx, "passthrough:///bufnet", plan, auth, nil, 0, 0, exec); err != nil {
+	if err := RunWorker(ctx, WorkerConfig{Addr: "passthrough:///bufnet", Plan: plan, Token: auth, Dial: dial, Exec: exec}); err != nil {
 		t.Fatal(err)
 	}
 	want := m.startAt.Add(time.Hour).UnixNano()
@@ -454,8 +454,8 @@ func TestRunWorkerStopsOnLeaseLoss(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
-	err := RunWorker(ctx, "passthrough:///bufnet", plan, IssueToken(testSecret, RoleWorker, "w"), nil, 0, 0, exec)
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }
+	err := RunWorker(ctx, WorkerConfig{Addr: "passthrough:///bufnet", Plan: plan, Token: IssueToken(testSecret, RoleWorker, "w"), Dial: dial, Exec: exec})
 	if err == nil || !strings.Contains(err.Error(), "lease lost") {
 		t.Fatalf("RunWorker = %v, want a lease-lost error", err)
 	}

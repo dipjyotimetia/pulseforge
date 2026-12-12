@@ -115,9 +115,14 @@ func runTLSWorker(t *testing.T, pki testPKI, client *tls.Config) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
-	ctx = WithClientTLS(ctx, client)
-	return RunWorker(ctx, "passthrough:///controller.test", plan, IssueToken(testSecret, RoleWorker, subject), nil, 0, 1, exec)
+	return RunWorker(ctx, WorkerConfig{
+		Addr:  "passthrough:///controller.test",
+		Plan:  plan,
+		Token: IssueToken(testSecret, RoleWorker, subject),
+		TLS:   client,
+		Dial:  func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) },
+		Exec:  exec,
+	})
 }
 
 func TestMutualTLS(t *testing.T) {

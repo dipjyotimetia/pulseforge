@@ -34,50 +34,38 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
 )
 
-type dialCtxKey struct{}
-
 // DialFunc opens a connection for RunWorker. Tests use it with a bufconn listener.
 type DialFunc func(ctx context.Context, addr string) (net.Conn, error)
 
-// WithDialer returns a context RunWorker uses instead of a plain TCP dial.
-func WithDialer(ctx context.Context, dial DialFunc) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, dialCtxKey{}, dial)
-}
-
-type runOptsCtxKey struct{}
-
-type instanceCtxKey struct{}
-
-// WithInstanceID returns a context whose RunWorker registers as id instead of
-// the token's subject. A join token names no worker, so it needs one; a pod
-// name is a good choice because a replacement pod gets a new one.
-func WithInstanceID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, instanceCtxKey{}, id)
-}
-
-// WithRunOptions returns a context whose RunWorker applies tune to the
-// engine config after the controller's binding is filled in, for local
-// settings such as the executor pool or a metrics listener.
-func WithRunOptions(ctx context.Context, tune func(*run.Config)) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, runOptsCtxKey{}, tune)
-}
-
-type engineVersionCtxKey struct{}
-
-// WithEngineVersion returns a context whose RunWorker reports version at
-// Register, so the controller can refuse a fleet that mixes builds. The
-// CLI passes its release version.
-func WithEngineVersion(ctx context.Context, version string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, engineVersionCtxKey{}, version)
+// WorkerConfig is what RunWorker joins a run with.
+type WorkerConfig struct {
+	// Addr is the controller: host:port or an http(s) URL.
+	Addr string
+	// Plan is the compiled plan; its digest must match the controller's.
+	Plan *planv0.Plan
+	// Token is a worker token, or a join token with InstanceID.
+	Token string
+	// InstanceID, when set, is the id the worker registers as instead of
+	// the token's subject. A join token names no worker, so it needs one;
+	// a pod name is a good choice because a replacement pod gets a new one.
+	InstanceID string
+	// EngineVersion is reported at Register, so the controller can refuse
+	// a fleet that mixes builds. The CLI passes its release version.
+	EngineVersion string
+	// Resources is reported at Register; nil reports none.
+	Resources *workerv0.WorkerResources
+	// TLS dials the controller over TLS (HTTP/2) instead of plaintext h2c.
+	// Build it with ClientTLS.
+	TLS *tls.Config
+	// Dial, when set, replaces the plain TCP dial.
+	Dial DialFunc
+	// Tune is applied to the engine config after the controller's binding
+	// is filled in, for local settings such as the executor pool or a
+	// metrics listener. It also runs once on an empty config first, so the
+	// data digest reads the data directory it names.
+	Tune func(*run.Config)
+	// Exec runs the shard; nil runs run.Execute.
+	Exec ExecFunc
 }
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
@@ -126,29 +114,29 @@ func defaultWorkerRetries() workerRetries {
 	}
 }
 
-// RunWorker dials addr, registers, heartbeats until StartScenario, runs exec,
-// and uploads a zip of the evidence directory.
+// RunWorker dials cfg.Addr, registers, heartbeats until StartScenario,
+// runs cfg.Exec, and uploads a zip of the evidence directory.
 // It speaks ConnectRPC over HTTP/2 (h2c in plaintext, HTTP/2 over TLS with
-// WithClientTLS). addr is host:port or an http(s) URL.
+// cfg.TLS).
 // A Session stream that breaks is reopened with the same worker id, so a
 // network blip does not cost the worker its Stop, Pause or Abort frames.
-// Shard id, shard count, and the scenario filter come from the register binding.
-// The shardID and shardCount arguments are ignored.
-// exec nil selects run.Execute. HardEnd is the plan deadline with no extra cap.
+// Shard id, shard count, and the scenario filter come from the register
+// binding. HardEnd is the plan deadline with no extra cap.
 // The logger in ctx (logging.NewContext) receives the worker's lifecycle
 // events with component=worker, run_id and worker_id; the token never
 // appears in them.
-func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, _, _ uint32, exec ExecFunc) error {
+func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	addr, plan, token, resources, exec := cfg.Addr, cfg.Plan, cfg.Token, cfg.Resources, cfg.Exec
 	if plan == nil {
 		return fmt.Errorf("controller: nil plan")
 	}
 	if exec == nil {
 		exec = run.Execute
 	}
-	client, closeIdle := newWorkerClient(ctx, addr)
+	client, closeIdle := newWorkerClient(addr, cfg.TLS, cfg.Dial)
 	defer closeIdle()
 
 	subject := "worker"
@@ -157,8 +145,8 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		// id is the subject alone.
 		subject = sub
 	}
-	if inst, _ := ctx.Value(instanceCtxKey{}).(string); inst != "" {
-		subject = inst
+	if cfg.InstanceID != "" {
+		subject = cfg.InstanceID
 	}
 	baseLog := logging.FromContext(ctx).With(logging.KeyComponent, logging.ComponentWorker, logging.KeyRunID, planRunID(plan))
 	log := baseLog.With(logging.KeyWorkerID, subject)
@@ -170,7 +158,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	// The local options name the data directory; the data digest reads
 	// the same files the engine will.
 	var probe run.Config
-	tune, _ := ctx.Value(runOptsCtxKey{}).(func(*run.Config))
+	tune := cfg.Tune
 	if tune != nil {
 		tune(&probe)
 	}
@@ -181,14 +169,13 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	auth := http.Header{}
 	auth.Set("Authorization", "Bearer "+token)
 	retries := defaultWorkerRetries()
-	version, _ := ctx.Value(engineVersionCtxKey{}).(string)
 	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
-		slog.String("controller", redactURL(controllerURL(addr, ctx.Value(tlsCtxKey{}) != nil))))
+		slog.String("controller", redactURL(controllerURL(addr, cfg.TLS != nil))))
 	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
 		RunId:             planRunID(plan),
 		WorkerInstanceId:  subject,
 		PlanContentDigest: append([]byte(nil), sum[:]...),
-		EngineVersion:     version,
+		EngineVersion:     cfg.EngineVersion,
 		DataDigest:        dataSum,
 		Resources:         resources,
 	})
@@ -336,7 +323,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			return ctx.Err()
 		}
 	}
-	cfg := run.Config{
+	rc := run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
@@ -357,15 +344,15 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	// The run feeds the session's registry, so heartbeats report its
 	// in-flight ops and /metrics carries this worker's id.
-	cfg.Observe.Registry = sess.live
-	cfg.Observe.WorkerID = reg.GetWorkerId()
+	rc.Observe.Registry = sess.live
+	rc.Observe.WorkerID = reg.GetWorkerId()
 	// Live load rides on the heartbeat for the controller's dashboard.
-	cfg.OnProgress = sess.noteProgress
+	rc.OnProgress = sess.noteProgress
 	if tune != nil {
-		tune(&cfg)
+		tune(&rc)
 	}
 	execStart := time.Now()
-	summary, err := exec(execCtx, cfg)
+	summary, err := exec(execCtx, rc)
 	if lost, ok := errors.AsType[*leaseLostError](context.Cause(execCtx)); ok {
 		logging.Event(log, slog.LevelError, evWorkerLeaseLost, "lease lost during the run; load stopped and evidence not uploaded",
 			slog.String("reason", lost.reason.Error()))
@@ -433,8 +420,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 // stream, which needs HTTP/2: prior-knowledge h2c in plaintext, or HTTP/2
 // negotiated over TLS. HTTP/2 pings find a dead connection so a broken
 // stream errors out and the session reconnects.
-func newWorkerClient(ctx context.Context, addr string) (workerv0connect.WorkerControlClient, func()) {
-	tlsCfg, _ := ctx.Value(tlsCtxKey{}).(*tls.Config)
+func newWorkerClient(addr string, tlsCfg *tls.Config, dial DialFunc) (workerv0connect.WorkerControlClient, func()) {
 	tr := &http.Transport{
 		Proxy:               nil,
 		ForceAttemptHTTP2:   true,
@@ -451,7 +437,7 @@ func newWorkerClient(ctx context.Context, addr string) (workerv0connect.WorkerCo
 	} else {
 		tr.Protocols.SetUnencryptedHTTP2(true)
 	}
-	if dial, _ := ctx.Value(dialCtxKey{}).(DialFunc); dial != nil {
+	if dial != nil {
 		tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) { return dial(ctx, addr) }
 	} else {
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}

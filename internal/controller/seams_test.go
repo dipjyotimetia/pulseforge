@@ -159,12 +159,17 @@ func TestEngineVersionReachesRegisterAndRunJSON(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
-	ctx = WithEngineVersion(ctx, "wrk-9.9.9")
 	exec := func(context.Context, run.Config) (run.Summary, error) {
 		return run.Summary{BundleDir: bundleDir(t)}, nil
 	}
-	if err := RunWorker(ctx, "passthrough:///bufnet", plan, IssueToken(testSecret, RoleWorker, "w"), nil, 0, 0, exec); err != nil {
+	if err := RunWorker(ctx, WorkerConfig{
+		Addr:          "passthrough:///bufnet",
+		Plan:          plan,
+		Token:         IssueToken(testSecret, RoleWorker, "w"),
+		EngineVersion: "wrk-9.9.9",
+		Dial:          func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) },
+		Exec:          exec,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.Lock()

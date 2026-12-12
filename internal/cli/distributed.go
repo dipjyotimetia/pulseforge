@@ -556,6 +556,8 @@ func newWorker() *cobra.Command {
 	var otelInsecure bool
 	var obsFlags observeFlags
 	var executors int
+	// --shard and --shard-count are still accepted so old scripts keep
+	// working; the controller's binding decides the shard.
 	var shard, count uint32
 	var allows []string
 	var duration time.Duration
@@ -592,23 +594,25 @@ func newWorker() *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
-			if count == 0 {
-				count = 1
-			}
 			// The controller's plan digest covers the hard end, so a
 			// --duration override must match the controller's.
 			applyDuration(plan, duration)
 			logIDs(cmd, controller.PlanRunID(plan), workerLogID(token, subject, joining))
-			ctx := cmd.Context()
+			wcfg := controller.WorkerConfig{
+				Addr:          addr,
+				Plan:          plan,
+				Token:         token,
+				EngineVersion: engineVersion(),
+			}
 			if joining {
-				ctx = controller.WithInstanceID(ctx, subject)
+				wcfg.InstanceID = subject
 			}
 			if tlsOn || tlsCA != "" || tlsCert != "" || tlsKey != "" || tlsServerName != "" {
 				cfg, terr := controller.ClientTLS(tlsCA, tlsCert, tlsKey, tlsServerName)
 				if terr != nil {
 					return &ExitError{Code: 3, Err: terr}
 				}
-				ctx = controller.WithClientTLS(ctx, cfg)
+				wcfg.TLS = cfg
 			}
 			// Data files resolve next to the first scenario, as in `run`.
 			base := filepath.Dir(args[0])
@@ -617,7 +621,7 @@ func newWorker() *cobra.Command {
 			if oerr != nil {
 				return &ExitError{Code: 3, Err: oerr}
 			}
-			ctx = controller.WithRunOptions(ctx, func(c *run.Config) {
+			wcfg.Tune = func(c *run.Config) {
 				// The worker already set Observe.Registry and WorkerID.
 				c.Observe.MetricsLinger = observe.MetricsLinger
 				c.Observe.RemoteWrite = observe.RemoteWrite
@@ -644,9 +648,8 @@ func newWorker() *cobra.Command {
 				if metricsAt != "" || executors > 0 {
 					c.Status = cmd.ErrOrStderr()
 				}
-			})
-			ctx = controller.WithEngineVersion(ctx, engineVersion())
-			err = controller.RunWorker(ctx, addr, plan, token, nil, shard, count, nil)
+			}
+			err = controller.RunWorker(cmd.Context(), wcfg)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
