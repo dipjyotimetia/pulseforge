@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	"github.com/dipjyotimetia/pulseforge/internal/syncmap"
 )
 
 // DurationBuckets are the request-duration histogram's upper bounds in
@@ -187,20 +188,20 @@ func BuildVersion() string {
 }
 
 // Registry holds one process's live metrics for one run. All methods are
-// safe for concurrent use; the hot path is a sync.Map lookup plus atomics.
+// safe for concurrent use; the hot path is a concurrent map lookup plus atomics.
 type Registry struct {
 	run, worker string
 
-	requests sync.Map // reqKey -> *atomic.Uint64
-	duration sync.Map // stepKey -> *Histogram
-	journeys sync.Map // journeyKey -> *atomic.Uint64
-	vus      sync.Map // scenario -> *atomic.Int64
-	users    sync.Map // scenario -> *atomic.Int64
-	phases   sync.Map // stepKey -> *stepPhases
-	bytes    sync.Map // scenario -> *byteCounters
-	dropped  sync.Map // scenario -> *atomic.Uint64
-	jdur     sync.Map // scenario -> *Histogram
-	checks   sync.Map // checkKey -> *atomic.Uint64
+	requests syncmap.Map[reqKey, *atomic.Uint64]
+	duration syncmap.Map[stepKey, *Histogram]
+	journeys syncmap.Map[journeyKey, *atomic.Uint64]
+	vus      syncmap.Map[string, *atomic.Int64] // by scenario
+	users    syncmap.Map[string, *atomic.Int64] // by scenario
+	phases   syncmap.Map[stepKey, *stepPhases]
+	bytes    syncmap.Map[string, *byteCounters]  // by scenario
+	dropped  syncmap.Map[string, *atomic.Uint64] // by scenario
+	jdur     syncmap.Map[string, *Histogram]     // by scenario
+	checks   syncmap.Map[checkKey, *atomic.Uint64]
 
 	checkMu    sync.Mutex
 	checkNames map[string]bool // distinct check names, for MaxChecks
@@ -269,12 +270,12 @@ func (r *Registry) Declare(scenarios ...string) {
 	}
 }
 
-func loadOr[K comparable, V any](m *sync.Map, k K, mk func() *V) *V {
+func loadOr[K comparable, V any](m *syncmap.Map[K, *V], k K, mk func() *V) *V {
 	if v, ok := m.Load(k); ok {
-		return v.(*V)
+		return v
 	}
 	v, _ := m.LoadOrStore(k, mk())
-	return v.(*V)
+	return v
 }
 
 func newU64() *atomic.Uint64     { return new(atomic.Uint64) }
@@ -446,7 +447,7 @@ func (r *Registry) Check(scenario, check string, pass bool) {
 	}
 	k := checkKey{scenario, check, pass}
 	if v, ok := r.checks.Load(k); ok {
-		v.(*atomic.Uint64).Add(1)
+		v.Add(1)
 		return
 	}
 	k.check = r.checkName(check)
@@ -658,11 +659,10 @@ func (r *Registry) Gather() []Family {
 	var fams []Family
 
 	req := Family{Name: NameRequests, Type: "counter", Help: "Operations sent, by scenario, step, protocol status and error class."}
-	r.requests.Range(func(k, v any) bool {
-		key := k.(reqKey)
+	r.requests.Range(func(key reqKey, v *atomic.Uint64) bool {
 		req.Samples = append(req.Samples, Sample{
 			Labels: base(Label{"scenario", key.scenario}, Label{"step", key.step}, Label{"status", key.status}, Label{"error_class", key.errClass}),
-			Value:  float64(v.(*atomic.Uint64).Load()),
+			Value:  float64(v.Load()),
 		})
 		return true
 	})
@@ -670,11 +670,10 @@ func (r *Registry) Gather() []Family {
 	fams = append(fams, req)
 
 	dur := Family{Name: NameDuration, Type: "histogram", Help: "Intended-to-completed operation latency in seconds (coordinated-omission corrected)."}
-	r.duration.Range(func(k, v any) bool {
-		key := k.(stepKey)
+	r.duration.Range(func(key stepKey, v *Histogram) bool {
 		dur.Hists = append(dur.Hists, HistSample{
 			Labels:       base(Label{"scenario", key.scenario}, Label{"step", key.step}),
-			HistSnapshot: v.(*Histogram).Snapshot(),
+			HistSnapshot: v.Snapshot(),
 		})
 		return true
 	})
@@ -682,9 +681,8 @@ func (r *Registry) Gather() []Family {
 	fams = append(fams, dur)
 
 	ph := Family{Name: NamePhase, Type: "histogram", Help: "Time an operation spent in each phase (blocked, dns, connect, tls, sending, waiting, receiving, or a protocol-specific name), in seconds, as reported by the adapter."}
-	r.phases.Range(func(k, v any) bool {
-		key := k.(stepKey)
-		v.(*stepPhases).each(func(phase string, h *Histogram) {
+	r.phases.Range(func(key stepKey, v *stepPhases) bool {
+		v.each(func(phase string, h *Histogram) {
 			ph.Hists = append(ph.Hists, HistSample{
 				Labels:       base(Label{"scenario", key.scenario}, Label{"step", key.step}, Label{"phase", phase}),
 				HistSnapshot: h.Snapshot(),
@@ -696,46 +694,44 @@ func (r *Registry) Gather() []Family {
 	fams = append(fams, ph)
 
 	jr := Family{Name: NameJourneys, Type: "counter", Help: "Journeys by outcome: completed, failed, interrupted (cut by the hard end), missed (never started), paused (skipped while paused)."}
-	r.journeys.Range(func(k, v any) bool {
-		key := k.(journeyKey)
-		jr.Samples = append(jr.Samples, Sample{Labels: base(Label{"scenario", key.scenario}, Label{"outcome", key.outcome}), Value: float64(v.(*atomic.Uint64).Load())})
+	r.journeys.Range(func(key journeyKey, v *atomic.Uint64) bool {
+		jr.Samples = append(jr.Samples, Sample{Labels: base(Label{"scenario", key.scenario}, Label{"outcome", key.outcome}), Value: float64(v.Load())})
 		return true
 	})
 	sortSamples(jr.Samples)
 	fams = append(fams, jr)
 
 	jd := Family{Name: NameJourneyDur, Type: "histogram", Help: "Journey (iteration) duration from its intended start to its end, in seconds, for completed and failed journeys."}
-	r.jdur.Range(func(k, v any) bool {
-		jd.Hists = append(jd.Hists, HistSample{Labels: base(Label{"scenario", k.(string)}), HistSnapshot: v.(*Histogram).Snapshot()})
+	r.jdur.Range(func(k string, v *Histogram) bool {
+		jd.Hists = append(jd.Hists, HistSample{Labels: base(Label{"scenario", k}), HistSnapshot: v.Snapshot()})
 		return true
 	})
 	sort.Slice(jd.Hists, func(i, j int) bool { return labelsLess(jd.Hists[i].Labels, jd.Hists[j].Labels) })
 	fams = append(fams, jd)
 
 	ck := Family{Name: NameChecks, Type: "counter", Help: "Soft check outcomes by scenario, check name and result (pass or fail)."}
-	r.checks.Range(func(k, v any) bool {
-		key := k.(checkKey)
+	r.checks.Range(func(key checkKey, v *atomic.Uint64) bool {
 		res := CheckFail
 		if key.pass {
 			res = CheckPass
 		}
-		ck.Samples = append(ck.Samples, Sample{Labels: base(Label{"scenario", key.scenario}, Label{"check", key.check}, Label{"result", res}), Value: float64(v.(*atomic.Uint64).Load())})
+		ck.Samples = append(ck.Samples, Sample{Labels: base(Label{"scenario", key.scenario}, Label{"check", key.check}, Label{"result", res}), Value: float64(v.Load())})
 		return true
 	})
 	sortSamples(ck.Samples)
 	fams = append(fams, ck)
 
 	vu := Family{Name: NameVUs, Type: "gauge", Help: "Virtual users (journeys) executing now, by scenario."}
-	r.vus.Range(func(k, v any) bool {
-		vu.Samples = append(vu.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(v.(*atomic.Int64).Load())})
+	r.vus.Range(func(k string, v *atomic.Int64) bool {
+		vu.Samples = append(vu.Samples, Sample{Labels: base(Label{"scenario", k}), Value: float64(v.Load())})
 		return true
 	})
 	sortSamples(vu.Samples)
 	fams = append(fams, vu)
 
 	us := Family{Name: NameUsers, Type: "gauge", Help: "Closed-loop virtual users active now (started and within the user target, think time included), by scenario. Open-loop scenarios have none."}
-	r.users.Range(func(k, v any) bool {
-		us.Samples = append(us.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(v.(*atomic.Int64).Load())})
+	r.users.Range(func(k string, v *atomic.Int64) bool {
+		us.Samples = append(us.Samples, Sample{Labels: base(Label{"scenario", k}), Value: float64(v.Load())})
 		return true
 	})
 	sortSamples(us.Samples)
@@ -744,10 +740,9 @@ func (r *Registry) Gather() []Family {
 	fams = append(fams, Family{Name: NameInFlight, Type: "gauge", Help: "Operations sent and awaiting a response.", Samples: []Sample{{Labels: base(), Value: float64(r.inFlight.Load())}}})
 	bs := Family{Name: NameBytesSent, Type: "counter", Help: "Request bytes sent (headers and body, as reported by the adapter), by scenario."}
 	br := Family{Name: NameBytesReceived, Type: "counter", Help: "Response bytes received (headers and body, as reported by the adapter), by scenario."}
-	r.bytes.Range(func(k, v any) bool {
-		c := v.(*byteCounters)
-		bs.Samples = append(bs.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(c.sent.Load())})
-		br.Samples = append(br.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(c.recv.Load())})
+	r.bytes.Range(func(k string, c *byteCounters) bool {
+		bs.Samples = append(bs.Samples, Sample{Labels: base(Label{"scenario", k}), Value: float64(c.sent.Load())})
+		br.Samples = append(br.Samples, Sample{Labels: base(Label{"scenario", k}), Value: float64(c.recv.Load())})
 		return true
 	})
 	sortSamples(bs.Samples)
@@ -755,8 +750,8 @@ func (r *Registry) Gather() []Family {
 	fams = append(fams, bs, br)
 
 	dr := Family{Name: NameDropped, Type: "counter", Help: "Arrivals due inside the window that were never started (queue full, in-flight ceiling, cancelled)."}
-	r.dropped.Range(func(k, v any) bool {
-		dr.Samples = append(dr.Samples, Sample{Labels: base(Label{"scenario", k.(string)}), Value: float64(v.(*atomic.Uint64).Load())})
+	r.dropped.Range(func(k string, v *atomic.Uint64) bool {
+		dr.Samples = append(dr.Samples, Sample{Labels: base(Label{"scenario", k}), Value: float64(v.Load())})
 		return true
 	})
 	sortSamples(dr.Samples)
