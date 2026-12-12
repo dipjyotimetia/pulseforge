@@ -20,6 +20,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/examples/echo-adapter/go/echo"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 	"google.golang.org/grpc"
 )
 
@@ -687,17 +688,17 @@ func TestAbandonedSidecarOpIsCancelled(t *testing.T) {
 	}
 }
 
-// describeCounter is the echo sidecar with a slow Describe that counts its
+// describeCounter is the echo handler with a slow Describe that counts its
 // calls.
 type describeCounter struct {
 	*echo.Server
 	calls atomic.Int32
 }
 
-func (d *describeCounter) Describe(ctx context.Context, req *adapterv0.DescribeRequest) (*adapterv0.AdapterDescriptor, error) {
+func (d *describeCounter) Describe(ctx context.Context) (*adapterv0.AdapterDescriptor, error) {
 	d.calls.Add(1)
 	time.Sleep(20 * time.Millisecond)
-	return d.Server.Describe(ctx, req)
+	return d.Server.Describe(ctx)
 }
 
 // The interaction shapes come from the Describe that Dial makes, so the
@@ -711,7 +712,7 @@ func TestConcurrentFirstOpsShareOneDescribe(t *testing.T) {
 	}
 	srv := grpc.NewServer()
 	dc := &describeCounter{Server: echo.NewServer()}
-	adapterv0.RegisterAdapterServer(srv, dc)
+	adapterv0.RegisterAdapterServer(srv, adaptersdk.NewServer(dc))
 	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
 
