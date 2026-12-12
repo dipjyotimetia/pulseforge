@@ -235,7 +235,7 @@ func TestFailoverKeepsClosedLoopShare(t *testing.T) {
 			t.Fatalf("%s upload %+v", sub, up)
 		}
 	}
-	f.m.ExpireDue(time.Now().Add(time.Hour))
+	lapseAll(f.m)
 	d, err := f.register("d")
 	if err != nil {
 		t.Fatalf("replacement: %v", err)
@@ -283,8 +283,8 @@ func TestRunWorkerAppliesVUShard(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
-	if err := RunWorker(ctx, "passthrough:///bufnet", plan, IssueToken(testSecret, RoleWorker, "second"), nil, 0, 0, exec); err != nil {
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }
+	if err := RunWorker(ctx, WorkerConfig{Addr: "passthrough:///bufnet", Plan: plan, Token: IssueToken(testSecret, RoleWorker, "second"), Dial: dial, Exec: exec}); err != nil {
 		t.Fatal(err)
 	}
 	if saw.ShardID != 0 || saw.ShardCount != 1 || saw.VUShardID != 1 || saw.VUShardCount != 3 || !reflect.DeepEqual(saw.Scenarios, []uint32{1, 2}) {

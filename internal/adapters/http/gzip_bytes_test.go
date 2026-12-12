@@ -20,9 +20,12 @@ type bhCountConn struct {
 	n *atomic.Int64
 }
 
+// Write counts p before writing it: the client can read the bytes, and
+// the test compare the count, before Write returns.
 func (c bhCountConn) Write(p []byte) (int, error) {
+	c.n.Add(int64(len(p)))
 	n, err := c.Conn.Write(p)
-	c.n.Add(int64(n))
+	c.n.Add(int64(n - len(p)))
 	return n, err
 }
 

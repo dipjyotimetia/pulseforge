@@ -39,9 +39,15 @@ const (
 	ActionUpload    = "upload"
 )
 
+// Errors the token checks return, for callers that tell them apart with
+// errors.Is. Neither ever carries the token or the secret.
 var (
-	errBadToken     = errors.New("bad token")
-	errUnauthorized = errors.New("unauthorized")
+	// ErrBadToken: the token is missing, malformed, expired, or not
+	// signed with the secret.
+	ErrBadToken = errors.New("bad token")
+	// ErrUnauthorized: the token is good, but its role may not take the
+	// action, or it is scoped to another run.
+	ErrUnauthorized = errors.New("unauthorized")
 )
 
 // Identity is a parsed caller. The zero value is unauthorized.
@@ -125,27 +131,27 @@ const scopeSep = "|"
 // role, or a bad MAC returns an error that does not include the secret.
 func ParseToken(secret, token string) (Identity, error) {
 	if secret == "" || token == "" {
-		return Identity{}, errBadToken
+		return Identity{}, ErrBadToken
 	}
 	role, subject, mac, ok := splitToken(token)
 	if !ok || !macEqual(secret, role, subject, mac) {
-		return Identity{}, errBadToken
+		return Identity{}, ErrBadToken
 	}
 	if _, known := roleActions[role]; !known {
-		return Identity{}, errBadToken
+		return Identity{}, ErrBadToken
 	}
 	id := Identity{Role: role, Subject: subject}
 	if parts := strings.Split(subject, scopeSep); len(parts) == 3 {
 		var exp int64
 		if _, err := fmt.Sscan(parts[2], &exp); err != nil || exp <= 0 {
-			return Identity{}, errBadToken
+			return Identity{}, ErrBadToken
 		}
 		id = Identity{Role: role, Subject: parts[0], Run: parts[1], Expiry: time.Unix(exp, 0)}
 		if time.Now().After(id.Expiry) {
-			return Identity{}, errBadToken
+			return Identity{}, ErrBadToken
 		}
 	} else if len(parts) != 1 {
-		return Identity{}, errBadToken
+		return Identity{}, ErrBadToken
 	}
 	return id, nil
 }
@@ -153,12 +159,12 @@ func ParseToken(secret, token string) (Identity, error) {
 // Authorize returns an error when id is zero or its role omits action.
 func Authorize(id Identity, action string) error {
 	if id.Role == "" {
-		return errUnauthorized
+		return ErrUnauthorized
 	}
 	if slices.Contains(roleActions[id.Role], action) {
 		return nil
 	}
-	return errUnauthorized
+	return ErrUnauthorized
 }
 
 // CheckLimits fails when a positive limit is exceeded.

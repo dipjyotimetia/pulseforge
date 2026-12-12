@@ -231,3 +231,17 @@ func TestVetUsesNetguard(t *testing.T) {
 		t.Error("lab allowed unspecified")
 	}
 }
+
+// Regression: allow_hosts entries are normalised as the other adapters'
+// are: an entry with a port keeps no trailing dot, and an address is
+// compared in its canonical form.
+func TestAllowEntriesNormalised(t *testing.T) {
+	a := New()
+	prep(t, a, map[string]string{"allow_hosts": "API.example.test.:443,[::0001]:8080"})
+	pol := a.policy()
+	for _, h := range []string{"api.example.test", "::1"} {
+		if !pol.allows(h) {
+			t.Errorf("%s not allowed", h)
+		}
+	}
+}

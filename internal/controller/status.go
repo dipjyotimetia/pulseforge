@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,7 +24,7 @@ const defaultWatchInterval = time.Second
 // holder and lease, and the verdict once there is one.
 func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	st := &workerv0.RunStatus{
 		RunId:     m.runID,
 		Phase:     string(m.phase),
@@ -114,6 +115,10 @@ func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-m.stopping:
+			// The controller is shutting down; Shutdown waits for this
+			// stream to end.
+			return nil
 		case <-t.C:
 		}
 	}
@@ -163,13 +168,13 @@ func (m *Manager) serveStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing bearer token", http.StatusUnauthorized)
 		return
 	}
-	id, err := ParseToken(m.secret, strings.TrimSpace(tok))
-	if err != nil {
-		http.Error(w, "bad token", http.StatusUnauthorized)
-		return
-	}
-	if err := Authorize(id, ActionRead); err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	// The same check as the Watch RPC, run scope included.
+	if _, err := m.authorizeToken(strings.TrimSpace(tok), ActionRead); err != nil {
+		if errors.Is(err, ErrBadToken) {
+			http.Error(w, "bad token", http.StatusUnauthorized)
+		} else {
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}
 		return
 	}
 	raw, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(m.Status(m.now()))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,45 +30,109 @@ var _ workerv0.WorkerControlServer = (*Manager)(nil)
 
 var errExpectedFull = errors.New("controller: expected workers already registered")
 
-// Serve answers WorkerControl on lis until Stop: ConnectRPC handlers that
-// also speak gRPC and gRPC-Web, next to the status API, Prometheus metrics
-// and the dashboard (see Handler). Plaintext serves HTTP/1.1 and h2c; with
-// Options.TLS it serves HTTPS with HTTP/2.
+// Serve answers WorkerControl on lis until Shutdown or Stop: ConnectRPC
+// handlers that also speak gRPC and gRPC-Web, next to the status API,
+// Prometheus metrics and the dashboard (see Handler). Plaintext serves
+// HTTP/1.1 and h2c; with Options.TLS it serves HTTPS with HTTP/2. Serve
+// called after Shutdown or Stop returns nil at once.
 func (m *Manager) Serve(lis net.Listener) error {
+	return m.serve(lis, m.tlsCfg)
+}
+
+// ServePlaintext is Serve in plaintext (HTTP/1.1 and h2c) whatever
+// Options.TLS says. `local` serves the loopback listener its own worker
+// processes dial with it, next to a TLS listener for remote workers, so
+// that Shutdown covers both.
+func (m *Manager) ServePlaintext(lis net.Listener) error {
+	return m.serve(lis, nil)
+}
+
+func (m *Manager) serve(lis net.Listener, tlsCfg *tls.Config) error {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	srv := &http.Server{
 		Handler:           m.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		Protocols:         protocols,
+		// Ping an HTTP/2 connection that has gone quiet, and drop it when
+		// the ping goes unanswered, as the worker's transport does from its
+		// side. A worker whose host died leaves a half-open connection that
+		// no read would otherwise notice for many minutes, holding its
+		// Session goroutines. This applies to h2c and to HTTP/2 over TLS.
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 10 * time.Second,
+			PingTimeout:     5 * time.Second,
+		},
 	}
-	if m.tlsCfg != nil {
+	if tlsCfg != nil {
 		protocols.SetHTTP2(true)
-		srv.TLSConfig = m.tlsCfg.Clone()
+		srv.TLSConfig = tlsCfg.Clone()
 	} else {
 		protocols.SetUnencryptedHTTP2(true)
 	}
 	m.mu.Lock()
-	m.httpSrv = srv
-	m.mu.Unlock()
+	if m.stopped {
+		m.unlock()
+		return nil
+	}
+	if m.servers == nil {
+		m.servers = make(map[*http.Server]struct{})
+	}
+	m.servers[srv] = struct{}{}
+	m.unlock()
 	var err error
-	if m.tlsCfg != nil {
+	if tlsCfg != nil {
 		err = srv.ServeTLS(lis, "", "")
 	} else {
 		err = srv.Serve(lis)
 	}
+	m.mu.Lock()
+	delete(m.servers, srv)
+	m.unlock()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-// Stop closes the listener and every open stream, unblocking Serve.
-func (m *Manager) Stop() {
+// beginStop marks the manager stopped, which ends every Session and
+// Watch (see stopping), and returns the servers to stop.
+func (m *Manager) beginStop() []*http.Server {
 	m.mu.Lock()
-	s := m.httpSrv
-	m.mu.Unlock()
-	if s != nil {
+	defer m.unlock()
+	if !m.stopped {
+		m.stopped = true
+		close(m.stopping)
+	}
+	out := make([]*http.Server, 0, len(m.servers))
+	for s := range m.servers {
+		out = append(out, s)
+	}
+	return out
+}
+
+// Shutdown stops serving gracefully. Every Session sends the frames still
+// queued for its worker (the StopWorker that Finish or Abort queued, say)
+// and ends cleanly, every Watch ends, the listeners close, and requests
+// under way, such as an evidence upload, run to completion. When ctx ends
+// first the remaining connections are closed at once and Shutdown returns
+// ctx's error. Serve then returns nil.
+func (m *Manager) Shutdown(ctx context.Context) error {
+	var errs []error
+	for _, s := range m.beginStop() {
+		if err := s.Shutdown(ctx); err != nil {
+			_ = s.Close()
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Stop closes the listeners and every open stream at once, unblocking
+// Serve. A frame still queued for a worker, or an upload under way, is
+// cut off; Shutdown is the graceful form.
+func (m *Manager) Stop() {
+	for _, s := range m.beginStop() {
 		_ = s.Close()
 	}
 }
@@ -99,7 +164,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		return nil, status.Error(codes.InvalidArgument, "missing request")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if len(m.digest) == 0 || m.runID == "" {
 		return nil, status.Error(codes.FailedPrecondition, "run is not open")
 	}
@@ -143,7 +208,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// id. Refuse an id whose holder still has a live lease: otherwise
 		// one shared token could take over any running worker's slot,
 		// fence it out and upload evidence in its name.
-		if w := m.workers[workerID]; w != nil && w.bound && !w.evicted && w.expiry.After(now) {
+		if w := m.workers[workerID]; w != nil && w.bound && !w.evicted && !m.leaseFencedLocked(workerID, now) {
 			return nil, status.Error(codes.AlreadyExists, "worker id is held by a live worker")
 		}
 		id = Identity{Role: RoleWorker, Subject: workerID}
@@ -190,7 +255,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 	w.token = token
 	w.expiry = exp
 	late := (m.phase == PhaseRunning || m.phase == PhasePaused) && !m.startAt.IsZero()
-	m.event(slog.LevelInfo, evWorkerRegistered, "worker registered",
+	m.eventLocked(slog.LevelInfo, evWorkerRegistered, "worker registered",
 		workerAttr(workerID),
 		slog.Int("slot", w.slot),
 		scenariosAttr(w.scenarios),
@@ -272,10 +337,10 @@ func (m *Manager) recordFleetIdentityLocked(req *workerv0.RegisterRequest) {
 // unscoped join token (from an older release) never expires and is refused.
 func (m *Manager) checkJoinLocked(id Identity, workerID string) error {
 	if id.Run != m.runID || id.Expiry.IsZero() {
-		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
 	}
 	if m.joinNonce != "" && subtle.ConstantTimeCompare([]byte(id.Subject), []byte(m.joinNonce)) != 1 {
-		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
 	}
 	if len(m.slots) == 0 {
 		// The expected worker count is what caps join registrations.
@@ -300,16 +365,17 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	m.mu.Lock()
 	w := m.lookupWorkerLocked(id, md)
 	if w == nil {
-		m.mu.Unlock()
+		m.unlock()
 		return status.Error(codes.FailedPrecondition, "unknown worker")
 	}
 	if err := checkWorkerID(id, w.id); err != nil {
-		m.mu.Unlock()
+		m.unlock()
 		return err
 	}
 	inbox := w.inbox
 	workerID := w.id
 	token := w.token
+	leaseEnd := w.expiry
 	// A worker that reconnects while its old stream lingers would otherwise
 	// have two streams draining one inbox, each frame reaching only one of
 	// them. The newest stream wins; the older one ends.
@@ -321,7 +387,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 	w.sessGen++
 	gen := w.sessGen
 	w.sessCancel = cancel
-	m.mu.Unlock()
+	m.unlock()
 	if supersedes {
 		m.event(slog.LevelInfo, evSessionSuperseded, "older session superseded by a new one", workerAttr(workerID), slog.Uint64("session", gen))
 	}
@@ -337,7 +403,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		if w.sessGen == gen {
 			w.sessCancel = nil
 		}
-		m.mu.Unlock()
+		m.unlock()
 		cancel()
 		attrs := []slog.Attr{workerAttr(workerID), slog.Uint64("session", gen), sinceMs("duration_ms", opened)}
 		if endErr != nil {
@@ -402,6 +468,13 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 		}
 	}()
 
+	// The session ends when the worker's lease lapses without a heartbeat.
+	// Lease expiry alone ends nothing else: without this a worker that
+	// froze, or whose connection went half-open, would keep this stream
+	// and its goroutines until the transport noticed. The worker is told
+	// Aborted, as for a refused renewal, if it is still there to hear it.
+	leaseTimer := time.NewTimer(leaseEnd.Sub(m.now()))
+	defer leaseTimer.Stop()
 	for {
 		// A superseded stream must stop taking frames even when the inbox is
 		// also ready, since select picks among ready cases at random.
@@ -423,6 +496,28 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			}
 			endErr = err
 			return err
+		case <-m.stopping:
+			// The controller is shutting down: send what is queued for
+			// this worker, such as the StopWorker of a finished run, and
+			// end the stream cleanly.
+			if err := drain(); err != nil {
+				endErr = err
+				return err
+			}
+			return nil
+		case <-leaseTimer.C:
+			now := m.now()
+			m.mu.Lock()
+			dead := m.leaseDeadLocked(workerID, now)
+			next := w.expiry
+			m.unlock()
+			if !dead {
+				// Renewed under another stream or a new registration.
+				leaseTimer.Reset(next.Sub(now))
+				continue
+			}
+			endErr = status.Error(codes.Aborted, "lease expired without a heartbeat")
+			return endErr
 		case hb := <-hbCh:
 			now := hb.recv
 			m.mu.Lock()
@@ -439,7 +534,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 				w.clockRTT = time.Duration(hb.GetClockRttNano())
 				w.clockMeasured = true
 			}
-			m.mu.Unlock()
+			m.unlock()
 			m.logHeartbeat(workerID, hb.WorkerHeartbeat, firstClock)
 			exp, rerr := m.Renew(workerID, token, m.now())
 			if rerr != nil {
@@ -447,10 +542,11 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 				endErr = status.Error(codes.Aborted, "lease rejected")
 				return endErr
 			}
+			leaseTimer.Reset(exp.Sub(m.now()))
 			ack := ackFrame(hb.GetMonoNano(), exp.UnixNano(), now.UnixNano())
 			m.mu.Lock()
 			m.desiredStateLocked(w, ack.GetHeartbeatAck())
-			m.mu.Unlock()
+			m.unlock()
 			if err := stream.Send(ack); err != nil {
 				endErr = err
 				return err
@@ -540,10 +636,10 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	m.mu.Lock()
 	runID := m.runID
 	if reason := m.uploadRejectionLocked(req); reason != "" {
-		m.mu.Unlock()
+		m.unlock()
 		return rejected(reason)
 	}
-	m.mu.Unlock()
+	m.unlock()
 	switch req.GetPayload().(type) {
 	case *workerv0.UploadEvidenceRequest_BundleUri:
 		return rejected("uri payload rejected")
@@ -574,7 +670,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.runID != runID {
 		return rejected("unknown run")
 	}
@@ -618,21 +714,37 @@ func (m *Manager) uploadRejectionLocked(req *workerv0.UploadEvidenceRequest) str
 func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, error) {
 	tok, err := bearerToken(ctx)
 	if err != nil {
-		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+		return Identity{}, status.Error(codes.Unauthenticated, ErrBadToken.Error())
 	}
+	id, err := m.authorizeToken(tok, action)
+	switch {
+	case errors.Is(err, ErrBadToken):
+		return Identity{}, status.Error(codes.Unauthenticated, ErrBadToken.Error())
+	case err != nil:
+		return Identity{}, status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
+	}
+	return id, nil
+}
+
+// authorizeToken is the one check every way into the controller applies to
+// a bearer token: its MAC and expiry, its role's right to action, and, for
+// a token scoped to a run, that the run is the open one. A viewer token for
+// another run under the same secret must read nothing here. It returns
+// ErrBadToken or ErrUnauthorized, which never carry the token.
+func (m *Manager) authorizeToken(tok, action string) (Identity, error) {
 	id, err := ParseToken(m.secret, tok)
 	if err != nil {
-		return Identity{}, status.Error(codes.Unauthenticated, errBadToken.Error())
+		return Identity{}, ErrBadToken
 	}
 	if err := Authorize(id, action); err != nil {
-		return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return Identity{}, ErrUnauthorized
 	}
 	if id.Run != "" {
 		m.mu.Lock()
 		run := m.runID
-		m.mu.Unlock()
+		m.unlock()
 		if id.Run != run {
-			return Identity{}, status.Error(codes.PermissionDenied, errUnauthorized.Error())
+			return Identity{}, ErrUnauthorized
 		}
 	}
 	return id, nil
@@ -641,20 +753,20 @@ func (m *Manager) authorizeCtx(ctx context.Context, action string) (Identity, er
 func bearerToken(ctx context.Context) (string, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	vals := md.Get("authorization")
 	if len(vals) == 0 {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	const prefix = "Bearer "
 	v := strings.TrimSpace(vals[0])
 	if !strings.HasPrefix(v, prefix) {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	tok := strings.TrimSpace(v[len(prefix):])
 	if tok == "" {
-		return "", errBadToken
+		return "", ErrBadToken
 	}
 	return tok, nil
 }
@@ -691,7 +803,8 @@ func wholePlan() slotBinding { return slotBinding{scenario: 0, shard: 0, count: 
 
 // assignLocked picks a slot for workerID. A never-filled slot comes first.
 // Otherwise, while the run can still use load, a slot whose holder's lease
-// has lapsed before it uploaded is taken over: the old holder is evicted, and
+// has lapsed (and is fenced, see leaseFencedLocked) before it uploaded is
+// taken over: the old holder is evicted, and
 // its late upload fails the lease check because the fencing token moved on.
 // The new holder gets the slot's binding whole, closed-loop share included.
 func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding, error) {
@@ -707,7 +820,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 	}
 	if pick < 0 && m.phase != PhaseFinalizing && m.phase != PhaseCompleted {
 		for i, sl := range m.slots {
-			if sl.uploaded || sl.holder == workerID || !m.leaseDeadLocked(sl.holder, now) {
+			if sl.uploaded || sl.holder == workerID || !m.leaseFencedLocked(sl.holder, now) {
 				continue
 			}
 			if old := m.workers[sl.holder]; old != nil {
@@ -720,7 +833,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 			// Start does a lost share of the load invalidate the verdict.
 			if m.startedLocked() {
 				m.failovers++
-				m.event(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
+				m.eventLocked(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
 					slog.Int("slot", i),
 					workerAttr(workerID),
 					slog.String("previous_worker_id", sl.holder),
@@ -762,10 +875,10 @@ func (m *Manager) slotBindingLocked(slot int) (slotBinding, bool) {
 }
 
 // otherLiveWorkerLocked reports whether a worker other than workerID holds
-// a bound, live lease.
+// a bound lease that is not yet fenced, so it may still be sending load.
 func (m *Manager) otherLiveWorkerLocked(workerID string, now time.Time) bool {
 	for id, w := range m.workers {
-		if id != workerID && w.bound && !w.evicted && !m.leaseDeadLocked(id, now) {
+		if id != workerID && w.bound && !w.evicted && !m.leaseFencedLocked(id, now) {
 			return true
 		}
 	}
@@ -776,6 +889,21 @@ func (m *Manager) otherLiveWorkerLocked(workerID string, now time.Time) bool {
 func (m *Manager) leaseDeadLocked(workerID string, now time.Time) bool {
 	l := m.leases[workerID]
 	return l == nil || l.state != leaseActive || !now.Before(l.expiry)
+}
+
+// leaseFencedLocked reports whether workerID's lease ran out long enough
+// ago, its expiry plus fenceMargin, that the worker has stopped its load,
+// so its slot may go to another worker. A lease is refused renewal from
+// its expiry on, but the worker only notices on its next lease check, and
+// handing the slot over at the expiry instant would have two workers
+// sending the same share of the load meanwhile. A released lease (revoked,
+// or replaced by a newer grant for its shard) is fenced at once.
+func (m *Manager) leaseFencedLocked(workerID string, now time.Time) bool {
+	l := m.leases[workerID]
+	if l == nil || l.state == leaseReleased {
+		return true
+	}
+	return !now.Before(l.expiry.Add(m.fenceMargin))
 }
 
 // activeCountLocked is the number of active workers after admitting workerID.
@@ -804,7 +932,7 @@ func checkWorkerID(id Identity, workerID string) error {
 		return status.Error(codes.InvalidArgument, "invalid worker id")
 	}
 	if id.Role == RoleWorker && id.Subject != "" && workerID != id.Subject {
-		return status.Error(codes.PermissionDenied, errUnauthorized.Error())
+		return status.Error(codes.PermissionDenied, ErrUnauthorized.Error())
 	}
 	return nil
 }

@@ -15,7 +15,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const statsInterval = time.Second
+// statsInterval is how often an Execute stream reports AdapterStats; a
+// variable only so tests can shorten it.
+var statsInterval = time.Second
 
 // shutdownGrace bounds how long Serve waits for RPCs in flight once its
 // context ends. Execute streams end as soon as the context does; this is
@@ -30,6 +32,21 @@ type Handler interface {
 	Prepare(context.Context, *adapterv0.PrepareRequest) (*adapterv0.PrepareResponse, error)
 	Execute(context.Context, *adapterv0.Operation) (*adapterv0.Outcome, error)
 	Shutdown(context.Context, *adapterv0.ShutdownRequest) (*adapterv0.ShutdownResponse, error)
+}
+
+// Subscriber is implemented by a Handler with Subscribe-shaped kinds (such
+// as a Kafka consume). Serve routes the Subscribe RPC to it; without it,
+// Subscribe answers Unimplemented.
+type Subscriber interface {
+	Subscribe(*adapterv0.SubscribeRequest, grpc.ServerStreamingServer[adapterv0.EventFrame]) error
+}
+
+// NewServer returns h as an adapter.v0 server, for a host that registers it
+// on a grpc.Server of its own instead of calling Serve. It runs the same
+// Execute loop as Serve, but its streams end only when their client or the
+// grpc.Server ends them, and Handler.Shutdown runs only on the Shutdown RPC.
+func NewServer(h Handler) adapterv0.AdapterServer {
+	return &adapterSvc{h: h}
 }
 
 // Serve registers an adapter.v0 server on lis and blocks until ctx is
@@ -48,7 +65,7 @@ func Serve(ctx context.Context, lis net.Listener, h Handler) error {
 	}
 
 	gs := grpc.NewServer()
-	adapterv0.RegisterAdapterServer(gs, &adapterSvc{h: h, origin: time.Now(), life: ctx.Done()})
+	adapterv0.RegisterAdapterServer(gs, &adapterSvc{h: h, life: ctx.Done()})
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -80,18 +97,9 @@ func Serve(ctx context.Context, lis net.Listener, h Handler) error {
 
 type adapterSvc struct {
 	adapterv0.UnimplementedAdapterServer
-	h      Handler
-	origin time.Time
-	// life closes when Serve's context ends.
+	h Handler
+	// life closes when Serve's context ends; nil (never) for NewServer.
 	life <-chan struct{}
-}
-
-func (a *adapterSvc) mono() int64 {
-	n := time.Since(a.origin).Nanoseconds()
-	if n <= 0 {
-		return 1
-	}
-	return n
 }
 
 func (a *adapterSvc) Describe(ctx context.Context, _ *adapterv0.DescribeRequest) (*adapterv0.AdapterDescriptor, error) {
@@ -110,7 +118,10 @@ func (a *adapterSvc) Shutdown(ctx context.Context, req *adapterv0.ShutdownReques
 	return a.h.Shutdown(ctx, req)
 }
 
-func (a *adapterSvc) Subscribe(*adapterv0.SubscribeRequest, grpc.ServerStreamingServer[adapterv0.EventFrame]) error {
+func (a *adapterSvc) Subscribe(req *adapterv0.SubscribeRequest, stream grpc.ServerStreamingServer[adapterv0.EventFrame]) error {
+	if sub, ok := a.h.(Subscriber); ok {
+		return sub.Subscribe(req, stream)
+	}
 	return status.Error(codes.Unimplemented, "subscribe is not implemented")
 }
 
@@ -136,7 +147,7 @@ func (a *adapterSvc) Sessions(stream grpc.BidiStreamingServer[adapterv0.SessionC
 			}
 		case *adapterv0.SessionCommand_Ping:
 			if err := stream.Send(&adapterv0.SessionEvent{Event: &adapterv0.SessionEvent_Pong{
-				Pong: &adapterv0.SessionPong{MonoNano: time.Since(a.origin).Nanoseconds()},
+				Pong: &adapterv0.SessionPong{MonoNano: MonoNano()},
 			}}); err != nil {
 				return err
 			}
@@ -153,7 +164,6 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 	st := &execLoop{
 		ctx:    ctx,
 		h:      a.h,
-		mono:   a.mono,
 		stream: stream,
 		active: make(map[uint64]context.CancelFunc),
 	}
@@ -179,9 +189,12 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 		}
 	}()
 
+	// The stats sender is joined before Execute returns: grpc-go forbids
+	// Send once the handler has returned.
+	var statsWG sync.WaitGroup
 	statsCtx, statsStop := context.WithCancel(ctx)
 	defer statsStop()
-	go func() {
+	statsWG.Go(func() {
 		t := time.NewTicker(statsInterval)
 		defer t.Stop()
 		for {
@@ -194,7 +207,7 @@ func (a *adapterSvc) Execute(stream grpc.BidiStreamingServer[adapterv0.ExecuteFr
 				}
 			}
 		}
-	}()
+	})
 
 	var sendErr error
 	stopping := false
@@ -232,6 +245,7 @@ loop:
 	}
 	statsStop()
 	st.wg.Wait()
+	statsWG.Wait()
 	if stopping {
 		// The reader may still be running, so recvErr is not read here.
 		return status.Error(codes.Unavailable, "adapter is shutting down")
@@ -246,7 +260,6 @@ loop:
 type execLoop struct {
 	ctx    context.Context
 	h      Handler
-	mono   func() int64
 	stream grpc.BidiStreamingServer[adapterv0.ExecuteFrame, adapterv0.OutcomeFrame]
 
 	sendMu sync.Mutex
@@ -326,10 +339,16 @@ func (st *execLoop) drain() {
 
 func (st *execLoop) run(op *adapterv0.Operation, opCtx context.Context, opCancel context.CancelFunc) {
 	defer st.wg.Done()
-	dispatched := st.mono()
-	out, err := st.h.Execute(opCtx, op)
-	completed := max(st.mono(), dispatched)
-	outcome := materialize(op, dispatched, completed, out, err)
+	dispatched := MonoNano()
+	var outcome *adapterv0.Outcome
+	if PastDeadline(op.GetDeadlineMonoNano()) {
+		// It waited for credit past its deadline: answer without running.
+		outcome = materialize(op, dispatched, dispatched, nil, context.DeadlineExceeded)
+	} else {
+		out, err := st.h.Execute(opCtx, op)
+		completed := max(MonoNano(), dispatched)
+		outcome = materialize(op, dispatched, completed, out, err)
+	}
 
 	st.mu.Lock()
 	delete(st.active, op.GetOpId())
@@ -368,7 +387,7 @@ func (st *execLoop) applyCancel(c *adapterv0.Cancel) {
 	st.mu.Unlock()
 
 	for _, op := range dropped {
-		now := st.mono()
+		now := MonoNano()
 		outcome := materialize(op, now, now, nil, context.Canceled)
 		st.mu.Lock()
 		st.errors++
@@ -391,16 +410,22 @@ func matchCancel(id uint64, c *adapterv0.Cancel) bool {
 }
 
 // materialize turns a handler result into an outcome. A nil outcome with a
-// nil error becomes ERROR. context.Canceled becomes CANCELLED. A status the
-// handler already set is kept, and zero phase stamps are filled in.
+// nil error becomes ERROR. context.Canceled becomes CANCELLED and
+// context.DeadlineExceeded becomes TIMEOUT, whatever status the handler
+// set. Any other status the handler set is kept, and zero phase stamps
+// are filled in.
 func materialize(op *adapterv0.Operation, dispatched, completed int64, out *adapterv0.Outcome, err error) *adapterv0.Outcome {
-	canceled := errors.Is(err, context.Canceled)
+	forced := adapterv0.Status_OK
+	switch {
+	case errors.Is(err, context.Canceled):
+		forced = adapterv0.Status_CANCELLED
+	case errors.Is(err, context.DeadlineExceeded):
+		forced = adapterv0.Status_TIMEOUT
+	}
 	if out == nil {
-		out = &adapterv0.Outcome{OpId: op.GetOpId()}
-		if canceled {
-			out.Status = adapterv0.Status_CANCELLED
-		} else {
-			out.Status = adapterv0.Status_ERROR
+		out = &adapterv0.Outcome{OpId: op.GetOpId(), Status: adapterv0.Status_ERROR}
+		if forced != adapterv0.Status_OK {
+			out.Status = forced
 		}
 		if err != nil {
 			out.ErrorMessage = err.Error()
@@ -411,8 +436,8 @@ func materialize(op *adapterv0.Operation, dispatched, completed int64, out *adap
 		if out.OpId == 0 {
 			out.OpId = op.GetOpId()
 		}
-		if canceled {
-			out.Status = adapterv0.Status_CANCELLED
+		if forced != adapterv0.Status_OK {
+			out.Status = forced
 		}
 		if err != nil && out.ErrorMessage == "" {
 			out.ErrorMessage = err.Error()
@@ -434,21 +459,29 @@ func materialize(op *adapterv0.Operation, dispatched, completed int64, out *adap
 	return out
 }
 
-// deadlineGrace is added to an operation's deadline before the SDK cancels
+// DeadlineGrace is added to an operation's deadline before the SDK cancels
 // it on its own; the host cancels on time and sends a Cancel frame, so this
-// is only the backstop for a lost frame or a host that went away.
-const deadlineGrace = time.Second
+// is only the backstop for a lost frame or a host that went away. An
+// adapter on the SDK advertises it as its deadline_grace_nano limit.
+const DeadlineGrace = time.Second
 
 // unixDeadlineFloor separates wall-clock deadlines (Unix nanoseconds, what
 // the engine sends) from small monotonic offsets some tests use, which
 // carry no meaning in this process.
 const unixDeadlineFloor = int64(1_000_000_000_000_000_000)
 
+// PastDeadline reports whether an operation's deadline (Unix nanoseconds,
+// as the host sends it) has passed. Zero, and small values that are not
+// wall-clock times, never pass.
+func PastDeadline(deadlineUnixNano int64) bool {
+	return deadlineUnixNano >= unixDeadlineFloor && time.Now().UnixNano() > deadlineUnixNano
+}
+
 // opContext is the context an operation runs under: cancelled by a Cancel
-// frame, the stream ending, or its deadline plus deadlineGrace.
+// frame, the stream ending, or its deadline plus DeadlineGrace.
 func opContext(parent context.Context, deadlineUnixNano int64) (context.Context, context.CancelFunc) {
 	if deadlineUnixNano < unixDeadlineFloor {
 		return context.WithCancel(parent)
 	}
-	return context.WithDeadline(parent, time.Unix(0, deadlineUnixNano).Add(deadlineGrace))
+	return context.WithDeadline(parent, time.Unix(0, deadlineUnixNano).Add(DeadlineGrace))
 }

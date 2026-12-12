@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -72,15 +71,4 @@ func loadPool(path string) (*x509.CertPool, error) {
 		return nil, fmt.Errorf("controller: %s holds no PEM certificates", path)
 	}
 	return pool, nil
-}
-
-type tlsCtxKey struct{}
-
-// WithClientTLS returns a context RunWorker dials the controller with over
-// TLS (HTTP/2) instead of plaintext h2c. Build cfg with ClientTLS.
-func WithClientTLS(ctx context.Context, cfg *tls.Config) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, tlsCtxKey{}, cfg)
 }

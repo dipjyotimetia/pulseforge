@@ -7,30 +7,20 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"sync"
-	"time"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 )
 
 const (
-	contractVersion = "0.1.0"
-	startSchema     = `{"type":"object","properties":{"workflow":{"type":"string"},"id":{"type":"string"},"input":{"type":"string"}},"required":["workflow"]}`
-	signalSchema    = `{"type":"object","properties":{"workflow_id":{"type":"string"},"run_id":{"type":"string"},"signal":{"type":"string"},"input":{"type":"string"}},"required":["workflow_id","signal"]}`
-	querySchema     = `{"type":"object","properties":{"workflow_id":{"type":"string"},"run_id":{"type":"string"},"query":{"type":"string"}},"required":["workflow_id","query"]}`
+	startSchema  = `{"type":"object","properties":{"workflow":{"type":"string"},"id":{"type":"string"},"input":{"type":"string"}},"required":["workflow"]}`
+	signalSchema = `{"type":"object","properties":{"workflow_id":{"type":"string"},"run_id":{"type":"string"},"signal":{"type":"string"},"input":{"type":"string"}},"required":["workflow_id","signal"]}`
+	querySchema  = `{"type":"object","properties":{"workflow_id":{"type":"string"},"run_id":{"type":"string"},"query":{"type":"string"}},"required":["workflow_id","query"]}`
 )
-
-var monoOrigin = time.Now()
-
-func mono() int64 {
-	d := time.Since(monoOrigin)
-	if d < 0 {
-		return 0
-	}
-	return d.Nanoseconds()
-}
 
 // Adapter is an in-process Temporal client adapter.
 type Adapter struct {
@@ -78,7 +68,7 @@ func New(c Client) *Adapter {
 func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "temporal",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "session",
 		Kinds: []*adapterv0.OperationKind{
 			{Name: "start_workflow", InteractionShape: "Call", JsonSchema: startSchema},
@@ -135,7 +125,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
-	dispatched := mono()
+	dispatched := adaptersdk.MonoNano()
 	client, secrets, shut := a.snapshot()
 	if shut {
 		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), nil
@@ -233,14 +223,14 @@ type callObs struct {
 func observe(ctx context.Context, c Client) *callObs {
 	o := &callObs{ctx: ctx}
 	if _, isHTTP := c.(*HTTPClient); isHTTP {
-		o.tr = httpobs.New(mono)
+		o.tr = httpobs.New(adaptersdk.MonoNano)
 		o.ctx = httptrace.WithClientTrace(ctx, o.tr.ClientTrace())
 	}
 	return o
 }
 
-func (o *callObs) start() { o.begin = mono() }
-func (o *callObs) stop()  { o.end = mono() }
+func (o *callObs) start() { o.begin = adaptersdk.MonoNano() }
+func (o *callObs) stop()  { o.end = adaptersdk.MonoNano() }
 
 // phases sets out's phases when the call was made.
 func (o *callObs) phases(out *adapterv0.Outcome) *adapterv0.Outcome {
@@ -316,7 +306,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 	if cap == nil {
 		cap = []byte(`{}`)
 	}
-	done := max(mono(), dispatched)
+	done := max(adaptersdk.MonoNano(), dispatched)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""

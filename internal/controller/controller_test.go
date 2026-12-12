@@ -714,10 +714,14 @@ func TestRunWorkerBufconn(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) {
-		return lis.DialContext(ctx)
+	err := RunWorker(ctx, WorkerConfig{
+		Addr:      "passthrough:///bufnet",
+		Plan:      plan,
+		Token:     token,
+		Resources: &workerv0.WorkerResources{CpuCores: 1},
+		Dial:      func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) },
+		Exec:      exec,
 	})
-	err := RunWorker(ctx, "passthrough:///bufnet", plan, token, &workerv0.WorkerResources{CpuCores: 1}, 3, 5, exec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -888,10 +892,8 @@ func TestRunWorkerUsesBinding(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) {
-		return lis.DialContext(ctx)
-	})
-	if err := RunWorker(ctx, "passthrough:///bufnet", plan, token, nil, 9, 9, exec); err != nil {
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }
+	if err := RunWorker(ctx, WorkerConfig{Addr: "passthrough:///bufnet", Plan: plan, Token: token, Dial: dial, Exec: exec}); err != nil {
 		t.Fatal(err)
 	}
 	if saw.ShardID != 0 || saw.ShardCount != 1 || len(saw.Scenarios) != 1 || saw.Scenarios[0] != 0 {

@@ -3,6 +3,7 @@ package adaptersdk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -45,6 +46,8 @@ func TestMaterialize(t *testing.T) {
 		{name: "nil err", err: errors.New("boom"), wantSt: adapterv0.Status_ERROR, wantMsg: "boom", wantD: 10, wantF: 10, wantC: 20},
 		{name: "nil cancelled", err: context.Canceled, wantSt: adapterv0.Status_CANCELLED, wantMsg: "context canceled", wantD: 10, wantF: 10, wantC: 20},
 		{name: "outcome kept", out: &adapterv0.Outcome{Status: adapterv0.Status_OK, DispatchedMonoNano: 12, FirstByteMonoNano: 14, CompletedMonoNano: 18}, wantSt: adapterv0.Status_OK, wantD: 12, wantF: 14, wantC: 18},
+		{name: "nil deadline", err: context.DeadlineExceeded, wantSt: adapterv0.Status_TIMEOUT, wantMsg: "context deadline exceeded", wantD: 10, wantF: 10, wantC: 20},
+		{name: "outcome deadline", out: &adapterv0.Outcome{Status: adapterv0.Status_ERROR}, err: fmt.Errorf("call: %w", context.DeadlineExceeded), wantSt: adapterv0.Status_TIMEOUT, wantMsg: "call: context deadline exceeded", wantD: 10, wantF: 10, wantC: 20},
 		{name: "outcome cancelled", out: &adapterv0.Outcome{Status: adapterv0.Status_OK}, err: context.Canceled, wantSt: adapterv0.Status_CANCELLED, wantMsg: "context canceled", wantD: 10, wantF: 10, wantC: 20},
 		{name: "message kept", out: &adapterv0.Outcome{Status: adapterv0.Status_ERROR, ErrorMessage: "own"}, err: errors.New("other"), wantSt: adapterv0.Status_ERROR, wantMsg: "own", wantD: 10, wantF: 10, wantC: 20},
 		{name: "first clamps to completed", out: &adapterv0.Outcome{Status: adapterv0.Status_OK, DispatchedMonoNano: 30, CompletedMonoNano: 25}, wantSt: adapterv0.Status_OK, wantD: 30, wantF: 25, wantC: 25},

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -17,21 +16,22 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 )
 
 const (
-	contractVersion = "0.1.0"
-	payloadSchema   = `{"type":"object","properties":{"url":{"type":"string"},"message":{"type":"string"}},"required":["url"]}`
-	connectSchema   = `{"type":"object","properties":{"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"subprotocols":{"type":"array","items":{"type":"string"}},"conn":{"type":"string"}},"required":["url"]}`
-	sendSchema      = `{"type":"object","properties":{"conn":{"type":"string"},"message":{"type":"string"},"body":{"type":"string"},"message_b64":{"type":"string"},"binary":{"type":"boolean"}}}`
-	receiveSchema   = `{"type":"object","properties":{"conn":{"type":"string"},"count":{"type":"integer","minimum":1},"match":{"type":"string"}}}`
-	closeSchema     = `{"type":"object","properties":{"conn":{"type":"string"},"code":{"type":"integer"},"reason":{"type":"string"}}}`
+	payloadSchema = `{"type":"object","properties":{"url":{"type":"string"},"message":{"type":"string"}},"required":["url"]}`
+	connectSchema = `{"type":"object","properties":{"url":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"subprotocols":{"type":"array","items":{"type":"string"}},"conn":{"type":"string"}},"required":["url"]}`
+	sendSchema    = `{"type":"object","properties":{"conn":{"type":"string"},"message":{"type":"string"},"body":{"type":"string"},"message_b64":{"type":"string"},"binary":{"type":"boolean"}}}`
+	receiveSchema = `{"type":"object","properties":{"conn":{"type":"string"},"count":{"type":"integer","minimum":1},"match":{"type":"string"}}}`
+	closeSchema   = `{"type":"object","properties":{"conn":{"type":"string"},"code":{"type":"integer"},"reason":{"type":"string"}}}`
 
 	// Session kinds. They are prefixed because the run routes ops to
 	// adapters by kind.
@@ -60,23 +60,13 @@ const (
 	phRTT = "rtt"
 )
 
-var monoOrigin = time.Now()
-
-func mono() int64 {
-	d := time.Since(monoOrigin)
-	if d < 0 {
-		return 0
-	}
-	return d.Nanoseconds()
-}
-
 // Adapter is the WebSocket client. The one-shot kind "websocket" dials,
 // writes one text frame and reads one frame. The session kinds keep a
 // connection per session (and optional name) across ops: ws_connect,
 // ws_send, ws_receive and ws_close.
 type Adapter struct {
 	mu       sync.Mutex
-	allow    map[string]struct{}
+	allow    netguard.Allowlist
 	conns    map[*websocket.Conn]struct{}
 	sessions map[string]map[string]*session
 	shut     bool
@@ -134,7 +124,7 @@ type inbound struct {
 // New returns a WebSocket adapter.
 func New() *Adapter {
 	a := &Adapter{
-		allow:    map[string]struct{}{},
+		allow:    netguard.Allowlist{},
 		conns:    map[*websocket.Conn]struct{}{},
 		sessions: map[string]map[string]*session{},
 		timeout:  defaultTimeout,
@@ -166,7 +156,7 @@ type router struct {
 }
 
 func (r *router) RoundTrip(req *http.Request) (*http.Response, error) {
-	host := canonicalHost(req.URL.Hostname())
+	host := netguard.Host(req.URL.Hostname())
 	if !r.set.HostOverride(host) {
 		return r.def.RoundTrip(req)
 	}
@@ -184,7 +174,7 @@ func (r *router) RoundTrip(req *http.Request) (*http.Response, error) {
 func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "websocket",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "session",
 		Kinds: []*adapterv0.OperationKind{
 			{Name: KindOneShot, InteractionShape: "Call", JsonSchema: payloadSchema},
@@ -204,13 +194,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if config == nil {
 		config = map[string]string{}
 	}
-	allow := map[string]struct{}{}
-	for part := range strings.SplitSeq(config["allow_hosts"], ",") {
-		host := normAllow(part)
-		if host != "" {
-			allow[host] = struct{}{}
-		}
-	}
+	allow := netguard.ParseAllowlist(config["allow_hosts"])
 	timeout := defaultTimeout
 	if raw := strings.TrimSpace(config["default_timeout"]); raw != "" {
 		d, err := time.ParseDuration(raw)
@@ -264,7 +248,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
-	dispatched := mono()
+	dispatched := adaptersdk.MonoNano()
 	if a.closed() {
 		return finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), nil
 	}
@@ -361,13 +345,13 @@ func (a *Adapter) failed(ctx context.Context, op *adapterv0.Operation, dispatche
 // its first byte is not seen and receiving gets nothing for it). Bytes: the
 // handshake's plus both frames' payloads.
 func (a *Adapter) oneShot(ctx context.Context, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
-	tr := httpobs.New(mono)
+	tr := httpobs.New(adaptersdk.MonoNano)
 	conn, resp, err := a.open(ctx, payload, tr)
 	reportHandshake(ctx, resp)
 	if err != nil {
 		return withPhases(a.failed(ctx, op, dispatched, err), tr, 0, nil)
 	}
-	shaken := mono()
+	shaken := adaptersdk.MonoNano()
 	if !a.track(conn) {
 		_ = conn.Close(websocket.StatusGoingAway, "shutdown")
 		return withPhases(finish(op, dispatched, adapterv0.Status_ERROR, nil, "error", "adapter shut down"), tr, shaken, nil)
@@ -375,9 +359,9 @@ func (a *Adapter) oneShot(ctx context.Context, op *adapterv0.Operation, payload 
 	defer a.release(conn)
 
 	var x exchange
-	x.writeStart = mono()
+	x.writeStart = adaptersdk.MonoNano()
 	err = conn.Write(ctx, websocket.MessageText, []byte(payload.Message))
-	x.written = mono()
+	x.written = adaptersdk.MonoNano()
 	if err != nil {
 		return withPhases(a.failed(ctx, op, dispatched, err), tr, shaken, &x)
 	}
@@ -386,7 +370,7 @@ func (a *Adapter) oneShot(ctx context.Context, op *adapterv0.Operation, payload 
 	if err != nil {
 		return withPhases(a.failed(ctx, op, dispatched, err), tr, shaken, &x)
 	}
-	x.read = mono()
+	x.read = adaptersdk.MonoNano()
 	opmeta.AddBytes(ctx, 0, int64(len(data)))
 	body, enc := text(typ, data)
 	out := finish(op, dispatched, adapterv0.Status_OK, mustJSON(captured{Body: body, BodyEncoding: enc}), "", "")
@@ -452,13 +436,13 @@ func span(start, end int64) int64 {
 // waiting for the 101 and receiving it. Bytes are the upgrade request and
 // response heads.
 func (a *Adapter) connect(ctx context.Context, key string, op *adapterv0.Operation, payload requestPayload, dispatched int64) *adapterv0.Outcome {
-	tr := httpobs.New(mono)
+	tr := httpobs.New(adaptersdk.MonoNano)
 	conn, resp, err := a.open(ctx, payload, tr)
 	reportHandshake(ctx, resp)
 	if err != nil {
 		return withPhases(a.failed(ctx, op, dispatched, err), tr, 0, nil)
 	}
-	shaken := mono()
+	shaken := adaptersdk.MonoNano()
 	// The reader outlives this op: it belongs to the session and stops
 	// in session.close, so it does not derive from ctx.
 	rctx, stop := context.WithCancel(context.Background())
@@ -517,13 +501,13 @@ func (a *Adapter) send(ctx context.Context, key string, op *adapterv0.Operation,
 	if payload.Binary {
 		typ = websocket.MessageBinary
 	}
-	start := mono()
+	start := adaptersdk.MonoNano()
 	s.mu.Lock()
 	s.lastSend = start
 	s.sentAt = 0
 	s.mu.Unlock()
 	err := s.c.Write(ctx, typ, data)
-	end := mono()
+	end := adaptersdk.MonoNano()
 	var out *adapterv0.Outcome
 	if err != nil {
 		out = a.failed(ctx, op, dispatched, err)
@@ -657,7 +641,7 @@ func (s *session) read(ctx context.Context) {
 			return
 		}
 		select {
-		case s.inbox <- inbound{typ: typ, data: data, at: mono()}:
+		case s.inbox <- inbound{typ: typ, data: data, at: adaptersdk.MonoNano()}:
 		case <-ctx.Done():
 			s.err = ctx.Err()
 			return
@@ -715,7 +699,9 @@ func (a *Adapter) vet(host string) error {
 	a.mu.Lock()
 	allow := a.allow
 	a.mu.Unlock()
-	return vetHost(host, allow)
+	// Addresses a name resolves to are vetted again when it is dialled.
+	// This adapter has no lab mode.
+	return allow.VetHost(host, false)
 }
 
 func (a *Adapter) track(c *websocket.Conn) bool {
@@ -748,24 +734,6 @@ func text(typ websocket.MessageType, data []byte) (string, string) {
 	return base64.StdEncoding.EncodeToString(data), "base64"
 }
 
-func vetHost(host string, allow map[string]struct{}) error {
-	if host == "localhost" {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() {
-			return nil
-		}
-		if err := netguard.Check(ip); err != nil {
-			return err
-		}
-	}
-	if _, ok := allow[host]; !ok {
-		return errors.New("host not allowlisted")
-	}
-	return nil
-}
-
 func hostOfURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -776,32 +744,11 @@ func hostOfURL(raw string) (string, error) {
 	default:
 		return "", errors.New("unsupported scheme")
 	}
-	host := canonicalHost(u.Hostname())
+	host := netguard.Host(u.Hostname())
 	if host == "" {
 		return "", errors.New("invalid url")
 	}
 	return host, nil
-}
-
-func normAllow(part string) string {
-	part = strings.TrimSpace(part)
-	if part == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(part); err == nil {
-		part = host
-	}
-	return canonicalHost(part)
-}
-
-func canonicalHost(host string) string {
-	host = strings.TrimSpace(host)
-	host = strings.Trim(host, "[]")
-	host = strings.TrimSuffix(host, ".")
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.String()
-	}
-	return strings.ToLower(host)
 }
 
 func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {
@@ -829,7 +776,7 @@ func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, cap 
 	if cap == nil {
 		cap = []byte(`{}`)
 	}
-	done := max(mono(), dispatched)
+	done := max(adaptersdk.MonoNano(), dispatched)
 	if st == adapterv0.Status_OK {
 		class = ""
 		msg = ""

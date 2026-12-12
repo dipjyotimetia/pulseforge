@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,10 @@ type runner struct {
 	// sched is the scheduler timing thread's lane of rec: dispatch and
 	// miss counts and scheduler lag are recorded there, so the timing
 	// thread never waits behind the executors for the recorder's lock.
-	sched   *record.Recorder
+	sched *record.Recorder
+	// lanes are the lanes of rec that executors and closed-loop users
+	// record journeys into, shared round robin (see lane).
+	lanes   []*record.Recorder
 	clock   port.System
 	obs     *observer
 	pipe    *pfotel.Pipeline
@@ -95,8 +99,9 @@ type runner struct {
 	// partial streams interval snapshots to disk as they are cut.
 	partial *partialWriter
 
-	// closers run in reverse order when Execute returns.
-	closers []func()
+	// closers run in reverse order when Execute returns, with the
+	// teardown context (see close).
+	closers []func(context.Context)
 }
 
 // timeline is the run's schedule on the monotonic clock.
@@ -137,12 +142,37 @@ func newRunner(parent context.Context, cfg Config, b arrivalBudget, allow map[st
 
 // onClose registers f to run when Execute returns, after every function
 // registered later: the order defer statements would give.
-func (r *runner) onClose(f func()) { r.closers = append(r.closers, f) }
+func (r *runner) onClose(f func()) {
+	r.closers = append(r.closers, func(context.Context) { f() })
+}
 
-// close runs the registered closers, last registered first.
+// onTeardown is onClose for a closer that takes the teardown context.
+func (r *runner) onTeardown(f func(ctx context.Context)) { r.closers = append(r.closers, f) }
+
+// minTeardown is the least time teardown gets, for a run whose graceful
+// stop is zero (an absolute deadline): sidecar shutdown RPCs, the OTLP
+// flush and teardown hooks still need a moment.
+const minTeardown = 10 * time.Second
+
+// close runs the registered closers, last registered first. They share one
+// teardown context: the caller's values without its cancellation (a run
+// cut short by SIGINT still shuts its adapters down and runs its teardown
+// hooks), bounded by the graceful stop or minTeardown, whichever is
+// longer. Each closer used to get a bare context.Background(), so one that
+// hung (a sidecar that never answered Shutdown, an unreachable OTLP
+// collector, a hook) held Execute open for ever.
 func (r *runner) close() {
+	if len(r.closers) == 0 {
+		return
+	}
+	parent := r.parent
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), max(r.grace, minTeardown))
+	defer cancel()
 	for i := len(r.closers) - 1; i >= 0; i-- {
-		r.closers[i]()
+		r.closers[i](ctx)
 	}
 	r.closers = nil
 }
@@ -173,7 +203,7 @@ func (r *runner) setup() error {
 	if err := r.hooks.SetupAll(r.ctx); err != nil {
 		return err
 	}
-	r.onClose(func() { _ = r.hooks.TeardownAll(context.Background()) })
+	r.onTeardown(func(ctx context.Context) { _ = r.hooks.TeardownAll(ctx) })
 
 	tables, err := data.Load(cfg.Plan, cfg.BaseDir, cfg.ShardID, cfg.ShardCount, cfg.Plan.GetHeader().GetSeed())
 	if err != nil {
@@ -189,6 +219,7 @@ func (r *runner) setup() error {
 
 	r.rec = record.New()
 	r.sched = r.rec.Lane()
+	r.lanes = r.rec.Lanes(recorderLanes())
 	if r.budget.truncated > 0 {
 		// An explicit budget below the profile: record how much of the
 		// designed load was never scheduled, so the bundle shows it.
@@ -226,6 +257,29 @@ func (r *runner) setup() error {
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil
+}
+
+// maxRecorderLanes caps the recorder lanes the executors and users share.
+// Each lane holds its own copy of every latency histogram it records
+// (about 200 KB a series), so lanes beyond the point where the lock stops
+// being contended only cost memory.
+const maxRecorderLanes = 8
+
+// recorderLanes is how many lanes executors and users spread their
+// journeys over: one per CPU the runtime schedules on, up to
+// maxRecorderLanes. Every executor and user on one recorder queued up to
+// 4,096 goroutines for a single lock; with a lane per CPU, at most a few
+// goroutines run on one at a time.
+func recorderLanes() int {
+	return min(runtime.GOMAXPROCS(0), maxRecorderLanes)
+}
+
+// lane is the recorder lane for the i-th executor or user.
+func (r *runner) lane(i int) *record.Recorder {
+	if len(r.lanes) == 0 {
+		return r.rec
+	}
+	return r.lanes[i%len(r.lanes)]
 }
 
 // adapterNames are the in-process adapters every run registers, in the
@@ -266,8 +320,8 @@ func (r *runner) startAdapters() error {
 	// Shut the host down before the in-process Kafka server stops, so the
 	// Shutdown RPC reaches it and its broker clients close.
 	var stopKafka func()
-	r.onClose(func() {
-		_ = h.Shutdown(context.Background())
+	r.onTeardown(func(ctx context.Context) {
+		_ = h.Shutdown(ctx)
 		if stopKafka != nil {
 			stopKafka()
 		}
@@ -375,7 +429,7 @@ func (r *runner) startTelemetry() error {
 		return err
 	}
 	r.pipe = pipe
-	r.onClose(func() { _ = pipe.Shutdown(context.Background()) })
+	r.onTeardown(func(ctx context.Context) { _ = pipe.Shutdown(ctx) })
 	r.obs.attach(pipe, r.rec)
 	r.adapter.obs = r.obs
 	return nil

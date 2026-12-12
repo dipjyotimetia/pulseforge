@@ -298,8 +298,7 @@ func TestWorkerReconnectsSession(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, d.dial)
-	if err := RunWorker(ctx, "bufnet", plan, IssueToken(testSecret, RoleWorker, "w"), nil, 0, 0, exec); err != nil {
+	if err := RunWorker(ctx, WorkerConfig{Addr: "bufnet", Plan: plan, Token: IssueToken(testSecret, RoleWorker, "w"), Dial: d.dial, Exec: exec}); err != nil {
 		t.Fatal(err)
 	}
 }

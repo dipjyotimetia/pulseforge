@@ -12,12 +12,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/adapters/grpcobs"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
 	"github.com/dipjyotimetia/pulseforge/internal/netguard"
 	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -29,26 +31,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-const (
-	contractVersion = "0.1.0"
-	payloadSchema   = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"message_b64":{"type":"string"},"body":{"type":"string"},"json":{},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target","method"]}`
-)
-
-// monoOrigin anchors outcome timestamps to a monotonic clock.
-var monoOrigin = time.Now()
-
-func mono() int64 {
-	return toMono(time.Now())
-}
-
-// toMono converts a time (with its monotonic reading) to mono nanoseconds.
-func toMono(t time.Time) int64 {
-	d := t.Sub(monoOrigin)
-	if d < 0 {
-		return 0
-	}
-	return d.Nanoseconds()
-}
+const payloadSchema = `{"type":"object","properties":{"target":{"type":"string"},"method":{"type":"string"},"message_b64":{"type":"string"},"body":{"type":"string"},"json":{},"metadata":{"type":"object","additionalProperties":{"type":"string"}},"tls":{"type":"boolean"},"authority":{"type":"string"}},"required":["target","method"]}`
 
 // Adapter is an in-process gRPC unary client.
 type Adapter struct {
@@ -76,7 +59,7 @@ func (c *connSet) pick() *pooledConn {
 const defaultConnsPerTarget = 4
 
 type policy struct {
-	allow map[string]struct{}
+	allow netguard.Allowlist
 	lab   bool
 	tls   bool
 	conns int
@@ -164,7 +147,7 @@ func New() *Adapter {
 	return &Adapter{
 		sessions: map[string]struct{}{},
 		conns:    map[string]*connSet{},
-		pol:      policy{allow: map[string]struct{}{}},
+		pol:      policy{allow: netguard.Allowlist{}},
 	}
 }
 
@@ -172,7 +155,7 @@ func New() *Adapter {
 func (a *Adapter) Descriptor() *adapterv0.AdapterDescriptor {
 	return &adapterv0.AdapterDescriptor{
 		Name:            "grpc",
-		ContractVersion: contractVersion,
+		ContractVersion: contracts.Version,
 		SessionModel:    "session",
 		Kinds: []*adapterv0.OperationKind{{
 			Name:             "unary",
@@ -189,13 +172,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if config == nil {
 		config = map[string]string{}
 	}
-	allow := map[string]struct{}{}
-	for part := range strings.SplitSeq(config["allow_hosts"], ",") {
-		host := normAllow(part)
-		if host != "" {
-			allow[host] = struct{}{}
-		}
-	}
+	allow := netguard.ParseAllowlist(config["allow_hosts"])
 	a.mu.Lock()
 	conns := defaultConnsPerTarget
 	if raw := strings.TrimSpace(config["conns_per_target"]); raw != "" {
@@ -243,7 +220,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	a.mu.Lock()
 	a.pol = policy{
 		allow:      allow,
-		lab:        flagTrue(config["lab"]),
+		lab:        netguard.Lab(config),
 		tls:        useTLS,
 		conns:      conns,
 		tlsSet:     tlsSet,
@@ -289,7 +266,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
-	dispatched := mono()
+	dispatched := adaptersdk.MonoNano()
 	if op.GetKind() != "unary" {
 		return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", "unknown kind "+op.GetKind(), nil), nil
 	}
@@ -520,48 +497,10 @@ func newConn(target, authority string, useTLS bool, pol policy) (*pooledConn, er
 	return pc, nil
 }
 
-func (p policy) allows(host string) bool {
-	_, ok := p.allow[host]
-	return ok
-}
-
+// vet applies the allowlist to a target host; its addresses are vetted
+// again at dial time unless the run is in lab mode.
 func (p policy) vet(host string) error {
-	ip := net.ParseIP(host)
-	if ip != nil && ip.IsLoopback() {
-		return nil
-	}
-	if host == "localhost" {
-		return nil
-	}
-	if ip != nil && (ip.IsLinkLocalUnicast() || isMetadata(ip)) {
-		if p.lab && p.allows(host) {
-			return nil
-		}
-		return errors.New("link-local address blocked")
-	}
-	if !p.allows(host) {
-		return errors.New("host not allowlisted")
-	}
-	return nil
-}
-
-func isMetadata(ip net.IP) bool {
-	return netguard.IsMetadata(ip)
-}
-
-func flagTrue(v string) bool {
-	return strings.EqualFold(strings.TrimSpace(v), "true")
-}
-
-func normAllow(part string) string {
-	part = strings.TrimSpace(part)
-	if part == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(part); err == nil {
-		part = host
-	}
-	return canonicalHost(part)
+	return p.allow.VetHost(host, p.lab)
 }
 
 func hostOf(target string) (string, error) {
@@ -569,21 +508,11 @@ func hostOf(target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	host = canonicalHost(host)
+	host = netguard.Host(host)
 	if host == "" {
 		return "", errors.New("invalid target")
 	}
 	return host, nil
-}
-
-func canonicalHost(host string) string {
-	host = strings.TrimSpace(host)
-	host = strings.Trim(host, "[]")
-	host = strings.TrimSuffix(host, ".")
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.String()
-	}
-	return strings.ToLower(host)
 }
 
 func encodeRequest(p requestPayload) ([]byte, error) {
@@ -710,16 +639,16 @@ func captureWith(code codes.Code, raw []byte, js json.RawMessage) []byte {
 // connection, supplies the phases and the first response time; otherwise
 // every phase is 0.
 func finish(op *adapterv0.Operation, dispatched int64, st adapterv0.Status, code codes.Code, cap []byte, class, msg string, call *grpcobs.Call) *adapterv0.Outcome {
-	completed := max(mono(), dispatched)
+	completed := max(adaptersdk.MonoNano(), dispatched)
 	first := completed
 	var phases map[string]int64
 	if call != nil {
-		phases = call.Phases(completed, toMono)
-		if r := call.FirstResponse(toMono); r > 0 {
+		phases = call.Phases(completed, adaptersdk.MonoAt)
+		if r := call.FirstResponse(adaptersdk.MonoAt); r > 0 {
 			first = min(max(r, dispatched), completed)
 		}
 	} else {
-		phases = (&grpcobs.Call{}).Phases(completed, toMono)
+		phases = (&grpcobs.Call{}).Phases(completed, adaptersdk.MonoAt)
 	}
 	if st == adapterv0.Status_OK {
 		class = ""

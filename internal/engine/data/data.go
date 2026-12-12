@@ -209,7 +209,7 @@ func newSource(ds *planv0.DataSource, baseDir string, shardID, shardCount uint32
 		src.columns = []string{"n"}
 		return src, nil
 	}
-	all, firsts, cols, err := src.parseAll()
+	all, firsts, cols, err := src.file().parseAll()
 	if err != nil {
 		return source{}, err
 	}
@@ -280,15 +280,28 @@ func (s *Set) Reload() error {
 	if s == nil {
 		return fmt.Errorf("data: nil set")
 	}
-	// Read the files without the lock so Next is not held up by disk I/O,
-	// then swap the rows in under it. read only uses the source's fixed
-	// configuration, never rows or cursor.
-	next := make([][]map[string]string, len(s.sources))
+	// Take each source's file settings under the lock, read the files
+	// without it so Next is not held up by disk I/O, then swap the rows in
+	// under it. Copying a whole source outside the lock would read the
+	// cursor while Next moves it.
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	files := make([]sourceFile, len(s.sources))
 	for i := range s.sources {
-		if s.sources[i].gen != nil {
+		if s.sources[i].gen == nil {
+			files[i] = s.sources[i].file()
+		}
+	}
+	s.mu.Unlock()
+	next := make([][]map[string]string, len(files))
+	for i, f := range files {
+		if f.format == "" {
 			continue // a range does not change
 		}
-		rows, _, err := s.sources[i].read(s.shardID, s.shardCount)
+		rows, _, err := f.read(s.shardID, s.shardCount)
 		if err != nil {
 			return err
 		}
@@ -318,18 +331,29 @@ func (s *Set) Close() error {
 	return nil
 }
 
-func (src *source) read(shardID, shardCount uint32) ([]map[string]string, []string, error) {
-	rows, firsts, cols, err := src.parseAll()
+// sourceFile is where and how a file source's rows are read. It is fixed
+// at Load, so Reload can copy it and read the file without the set's lock.
+type sourceFile struct {
+	format, mode, partition, path string
+}
+
+// file is the source's file settings.
+func (src *source) file() sourceFile {
+	return sourceFile{format: src.format, mode: src.mode, partition: src.partition, path: src.path}
+}
+
+func (f sourceFile) read(shardID, shardCount uint32) ([]map[string]string, []string, error) {
+	rows, firsts, cols, err := f.parseAll()
 	if err != nil {
 		return nil, nil, err
 	}
-	return filterRows(rows, firsts, src.mode, src.partition, shardID, shardCount), cols, nil
+	return filterRows(rows, firsts, f.mode, f.partition, shardID, shardCount), cols, nil
 }
 
-func (src source) parseAll() ([]map[string]string, []string, []string, error) {
-	switch src.format {
+func (f sourceFile) parseAll() ([]map[string]string, []string, []string, error) {
+	switch f.format {
 	case "csv":
-		b, err := os.ReadFile(src.path)
+		b, err := os.ReadFile(f.path)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("data: %w", err)
 		}
@@ -339,7 +363,7 @@ func (src source) parseAll() ([]map[string]string, []string, []string, error) {
 		}
 		return rows, firsts, csvHeader(b), nil
 	case "jsonl":
-		b, err := os.ReadFile(src.path)
+		b, err := os.ReadFile(f.path)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("data: %w", err)
 		}
@@ -349,7 +373,7 @@ func (src source) parseAll() ([]map[string]string, []string, []string, error) {
 		}
 		return rows, firsts, jsonlKeys(b), nil
 	default:
-		return nil, nil, nil, fmt.Errorf("data: unknown format %q", src.format)
+		return nil, nil, nil, fmt.Errorf("data: unknown format %q", f.format)
 	}
 }
 

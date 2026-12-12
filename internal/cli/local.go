@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,26 +163,41 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: err}
 			}
 			runID := controller.PlanRunID(plan)
-			loopSrv := loopbackServer(mgr.Handler())
+			// The servers and the run share one cancel scope: a server that
+			// fails ends the run at once instead of leaving it waiting for
+			// workers that can no longer reach it.
+			srvCtx, serveFailed := context.WithCancelCause(cmd.Context())
+			defer serveFailed(nil)
+			serve := func(fn func(net.Listener) error, lis net.Listener, done chan<- error) {
+				err := fn(lis)
+				if err != nil && !serverClosed(err) {
+					serveFailed(&ExitError{Code: 3, Err: fmt.Errorf("local: serve %s: %w", lis.Addr(), err)})
+				}
+				done <- err
+			}
+			// Worker processes on this machine dial the loopback listener
+			// in plaintext even when the public one serves TLS.
 			loopErr := make(chan error, 1)
-			go func() { loopErr <- loopSrv.Serve(loopLis) }()
+			go serve(mgr.ServePlaintext, loopLis, loopErr)
 			errCh := make(chan error, 1)
 			if pubLis != nil {
-				go func() { errCh <- mgr.Serve(pubLis) }()
+				go serve(mgr.Serve, pubLis, errCh)
 			} else {
 				errCh <- nil
 			}
 			defer func() {
-				_ = loopSrv.Close()
+				// Shutdown lets every worker read what is still queued for
+				// it (StopWorker) and lets requests under way finish.
+				shutdownServer(errOut, mgr)
+				_ = loopLis.Close()
 				<-loopErr
-				mgr.Stop()
 				if pubLis != nil {
 					_ = pubLis.Close()
 				}
 				<-errCh
 			}()
 
-			ctx, cancel := context.WithCancel(cmd.Context())
+			ctx, cancel := context.WithCancel(srvCtx)
 			defer cancel()
 			var ticker sync.WaitGroup
 			ticker.Go(func() { tickManager(ctx, mgr, managerTickEvery) })
@@ -477,15 +491,6 @@ func workerPassThrough(duration time.Duration, allows []string, allowHigh bool, 
 		out = append(out, "--executors", strconv.Itoa(executors))
 	}
 	return out
-}
-
-// loopbackServer serves h in plaintext HTTP/1.1 and h2c, as the controller
-// does without TLS, for the worker processes on this machine.
-func loopbackServer(h http.Handler) *http.Server {
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	protocols.SetUnencryptedHTTP2(true)
-	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, Protocols: protocols}
 }
 
 func defaultProcesses() int {

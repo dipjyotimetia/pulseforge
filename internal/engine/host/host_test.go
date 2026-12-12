@@ -20,6 +20,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/examples/echo-adapter/go/echo"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
 	"google.golang.org/grpc"
 )
 
@@ -115,15 +116,14 @@ func TestCreditWindowAndCancel(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func(id uint64) {
-			defer wg.Done()
+		id := uint64(i + 1)
+		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if _, err := p.Execute(ctx, port.ExecuteRequest{OpID: id, Kind: "hold"}); err != nil {
 				t.Errorf("execute: %v", err)
 			}
-		}(uint64(i + 1))
+		})
 	}
 	for i := 0; i < 2; i++ {
 		select {
@@ -685,5 +685,60 @@ func TestAbandonedSidecarOpIsCancelled(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the sidecar never got a Cancel frame")
+	}
+}
+
+// describeCounter is the echo handler with a slow Describe that counts its
+// calls.
+type describeCounter struct {
+	*echo.Server
+	calls atomic.Int32
+}
+
+func (d *describeCounter) Describe(ctx context.Context) (*adapterv0.AdapterDescriptor, error) {
+	d.calls.Add(1)
+	time.Sleep(20 * time.Millisecond)
+	return d.Server.Describe(ctx)
+}
+
+// The interaction shapes come from the Describe that Dial makes, so the
+// first ops of a run, however many start at once, do not each ask again.
+func TestConcurrentFirstOpsShareOneDescribe(t *testing.T) {
+	sock := shortSock("desc")
+	defer os.Remove(sock)
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	dc := &describeCounter{Server: echo.NewServer()}
+	adapterv0.RegisterAdapterServer(srv, adaptersdk.NewServer(dc))
+	go srv.Serve(lis)
+	t.Cleanup(srv.Stop)
+
+	h := host.New(host.Options{CreditWindow: 64})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := h.Dial(ctx, "echo", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	p, err := h.Port("echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ops = 32
+	var wg sync.WaitGroup
+	for i := range ops {
+		wg.Go(func() {
+			out, err := p.Execute(ctx, port.ExecuteRequest{OpID: uint64(i + 1), Kind: "echo", Payload: []byte("ping")})
+			if err != nil || out.GetStatus() != adapterv0.Status_OK {
+				t.Errorf("op %d: %s %v", i, out.GetStatus(), err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := dc.calls.Load(); n != 1 {
+		t.Fatalf("Describe called %d times for %d concurrent first ops, want 1 (Dial's)", n, ops)
 	}
 }

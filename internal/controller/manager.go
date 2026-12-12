@@ -49,6 +49,9 @@ const (
 	// maxStartWait bounds how long a worker sleeps for a scheduled start, so a
 	// skewed controller clock cannot park a worker indefinitely.
 	maxStartWait = time.Minute
+	// workerStopSlack is how long a worker that has seen its lease run out
+	// may take to cancel its load. See fenceMargin.
+	workerStopSlack = 250 * time.Millisecond
 )
 
 // Errors the run lifecycle methods return, for callers that tell them
@@ -184,9 +187,12 @@ type Manager struct {
 	fleetVersion string
 	fleetData    []byte
 	maxSkew      time.Duration
-	joinNonce    string
-	allowPause   bool
-	gates        map[string]verdict.Gate
+	// fenceMargin is how long after a lease's expiry its slot stays with
+	// the old holder (see leaseFencedLocked).
+	fenceMargin time.Duration
+	joinNonce   string
+	allowPause  bool
+	gates       map[string]verdict.Gate
 	// interrupted is set by Interrupt: the fleet verdict is then invalid.
 	interrupted bool
 	// uploads is a semaphore on concurrent evidence uploads.
@@ -204,7 +210,11 @@ type Manager struct {
 	// deadline counts from it, not from Open.
 	startAt time.Time
 	hardEnd time.Duration
-	httpSrv *http.Server
+	// servers are the HTTP servers Serve runs. stopped is set, and stopping
+	// closed, by Shutdown or Stop: every Session and Watch then ends.
+	servers  map[*http.Server]struct{}
+	stopped  bool
+	stopping chan struct{}
 
 	workers   map[string]*workerState
 	bySubject map[string]string
@@ -230,6 +240,9 @@ type Manager struct {
 	// run id once a plan is open.
 	baseLog *slog.Logger
 	log     atomic.Pointer[slog.Logger]
+	// pending holds the events queued under mu (eventLocked) until unlock
+	// logs them.
+	pending []pendingEvent
 }
 
 // slotState is one expected worker position and its current holder.
@@ -351,7 +364,14 @@ func New(opts Options) *Manager {
 		leases:        make(map[string]*lease),
 		fence:         make(map[shardKey]uint64),
 		bundles:       make(map[string]storedEvidence),
+		stopping:      make(chan struct{}),
 	}
+	// A worker compares its lease with the clock every leaseCheckEvery of
+	// its heartbeat, its clock may be off from ours by up to the skew bound
+	// the operator set, and it then needs a moment to cancel its load. Its
+	// slot is handed on only once all three have passed, so the old and the
+	// new holder never send the same share of the load at once.
+	m.fenceMargin = leaseCheckEvery(m.hbEvery) + max(m.maxSkew, 0) + workerStopSlack
 	m.log.Store(base)
 	return m
 }
@@ -364,7 +384,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		return err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if !canTransition(m.phase, PhaseValidated) {
 		return transitionError(m.phase, PhaseValidated)
 	}
@@ -437,7 +457,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.phase = PhaseValidated
 	m.stateVersion++
 	m.log.Store(m.baseLog.With(logging.KeyRunID, m.runID))
-	m.event(slog.LevelInfo, evRunOpened, "run opened",
+	m.eventLocked(slog.LevelInfo, evRunOpened, "run opened",
 		slog.Int("expected_workers", m.expected),
 		logging.Millis("hard_end_ms", hard),
 		logging.Millis("lease_ttl_ms", m.leaseTTL),
@@ -542,7 +562,7 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
 		return err
 	}
@@ -571,7 +591,7 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 	if err := pushAll(frames); err != nil {
 		return err
 	}
-	m.event(slog.LevelWarn, evRunInterrupted, "run interrupted; stopping load and collecting evidence", slog.Int("workers", len(frames)))
+	m.eventLocked(slog.LevelWarn, evRunInterrupted, "run interrupted; stopping load and collecting evidence", slog.Int("workers", len(frames)))
 	return nil
 }
 
@@ -619,11 +639,11 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 	m.mu.Lock()
 	m.finishing = false
 	if err != nil {
-		m.mu.Unlock()
+		m.unlock()
 		return err
 	}
 	frames, err := m.completeLocked(in, run)
-	m.mu.Unlock()
+	m.unlock()
 	if err != nil {
 		return err
 	}
@@ -648,7 +668,7 @@ func (m *Manager) finish(id Identity, runID string, partial bool) error {
 // beginFinish checks that the run can finish and copies what it merges.
 func (m *Manager) beginFinish(runID string, partial bool) (*finishInput, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
 		return nil, err
 	}
@@ -699,7 +719,7 @@ func (m *Manager) Fail(id Identity, runID string) error {
 // manager has no evidence directory or the run is not open.
 func (m *Manager) MergedDir() string {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.dir == "" || m.runID == "" {
 		return ""
 	}
@@ -709,7 +729,7 @@ func (m *Manager) MergedDir() string {
 // MergedCounters is the counter map written by the last successful Finish.
 func (m *Manager) MergedCounters() map[string]uint64 {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	out := make(map[string]uint64, len(m.merged))
 	maps.Copy(out, m.merged)
 	return out
@@ -719,7 +739,7 @@ func (m *Manager) MergedCounters() map[string]uint64 {
 // histograms from the last successful Finish.
 func (m *Manager) MergedHistograms() map[string]*hdr.Histogram {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	out := make(map[string]*hdr.Histogram, len(m.mergedHists))
 	for k, h := range m.mergedHists {
 		out[k] = hdr.Import(h.Export())
@@ -731,7 +751,7 @@ func (m *Manager) MergedHistograms() map[string]*hdr.Histogram {
 // the run's collection window from the last successful Finish.
 func (m *Manager) MergedJourneys() (started, completed, failed, interrupted uint64, span time.Duration) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	j := m.mergedJourneys
 	return j.GetJourneysStarted(), j.GetJourneysCompleted(), j.GetJourneysFailed(), j.GetJourneysInterrupted(), m.mergedSpan
 }
@@ -740,7 +760,7 @@ func (m *Manager) MergedJourneys() (started, completed, failed, interrupted uint
 // ok is false before then.
 func (m *Manager) Report() (verdict.Report, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.report == nil {
 		return verdict.Report{}, false
 	}
@@ -765,7 +785,7 @@ type Progress struct {
 // Progress reports the run phase and how many worker slots are filled.
 func (m *Manager) Progress(now time.Time) Progress {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	p := Progress{Phase: m.phase, Slots: len(m.slots), Failovers: m.failovers}
 	if !m.startAt.IsZero() {
 		p.Deadline = m.startAt.Add(m.hardEnd)
@@ -790,7 +810,7 @@ func (m *Manager) Progress(now time.Time) Progress {
 // is past the hard end, counted from the scheduled start.
 func (m *Manager) Tick(now time.Time) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	m.expireDueLocked(now)
 	if m.phase != PhaseRunning && m.phase != PhasePaused {
 		return nil
@@ -805,7 +825,7 @@ func (m *Manager) Tick(now time.Time) error {
 	if err := m.transitionLocked(PhaseFinalizing); err != nil {
 		return err
 	}
-	m.event(slog.LevelInfo, evRunFinalizing, "hard end reached; waiting for uploads", slog.Time("hard_end", deadline))
+	m.eventLocked(slog.LevelInfo, evRunFinalizing, "hard end reached; waiting for uploads", slog.Time("hard_end", deadline))
 	return nil
 }
 
@@ -815,7 +835,7 @@ func (m *Manager) Phase(runID string, id Identity) (Phase, error) {
 		return "", err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if m.runID != "" && runID != m.runID {
 		return "", ErrUnknownRun
 	}
@@ -825,7 +845,7 @@ func (m *Manager) Phase(runID string, id Identity) (Phase, error) {
 // WorkerAssignment returns the scenario shard stored for workerID.
 func (m *Manager) WorkerAssignment(workerID string) (scenario, shard, count uint32, ok bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	w := m.workers[workerID]
 	if w == nil || !w.bound {
 		return 0, 0, 0, false
@@ -843,7 +863,7 @@ func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, coll
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
 		return err
 	}

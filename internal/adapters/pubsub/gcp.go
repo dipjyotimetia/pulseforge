@@ -179,43 +179,85 @@ func metadataToken(hc *http.Client) func(context.Context) (string, error) {
 	return metadataTokenFrom(hc, metadataTokenURL, time.Now)
 }
 
+// metadataTimeout bounds one token fetch. The fetch is shared by every
+// caller waiting on it, so it runs on none of their contexts.
+const metadataTimeout = 30 * time.Second
+
 // metadataTokenFrom fetches tokens from endpoint and reuses one until it is
-// within a minute of expiry by now.
+// within a minute of expiry by now. Callers that find no usable token share
+// a single fetch, and each waits for it only as long as its own context
+// allows; the cache's lock is never held across the request.
 func metadataTokenFrom(hc *http.Client, endpoint string, now func() time.Time) func(context.Context) (string, error) {
+	type fetch struct {
+		done chan struct{}
+		tok  string
+		err  error
+	}
 	var (
-		mu      sync.Mutex
-		tok     string
-		expires time.Time
+		mu       sync.Mutex
+		tok      string
+		expires  time.Time
+		inflight *fetch
 	)
 	return func(ctx context.Context) (string, error) {
 		mu.Lock()
-		defer mu.Unlock()
 		if tok != "" && expires.Sub(now()) > time.Minute {
-			return tok, nil
+			t := tok
+			mu.Unlock()
+			return t, nil
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return "", err
+		f := inflight
+		if f == nil {
+			f = &fetch{done: make(chan struct{})}
+			inflight = f
+			go func() {
+				fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), metadataTimeout)
+				defer cancel()
+				t, ttl, err := fetchMetadataToken(fctx, hc, endpoint)
+				mu.Lock()
+				if err == nil {
+					tok, expires = t, now().Add(ttl)
+				}
+				inflight = nil
+				mu.Unlock()
+				f.tok, f.err = t, err
+				close(f.done)
+			}()
 		}
-		req.Header.Set("Metadata-Flavor", "Google")
-		res, err := hc.Do(req)
-		if err != nil {
-			return "", fmt.Errorf("metadata server: %w (set %s outside GCP)", err, EnvToken)
+		mu.Unlock()
+		select {
+		case <-f.done:
+			return f.tok, f.err
+		case <-ctx.Done():
+			return "", ctx.Err()
 		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("metadata server: HTTP %d", res.StatusCode)
-		}
-		var out struct {
-			AccessToken string `json:"access_token"`
-			ExpiresIn   int    `json:"expires_in"`
-		}
-		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
-			return "", err
-		}
-		tok, expires = out.AccessToken, now().Add(time.Duration(out.ExpiresIn)*time.Second)
-		return tok, nil
 	}
+}
+
+// fetchMetadataToken asks the metadata server for an access token and its
+// lifetime.
+func fetchMetadataToken(ctx context.Context, hc *http.Client, endpoint string) (string, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("Metadata-Flavor", "Google")
+	res, err := hc.Do(req)
+	if err != nil {
+		return "", 0, fmt.Errorf("metadata server: %w (set %s outside GCP)", err, EnvToken)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", 0, fmt.Errorf("metadata server: HTTP %d", res.StatusCode)
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return "", 0, err
+	}
+	return out.AccessToken, time.Duration(out.ExpiresIn) * time.Second, nil
 }
 
 // maxErrorText bounds the server text kept in an error: a failing op's

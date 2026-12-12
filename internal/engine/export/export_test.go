@@ -701,16 +701,14 @@ func TestRegistryConcurrent(t *testing.T) {
 	r := NewRegistry("r", "w")
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := 0; i < 1000; i++ {
 				r.ObserveRequest(Request{Scenario: "s", Step: "x", Status: "200", LatencyNanos: int64(i)})
 				r.AddInFlight(1)
 				r.AddInFlight(-1)
 				_ = r.Gather()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	var buf bytes.Buffer

@@ -120,11 +120,14 @@ func TestRunWorkerWithJoinToken(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) {
-		return lis.DialContext(ctx)
-	})
-	ctx = WithInstanceID(ctx, "pod-x")
-	if err := RunWorker(ctx, "passthrough:///bufnet", plan, IssueJoinToken(testSecret, "demo", "nonce-x", time.Now().Add(time.Hour)), nil, 0, 1, exec); err != nil {
+	if err := RunWorker(ctx, WorkerConfig{
+		Addr:       "passthrough:///bufnet",
+		Plan:       plan,
+		Token:      IssueJoinToken(testSecret, "demo", "nonce-x", time.Now().Add(time.Hour)),
+		InstanceID: "pod-x",
+		Dial:       func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) },
+		Exec:       exec,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	// A nil error means the upload was accepted. The join token cannot

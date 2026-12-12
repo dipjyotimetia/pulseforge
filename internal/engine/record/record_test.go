@@ -1,7 +1,9 @@
 package record
 
 import (
+	"maps"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -167,9 +169,7 @@ func TestSnapshotConcurrent(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for _, p := range parts {
-		wg.Add(1)
-		go func(p *Recorder) {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := 0; i < 400; i++ {
 				p.Add("ops", 1)
 				p.Observe("op.latency_nano", 50_000+int64(i%10)*1_000)
@@ -178,18 +178,16 @@ func TestSnapshotConcurrent(t *testing.T) {
 					_ = p.Snapshot(int64(i), int64(i+1))
 				}
 			}
-		}(p)
+		})
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; i < 80; i++ {
 			m := Merge(parts...)
 			_ = m.Counters()
 			_ = m.Gauges()
 			_ = m.Histograms()
 		}
-	}()
+	})
 	wg.Wait()
 	merged := Merge(parts...)
 	if merged.Counters()["ops"] == 0 {
@@ -247,5 +245,107 @@ func TestLaneFoldsIntoReads(t *testing.T) {
 	}
 	if m := Merge(r); m.Counters()["ops"] != 5 || m.Histograms()["lat"].TotalCount() != 3 {
 		t.Fatalf("Merge lost the lane: ops %d lat %d", m.Counters()["ops"], m.Histograms()["lat"].TotalCount())
+	}
+}
+
+// Recording through lanes from many goroutines gives the same totals,
+// quantiles, interval snapshot and merge as recording everything into one
+// recorder: HDR histograms with the same settings merge exactly.
+func TestLanesMergeLikeOneRecorder(t *testing.T) {
+	const workers, perWorker = 16, 500
+	series := []string{"a.latency_nano", "b.latency_nano", "journey_nano:s"}
+	apply := func(tx Tx, w, i int) {
+		v := int64(1_000 + (w*7919+i*104729)%5_000_000)
+		tx.Add("ops.total", 1)
+		tx.Add(series[(w+i)%len(series)]+".count", 1)
+		tx.Observe(series[(w+i)%len(series)], v)
+		if i%10 == 0 {
+			tx.NoteLag(v / 3)
+			tx.NoteMiss("queue_full")
+		}
+	}
+	want := New()
+	for w := range workers {
+		for i := range perWorker {
+			want.Update(func(tx Tx) { apply(tx, w, i) })
+		}
+	}
+	got := New()
+	lanes := got.Lanes(4)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			l := lanes[w%len(lanes)]
+			for i := range perWorker {
+				l.Update(func(tx Tx) { apply(tx, w, i) })
+			}
+		})
+	}
+	wg.Wait()
+
+	if w, g := want.Counters(), got.Counters(); !maps.Equal(w, g) {
+		t.Fatalf("counters\nwant %v\n got %v", w, g)
+	}
+	ps := []float64{0, 50, 90, 99, 99.9, 100}
+	wq, gq := want.Quantiles(ps...), got.Quantiles(ps...)
+	if len(wq) != len(gq) {
+		t.Fatalf("quantile series want %d got %d", len(wq), len(gq))
+	}
+	for k, w := range wq {
+		if g := gq[k]; g.Count != w.Count || !slices.Equal(g.Values, w.Values) {
+			t.Fatalf("%s quantiles want %+v got %+v", k, w, g)
+		}
+	}
+	for k, h := range want.Histograms() {
+		if g := got.Histograms()[k]; g == nil || !g.Equals(h) {
+			t.Fatalf("%s run histogram differs", k)
+		}
+	}
+	snapCounts := func(r *Recorder) (map[string]uint64, map[string]int64) {
+		snap := r.Snapshot(0, 1)
+		hs := map[string]int64{}
+		for _, m := range snap.GetHistograms() {
+			h, err := iev.Decompress(m.GetHdrCompressed())
+			if err != nil {
+				t.Fatal(err)
+			}
+			hs[m.GetSeriesKey()] = h.TotalCount()
+		}
+		return snap.GetCounters().GetValues(), hs
+	}
+	wc, wh := snapCounts(want)
+	gc, gh := snapCounts(got)
+	if !maps.Equal(wc, gc) || !maps.Equal(wh, gh) {
+		t.Fatalf("interval snapshot\nwant %v %v\n got %v %v", wc, wh, gc, gh)
+	}
+	if w, g := Merge(want).Counters(), Merge(got).Counters(); !maps.Equal(w, g) {
+		t.Fatalf("merged counters\nwant %v\n got %v", w, g)
+	}
+}
+
+// A series only a lane records is merged into one of the recorder's own
+// histograms at a snapshot, and the lane gets its histogram back to reuse:
+// adopting it left the lane allocating a fresh one every interval.
+func TestSnapshotReturnsLaneHistograms(t *testing.T) {
+	r := New()
+	l := r.Lane()
+	l.Observe("lat", 10_000)
+	lh := l.intervalHistograms["lat"]
+	snap := r.Snapshot(0, 1)
+	if len(snap.GetHistograms()) != 1 {
+		t.Fatalf("snapshot has %d histograms", len(snap.GetHistograms()))
+	}
+	if len(l.spare) != 1 || l.spare[0] != lh || lh.TotalCount() != 0 {
+		t.Fatalf("lane spares %d, want its reset histogram back", len(l.spare))
+	}
+	if len(r.spare) != 1 || r.spare[0] == lh {
+		t.Fatal("the recorder kept the lane's histogram instead of its own")
+	}
+	l.Observe("lat", 20_000)
+	if l.intervalHistograms["lat"] != lh {
+		t.Fatal("the lane did not reuse its histogram")
+	}
+	if q := r.Quantiles(100)["lat"]; q.Count != 2 {
+		t.Fatalf("run total count %d, want 2", q.Count)
 	}
 }

@@ -34,50 +34,38 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
 )
 
-type dialCtxKey struct{}
-
 // DialFunc opens a connection for RunWorker. Tests use it with a bufconn listener.
 type DialFunc func(ctx context.Context, addr string) (net.Conn, error)
 
-// WithDialer returns a context RunWorker uses instead of a plain TCP dial.
-func WithDialer(ctx context.Context, dial DialFunc) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, dialCtxKey{}, dial)
-}
-
-type runOptsCtxKey struct{}
-
-type instanceCtxKey struct{}
-
-// WithInstanceID returns a context whose RunWorker registers as id instead of
-// the token's subject. A join token names no worker, so it needs one; a pod
-// name is a good choice because a replacement pod gets a new one.
-func WithInstanceID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, instanceCtxKey{}, id)
-}
-
-// WithRunOptions returns a context whose RunWorker applies tune to the
-// engine config after the controller's binding is filled in, for local
-// settings such as the executor pool or a metrics listener.
-func WithRunOptions(ctx context.Context, tune func(*run.Config)) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, runOptsCtxKey{}, tune)
-}
-
-type engineVersionCtxKey struct{}
-
-// WithEngineVersion returns a context whose RunWorker reports version at
-// Register, so the controller can refuse a fleet that mixes builds. The
-// CLI passes its release version.
-func WithEngineVersion(ctx context.Context, version string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, engineVersionCtxKey{}, version)
+// WorkerConfig is what RunWorker joins a run with.
+type WorkerConfig struct {
+	// Addr is the controller: host:port or an http(s) URL.
+	Addr string
+	// Plan is the compiled plan; its digest must match the controller's.
+	Plan *planv0.Plan
+	// Token is a worker token, or a join token with InstanceID.
+	Token string
+	// InstanceID, when set, is the id the worker registers as instead of
+	// the token's subject. A join token names no worker, so it needs one;
+	// a pod name is a good choice because a replacement pod gets a new one.
+	InstanceID string
+	// EngineVersion is reported at Register, so the controller can refuse
+	// a fleet that mixes builds. The CLI passes its release version.
+	EngineVersion string
+	// Resources is reported at Register; nil reports none.
+	Resources *workerv0.WorkerResources
+	// TLS dials the controller over TLS (HTTP/2) instead of plaintext h2c.
+	// Build it with ClientTLS.
+	TLS *tls.Config
+	// Dial, when set, replaces the plain TCP dial.
+	Dial DialFunc
+	// Tune is applied to the engine config after the controller's binding
+	// is filled in, for local settings such as the executor pool or a
+	// metrics listener. It also runs once on an empty config first, so the
+	// data digest reads the data directory it names.
+	Tune func(*run.Config)
+	// Exec runs the shard; nil runs run.Execute.
+	Exec ExecFunc
 }
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
@@ -126,29 +114,29 @@ func defaultWorkerRetries() workerRetries {
 	}
 }
 
-// RunWorker dials addr, registers, heartbeats until StartScenario, runs exec,
-// and uploads a zip of the evidence directory.
+// RunWorker dials cfg.Addr, registers, heartbeats until StartScenario,
+// runs cfg.Exec, and uploads a zip of the evidence directory.
 // It speaks ConnectRPC over HTTP/2 (h2c in plaintext, HTTP/2 over TLS with
-// WithClientTLS). addr is host:port or an http(s) URL.
+// cfg.TLS).
 // A Session stream that breaks is reopened with the same worker id, so a
 // network blip does not cost the worker its Stop, Pause or Abort frames.
-// Shard id, shard count, and the scenario filter come from the register binding.
-// The shardID and shardCount arguments are ignored.
-// exec nil selects run.Execute. HardEnd is the plan deadline with no extra cap.
+// Shard id, shard count, and the scenario filter come from the register
+// binding. HardEnd is the plan deadline with no extra cap.
 // The logger in ctx (logging.NewContext) receives the worker's lifecycle
 // events with component=worker, run_id and worker_id; the token never
 // appears in them.
-func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string, resources *workerv0.WorkerResources, _, _ uint32, exec ExecFunc) error {
+func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	addr, plan, token, resources, exec := cfg.Addr, cfg.Plan, cfg.Token, cfg.Resources, cfg.Exec
 	if plan == nil {
 		return fmt.Errorf("controller: nil plan")
 	}
 	if exec == nil {
 		exec = run.Execute
 	}
-	client, closeIdle := newWorkerClient(ctx, addr)
+	client, closeIdle := newWorkerClient(addr, cfg.TLS, cfg.Dial)
 	defer closeIdle()
 
 	subject := "worker"
@@ -157,8 +145,8 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		// id is the subject alone.
 		subject = sub
 	}
-	if inst, _ := ctx.Value(instanceCtxKey{}).(string); inst != "" {
-		subject = inst
+	if cfg.InstanceID != "" {
+		subject = cfg.InstanceID
 	}
 	baseLog := logging.FromContext(ctx).With(logging.KeyComponent, logging.ComponentWorker, logging.KeyRunID, planRunID(plan))
 	log := baseLog.With(logging.KeyWorkerID, subject)
@@ -170,7 +158,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	// The local options name the data directory; the data digest reads
 	// the same files the engine will.
 	var probe run.Config
-	tune, _ := ctx.Value(runOptsCtxKey{}).(func(*run.Config))
+	tune := cfg.Tune
 	if tune != nil {
 		tune(&probe)
 	}
@@ -181,14 +169,13 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	auth := http.Header{}
 	auth.Set("Authorization", "Bearer "+token)
 	retries := defaultWorkerRetries()
-	version, _ := ctx.Value(engineVersionCtxKey{}).(string)
 	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
-		slog.String("controller", redactURL(controllerURL(addr, ctx.Value(tlsCtxKey{}) != nil))))
+		slog.String("controller", redactURL(controllerURL(addr, cfg.TLS != nil))))
 	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
 		RunId:             planRunID(plan),
 		WorkerInstanceId:  subject,
 		PlanContentDigest: append([]byte(nil), sum[:]...),
-		EngineVersion:     version,
+		EngineVersion:     cfg.EngineVersion,
 		DataDigest:        dataSum,
 		Resources:         resources,
 	})
@@ -271,17 +258,17 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	scenarios := append([]uint32(nil), binding.GetScenarioIndices()...)
 	hard := hardEndDuration(plan)
-	execCtx, execCancel := context.WithCancel(ctx)
+	// execCtx ends the load. When this worker may no longer generate load
+	// its cause is a *leaseLostError: the session gave up, or the lease
+	// ran out without a renewal (a network partition). The controller
+	// fails the slot over soon after expiry, so a worker that kept going
+	// would double the load on the target.
+	execCtx, execCancel := context.WithCancelCause(ctx)
 	watchDone := make(chan struct{})
 	defer func() {
-		execCancel()
+		execCancel(nil)
 		<-watchDone
 	}()
-	// leaseLost is set when this worker may no longer generate load: the
-	// session gave up, or the lease ran out without a renewal (a network
-	// partition). The controller fails the slot over at lease expiry, so
-	// a worker that kept going would double the load on the target.
-	var leaseLost atomic.Bool
 	go func() {
 		defer close(watchDone)
 		tick := time.NewTicker(leaseCheckEvery(interval))
@@ -289,18 +276,20 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		for {
 			select {
 			case <-ctl.stopped:
-				execCancel()
+				execCancel(nil)
 				return
 			case <-sess.done:
-				leaseLost.Store(true)
-				execCancel()
+				reason := sess.err
+				if reason == nil {
+					reason = errors.New("session ended")
+				}
+				execCancel(&leaseLostError{reason: reason})
 				return
 			case <-execCtx.Done():
 				return
 			case now := <-tick.C:
 				if sess.leaseExpired(now) {
-					leaseLost.Store(true)
-					execCancel()
+					execCancel(&leaseLostError{reason: errors.New("lease expired without renewal")})
 					return
 				}
 			}
@@ -334,7 +323,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 			return ctx.Err()
 		}
 	}
-	cfg := run.Config{
+	rc := run.Config{
 		Plan:          plan,
 		ShardID:       shardID,
 		ShardCount:    shardCount,
@@ -355,19 +344,19 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	// The run feeds the session's registry, so heartbeats report its
 	// in-flight ops and /metrics carries this worker's id.
-	cfg.Observe.Registry = sess.live
-	cfg.Observe.WorkerID = reg.GetWorkerId()
+	rc.Observe.Registry = sess.live
+	rc.Observe.WorkerID = reg.GetWorkerId()
 	// Live load rides on the heartbeat for the controller's dashboard.
-	cfg.OnProgress = sess.noteProgress
+	rc.OnProgress = sess.noteProgress
 	if tune != nil {
-		tune(&cfg)
+		tune(&rc)
 	}
 	execStart := time.Now()
-	summary, err := exec(execCtx, cfg)
-	if leaseLost.Load() {
+	summary, err := exec(execCtx, rc)
+	if lost, ok := errors.AsType[*leaseLostError](context.Cause(execCtx)); ok {
 		logging.Event(log, slog.LevelError, evWorkerLeaseLost, "lease lost during the run; load stopped and evidence not uploaded",
-			slog.String("reason", sessErr(sess).Error()))
-		return fmt.Errorf("controller: lease lost during the run; load stopped and evidence not uploaded: %w", sessErr(sess))
+			slog.String("reason", lost.reason.Error()))
+		return fmt.Errorf("controller: lease lost during the run; load stopped and evidence not uploaded: %w", lost.reason)
 	}
 	if err != nil {
 		return fmt.Errorf("controller: execute: %w", err)
@@ -431,8 +420,7 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 // stream, which needs HTTP/2: prior-knowledge h2c in plaintext, or HTTP/2
 // negotiated over TLS. HTTP/2 pings find a dead connection so a broken
 // stream errors out and the session reconnects.
-func newWorkerClient(ctx context.Context, addr string) (workerv0connect.WorkerControlClient, func()) {
-	tlsCfg, _ := ctx.Value(tlsCtxKey{}).(*tls.Config)
+func newWorkerClient(addr string, tlsCfg *tls.Config, dial DialFunc) (workerv0connect.WorkerControlClient, func()) {
 	tr := &http.Transport{
 		Proxy:               nil,
 		ForceAttemptHTTP2:   true,
@@ -449,7 +437,7 @@ func newWorkerClient(ctx context.Context, addr string) (workerv0connect.WorkerCo
 	} else {
 		tr.Protocols.SetUnencryptedHTTP2(true)
 	}
-	if dial, _ := ctx.Value(dialCtxKey{}).(DialFunc); dial != nil {
+	if dial != nil {
 		tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) { return dial(ctx, addr) }
 	} else {
 		d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
@@ -552,15 +540,19 @@ func (s *workerSession) setLease(controllerUnixNano int64) {
 	}
 }
 
-// leaseExpired reports whether the lease has run out on this host's clock.
-// The controller fails the slot over at that instant, so the worker must
-// not keep generating load past it.
+// leaseExpired reports whether the lease may have run out on this host's
+// clock. The controller refuses renewal from the expiry on and fails the
+// slot over soon after, so the worker must not keep generating load past
+// it. The measured offset is only good to half its round trip, so the
+// worker stops that much early rather than trust the estimate to the
+// nanosecond.
 func (s *workerSession) leaseExpired(now time.Time) bool {
 	exp := s.leaseUnix.Load()
 	if exp <= 0 {
 		return false
 	}
-	return now.UnixNano() >= toLocalClock(exp, s.clock.offset())
+	off, rtt, _ := s.clock.best()
+	return now.UnixNano() >= toLocalClock(exp, off)-int64(rtt/2)
 }
 
 // waitClock waits up to limit for the first clock sample.
@@ -578,16 +570,12 @@ func (s *workerSession) waitClock(ctx context.Context, limit time.Duration) {
 	}
 }
 
-func sessErr(s *workerSession) error {
-	select {
-	case <-s.done:
-		if s.err != nil {
-			return s.err
-		}
-	default:
-	}
-	return errors.New("lease expired without renewal")
-}
+// leaseLostError is the cause RunWorker's load context is cancelled with
+// when the worker may no longer generate load; reason says why.
+type leaseLostError struct{ reason error }
+
+func (e *leaseLostError) Error() string { return "lease lost: " + e.reason.Error() }
+func (e *leaseLostError) Unwrap() error { return e.reason }
 
 // leaseCheckEvery is how often the worker compares its lease with the
 // clock: a quarter heartbeat, at least 50ms.
@@ -598,32 +586,61 @@ func leaseCheckEvery(interval time.Duration) time.Duration {
 // uploadWithRetry uploads req, retrying transient failures by policy for
 // as long as sess's lease outlives the wait.
 func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
-	deadline := time.Now().Add(policy.giveUpAfter)
-	backoff := policy.first
-	for {
-		up, err := client.UploadEvidence(withHeader(ctx, header), req)
-		if err == nil {
-			return up, nil
-		}
+	call := func(ctx context.Context) (*workerv0.UploadEvidenceResponse, error) {
+		return client.UploadEvidence(withHeader(ctx, header), req)
+	}
+	return retry(ctx, policy, call, func(err error, wait time.Duration) bool {
 		switch connect.CodeOf(err) {
 		case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeUnknown, connect.CodeInternal:
 		default:
-			return nil, err
+			return false
 		}
-		wait := jitter(backoff)
-		if time.Now().Add(wait).After(deadline) || (sess != nil && sess.leaseExpired(time.Now().Add(wait))) {
-			return nil, err
+		// The controller only takes an upload while the lease is live.
+		if sess != nil && sess.leaseExpired(time.Now().Add(wait)) {
+			return false
 		}
 		logging.Event(logging.FromContext(ctx), slog.LevelWarn, evUploadRetry, "evidence upload failed; retrying",
 			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return nil, ctx.Err()
-		case <-t.C:
+		return true
+	})
+}
+
+// retry calls call until it succeeds or a failure is not worth another
+// try. After a failure it draws the jittered backoff to wait; when that
+// wait would run past policy.giveUpAfter, counted from the first call, it
+// gives up. Otherwise retryable decides, from the error and the wait,
+// whether to try again, and logs the retry when it does. A ctx that ends
+// during the wait ends retry with ctx's error. A failure retry gives up on
+// is returned as it is.
+func retry[T any](ctx context.Context, policy retryPolicy, call func(context.Context) (T, error), retryable func(err error, wait time.Duration) bool) (T, error) {
+	deadline := time.Now().Add(policy.giveUpAfter)
+	backoff := policy.first
+	for {
+		v, err := call(ctx)
+		if err == nil {
+			return v, nil
+		}
+		var zero T
+		wait := jitter(backoff)
+		if time.Now().Add(wait).After(deadline) || !retryable(err, wait) {
+			return zero, err
+		}
+		if err := sleepCtx(ctx, wait); err != nil {
+			return zero, err
 		}
 		backoff = policy.next(backoff)
+	}
+}
+
+// sleepCtx waits d, or until ctx ends, and returns ctx's error if it ended.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
 	}
 }
 
@@ -637,6 +654,10 @@ func jitter(d time.Duration) time.Duration {
 	return half + time.Duration(mrand.Int64N(int64(half)))
 }
 
+// run keeps reopening the stream by s.retry. It does not use retry: its
+// outage clock starts afresh whenever a stream delivered, and it gives up
+// once the outage alone has outlasted giveUpAfter, not when the next wait
+// would.
 func (s *workerSession) run(ctx context.Context) {
 	defer close(s.done)
 	backoff := s.retry.first
@@ -680,13 +701,9 @@ func (s *workerSession) run(ctx context.Context) {
 		}
 		logging.Event(s.logger(), slog.LevelWarn, evSessionReconnect, "session broke; reconnecting",
 			slog.String("reason", reason), slog.Int("attempt", attempt+1), logging.Millis("backoff_ms", wait))
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			s.err = ctx.Err()
+		if err := sleepCtx(ctx, wait); err != nil {
+			s.err = err
 			return
-		case <-timer.C:
 		}
 		backoff = s.retry.next(backoff)
 	}
@@ -802,35 +819,21 @@ func permanentSessionError(err error) bool {
 // registerWithRetry registers req, retrying by policy while the controller
 // is unreachable or has no free slot yet.
 func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.RegisterRequest) (*workerv0.RegisterResponse, error) {
-	deadline := time.Now().Add(policy.giveUpAfter)
-	backoff := policy.first
-	for {
-		reg, err := client.Register(withHeader(ctx, header), req)
-		if err == nil {
-			return reg, nil
-		}
+	call := func(ctx context.Context) (*workerv0.RegisterResponse, error) {
+		return client.Register(withHeader(ctx, header), req)
+	}
+	return retry(ctx, policy, call, func(err error, wait time.Duration) bool {
 		code := connect.CodeOf(err)
 		// AlreadyExists: a join registration whose id a live lease still
 		// holds, such as a restarted container in the same pod. The old
 		// lease lapses within its TTL and the id frees up.
 		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted && code != connect.CodeAlreadyExists {
-			return nil, err
-		}
-		wait := jitter(backoff)
-		if time.Now().Add(wait).After(deadline) {
-			return nil, err
+			return false
 		}
 		logging.Event(logging.FromContext(ctx), slog.LevelInfo, evRegisterRetry, "registration not accepted yet; retrying",
 			slog.String("code", code.String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-		backoff = policy.next(backoff)
-	}
+		return true
+	})
 }
 
 // startDelay is how long to wait for a scheduled start, capped at maxStartWait.

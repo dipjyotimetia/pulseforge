@@ -103,9 +103,9 @@ func TestLifecycleEventsAreLogged(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	ctx = WithDialer(ctx, func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })
 	ctx = logging.NewContext(ctx, wrkLog)
-	if err := RunWorker(ctx, "passthrough:///bufnet", plan, token, nil, 0, 0, exec); err != nil {
+	dial := func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }
+	if err := RunWorker(ctx, WorkerConfig{Addr: "passthrough:///bufnet", Plan: plan, Token: token, Dial: dial, Exec: exec}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Finish(op, "demo"); err != nil {

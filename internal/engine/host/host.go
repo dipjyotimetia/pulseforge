@@ -86,13 +86,14 @@ func (h *Host) Register(name string, b port.Builtin) {
 // Dial connects to an adapter that is already listening on socketPath and
 // calls Describe.
 func (h *Host) Dial(ctx context.Context, name, socketPath string) error {
-	conn, client, err := dialDescribe(ctx, socketPath)
+	conn, client, shapes, err := dialDescribe(ctx, socketPath)
 	if err != nil {
 		return err
 	}
 	a := newAdapter(name, h.opt)
 	a.conn = conn
 	a.client = client
+	a.shapes = shapes
 	a.socket = socketPath
 	a.healthy = true
 	h.mu.Lock()
@@ -135,7 +136,7 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 		killWait(cmd)
 		return fmt.Errorf("adapter %q did not accept %s: %w", name, socketPath, err)
 	}
-	conn, client, err := dialDescribeRetry(waitCtx, socketPath)
+	conn, client, shapes, err := dialDescribeRetry(waitCtx, socketPath)
 	if err != nil {
 		killWait(cmd)
 		return err
@@ -147,6 +148,7 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 	a.cmd = cmd
 	a.conn = conn
 	a.client = client
+	a.shapes = shapes
 	a.healthy = true
 
 	h.mu.Lock()
@@ -270,33 +272,42 @@ func waitSocket(ctx context.Context, path string) error {
 	}
 }
 
-func dialDescribe(ctx context.Context, socketPath string) (*grpc.ClientConn, adapterv0.AdapterClient, error) {
+// dialDescribe connects to the adapter on socketPath and asks Describe
+// for its kinds. The interaction shapes it returns are kept for the life of
+// that connection: every op consults them, and asking per op made a burst
+// of first ops each send its own Describe.
+func dialDescribe(ctx context.Context, socketPath string) (*grpc.ClientConn, adapterv0.AdapterClient, map[string]string, error) {
 	conn, err := grpc.NewClient("unix://"+socketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	client := adapterv0.NewAdapterClient(conn)
-	if _, err := client.Describe(ctx, &adapterv0.DescribeRequest{}); err != nil {
+	d, err := client.Describe(ctx, &adapterv0.DescribeRequest{})
+	if err != nil {
 		_ = conn.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return conn, client, nil
+	shapes := make(map[string]string, len(d.GetKinds()))
+	for _, k := range d.GetKinds() {
+		shapes[k.GetName()] = k.GetInteractionShape()
+	}
+	return conn, client, shapes, nil
 }
 
-func dialDescribeRetry(ctx context.Context, socketPath string) (*grpc.ClientConn, adapterv0.AdapterClient, error) {
+func dialDescribeRetry(ctx context.Context, socketPath string) (*grpc.ClientConn, adapterv0.AdapterClient, map[string]string, error) {
 	var last error
 	for range 50 {
 		if err := ctx.Err(); err != nil {
 			if last != nil {
-				return nil, nil, last
+				return nil, nil, nil, last
 			}
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		cctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		conn, client, err := dialDescribe(cctx, socketPath)
+		conn, client, shapes, err := dialDescribe(cctx, socketPath)
 		cancel()
 		if err == nil {
-			return conn, client, nil
+			return conn, client, shapes, nil
 		}
 		last = err
 		select {
@@ -304,5 +315,5 @@ func dialDescribeRetry(ctx context.Context, socketPath string) (*grpc.ClientConn
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	return nil, nil, last
+	return nil, nil, nil, last
 }

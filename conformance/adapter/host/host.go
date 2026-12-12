@@ -12,7 +12,6 @@ import (
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/examples/echo-adapter/go/echo"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -129,21 +128,10 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient, kinds []K
 		return fmt.Errorf("execute: %w", err)
 	}
 	main := kinds[0]
-	isEcho := len(kinds) == 1 && main.Name == "echo" && string(main.SlowPayload) == "slow"
-	payload := func(i uint64) []byte {
-		if isEcho {
-			return []byte(fmt.Sprintf("op-%d", i))
-		}
-		return main.Payload
-	}
 
-	// The echo adapter compares deadlines with its own clock; any other
-	// adapter gets a wall-clock (Unix nanosecond) deadline, as the engine
-	// sends.
+	// Every adapter gets a wall-clock (Unix nanosecond) deadline, as the
+	// engine sends.
 	deadline := time.Now().Add(30 * time.Second).UnixNano()
-	if isEcho {
-		deadline = echo.MonoNano() + int64(30*time.Second)
-	}
 	var mu sync.Mutex
 	outcomes := make(map[uint64]*adapterv0.Outcome)
 	var statsSeen atomic.Int32
@@ -190,7 +178,7 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient, kinds []K
 
 	for i := uint64(1); i <= creditWindow; i++ {
 		if err := stream.Send(&adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Op{Op: &adapterv0.Operation{
-			OpId: i, Kind: main.Name, Payload: payload(i), DeadlineMonoNano: deadline,
+			OpId: i, Kind: main.Name, Payload: main.Payload, DeadlineMonoNano: deadline,
 		}}}); err != nil {
 			return err
 		}
@@ -221,12 +209,8 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient, kinds []K
 		}
 	}
 	mu.Unlock()
-	blocked := []byte("blocked")
-	if !isEcho {
-		blocked = main.Payload
-	}
 	_ = stream.Send(&adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Op{Op: &adapterv0.Operation{
-		OpId: 99, Kind: main.Name, Payload: blocked, DeadlineMonoNano: deadline,
+		OpId: 99, Kind: main.Name, Payload: main.Payload, DeadlineMonoNano: deadline,
 	}}})
 
 	time.Sleep(50 * time.Millisecond)
@@ -240,12 +224,8 @@ func exerciseExecute(ctx context.Context, cli adapterv0.AdapterClient, kinds []K
 	if err := stream.Send(&adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Credit{Credit: &adapterv0.Credit{WindowOps: 2}}}); err != nil {
 		return err
 	}
-	after := []byte("after-credit")
-	if !isEcho {
-		after = main.Payload
-	}
 	_ = stream.Send(&adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Op{Op: &adapterv0.Operation{
-		OpId: 100, Kind: main.Name, Payload: after, DeadlineMonoNano: deadline,
+		OpId: 100, Kind: main.Name, Payload: main.Payload, DeadlineMonoNano: deadline,
 	}}})
 	if err := stream.Send(&adapterv0.ExecuteFrame{Frame: &adapterv0.ExecuteFrame_Credit{Credit: &adapterv0.Credit{WindowOps: uint32(2 + len(kinds) - 1)}}}); err != nil {
 		return err

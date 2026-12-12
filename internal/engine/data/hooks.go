@@ -25,12 +25,20 @@ func (l Lifecycle) SetupAll(ctx context.Context) error {
 }
 
 // TeardownAll runs every teardown hook. A cancelled ctx and an error from an
-// earlier hook do not skip the rest.
+// earlier hook do not skip the rest, and the hooks do not see the
+// cancellation. A deadline on ctx still reaches them: it is how the caller
+// bounds teardown, so a hook that hangs cannot hold the run open.
 func (l Lifecycle) TeardownAll(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	} else {
+		deadline, ok := ctx.Deadline()
 		ctx = context.WithoutCancel(ctx)
+		if ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
 	}
 	return runHooks(ctx, l.Teardown, true)
 }

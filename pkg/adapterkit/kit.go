@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/dipjyotimetia/pulseforge/contracts"
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
 	"google.golang.org/grpc"
 )
@@ -40,8 +41,8 @@ func Run(ctx context.Context, conn *grpc.ClientConn, cases []Case) error {
 	if err != nil {
 		return fmt.Errorf("describe: %w", err)
 	}
-	if desc.GetContractVersion() != "0.1.0" {
-		return fmt.Errorf("contract_version %q, want 0.1.0", desc.GetContractVersion())
+	if desc.GetContractVersion() != contracts.Version {
+		return fmt.Errorf("contract_version %q, want %s", desc.GetContractVersion(), contracts.Version)
 	}
 	if len(desc.GetKinds()) == 0 {
 		return errors.New("describe returned no kinds")

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 )
@@ -380,6 +381,45 @@ func TestReloadDuringNext(t *testing.T) {
 	}
 }
 
+// Reload may run while sessions draw rows in cycle mode, where Next moves
+// the cursor. Reload used to copy each whole source, cursor included,
+// outside the lock to re-read its file, which -race reports.
+func TestReloadDuringNextCycle(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rows.csv"), []byte("id\n1\n2\n3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{{
+		Location: "rows.csv", Format: "csv", SelectionMode: "cycle", PartitionRule: "shard",
+	}}}
+	s, err := Load(plan, dir, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 2000; i++ {
+			if _, err := s.Next(0); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		if err := s.Reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+	// The cursor survives the reloads: rows still come round in order.
+	first := mustRow(t, s, "id")
+	second := mustRow(t, s, "id")
+	if first == second {
+		t.Fatalf("cycle repeated row %q", first)
+	}
+}
+
 func TestFormatsAndModesMatchCompiler(t *testing.T) {
 	// compiler/lower.go keeps a copy of these lists.
 	if strings.Join(Formats, ",") != "csv,jsonl,generator" || strings.Join(Modes, ",") != "cycle,sequential,unique,random" {
@@ -485,5 +525,30 @@ func TestGeneratorLazyAndSharded(t *testing.T) {
 	}
 	if _, err := s.Next(0); !errors.Is(err, io.EOF) {
 		t.Fatalf("shard past a short range: %v", err)
+	}
+}
+
+// Teardown hooks ignore the caller's cancellation but keep its deadline,
+// so the engine's teardown budget bounds a hook that hangs.
+func TestTeardownAllKeepsDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var sawDeadline bool
+	l := Lifecycle{Teardown: []Hook{{Name: "hang", Fn: func(ctx context.Context) error {
+		_, sawDeadline = ctx.Deadline()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return nil
+		}
+	}}}}
+	start := time.Now()
+	err := l.TeardownAll(ctx)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("teardown took %s: the hook did not see the deadline", took)
+	}
+	if !sawDeadline || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline seen %t, err %v", sawDeadline, err)
 	}
 }

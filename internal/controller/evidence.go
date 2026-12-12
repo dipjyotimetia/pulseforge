@@ -619,7 +619,7 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 // successful Finish, keyed by series.
 func (m *Manager) MergedLatency() map[string]SeriesSummary {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer m.unlock()
 	out := make(map[string]SeriesSummary, len(m.mergedHists))
 	for k, h := range m.mergedHists {
 		out[k] = summarize(h)
