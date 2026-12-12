@@ -206,7 +206,11 @@ func (r *runner) setup() error {
 	}
 	r.onTeardown(func(ctx context.Context) { _ = r.hooks.TeardownAll(ctx) })
 
-	tables, err := data.Load(cfg.Plan, cfg.BaseDir, cfg.ShardID, cfg.ShardCount, cfg.Plan.GetHeader().GetSeed())
+	dataID, dataCount := cfg.ShardID, cfg.ShardCount
+	if cfg.DataShardCount > 0 {
+		dataID, dataCount = cfg.DataShardID, cfg.DataShardCount
+	}
+	tables, err := data.Load(cfg.Plan, cfg.BaseDir, dataID, dataCount, cfg.Plan.GetHeader().GetSeed())
 	if err != nil {
 		return err
 	}

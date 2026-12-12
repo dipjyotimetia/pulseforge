@@ -138,7 +138,11 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		kv = append(kv, []string{"status", strings.Join(parts, " · ")})
 	}
 	if in, out := c["bytes.received"], c["bytes.sent"]; in+out > 0 {
-		kv = append(kv, []string{"data", "received " + fmtBytes(float64(in)), "sent " + fmtBytes(float64(out)), fmtBytes(float64(in)/math.Max(secs, 1e-9)) + "/s in"})
+		rate := "—"
+		if secs > 0 {
+			rate = fmtBytes(float64(in)/secs) + "/s in"
+		}
+		kv = append(kv, []string{"data", "received " + fmtBytes(float64(in)), "sent " + fmtBytes(float64(out)), rate})
 	}
 	// Per scenario, when there is more than one to tell apart.
 	if sb := scenarioBytes(c); len(sb) > 1 {

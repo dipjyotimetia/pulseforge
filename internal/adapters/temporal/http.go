@@ -213,7 +213,7 @@ func (c *HTTPClient) post(ctx context.Context, path string, body, out any) error
 		return err
 	}
 	defer res.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	respBody, rerr := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	if res.StatusCode/100 != 2 {
 		var e struct {
 			Message string `json:"message"`
@@ -225,6 +225,10 @@ func (c *HTTPClient) post(ctx context.Context, path string, body, out any) error
 		}
 		msg = truncate(msg, maxErrorText)
 		return &apiError{Status: res.StatusCode, Message: msg}
+	}
+	// A 2xx whose body was cut off or timed out is a failed call.
+	if rerr != nil {
+		return fmt.Errorf("temporal: read response: %w", rerr)
 	}
 	if out == nil || len(respBody) == 0 {
 		return nil

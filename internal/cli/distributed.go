@@ -257,6 +257,11 @@ state or controller failover.`,
 			if sum, ok := fleetSummary(mgr, runID); ok {
 				if err := fleetOutputs(cmd.ErrOrStderr(), mgr, plan, sum, outDir, force, htmlPath, ""); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "controller: %v\n", err)
+					// As local: a missing --html or --out fails a passing
+					// run; a worse verdict keeps its own exit code.
+					if rep.ExitCode == 0 {
+						return &ExitError{Code: 3, Err: err}
+					}
 				}
 			}
 			if rep.ExitCode != 0 {
@@ -667,7 +672,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .pulseforge/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
-	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a shard that schedules more than 10000 arrivals")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
 	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")

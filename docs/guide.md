@@ -76,6 +76,18 @@ than `latency_nano` (`service_nano`, `ttfb_nano`). An unnamed op step is
 reported as `L<line>_<kind>`, such as `L31_post`; name steps to get readable
 reports.
 
+Scenario and step names become evidence file names (`<scenario>.<step>.latency_nano`),
+so `validate` refuses (PF009) a name with `/`, `\` or a control character, a
+scenario and step name pair too long for one file name (238 bytes
+together, less a threshold window), and two steps whose `<scenario>.<step>`
+coincide (scenario `api.v2` step `list` and scenario `api` step `v2.list`).
+Write `GET /items` as `GET_items`; the importers already do.
+
+Each scenario's steps must end the journey: a step that could run past the
+scenario's last step (no final `end: true`, or a trailing `loop` or `jumpIf`)
+is refused with PF002. Each scenario needs `workload`, `stages` or `users`
+(PF016).
+
 Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops
 scheduling at `hardEnd`; see [Concurrency](#concurrency) for what happens to
 journeys still in flight.
@@ -343,7 +355,9 @@ hosts).
 | `users:` with `stages` | Closed loop: the user count follows a piecewise-linear target | k6 ramping-vus, Locust load shapes |
 | `closed:N` | A fixed batch: all N arrivals are due at t=0 (a burst), none after. Not a closed loop; `run` warns. For N repeating users use `users: {count: N}` | k6 shared-iterations |
 
-Any open-loop workload takes `,weight=W` to scale its rate.
+Any open-loop workload takes `,weight=W` to scale its rate. Rates and
+weights must be greater than 0 (`ramp:0-50/s` is refused; use `stages:` with
+`startRate: 0/s` to ramp up from zero).
 
 Staged profile: ramp from 0 to 200/s over 2 minutes, hold for 10 minutes,
 ramp down over 1 minute.
@@ -649,6 +663,11 @@ an annotation capped at 256 KiB, so a larger scenario ConfigMap fails
 (`provision` warns above 256 KiB). `provision` also warns when the image is
 not pinned by digest. Warnings and the cleanup command go to stderr and into
 the manifest's comment header.
+
+A plan that schedules more than 10,000 arrivals in all needs
+`provision --max-arrivals N` (with `--allow-high-load` above 10,000) or
+`--allow-high-load`; without them `provision` warns, because every worker
+would refuse its shard.
 
 Only the controller pod holds the secret. Worker pods hold a join token,
 which can do nothing but register workers of this one run; each pod

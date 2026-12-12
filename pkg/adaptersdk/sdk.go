@@ -264,8 +264,12 @@ type execLoop struct {
 
 	sendMu sync.Mutex
 
-	mu         sync.Mutex
-	credits    uint32
+	mu      sync.Mutex
+	credits uint32
+	// refund counts queued ops answered CANCELLED by applyCancel. They
+	// never took a credit, but the host returns one credit for every
+	// outcome, so the next refund credits received are absorbed.
+	refund     uint32
 	inFlight   uint32
 	queueDepth uint32
 	errors     uint64
@@ -294,7 +298,10 @@ func (st *execLoop) sendStats() error {
 func (st *execLoop) addCredit(c *adapterv0.Credit) error {
 	st.mu.Lock()
 	if c != nil {
-		st.credits += c.GetWindowOps()
+		n := c.GetWindowOps()
+		k := min(n, st.refund)
+		st.refund -= k
+		st.credits += n - k
 	}
 	st.mu.Unlock()
 	if err := st.send(&adapterv0.OutcomeFrame{Frame: &adapterv0.OutcomeFrame_Credit{Credit: c}}); err != nil {
@@ -382,6 +389,7 @@ func (st *execLoop) applyCancel(c *adapterv0.Cancel) {
 	}
 	st.pending = kept
 	st.queueDepth = uint32(len(st.pending))
+	st.refund += uint32(len(dropped))
 	st.mu.Unlock()
 
 	for _, op := range dropped {

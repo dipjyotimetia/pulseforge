@@ -19,6 +19,16 @@ func (b *builder) checkFlow() {
 			e := b.emitted[i]
 			b.diagf(e.posNode(), "PF002", e.field, "unreachable step")
 		}
+		// Steps of all scenarios share one array: a reachable step whose
+		// next step is past the scenario's last would run the next
+		// scenario's steps (or fail with pc out of range).
+		for i := sc.begin; i < sc.end; i++ {
+			if seen[i] && b.fallsPastEnd(i, sc.end) {
+				e := b.emitted[i]
+				b.diagf(e.posNode(), "PF002", e.field, "step can run past the scenario's last step; end the scenario with end: true")
+				break
+			}
+		}
 		for i := sc.begin; i < sc.end; i++ {
 			st := b.emitted[i].step
 			if st == nil || st.Opcode != planv0.Opcode_AWAIT {
@@ -84,6 +94,22 @@ func (b *builder) successors(i, begin, end int) []int {
 		add(i + 1)
 	}
 	return out
+}
+
+// fallsPastEnd reports whether step i can continue at a step >= end.
+func (b *builder) fallsPastEnd(i, end int) bool {
+	st := b.emitted[i].step
+	if st == nil {
+		return false
+	}
+	switch st.Opcode {
+	case planv0.Opcode_END, planv0.Opcode_JUMP:
+		return false
+	case planv0.Opcode_LOOP:
+		return int(st.BodyEnd)+1 >= end
+	default:
+		return i+1 >= end
+	}
 }
 
 func reach(entry int, succs [][]int, limit int) []bool {

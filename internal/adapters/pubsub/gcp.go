@@ -149,7 +149,7 @@ func (b *GCPBackend) call(ctx context.Context, path string, body, out any) error
 		return err
 	}
 	defer res.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	respBody, rerr := io.ReadAll(io.LimitReader(res.Body, 16<<20))
 	if res.StatusCode/100 != 2 {
 		var e struct {
 			Error struct {
@@ -163,6 +163,10 @@ func (b *GCPBackend) call(ctx context.Context, path string, body, out any) error
 		}
 		msg = truncate(msg, maxErrorText)
 		return fmt.Errorf("pubsub: HTTP %d: %s", res.StatusCode, msg)
+	}
+	// A 2xx whose body was cut off or timed out is a failed call.
+	if rerr != nil {
+		return fmt.Errorf("pubsub: read response: %w", rerr)
 	}
 	if out == nil || len(respBody) == 0 {
 		return nil

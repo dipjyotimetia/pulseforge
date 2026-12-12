@@ -269,10 +269,14 @@ type workerState struct {
 	// scenarios' users; vuCount is zero when it runs none.
 	vuShard uint32
 	vuCount uint32
-	bound   bool
-	token   uint64
-	expiry  time.Time
-	inbox   *frameQueue
+	// dataShard and dataCount are the worker's share of the data rows;
+	// dataCount is zero for a worker that runs the plan unsharded.
+	dataShard uint32
+	dataCount uint32
+	bound     bool
+	token     uint64
+	expiry    time.Time
+	inbox     *frameQueue
 	// One Session stream serves a worker at a time. A newer stream cancels
 	// the older one through sessCancel; sessGen tells them apart.
 	sessGen    uint64

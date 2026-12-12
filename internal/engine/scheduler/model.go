@@ -3,6 +3,7 @@ package scheduler
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,7 +37,6 @@ type model struct {
 	rate   float64 // constant and poisson, per second
 	a, b   float64 // ramp endpoints, per second
 	closed uint64
-	gap    int64 // constant inter-arrival, nanoseconds
 	prof   profile
 }
 
@@ -59,7 +59,6 @@ type generator struct {
 	stopped bool
 
 	kind    modelKind
-	gap     int64
 	rate    float64
 	state   uint64
 	prev    int64
@@ -125,7 +124,6 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 			endOpen:    cfg.EndMono > cfg.StartMono,
 			limit:      limit,
 			kind:       m.kind,
-			gap:        m.gap,
 			rate:       m.rate,
 			state:      deriveState(cfg.Seed, uint32(i)),
 			a:          m.a,
@@ -181,11 +179,10 @@ func parseWorkload(raw string) (model, error) {
 			return model{}, err
 		}
 		rate *= weight
-		gap, err := gapFromRate(rate)
-		if err != nil {
+		if _, err := gapFromRate(rate); err != nil {
 			return model{}, err
 		}
-		return model{kind: modelConstant, rate: rate, gap: gap}, nil
+		return model{kind: modelConstant, rate: rate}, nil
 	case strings.HasPrefix(body, "poisson:"):
 		rate, err := parsePerSecond(body, "poisson:")
 		if err != nil {
@@ -364,6 +361,30 @@ func gapFromRate(rate float64) (int64, error) {
 	return g, nil
 }
 
+// constantOffset is floor(idx*1e9/rate) nanoseconds, computed from the index
+// so a gap that 1e9/rate does not divide exactly does not accumulate drift.
+// Rates above 1e9/s keep the 1 ns minimum gap. The result saturates at
+// MaxInt64: a saturated time is past any end, so the arrival is never due.
+func constantOffset(idx uint64, rate float64) int64 {
+	if rate > 1e9 {
+		return int64(min(idx, math.MaxInt64))
+	}
+	if rate == math.Trunc(rate) {
+		r := uint64(rate)
+		hi, lo := bits.Mul64(idx, 1_000_000_000)
+		if hi >= r {
+			return math.MaxInt64
+		}
+		q, _ := bits.Div64(hi, lo, r)
+		return int64(min(q, math.MaxInt64))
+	}
+	f := math.Floor(float64(idx) * 1e9 / rate)
+	if f >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(f)
+}
+
 // deriveState mixes the run seed with the scenario index. Shard id is not
 // part of the mix: index i has one intended time, and shards only filter.
 func deriveState(seed uint64, scenario uint32) uint64 {
@@ -418,13 +439,7 @@ func (g *generator) onShard(index uint64) bool {
 func (g *generator) intend(idx uint64) int64 {
 	switch g.kind {
 	case modelConstant:
-		// Saturate: at absurdly low rates idx*gap passes MaxInt64, and a
-		// wrapped time would land before the start. A saturated time is
-		// past any end, so the arrival is simply never due.
-		if idx > 0 && g.gap > (math.MaxInt64-g.start)/int64(min(idx, math.MaxInt64)) {
-			return math.MaxInt64
-		}
-		return g.start + int64(idx)*g.gap
+		return satAdd(g.start, constantOffset(idx, g.rate))
 	case modelPoisson:
 		if idx == 0 {
 			g.prev = g.start

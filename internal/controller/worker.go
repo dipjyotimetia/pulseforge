@@ -136,6 +136,9 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	if exec == nil {
 		exec = run.Execute
 	}
+	if err := checkControllerScheme(addr, cfg.TLS != nil); err != nil {
+		return err
+	}
 	client, closeIdle := newWorkerClient(addr, cfg.TLS, cfg.Dial)
 	defer closeIdle()
 
@@ -323,18 +326,21 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			return ctx.Err()
 		}
 	}
+	dataID, dataCount := dataShard(binding)
 	rc := run.Config{
-		Plan:          plan,
-		ShardID:       shardID,
-		ShardCount:    shardCount,
-		VUShardID:     binding.GetVuShardId(),
-		VUShardCount:  binding.GetVuShardCount(),
-		Scenarios:     scenarios,
-		OutDir:        outDir,
-		MaxArrivals:   start.GetMaxArrivals(),
-		AllowHighLoad: start.GetMaxArrivals() > 0,
-		HardEnd:       hard,
-		HardEndUnix:   toLocalClock(start.GetHardEndUnixNano(), offset),
+		Plan:           plan,
+		ShardID:        shardID,
+		ShardCount:     shardCount,
+		VUShardID:      binding.GetVuShardId(),
+		VUShardCount:   binding.GetVuShardCount(),
+		DataShardID:    dataID,
+		DataShardCount: dataCount,
+		Scenarios:      scenarios,
+		OutDir:         outDir,
+		MaxArrivals:    start.GetMaxArrivals(),
+		AllowHighLoad:  start.GetMaxArrivals() > 0,
+		HardEnd:        hard,
+		HardEndUnix:    toLocalClock(start.GetHardEndUnixNano(), offset),
 		// A worker that starts late (a replacement after failover) picks
 		// the profile up where the fleet is now, instead of replaying it
 		// from the first stage.
@@ -389,7 +395,13 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		},
 	}
 	upStart := time.Now()
-	up, err := uploadWithRetry(ctx, client, sessHeader, retries.upload, req, sess)
+	// A first SIGINT/SIGTERM cancels ctx, but the engine has still written
+	// the shard's (interrupted) evidence: upload it anyway, bounded by the
+	// upload policy and, inside uploadWithRetry, by the lease. A second
+	// signal kills the process.
+	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(ctx), retries.upload.giveUpAfter)
+	defer upCancel()
+	up, err := uploadWithRetry(upCtx, client, sessHeader, retries.upload, req, sess)
 	if err != nil {
 		return fmt.Errorf("controller: upload: %w", err)
 	}
@@ -414,6 +426,16 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		}
 	}
 	return nil
+}
+
+// dataShard is the shard the worker's engine partitions the plan's data
+// rows by: the binding's fleet-wide data shard, or shard_id and
+// shard_count from a controller that does not send one.
+func dataShard(b *workerv0.RunBinding) (id, count uint32) {
+	if b.GetDataShardCount() > 0 {
+		return b.GetDataShardId(), b.GetDataShardCount()
+	}
+	return b.GetShardId(), b.GetShardCount()
 }
 
 // newWorkerClient builds the worker's ConnectRPC client. Session is a bidi
@@ -444,9 +466,37 @@ func newWorkerClient(addr string, tlsCfg *tls.Config, dial DialFunc) (workerv0co
 		tr.DialContext = d.DialContext
 	}
 	httpClient := &http.Client{Transport: tr}
+	if tlsCfg != nil {
+		// net/http sends an http:// request in plaintext whatever
+		// Protocols says; with TLS configured that would leak the token.
+		httpClient.Transport = httpsOnly{tr}
+	}
 	base := controllerURL(addr, tlsCfg != nil)
 	client := workerv0connect.NewWorkerControlClient(connect.NewClient(connecthttp.NewTransport(httpClient, base)))
 	return client, tr.CloseIdleConnections
+}
+
+// httpsOnly refuses any request that would not go over TLS.
+type httpsOnly struct{ next http.RoundTripper }
+
+func (t httpsOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, fmt.Errorf("controller: TLS is configured but the request is %s://, not https://", r.URL.Scheme)
+	}
+	return t.next.RoundTrip(r)
+}
+
+// checkControllerScheme refuses an explicit http:// controller URL when
+// TLS is configured: the worker's token would cross the network in
+// cleartext.
+func checkControllerScheme(addr string, tlsOn bool) error {
+	if tlsOn && strings.HasPrefix(controllerURL(addr, true), "http://") {
+		return fmt.Errorf("controller: --controller %s is http:// but TLS is configured; use https:// (or drop the TLS flags for a plaintext controller)", redactURL(addr))
+	}
+	return nil
 }
 
 // controllerURL turns the --controller address into a base URL. Bare

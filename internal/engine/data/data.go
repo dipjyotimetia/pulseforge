@@ -479,6 +479,15 @@ func parseCSV(data []byte) ([]map[string]string, []string, error) {
 		return nil, nil, fmt.Errorf("data: csv: missing header")
 	}
 	header := recs[0]
+	// Rows are keyed by column name, so a repeated name would bind the
+	// later column's value into every slot with that name.
+	seen := make(map[string]bool, len(header))
+	for _, col := range header {
+		if seen[col] {
+			return nil, nil, fmt.Errorf("data: csv: column %q appears twice in the header", col)
+		}
+		seen[col] = true
+	}
 	for i, rec := range recs[1:] {
 		if len(rec) > len(header) {
 			return nil, nil, fmt.Errorf("data: csv: data row %d has %d fields, header has %d", i+1, len(rec), len(header))

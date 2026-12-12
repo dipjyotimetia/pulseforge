@@ -20,16 +20,14 @@ import (
 var workloadRe = regexp.MustCompile(`^(constant:\d+/s|poisson:\d+/s|ramp:\d+-\d+/s|closed:\d+)(,weight=\d+)?$`)
 
 // validWorkload also accepts the staged ("stages:...") and closed-loop
-// ("vus:N[,think=DUR][,rampUp=DUR]", "vustages:...") forms, which the
-// scheduler parses.
+// ("vus:N[,think=DUR][,rampUp=DUR]", "vustages:...") forms. Every form must
+// also parse in the scheduler, which refuses zero rates, zero weights and
+// counts that overflow.
 func validWorkload(s string) bool {
-	if workloadRe.MatchString(s) {
-		return true
+	if !workloadRe.MatchString(s) && !strings.HasPrefix(s, "stages:") && !strings.HasPrefix(s, "vus:") && !strings.HasPrefix(s, "vustages:") {
+		return false
 	}
-	if strings.HasPrefix(s, "stages:") || strings.HasPrefix(s, "vus:") || strings.HasPrefix(s, "vustages:") {
-		return scheduler.ValidateWorkload(s) == nil
-	}
-	return false
+	return scheduler.ValidateWorkload(s) == nil
 }
 
 func validOverload(s string) bool {
@@ -112,6 +110,13 @@ func rewriteSlots(src string) (string, []slotRef) {
 				j += ww
 			}
 			ident := src[i:j]
+			// A raw string prefix (r, R, or after b) ends with no escapes.
+			if j < len(src) && (src[j] == '"' || src[j] == '\'') && isRawPrefix(ident) {
+				k := skipCELRawString(src, j)
+				b.WriteString(src[i:k])
+				i = k
+				continue
+			}
 			prevDot := i > 0 && src[i-1] == '.'
 			if !prevDot {
 				if ref, ok := parseSlotIdent(ident); ok {
@@ -176,6 +181,32 @@ func skipCELString(src string, i int) int {
 		i++
 	}
 	return len(src)
+}
+
+func isRawPrefix(id string) bool {
+	switch id {
+	case "r", "R", "br", "bR", "Br", "BR":
+		return true
+	}
+	return false
+}
+
+// skipCELRawString returns the index after the raw string literal whose
+// opening quote is at i. A backslash is literal text in a raw string.
+func skipCELRawString(src string, i int) int {
+	q := src[i]
+	if i+2 < len(src) && src[i+1] == q && src[i+2] == q {
+		end := strings.Index(src[i+3:], strings.Repeat(string(q), 3))
+		if end < 0 {
+			return len(src)
+		}
+		return i + 3 + end + 3
+	}
+	end := strings.IndexByte(src[i+1:], q)
+	if end < 0 {
+		return len(src)
+	}
+	return i + 1 + end + 1
 }
 
 func isIdentStart(r rune) bool {

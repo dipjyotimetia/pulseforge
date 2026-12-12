@@ -120,6 +120,7 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d label combinations exceed label cardinality %d", n, b.cardinality)
 	}
 	b.measureEveryOp()
+	b.checkSeriesNames(doc.get("metrics"))
 	b.finishSteps()
 	b.checkFlow()
 	if len(b.diags) > 0 {
@@ -315,6 +316,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 				b.diagf(nn, "PF009", field+".name", "scenario name must be a string")
 			} else {
 				name = s
+				b.checkScenarioName(nn, field+".name", name)
 				if seen[name] {
 					b.diagf(nn, "PF014", field+".name", "duplicate scenario name %q", name)
 				}
@@ -381,10 +383,17 @@ func (b *builder) scenarioWorkload(scen *planv0.Scenario, item *yNode, field str
 			if ok {
 				shown = s
 			}
-			b.diagf(n, "PF016", field+".workload", "unknown workload %q", shown)
+			msg := "unknown workload %q"
+			if ok && workloadRe.MatchString(s) {
+				msg = "invalid workload %q: rates and weights must be > 0 and counts in range"
+			}
+			b.diagf(n, "PF016", field+".workload", msg, shown)
 		} else {
 			scen.WorkloadModel = s
 		}
+	}
+	if item.get("workload") == nil && item.get("stages") == nil && item.get("users") == nil {
+		b.diagf(item, "PF016", field+".workload", "scenario needs workload, stages or users")
 	}
 	if n := item.get("gracefulStop"); n != nil {
 		// How long journeys still running when the scenario's schedule

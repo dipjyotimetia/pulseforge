@@ -26,6 +26,8 @@ func scenarioDoc(scenarioKeys, steps string) string {
 
 const okStep = "      - op: http\n        kind: get\n        url: http://h/\n"
 
+const endStep = "      - end: true\n"
+
 // measuredDoc declares metric 0 on its one step, for threshold cases.
 var measuredDoc = scenarioDoc("", "      - name: g\n        "+okStep[len("      - "):]) +
 	"metrics: [{scenario: s, step: g, measure: latency_nano}]\n"
@@ -238,10 +240,10 @@ func TestLowerAcceptsVariants(t *testing.T) {
 		doc      string
 		workload string
 	}{
-		{"stages", scenarioDoc("    startRate: 2/s\n    stages:\n      - {duration: 1s, target: 5/s}\n", okStep), "stages:2/s,1s:5/s"},
-		{"stages with gracefulStop", scenarioDoc("    gracefulStop: 5s\n    stages:\n      - {duration: 1s, target: 5/s}\n", okStep), "stages:0/s,1s:5/s,gracefulStop=5s"},
-		{"users count", scenarioDoc("    users: {count: 3, think: 1s, rampUp: 2s}\n", okStep), "vus:3,think=1s,rampUp=2s"},
-		{"users stages", scenarioDoc("    users: {start: 1, think: 1s-2s, stages: [{duration: 1s, target: 4}]}\n", okStep), "vustages:1,1s:4,think=1s-2s"},
+		{"stages", scenarioDoc("    startRate: 2/s\n    stages:\n      - {duration: 1s, target: 5/s}\n", okStep+endStep), "stages:2/s,1s:5/s"},
+		{"stages with gracefulStop", scenarioDoc("    gracefulStop: 5s\n    stages:\n      - {duration: 1s, target: 5/s}\n", okStep+endStep), "stages:0/s,1s:5/s,gracefulStop=5s"},
+		{"users count", scenarioDoc("    users: {count: 3, think: 1s, rampUp: 2s}\n", okStep+endStep), "vus:3,think=1s,rampUp=2s"},
+		{"users stages", scenarioDoc("    users: {start: 1, think: 1s-2s, stages: [{duration: 1s, target: 4}]}\n", okStep+endStep), "vustages:1,1s:4,think=1s-2s"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -261,9 +263,9 @@ func TestLowerAcceptsVariants(t *testing.T) {
 }
 
 func TestOpLowering(t *testing.T) {
-	doc := scenarioDoc("", "      - name: g\n        op: http\n        kind: request\n        method: patch\n        url: http://h/{{0}}\n"+
+	doc := scenarioDoc("    workload: constant:1/s\n", "      - name: g\n        op: http\n        kind: request\n        method: patch\n        url: http://h/{{0}}\n"+
 		"        onError: continue\n        expectStatus: [200, 4xx]\n        timeout: 2s\n"+
-		"        captures:\n          - {type: header, rule: X-Id, slot: 0}\n          - {type: jsonpointer, rule: /id, slot: 1}\n")
+		"        captures:\n          - {type: header, rule: X-Id, slot: 0}\n          - {type: jsonpointer, rule: /id, slot: 1}\n"+endStep)
 	path := filepath.Join(t.TempDir(), "s.yaml")
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)

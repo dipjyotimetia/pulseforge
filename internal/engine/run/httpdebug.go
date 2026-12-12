@@ -107,10 +107,17 @@ func newRedactor(secrets map[string]string) *redactor {
 	return r
 }
 
-// text replaces every resolved secret value.
+// text replaces every resolved secret value, raw or in its URL-escaped
+// forms (a URL may carry an already-escaped secret).
 func (r *redactor) text(s string) string {
 	for _, v := range r.secrets {
 		s = strings.ReplaceAll(s, v, "[secret]")
+		if e := url.QueryEscape(v); e != v {
+			s = strings.ReplaceAll(s, e, "[secret]")
+		}
+		if e := url.PathEscape(v); e != v {
+			s = strings.ReplaceAll(s, e, "[secret]")
+		}
 	}
 	return s
 }
@@ -143,6 +150,8 @@ func (r *redactor) header(name, value string) string {
 }
 
 func (r *redactor) url(raw string) string {
+	// Scrub the raw form first: parsing reads '+' in a query as a space.
+	raw = r.text(raw)
 	u, err := url.Parse(raw)
 	if err != nil {
 		return r.text(raw)
@@ -150,14 +159,23 @@ func (r *redactor) url(raw string) string {
 	if u.User != nil {
 		u.User = url.User(redacted)
 	}
+	// Redact decoded parts before re-encoding: escaping changes how a
+	// secret holding '+', '/' or '=' is spelled.
+	u.Path, u.RawPath = r.text(u.Path), ""
+	u.Fragment, u.RawFragment = r.text(u.Fragment), ""
 	if u.RawQuery != "" {
 		q := u.Query()
-		for k := range q {
+		out := make(url.Values, len(q))
+		for k, vs := range q {
 			if sensitiveName(k) {
-				q[k] = []string{redacted}
+				out[r.text(k)] = []string{redacted}
+				continue
+			}
+			for _, v := range vs {
+				out[r.text(k)] = append(out[r.text(k)], r.text(v))
 			}
 		}
-		u.RawQuery = q.Encode()
+		u.RawQuery = out.Encode()
 	}
 	return r.text(u.String())
 }

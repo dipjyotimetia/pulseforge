@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/internal/provisioner"
 	"github.com/spf13/cobra"
 )
@@ -30,6 +32,8 @@ type provisionHardening struct {
 	evidenceSize      string
 	correlatorAllowNS []string
 	podLogFormat      string
+	maxArrivals       uint64
+	allowHigh         bool
 }
 
 func (h *provisionHardening) register(cmd *cobra.Command) {
@@ -48,6 +52,8 @@ func (h *provisionHardening) register(cmd *cobra.Command) {
 	f.StringVar(&h.evidenceSize, "evidence-size", "", "render a per-run PersistentVolumeClaim of this size (e.g. 1Gi) for controller evidence")
 	f.StringArrayVar(&h.correlatorAllowNS, "correlator-allow-namespace", nil, "namespace that may also reach the correlator, e.g. the system under test (repeatable)")
 	f.StringVar(&h.podLogFormat, "pod-log-format", "json", "--log-format for the controller and worker pods: json (one JSON record per stderr line) or text")
+	f.Uint64Var(&h.maxArrivals, "max-arrivals", 0, "controller --max-arrivals: cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
+	f.BoolVar(&h.allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals in all (or --max-arrivals above it): rendered onto the controller and the workers")
 }
 
 func (h *provisionHardening) apply(in *provisioner.RenderInput) error {
@@ -85,8 +91,42 @@ func (h *provisionHardening) apply(in *provisioner.RenderInput) error {
 	default:
 		return fmt.Errorf("provision: --pod-log-format %q: want json or text", h.podLogFormat)
 	}
+	in.MaxArrivals = h.maxArrivals
+	in.AllowHighLoad = h.allowHigh
+	return checkProvisionArrivals(in)
+}
+
+// checkProvisionArrivals checks the arrival cap the way local and
+// controller do: --max-arrivals above the safety cap needs
+// --allow-high-load. A profile that schedules more than the cap with
+// nothing rendered to lift it gets a warning, since every worker pod
+// would refuse its shard. An explicit --max-arrivals lifts the workers'
+// cap (the controller sends it with StartScenario).
+func checkProvisionArrivals(in *provisioner.RenderInput) error {
+	if in.MaxArrivals > run.SafetyCap && !in.AllowHighLoad {
+		return fmt.Errorf("provision: --max-arrivals %d exceeds %d; pass --allow-high-load", in.MaxArrivals, run.SafetyCap)
+	}
+	if in.MaxArrivals > 0 || in.AllowHighLoad || in.Plan == nil {
+		return nil
+	}
+	// An absolute hard end is only known when the run starts.
+	if raw := in.Plan.GetHeader().GetHardEndUnixNano(); raw >= absoluteHardEndFloor {
+		return nil
+	}
+	window := provisioner.HardEnd(in.Plan)
+	total, _, err := scheduler.ExpectedArrivals(in.Plan, window, nil)
+	if err != nil {
+		return fmt.Errorf("provision: %w", err)
+	}
+	if total > run.SafetyCap {
+		in.Warnings = append(in.Warnings, fmt.Sprintf("the profile schedules about %d arrivals over %s, above the safety cap of %d, and nothing lifts it: every worker pod will refuse its shard; render with --allow-high-load (or --max-arrivals)", total, window, run.SafetyCap))
+	}
 	return nil
 }
+
+// absoluteHardEndFloor tells an absolute Unix-nanosecond hard end from a
+// duration, as the engine does.
+const absoluteHardEndFloor int64 = 1_000_000_000_000_000_000
 
 // reportManifest prints the manifest's warnings and cleanup command.
 func reportManifest(w io.Writer, m provisioner.Manifest) {

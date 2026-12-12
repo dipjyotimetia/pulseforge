@@ -354,7 +354,13 @@ func fmtDuration(d time.Duration) string {
 	}
 }
 
-// sanitizeName keeps [A-Za-z0-9_-] and maps the rest to "_".
+// maxNameLen caps an imported scenario or step name, so that the evidence
+// series "<scenario>.<step>.<measure>" fits the compiler's limit even with
+// a uniqueness or "_assert" suffix.
+const maxNameLen = 96
+
+// sanitizeName keeps [A-Za-z0-9_-], maps the rest to "_" and caps the
+// length at maxNameLen.
 func sanitizeName(s, fallback string) string {
 	s = strings.TrimSpace(s)
 	out := strings.Map(func(r rune) rune {
@@ -364,6 +370,9 @@ func sanitizeName(s, fallback string) string {
 		return '_'
 	}, s)
 	out = strings.Trim(out, "_")
+	if len(out) > maxNameLen {
+		out = strings.TrimRight(out[:maxNameLen], "_")
+	}
 	if out == "" {
 		return fallback
 	}

@@ -178,6 +178,10 @@ type slotBinding struct {
 	// vuCount is zero when the slot runs none.
 	vuShard uint32
 	vuCount uint32
+	// dataShard and dataCount split the plan's data rows over the whole
+	// fleet: the slot index and the number of slots.
+	dataShard uint32
+	dataCount uint32
 }
 
 // assignSlots builds one binding per worker slot. Closed-loop (vus)
@@ -202,6 +206,7 @@ func assignSlots(workers int, closed []bool, weights []float64) ([]slotBinding, 
 	for slot := range out {
 		b := &out[slot]
 		b.shard, b.count = uint32(slot), uint32(workers)
+		b.dataShard, b.dataCount = uint32(slot), uint32(workers)
 		if len(vus) > 0 {
 			b.vuShard, b.vuCount = uint32(slot), uint32(workers)
 			b.scenarios = append(b.scenarios, vus...)

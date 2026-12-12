@@ -95,6 +95,12 @@ type Config struct {
 	// whole fleet while open-loop scenarios keep their weighted assignment.
 	// A zero VUShardCount means use ShardID and ShardCount.
 	VUShardID, VUShardCount uint32
+	// DataShardID and DataShardCount partition the plan's data rows on
+	// their own: a distributed worker's slot across the whole fleet, so
+	// `selection: unique` rows stay disjoint between workers that run
+	// different scenarios. A zero DataShardCount means use ShardID and
+	// ShardCount.
+	DataShardID, DataShardCount uint32
 	// Scenarios limits execution to these scenario indexes.
 	// Empty runs every scenario in the plan.
 	Scenarios []uint32
@@ -204,8 +210,12 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 		return Summary{ExitCode: 3}, err
 	}
 	allow := allowSet(cfg.Plan, cfg.AllowHosts)
-	if err := resolveAllow(cfg, allow); err != nil {
+	if err := resolveAllow(ctx, cfg, allow); err != nil {
 		return Summary{ExitCode: 3}, err
+	}
+	// Cancelled before the run started: nothing ran, so no bundle.
+	if err := ctx.Err(); err != nil {
+		return Summary{ExitCode: 3}, fmt.Errorf("run: cancelled before start: %w", err)
 	}
 
 	r := newRunner(ctx, cfg, budget, allow)
@@ -287,7 +297,31 @@ func sessionSlots(plan *planv0.Plan) int {
 
 const unixDeadlineFloor int64 = 1_000_000_000_000_000_000
 
-func resolveAllow(cfg Config, allow map[string]struct{}) error {
+// promptHost asks prompt about host but returns as soon as ctx ends: a
+// terminal read does not watch ctx, and the CLI swallows the first SIGINT.
+// An abandoned prompt's answer is discarded.
+func promptHost(ctx context.Context, prompt func(string) (bool, error), host string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("run: allow-list prompt cancelled: %w", err)
+	}
+	type answer struct {
+		ok  bool
+		err error
+	}
+	ch := make(chan answer, 1)
+	go func() {
+		ok, err := prompt(host)
+		ch <- answer{ok, err}
+	}()
+	select {
+	case a := <-ch:
+		return a.ok, a.err
+	case <-ctx.Done():
+		return false, fmt.Errorf("run: allow-list prompt cancelled: %w", ctx.Err())
+	}
+}
+
+func resolveAllow(ctx context.Context, cfg Config, allow map[string]struct{}) error {
 	missing := unlisted(cfg.Plan, allow)
 	if len(missing) == 0 {
 		return nil
@@ -297,7 +331,7 @@ func resolveAllow(cfg Config, allow map[string]struct{}) error {
 	}
 	var still []string
 	for _, host := range missing {
-		ok, err := cfg.Prompt(host)
+		ok, err := promptHost(ctx, cfg.Prompt, host)
 		if err != nil {
 			return err
 		}
