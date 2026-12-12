@@ -2,6 +2,8 @@ package interp
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"time"
 
 	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
@@ -17,7 +19,10 @@ type Session struct {
 	capture []byte
 	loopRem []int64
 	forks   []*forkFrame
-	trace   []StepTrace
+	// group is the fork group of the branches in forks, nil when none
+	// are outstanding.
+	group *forkGroup
+	trace []StepTrace
 
 	pool       *Pool
 	plan       *planv0.Plan
@@ -54,11 +59,69 @@ type Session struct {
 
 type forkFrame struct {
 	sess   *Session
+	group  *forkGroup
 	done   chan struct{}
 	policy uint32
 	status Status
 	class  uint32
 	err    error
+}
+
+// forkGroup is the branches a session has forked since its last JOIN.
+// They run under one context that the group cancels when, under the abort
+// policy, a branch or the forking session fails: the journey has failed
+// then, and the rest of its branches would only go on loading the target
+// for a result nobody reads. Under the wait policy every branch runs to its
+// end, as the plan asks.
+type forkGroup struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	// abort is set once a FORK or the JOIN asks for the abort policy;
+	// failed once a branch has failed. Each side sets its flag before
+	// reading the other's, so whichever comes second cancels.
+	abort  atomic.Bool
+	failed atomic.Bool
+}
+
+var (
+	// errBranchFailed and errForkerFailed are a fork group's cancel causes:
+	// the group cut its own branches, so a branch that stopped for it was
+	// not aborted by the run.
+	errBranchFailed = errors.New("interp: a forked branch failed")
+	errForkerFailed = errors.New("interp: the forking session failed")
+)
+
+func newForkGroup(parent context.Context) *forkGroup {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	return &forkGroup{ctx: ctx, cancel: cancel}
+}
+
+// branchFailed records a failed branch and cancels its siblings if the
+// group fails on a branch failure.
+func (g *forkGroup) branchFailed() {
+	g.failed.Store(true)
+	if g.abort.Load() {
+		g.cancel(errBranchFailed)
+	}
+}
+
+// abortOnFailure makes a branch failure fail the group, cancelling the
+// branches at once if one has already failed.
+func (g *forkGroup) abortOnFailure() {
+	g.abort.Store(true)
+	if g.failed.Load() {
+		g.cancel(errBranchFailed)
+	}
+}
+
+// cut reports whether the group cancelled its branches itself, rather than
+// the run's context ending under them.
+func (g *forkGroup) cut() bool {
+	c := context.Cause(g.ctx)
+	return errors.Is(c, errBranchFailed) || errors.Is(c, errForkerFailed)
 }
 
 func (s *Session) reset() {
@@ -73,6 +136,7 @@ func (s *Session) reset() {
 		s.forks[i] = nil
 	}
 	s.forks = s.forks[:0]
+	s.group = nil
 	for i := range s.trace {
 		s.trace[i] = StepTrace{}
 	}

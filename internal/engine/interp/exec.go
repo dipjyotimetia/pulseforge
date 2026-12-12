@@ -514,13 +514,20 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	if pool == nil {
 		return false
 	}
+	if s.group == nil {
+		s.group = newForkGroup(s.ctx)
+	}
+	group := s.group
+	if step.JoinPolicy == 1 {
+		group.abortOnFailure()
+	}
 	child := pool.Get()
 	copy(child.slots, s.slots)
 	child.plan = s.plan
 	child.clock = s.clock
 	child.adapter = s.adapter
 	child.corr = s.corr
-	child.ctx = s.ctx
+	child.ctx = group.ctx
 	child.pool = pool
 	child.sessionKey = s.sessionKey
 	child.secrets = s.secrets
@@ -539,6 +546,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.ensureCapture(child.limit)
 	frame := &forkFrame{
 		sess:   child,
+		group:  group,
 		done:   make(chan struct{}),
 		policy: step.JoinPolicy,
 	}
@@ -553,10 +561,18 @@ func (s *Session) runChild(frame *forkFrame, pc uint32) {
 	frame.status = res.Status
 	frame.class = res.FailureClass
 	frame.err = err
+	if err != nil || res.Status == StatusFailed {
+		frame.group.branchFailed()
+	}
 	close(frame.done)
 }
 
 func (s *Session) join(joinPolicy uint32) (Status, uint32, error, bool) {
+	// JOIN's abort policy applies to branches still running too: a failure
+	// among them cancels the rest rather than wait them out.
+	if joinPolicy == 1 && s.group != nil {
+		s.group.abortOnFailure()
+	}
 	aborted, failed, class, saved, err := s.waitForks()
 	// JOIN's own policy wins when it is non-zero. A zero join policy falls
 	// back to the policy saved on FORK so either instruction can carry it.
@@ -613,6 +629,15 @@ func (s *Session) waitForks() (aborted bool, failed bool, class uint32, saved ui
 		s.forks[i] = nil
 	}
 	s.forks = s.forks[:0]
+	if g := s.group; g != nil {
+		// Branches the group cut stopped as aborted, but the run did not
+		// abort them: the journey failed, which join or finish reports.
+		if g.cut() {
+			aborted = false
+		}
+		g.cancel(context.Canceled)
+		s.group = nil
+	}
 	return aborted, failed, class, saved, err
 }
 
@@ -683,6 +708,11 @@ func (s *Session) abort() (Result, error) {
 
 func (s *Session) finish(status Status, class uint32) (Result, error) {
 	if len(s.forks) > 0 {
+		// A session that fails with branches still out under the abort
+		// policy stops them; under wait they run to their end.
+		if status == StatusFailed && s.group != nil && s.group.abort.Load() {
+			s.group.cancel(errForkerFailed)
+		}
 		s.waitForks()
 	}
 	return s.build(status, class), nil
