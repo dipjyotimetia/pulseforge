@@ -143,7 +143,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// id. Refuse an id whose holder still has a live lease: otherwise
 		// one shared token could take over any running worker's slot,
 		// fence it out and upload evidence in its name.
-		if w := m.workers[workerID]; w != nil && w.bound && !w.evicted && w.expiry.After(now) {
+		if w := m.workers[workerID]; w != nil && w.bound && !w.evicted && !m.leaseFencedLocked(workerID, now) {
 			return nil, status.Error(codes.AlreadyExists, "worker id is held by a live worker")
 		}
 		id = Identity{Role: RoleWorker, Subject: workerID}
@@ -707,7 +707,8 @@ func wholePlan() slotBinding { return slotBinding{scenario: 0, shard: 0, count: 
 
 // assignLocked picks a slot for workerID. A never-filled slot comes first.
 // Otherwise, while the run can still use load, a slot whose holder's lease
-// has lapsed before it uploaded is taken over: the old holder is evicted, and
+// has lapsed (and is fenced, see leaseFencedLocked) before it uploaded is
+// taken over: the old holder is evicted, and
 // its late upload fails the lease check because the fencing token moved on.
 // The new holder gets the slot's binding whole, closed-loop share included.
 func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding, error) {
@@ -723,7 +724,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 	}
 	if pick < 0 && m.phase != PhaseFinalizing && m.phase != PhaseCompleted {
 		for i, sl := range m.slots {
-			if sl.uploaded || sl.holder == workerID || !m.leaseDeadLocked(sl.holder, now) {
+			if sl.uploaded || sl.holder == workerID || !m.leaseFencedLocked(sl.holder, now) {
 				continue
 			}
 			if old := m.workers[sl.holder]; old != nil {
@@ -778,10 +779,10 @@ func (m *Manager) slotBindingLocked(slot int) (slotBinding, bool) {
 }
 
 // otherLiveWorkerLocked reports whether a worker other than workerID holds
-// a bound, live lease.
+// a bound lease that is not yet fenced, so it may still be sending load.
 func (m *Manager) otherLiveWorkerLocked(workerID string, now time.Time) bool {
 	for id, w := range m.workers {
-		if id != workerID && w.bound && !w.evicted && !m.leaseDeadLocked(id, now) {
+		if id != workerID && w.bound && !w.evicted && !m.leaseFencedLocked(id, now) {
 			return true
 		}
 	}
@@ -792,6 +793,21 @@ func (m *Manager) otherLiveWorkerLocked(workerID string, now time.Time) bool {
 func (m *Manager) leaseDeadLocked(workerID string, now time.Time) bool {
 	l := m.leases[workerID]
 	return l == nil || l.state != leaseActive || !now.Before(l.expiry)
+}
+
+// leaseFencedLocked reports whether workerID's lease ran out long enough
+// ago, its expiry plus fenceMargin, that the worker has stopped its load,
+// so its slot may go to another worker. A lease is refused renewal from
+// its expiry on, but the worker only notices on its next lease check, and
+// handing the slot over at the expiry instant would have two workers
+// sending the same share of the load meanwhile. A released lease (revoked,
+// or replaced by a newer grant for its shard) is fenced at once.
+func (m *Manager) leaseFencedLocked(workerID string, now time.Time) bool {
+	l := m.leases[workerID]
+	if l == nil || l.state == leaseReleased {
+		return true
+	}
+	return !now.Before(l.expiry.Add(m.fenceMargin))
 }
 
 // activeCountLocked is the number of active workers after admitting workerID.

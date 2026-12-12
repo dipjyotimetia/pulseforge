@@ -552,15 +552,19 @@ func (s *workerSession) setLease(controllerUnixNano int64) {
 	}
 }
 
-// leaseExpired reports whether the lease has run out on this host's clock.
-// The controller fails the slot over at that instant, so the worker must
-// not keep generating load past it.
+// leaseExpired reports whether the lease may have run out on this host's
+// clock. The controller refuses renewal from the expiry on and fails the
+// slot over soon after, so the worker must not keep generating load past
+// it. The measured offset is only good to half its round trip, so the
+// worker stops that much early rather than trust the estimate to the
+// nanosecond.
 func (s *workerSession) leaseExpired(now time.Time) bool {
 	exp := s.leaseUnix.Load()
 	if exp <= 0 {
 		return false
 	}
-	return now.UnixNano() >= toLocalClock(exp, s.clock.offset())
+	off, rtt, _ := s.clock.best()
+	return now.UnixNano() >= toLocalClock(exp, off)-int64(rtt/2)
 }
 
 // waitClock waits up to limit for the first clock sample.

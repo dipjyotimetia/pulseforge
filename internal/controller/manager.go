@@ -49,6 +49,9 @@ const (
 	// maxStartWait bounds how long a worker sleeps for a scheduled start, so a
 	// skewed controller clock cannot park a worker indefinitely.
 	maxStartWait = time.Minute
+	// workerStopSlack is how long a worker that has seen its lease run out
+	// may take to cancel its load. See fenceMargin.
+	workerStopSlack = 250 * time.Millisecond
 )
 
 // Errors the run lifecycle methods return, for callers that tell them
@@ -184,9 +187,12 @@ type Manager struct {
 	fleetVersion string
 	fleetData    []byte
 	maxSkew      time.Duration
-	joinNonce    string
-	allowPause   bool
-	gates        map[string]verdict.Gate
+	// fenceMargin is how long after a lease's expiry its slot stays with
+	// the old holder (see leaseFencedLocked).
+	fenceMargin time.Duration
+	joinNonce   string
+	allowPause  bool
+	gates       map[string]verdict.Gate
 	// interrupted is set by Interrupt: the fleet verdict is then invalid.
 	interrupted bool
 	// uploads is a semaphore on concurrent evidence uploads.
@@ -352,6 +358,12 @@ func New(opts Options) *Manager {
 		fence:         make(map[shardKey]uint64),
 		bundles:       make(map[string]storedEvidence),
 	}
+	// A worker compares its lease with the clock every leaseCheckEvery of
+	// its heartbeat, its clock may be off from ours by up to the skew bound
+	// the operator set, and it then needs a moment to cancel its load. Its
+	// slot is handed on only once all three have passed, so the old and the
+	// new holder never send the same share of the load at once.
+	m.fenceMargin = leaseCheckEvery(m.hbEvery) + max(m.maxSkew, 0) + workerStopSlack
 	m.log.Store(base)
 	return m
 }

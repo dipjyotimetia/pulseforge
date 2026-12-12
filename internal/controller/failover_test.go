@@ -120,6 +120,23 @@ func (f *fleet) upload(sub string, token uint64, b fakeBundle) *workerv0.UploadE
 	return up
 }
 
+// lapseAll makes every active lease run out an hour ago, well past the
+// fence margin, as if its worker died long before now on the manager's
+// real clock, and lets the manager notice. Expiring the leases at a future
+// instant instead would leave them unfenced for a Register that reads the
+// real clock.
+func lapseAll(m *Manager) {
+	past := time.Now().Add(-time.Hour)
+	m.mu.Lock()
+	for _, l := range m.leases {
+		if l.state == leaseActive {
+			l.expiry = past
+		}
+	}
+	m.mu.Unlock()
+	m.ExpireDue(time.Now())
+}
+
 func TestDeadWorkerSlotIsReassigned(t *testing.T) {
 	f := newFleet(t, testPlan("demo", int64(time.Minute), 1, 1), 2)
 	a, err := f.register("a")
@@ -141,7 +158,7 @@ func TestDeadWorkerSlotIsReassigned(t *testing.T) {
 	if up := f.upload("b", b.GetFencingToken(), fakeBundle{counters: map[string]uint64{"scheduled": 5}}); !up.GetAccepted() {
 		t.Fatalf("b upload %+v", up)
 	}
-	f.m.ExpireDue(time.Now().Add(time.Hour))
+	lapseAll(f.m)
 	if p := f.m.Progress(time.Now()); p.Registered != 1 || p.Uploaded != 1 {
 		t.Fatalf("progress %+v", p)
 	}

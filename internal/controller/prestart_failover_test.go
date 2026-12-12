@@ -18,7 +18,7 @@ func TestPreStartWorkerLossIsNotFailover(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a dies before the run starts; its lease lapses.
-	f.m.ExpireDue(time.Now().Add(time.Hour))
+	lapseAll(f.m)
 	rc, err := f.register("c") // replacement takes a's slot
 	if err != nil {
 		t.Fatal(err)

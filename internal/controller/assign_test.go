@@ -235,7 +235,7 @@ func TestFailoverKeepsClosedLoopShare(t *testing.T) {
 			t.Fatalf("%s upload %+v", sub, up)
 		}
 	}
-	f.m.ExpireDue(time.Now().Add(time.Hour))
+	lapseAll(f.m)
 	d, err := f.register("d")
 	if err != nil {
 		t.Fatalf("replacement: %v", err)
