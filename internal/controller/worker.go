@@ -271,17 +271,17 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	scenarios := append([]uint32(nil), binding.GetScenarioIndices()...)
 	hard := hardEndDuration(plan)
-	execCtx, execCancel := context.WithCancel(ctx)
+	// execCtx ends the load. When this worker may no longer generate load
+	// its cause is a *leaseLostError: the session gave up, or the lease
+	// ran out without a renewal (a network partition). The controller
+	// fails the slot over soon after expiry, so a worker that kept going
+	// would double the load on the target.
+	execCtx, execCancel := context.WithCancelCause(ctx)
 	watchDone := make(chan struct{})
 	defer func() {
-		execCancel()
+		execCancel(nil)
 		<-watchDone
 	}()
-	// leaseLost is set when this worker may no longer generate load: the
-	// session gave up, or the lease ran out without a renewal (a network
-	// partition). The controller fails the slot over at lease expiry, so
-	// a worker that kept going would double the load on the target.
-	var leaseLost atomic.Bool
 	go func() {
 		defer close(watchDone)
 		tick := time.NewTicker(leaseCheckEvery(interval))
@@ -289,18 +289,20 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 		for {
 			select {
 			case <-ctl.stopped:
-				execCancel()
+				execCancel(nil)
 				return
 			case <-sess.done:
-				leaseLost.Store(true)
-				execCancel()
+				reason := sess.err
+				if reason == nil {
+					reason = errors.New("session ended")
+				}
+				execCancel(&leaseLostError{reason: reason})
 				return
 			case <-execCtx.Done():
 				return
 			case now := <-tick.C:
 				if sess.leaseExpired(now) {
-					leaseLost.Store(true)
-					execCancel()
+					execCancel(&leaseLostError{reason: errors.New("lease expired without renewal")})
 					return
 				}
 			}
@@ -364,10 +366,10 @@ func RunWorker(ctx context.Context, addr string, plan *planv0.Plan, token string
 	}
 	execStart := time.Now()
 	summary, err := exec(execCtx, cfg)
-	if leaseLost.Load() {
+	if lost, ok := errors.AsType[*leaseLostError](context.Cause(execCtx)); ok {
 		logging.Event(log, slog.LevelError, evWorkerLeaseLost, "lease lost during the run; load stopped and evidence not uploaded",
-			slog.String("reason", sessErr(sess).Error()))
-		return fmt.Errorf("controller: lease lost during the run; load stopped and evidence not uploaded: %w", sessErr(sess))
+			slog.String("reason", lost.reason.Error()))
+		return fmt.Errorf("controller: lease lost during the run; load stopped and evidence not uploaded: %w", lost.reason)
 	}
 	if err != nil {
 		return fmt.Errorf("controller: execute: %w", err)
@@ -582,16 +584,12 @@ func (s *workerSession) waitClock(ctx context.Context, limit time.Duration) {
 	}
 }
 
-func sessErr(s *workerSession) error {
-	select {
-	case <-s.done:
-		if s.err != nil {
-			return s.err
-		}
-	default:
-	}
-	return errors.New("lease expired without renewal")
-}
+// leaseLostError is the cause RunWorker's load context is cancelled with
+// when the worker may no longer generate load; reason says why.
+type leaseLostError struct{ reason error }
+
+func (e *leaseLostError) Error() string { return "lease lost: " + e.reason.Error() }
+func (e *leaseLostError) Unwrap() error { return e.reason }
 
 // leaseCheckEvery is how often the worker compares its lease with the
 // clock: a quarter heartbeat, at least 50ms.
