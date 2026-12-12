@@ -297,6 +297,40 @@ func TestSecrets(t *testing.T) {
 	}
 }
 
+func TestFileResolverRejectsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.WriteFile(outside, []byte("leaked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "secrets")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "db")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	got, err := (FileResolver{Dir: dir}).Resolve(context.Background(), "secret://file/db")
+	if err == nil {
+		t.Fatalf("file resolver followed a symlink out of Dir and read %q", got)
+	}
+	if !strings.Contains(err.Error(), "rejected path") {
+		t.Fatalf("err = %v, want a rejected path error", err)
+	}
+
+	// A symlink that stays inside Dir still resolves.
+	if err := os.WriteFile(filepath.Join(dir, "real"), []byte("inside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = (FileResolver{Dir: dir}).Resolve(context.Background(), "secret://file/alias")
+	if err != nil || got != "inside" {
+		t.Fatalf("inside symlink resolve %q %v", got, err)
+	}
+}
+
 func TestTeardownAll(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

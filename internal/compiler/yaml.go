@@ -3,6 +3,8 @@ package compiler
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -150,12 +152,11 @@ func loadFile(path, display string, stack []string, root string, visit func(stri
 	if slices.Contains(stack, abs) {
 		return nil, nil, &cycleErr{path: abs}
 	}
-	if fi, err := os.Stat(path); err == nil && fi.Size() > MaxScenarioBytes {
-		return nil, nil, fmt.Errorf("compiler: %s is %d bytes, over the %d byte limit for a scenario file", path, fi.Size(), MaxScenarioBytes)
-	}
-	data, err := os.ReadFile(path)
+	// Includes (any file opened with a non-empty stack) are read through an
+	// os.Root so a symlink cannot lead outside the scenario root.
+	data, err := readScenarioFile(path, root, len(stack) > 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("compiler: read %s: %w", path, err)
+		return nil, nil, err
 	}
 	if len(data) > MaxScenarioBytes {
 		return nil, nil, fmt.Errorf("compiler: %s is over the %d byte limit for a scenario file", path, MaxScenarioBytes)
@@ -209,6 +210,65 @@ func loadFile(path, display string, stack []string, root string, visit func(stri
 	return stripKey(node, "includes"), nil, nil
 }
 
+// errIncludeEscapes marks an include that is lexically under the scenario
+// root but resolves outside it, through a symlink.
+var errIncludeEscapes = errors.New("include escapes the scenario root")
+
+// readScenarioFile opens path and reads at most one byte past
+// MaxScenarioBytes. When contained is set, path is opened relative to root
+// through os.OpenInRoot, which refuses symlinks that leave root.
+func readScenarioFile(path, root string, contained bool) ([]byte, error) {
+	var (
+		f   *os.File
+		err error
+	)
+	if contained {
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return nil, errIncludeEscapes
+		}
+		f, err = os.OpenInRoot(root, rel)
+		if err != nil {
+			if symlinkEscapes(root, path) {
+				return nil, errIncludeEscapes
+			}
+			if pe, ok := errors.AsType[*fs.PathError](err); ok {
+				pe.Op, pe.Path = "open", path
+			}
+		}
+	} else {
+		f, err = os.Open(path)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("compiler: read %s: %w", path, err)
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Size() > MaxScenarioBytes {
+		return nil, fmt.Errorf("compiler: %s is %d bytes, over the %d byte limit for a scenario file", path, fi.Size(), MaxScenarioBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxScenarioBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("compiler: read %s: %w", path, err)
+	}
+	return data, nil
+}
+
+// symlinkEscapes reports whether path, once symlinks are resolved, lies
+// outside root. It only picks the diagnostic: the read itself goes through
+// os.OpenInRoot, which enforces containment.
+func symlinkEscapes(root, path string) bool {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(realRoot, real)
+	return err != nil || !filepath.IsLocal(rel)
+}
+
 func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string, root string, visit func(string)) (*yNode, []Diagnostic, error) {
 	if inc.kind != ySeq {
 		return nil, []Diagnostic{{
@@ -252,6 +312,17 @@ func expandIncludes(inc *yNode, fromPath, fromDisplay string, stack []string, ro
 		child, d, err := loadFile(resolved, childDisplay, stack, root, visit)
 		diags = append(diags, d...)
 		if err != nil {
+			if errors.Is(err, errIncludeEscapes) {
+				diags = append(diags, Diagnostic{
+					Code:    "PF009",
+					Message: fmt.Sprintf("include %q escapes the scenario root", spec),
+					File:    item.file,
+					Field:   field,
+					Line:    posLine(item),
+					Column:  posCol(item),
+				})
+				return nil, diags, nil
+			}
 			if _, ok := errors.AsType[*cycleErr](err); ok {
 				diags = append(diags, Diagnostic{
 					Code:    "PF008",

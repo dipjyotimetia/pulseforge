@@ -411,6 +411,58 @@ func TestIncludeCannotEscapeRoot(t *testing.T) {
 	}
 }
 
+func TestIncludeSymlinkCannotEscapeRoot(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside.yaml")
+	if err := os.WriteFile(outside, []byte("name: leaked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "scenario")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link.yaml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	path := filepath.Join(root, "scenario.yaml")
+	body := []byte("name: t\nincludes: [\"link.yaml\"]\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - end: true\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, diags, err := Compile([]string{path}, Options{})
+	found := false
+	for _, d := range diags {
+		if strings.Contains(d.Error(), "escapes the scenario root") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("symlinked include outside the root was not rejected: diags %v err %v", diags, err)
+	}
+}
+
+func TestIncludeSymlinkInsideRootIsAllowed(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "parts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "parts", "base.yaml")
+	if err := os.WriteFile(target, []byte("seed: 7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("parts", "base.yaml"), filepath.Join(root, "link.yaml")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	path := filepath.Join(root, "scenario.yaml")
+	body := []byte("name: t\nincludes: [\"link.yaml\"]\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - end: true\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, diags, err := Compile([]string{path}, Options{}); err != nil || len(diags) != 0 {
+		t.Fatalf("diags %v err %v", diags, err)
+	}
+}
+
 func TestHardEndDurationKeepsDigestStable(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scenario.yaml")
