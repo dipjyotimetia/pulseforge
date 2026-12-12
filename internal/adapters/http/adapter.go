@@ -52,8 +52,8 @@ type Adapter struct {
 	// ends, so a sync.Map keeps requests off a shared lock.
 	sessions sync.Map // string -> http.CookieJar
 
-	pol atomic.Value // policy
-	tr  atomic.Value // *transports
+	pol atomic.Pointer[policy]
+	tr  atomic.Pointer[transports]
 
 	dnsMu sync.Mutex
 	dns   map[string]dnsEntry
@@ -169,7 +169,7 @@ func (e *policyError) Unwrap() error { return e.err }
 // New returns an HTTP adapter. Prepare must run before Execute.
 func New() *Adapter {
 	a := &Adapter{}
-	a.pol.Store(policy{
+	a.pol.Store(&policy{
 		allow:         netguard.Allowlist{},
 		synthetic:     true,
 		maxBody:       defaultMaxBody,
@@ -286,7 +286,7 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if old := a.transport(); old != nil {
 		old.CloseIdleConnections()
 	}
-	a.pol.Store(pol)
+	a.pol.Store(&pol)
 	a.tr.Store(trs)
 	return nil
 }
@@ -619,19 +619,15 @@ func (a *Adapter) jar(key string) http.CookieJar {
 }
 
 func (a *Adapter) policy() policy {
-	v := a.pol.Load()
-	if v == nil {
+	p := a.pol.Load()
+	if p == nil {
 		return policy{synthetic: true, maxBody: defaultMaxBody, allow: netguard.Allowlist{}}
 	}
-	return v.(policy)
+	return *p
 }
 
 func (a *Adapter) transport() *transports {
-	v := a.tr.Load()
-	if v == nil {
-		return nil
-	}
-	return v.(*transports)
+	return a.tr.Load()
 }
 
 func (p policy) allows(host string) bool {
