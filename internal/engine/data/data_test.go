@@ -380,6 +380,45 @@ func TestReloadDuringNext(t *testing.T) {
 	}
 }
 
+// Reload may run while sessions draw rows in cycle mode, where Next moves
+// the cursor. Reload used to copy each whole source, cursor included,
+// outside the lock to re-read its file, which -race reports.
+func TestReloadDuringNextCycle(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rows.csv"), []byte("id\n1\n2\n3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := &planv0.Plan{DataSources: []*planv0.DataSource{{
+		Location: "rows.csv", Format: "csv", SelectionMode: "cycle", PartitionRule: "shard",
+	}}}
+	s, err := Load(plan, dir, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 2000; i++ {
+			if _, err := s.Next(0); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		if err := s.Reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+	// The cursor survives the reloads: rows still come round in order.
+	first := mustRow(t, s, "id")
+	second := mustRow(t, s, "id")
+	if first == second {
+		t.Fatalf("cycle repeated row %q", first)
+	}
+}
+
 func TestFormatsAndModesMatchCompiler(t *testing.T) {
 	// compiler/lower.go keeps a copy of these lists.
 	if strings.Join(Formats, ",") != "csv,jsonl,generator" || strings.Join(Modes, ",") != "cycle,sequential,unique,random" {
