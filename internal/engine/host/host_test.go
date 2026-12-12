@@ -687,3 +687,58 @@ func TestAbandonedSidecarOpIsCancelled(t *testing.T) {
 		t.Fatal("the sidecar never got a Cancel frame")
 	}
 }
+
+// describeCounter is the echo sidecar with a slow Describe that counts its
+// calls.
+type describeCounter struct {
+	*echo.Server
+	calls atomic.Int32
+}
+
+func (d *describeCounter) Describe(ctx context.Context, req *adapterv0.DescribeRequest) (*adapterv0.AdapterDescriptor, error) {
+	d.calls.Add(1)
+	time.Sleep(20 * time.Millisecond)
+	return d.Server.Describe(ctx, req)
+}
+
+// The interaction shapes come from the Describe that Dial makes, so the
+// first ops of a run, however many start at once, do not each ask again.
+func TestConcurrentFirstOpsShareOneDescribe(t *testing.T) {
+	sock := shortSock("desc")
+	defer os.Remove(sock)
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	dc := &describeCounter{Server: echo.NewServer()}
+	adapterv0.RegisterAdapterServer(srv, dc)
+	go srv.Serve(lis)
+	t.Cleanup(srv.Stop)
+
+	h := host.New(host.Options{CreditWindow: 64})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := h.Dial(ctx, "echo", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	p, err := h.Port("echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ops = 32
+	var wg sync.WaitGroup
+	for i := range ops {
+		wg.Go(func() {
+			out, err := p.Execute(ctx, port.ExecuteRequest{OpID: uint64(i + 1), Kind: "echo", Payload: []byte("ping")})
+			if err != nil || out.GetStatus() != adapterv0.Status_OK {
+				t.Errorf("op %d: %s %v", i, out.GetStatus(), err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := dc.calls.Load(); n != 1 {
+		t.Fatalf("Describe called %d times for %d concurrent first ops, want 1 (Dial's)", n, ops)
+	}
+}

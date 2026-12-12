@@ -67,8 +67,10 @@ type adapter struct {
 	// takes work again.
 	prepared *prepareCall
 	sessions map[string]map[string]string
-	// shapes maps a sidecar's kinds to their interaction shapes, from
-	// Describe; nil until first needed.
+	// shapes maps a sidecar's kinds to their interaction shapes, from the
+	// Describe made when the current connection was dialled (Dial, Spawn
+	// or a restart). A restarted sidecar may be a different build, so
+	// restart replaces them with its own.
 	shapes map[string]string
 	// stderr keeps the tail of the sidecar's stderr and forwards a
 	// bounded amount of it.
@@ -360,7 +362,7 @@ func (a *adapter) executeSidecar(ctx context.Context, req port.ExecuteRequest) (
 	if !a.isHealthy() {
 		return faultOutcome(req, "adapter unhealthy", a.clock), nil
 	}
-	if a.shapeOf(ctx, req.Kind) == "Subscribe" {
+	if a.shapeOf(req.Kind) == "Subscribe" {
 		return a.executeSubscribe(ctx, req), nil
 	}
 	if err := a.acquire(ctx); err != nil {
@@ -689,7 +691,7 @@ func (a *adapter) restart() error {
 		killWait(cmd)
 		return err
 	}
-	conn, client, err := dialDescribeRetry(ctx, socket)
+	conn, client, shapes, err := dialDescribeRetry(ctx, socket)
 	if err != nil {
 		killWait(cmd)
 		return err
@@ -703,7 +705,6 @@ func (a *adapter) restart() error {
 		return fmt.Errorf("adapter %s restart: %w", a.name, err)
 	}
 	a.mu.Lock()
-	a.shapes = nil
 	if a.shuttingDown {
 		a.mu.Unlock()
 		_ = conn.Close()
@@ -712,6 +713,7 @@ func (a *adapter) restart() error {
 	}
 	a.conn = conn
 	a.client = client
+	a.shapes = shapes
 	a.cmd = cmd
 	a.healthy = true
 	a.mu.Unlock()
@@ -828,31 +830,14 @@ func (w *tailWriter) Tail() string {
 	return string(w.buf)
 }
 
-// shapeOf returns the interaction shape a sidecar declares for kind, asking
-// Describe once. Unknown kinds and failures read as "".
-func (a *adapter) shapeOf(ctx context.Context, kind string) string {
+// shapeOf returns the interaction shape a sidecar declares for kind, from
+// the Describe made when it was dialled. Unknown kinds read as "". It makes
+// no RPC: a Describe per op would put one round trip on every first op of
+// a burst, and a failed one could not be told from an unknown kind.
+func (a *adapter) shapeOf(kind string) string {
 	a.mu.Lock()
-	shapes := a.shapes
-	client := a.client
-	a.mu.Unlock()
-	if shapes == nil && client != nil {
-		dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		d, err := client.Describe(dctx, &adapterv0.DescribeRequest{})
-		cancel()
-		if err != nil {
-			return ""
-		}
-		shapes = make(map[string]string, len(d.GetKinds()))
-		for _, k := range d.GetKinds() {
-			shapes[k.GetName()] = k.GetInteractionShape()
-		}
-		a.mu.Lock()
-		if a.client == client {
-			a.shapes = shapes
-		}
-		a.mu.Unlock()
-	}
-	return shapes[kind]
+	defer a.mu.Unlock()
+	return a.shapes[kind]
 }
 
 // subscribePayload is a Subscribe-shaped op: read count events (default 1)
