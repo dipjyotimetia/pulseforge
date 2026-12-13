@@ -104,6 +104,7 @@ Used by `pulseforge controller` and the controller inside `pulseforge local`.
 | `run.paused` / `run.resumed` | info | Operator pause or resume | `allow_pause` (paused) |
 | `run.aborted` | warn | The run was aborted | |
 | `run.interrupted` | warn | SIGINT/SIGTERM: load stopped, evidence being collected | `workers` |
+| `run.worker_lost` | error | strict execution: a worker was lost after start, so the load stopped and the verdict is invalid | `lost_slots`, `workers` |
 | `run.failed` | error | The run was marked failed | |
 | `run.finalizing` | info | The hard end passed; waiting for uploads | `hard_end` |
 | `upload.received` | info | A worker's evidence was stored | `worker_id`, `bytes`, `fence`, `sha256`, `store_ms` |

@@ -287,6 +287,7 @@ type finishInput struct {
 	gates         map[string]verdict.Gate
 	allowPause    bool
 	wasPaused     bool
+	workerLost    bool
 	interrupted   bool
 	maxSkew       time.Duration
 	runID         string
@@ -348,6 +349,7 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		gates:         m.gates,
 		allowPause:    m.allowPause,
 		wasPaused:     m.wasPaused,
+		workerLost:    m.workerLost,
 		interrupted:   m.interrupted,
 		maxSkew:       m.maxSkew,
 		runID:         m.runID,
@@ -424,6 +426,16 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 				Signal: "run_interrupted", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
 			})
 		}
+		report.Invalid = true
+		report.ExitCode = 2
+		report.ObjectiveFail = false
+	}
+	if in.workerLost {
+		// A strict run stopped when a worker that was sending load was
+		// lost: the fleet sent less than the plan, whatever the rest shows.
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal: "worker_lost", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
+		})
 		report.Invalid = true
 		report.ExitCode = 2
 		report.ObjectiveFail = false

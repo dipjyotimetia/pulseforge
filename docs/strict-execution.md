@@ -10,12 +10,10 @@ no service, database, broker, operator or CRD.
 It is opt-in. Without `--strict` / `--execution-id`, `provision`,
 `controller`, `worker` and `local` behave exactly as before.
 
-Status (issue #31): this is the first slice, immutable executions and
-recoverable evidence. Stopping the fleet when a worker is lost after start
-(slice 2) and a prepared-start barrier (slice 3) are not in yet; until then
-a post-start worker loss still makes the verdict invalid through
-`worker_failover`, as in every run, but healthy workers keep running to the
-hard end. Kind and GKE acceptance runs are still to do.
+Status (issue #31): slices 1 and 2 are in: immutable executions with
+recoverable evidence, and stopping the fleet when a worker is lost after
+start. A prepared-start barrier (slice 3) is not in yet. Kind and GKE
+acceptance runs are still to do.
 
 ## Quick start
 
@@ -56,6 +54,17 @@ kubectl create -f run.yaml                # create-only, never apply
 | Uploaded bundles | the latest upload of a worker replaces the earlier one | the first accepted bundle of a slot is committed with a receipt and never replaced |
 | Result | the controller's exit code and `merged/summary.json` | `final.json`, verified by `pulseforge collect` |
 | Correlator Deployment | `--correlator` | refused for now: workers use a local correlator, so external callbacks cannot reach them |
+| Worker lost after start | its slot fails over to a replacement; the verdict is invalid (`worker_failover`) | no replacement: the controller stops every other worker at once, stops waiting for the lost slot and commits an invalid verdict (`worker_lost`) |
+| Worker Job retries | a retry per replica, and pods lost to a node drain are replaced | none (`backoffLimit: 0`, no disruption exception) |
+
+The controller notices a lost worker from its lease alone, when it runs out
+without a renewal (`--lease-ttl`), so no replacement has to register first.
+New dispatch on the healthy workers stops at their next heartbeat after
+that; ops already in flight finish or are cut by the worker's own stop. The
+lost worker stops its own load when it sees its lease lapse. A worker whose
+lease runs out after it uploaded, or after the hard end, is not a loss: a
+missing upload then follows the `--finish-grace` rule and the verdict is
+invalid as `missing_worker_evidence`.
 
 ## The evidence directory
 
@@ -115,8 +124,6 @@ without durable evidence.
 
 ## Not in this slice
 
-- Stopping new load as soon as a worker is lost after start, and the
-  strict worker Job settings (no retries, no disruption exception).
 - A readiness barrier before the common start.
 - The provider-neutral execution contract and the serverless profiles
   (Cloud Run Jobs, AWS Batch on Fargate, Azure Container Apps Jobs).

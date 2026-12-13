@@ -567,7 +567,9 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 	}
 	p = mgr.Progress(time.Now())
 	fmt.Fprintf(out, "started %d workers; hard end %s\n", p.Slots, p.Deadline.Format(time.RFC3339))
-	p, ok, err = poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded+lost() >= p.Slots })
+	// A strict run that lost a worker stops at once: the lost slots'
+	// uploads never come, so stop waiting when the rest are in.
+	p, ok, err = poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded+p.Lost+lost() >= p.Slots })
 	if err != nil {
 		return abort(err)
 	}

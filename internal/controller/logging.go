@@ -20,6 +20,7 @@ const (
 	evRunResumed        = "run.resumed"
 	evRunAborted        = "run.aborted"
 	evRunInterrupted    = "run.interrupted"
+	evRunWorkerLost     = "run.worker_lost"
 	evRunFailed         = "run.failed"
 	evRunFinalizing     = "run.finalizing"
 	evRunFinished       = "run.finished"

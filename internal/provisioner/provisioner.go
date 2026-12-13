@@ -619,21 +619,30 @@ func (r *run) controllerJob(w wiring) object {
 }
 
 func (r *run) workerJob(w wiring) object {
+	// A pod lost to a node drain or preemption is replaced without using up
+	// the backoff budget meant for crashes.
+	backoff := r.res.Replicas
+	failurePolicy := &podFailurePolicy{Rules: []podFailureRule{{
+		Action:          "Ignore",
+		OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}},
+	}}}
+	if r.in.ExecutionID != "" {
+		// A strict execution never replaces a worker: the controller
+		// refuses a started slot to a newcomer and stops the run when a
+		// worker is lost, so a retried pod would only be refused.
+		backoff = 0
+		failurePolicy = nil
+	}
 	return object{
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.workerName, r.ns, r.id, "worker"),
 		Spec: jobSpec{
 			Parallelism:             new(r.res.Replicas),
 			Completions:             new(r.res.Replicas),
-			BackoffLimit:            new(r.res.Replicas),
+			BackoffLimit:            new(backoff),
 			ActiveDeadlineSeconds:   r.deadline,
 			TTLSecondsAfterFinished: new(workerTTL),
-			// A pod lost to a node drain or preemption is replaced
-			// without using up the backoff budget meant for crashes.
-			PodFailurePolicy: &podFailurePolicy{Rules: []podFailureRule{{
-				Action:          "Ignore",
-				OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}},
-			}}},
+			PodFailurePolicy:        failurePolicy,
 			Template: podTemplate{
 				Metadata: podMeta{Labels: selectorLabels(r.id, "worker"), Annotations: podAnnotations()},
 				Spec: r.scheduling().apply(podSpec{
