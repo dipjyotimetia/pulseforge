@@ -2,10 +2,12 @@ package run
 
 import (
 	"slices"
+	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 )
 
@@ -43,6 +45,39 @@ type windowSeries struct {
 // build strings per op.
 type countKeys struct {
 	total, errors string
+	// good are the series' latency SLO thresholds: an op that succeeded
+	// within one adds to its counter (slo.GoodKey), so the SLO reads the
+	// exact number of good events rather than a bound from the histogram,
+	// which holds failed ops too.
+	good []sloGood
+}
+
+type sloGood struct {
+	limit int64
+	key   string
+}
+
+// addSLO makes the series count successes within limit.
+func (k *countKeys) addSLO(series string, limit int64) {
+	key := slo.GoodKey(series, time.Duration(limit))
+	for _, g := range k.good {
+		if g.key == key {
+			return
+		}
+	}
+	k.good = append(k.good, sloGood{limit: limit, key: key})
+}
+
+// countGood adds one timed op to the series' SLO counters. A failed or
+// slow op adds zero, so the counter exists once the series has an op.
+func countGood(tx record.Tx, keys countKeys, v int64, ok bool) {
+	for _, g := range keys.good {
+		if ok && v <= g.limit {
+			tx.Add(g.key, 1)
+		} else {
+			tx.Add(g.key, 0)
+		}
+	}
 }
 
 func countKeysFor(series string) countKeys {
@@ -95,6 +130,11 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 	}
 	for _, th := range plan.GetThresholds() {
 		id := th.GetMetricId()
+		if int(id) < len(series) && series[id] != nil {
+			if spec, ok := slo.Parse(th.GetStatistic()); ok && spec.SLI == slo.Latency && th.GetWindow() == "" {
+				series[id].keys.addSLO(series[id].key, int64(spec.Threshold))
+			}
+		}
 		if th.GetWindow() == "" || int(id) >= len(series) {
 			continue
 		}
@@ -124,6 +164,13 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 		}
 		if !dup {
 			ms.windows = append(ms.windows, windowSeries{series: name, keys: countKeysFor(name), win: w})
+		}
+		if spec, ok := slo.Parse(th.GetStatistic()); ok && spec.SLI == slo.Latency {
+			for i := range ms.windows {
+				if ms.windows[i].series == name {
+					ms.windows[i].keys.addSLO(name, int64(spec.Threshold))
+				}
+			}
 		}
 	}
 	bound := false

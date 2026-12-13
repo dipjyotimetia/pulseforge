@@ -59,12 +59,21 @@ kubectl create -f run.yaml                # create-only, never apply
 
 The controller notices a lost worker from its lease alone, when it runs out
 without a renewal (`--lease-ttl`), so no replacement has to register first.
-New dispatch on the healthy workers stops at their next heartbeat after
-that; ops already in flight finish or are cut by the worker's own stop. The
-lost worker stops its own load when it sees its lease lapse. A worker whose
-lease runs out after it uploaded, or after the hard end, is not a loss: a
-missing upload then follows the `--finish-grace` rule and the verdict is
-invalid as `missing_worker_evidence`.
+The healthy workers get an AbortScenario at once, and every heartbeat
+answer after that repeats it as Stop, so a worker that missed the frame
+still stops; ops already in flight finish or are cut by the worker's own
+stop. The lost worker stops its own load when it sees its lease lapse.
+
+Not a loss:
+
+- a lease that runs out after the worker uploaded, or while its upload is
+  being written to the evidence volume;
+- a lease that runs out after the hard end (in the graceful stop), even
+  before the controller has moved the run to finalizing. A missing upload
+  then follows the `--finish-grace` rule and the verdict is invalid as
+  `missing_worker_evidence`.
+
+An interrupted run (SIGINT) stops waiting for lost slots at once.
 
 ## The evidence directory
 

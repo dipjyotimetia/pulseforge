@@ -18,7 +18,7 @@ by its name in the plan and the kinds its `Describe` offers.
 name: orders-load
 seed: 1
 hardEnd: 5m
-allowHosts: [spanner.googleapis.com]
+allowHosts: [127.0.0.1]   # HTTP targets; the adapter's own connections are not covered
 
 adapters:
   orders-db:                              # the name ops use: op: orders-db
@@ -49,12 +49,24 @@ slos:
 ```
 
 - The name is lowercase letters, digits, `_` or `-` (at most 32 bytes) and
-  cannot be a built-in adapter's.
-- `options` values are scalars. A `secret://` value is resolved by the
-  engine and reaches the adapter in `PrepareRequest.secrets`, never in its
-  config, the plan or the evidence.
+  cannot be a built-in adapter's. If the plan lists `capabilities:`, a
+  built-in adapter (such as `http`) must come before it.
+- `command` is the program and its arguments. A program with a `/` is
+  relative to the plan's directory; a bare name is looked up on `PATH`.
+  The engine adds `-socket <path>`: the adapter serves the contract on that
+  unix socket. A relative `socket` is also relative to the plan's directory.
+- `kinds` is optional. When set, the compiler refuses an op with another
+  kind. Every op on the adapter needs a `kind`.
+- `options` values are scalars, passed to the adapter's `Prepare` as text.
+  A `secret://` value is resolved by the engine and reaches the adapter in
+  `PrepareRequest.secrets`, never in its config, the plan or the evidence.
+  Names starting with `pf.`, and the settings the run passes to every
+  adapter, are reserved: `Prepare` also receives `allow_hosts`, `lab`,
+  `synthetic`, `max_idle_per_host` and `default_timeout` (from
+  `defaultTimeout`).
 - An op's `payload` is sent as JSON exactly as written (templates
-  rendered). The engine adds nothing to it.
+  rendered), plus a `url` field (empty unless the step sets `url`). The
+  engine adds no headers.
 - Ops on a declared adapter are routed by adapter, so its kind names are its
   own: a database's `query` never reaches Temporal.
 - Before any load, the run checks that the adapter offers every kind the
@@ -71,17 +83,42 @@ pulseforge adapters add --lock adapters.lock orders-db bin/pulseforge-sql
 pulseforge adapters verify --lock adapters.lock orders-db bin/pulseforge-sql
 ```
 
-An unpinned binary is refused (a `--lab` run allows it, with a warning). A
-binary whose digest differs from the pin is always refused. The binary, its
-digest and the kinds it offered are recorded in the evidence bundle's
-`adapters.json`.
+- An unpinned binary is refused before any load (exit 3); a `--lab` run
+  allows it, with a warning. A binary whose digest differs from the pin is
+  always refused.
+- The run copies the program into a directory private to the run, checks
+  the copy's digest and starts the copy, and a restart after a crash
+  starts the same copy. Replacing the file after the check changes nothing.
+  Because the copy runs from elsewhere, an adapter must not load files
+  relative to its own location; pass their paths as arguments.
+- The pin covers the program (the first entry of `command`), not its
+  arguments or what it loads: pinning `python3` does not pin the script it
+  runs. Pin a self-contained binary.
+- The lock lives beside the plan, so it proves the binary is the one that
+  was pinned, not that the plan itself is trusted. Review plans like code.
+- The binary, its digest and the kinds it offered are recorded in the
+  evidence bundle's `adapters.json`.
 
 A `socket` adapter is not started by pulseforge, so it is not pinned: use it
 for an adapter you run yourself (a container beside the worker, a debugger).
 
-In a distributed run each worker starts its own copy of the adapter, so the
-binary and `adapters.lock` must be in the worker's plan directory (for
-Kubernetes, in the worker image or a mounted volume).
+**What a sidecar can reach.** The adapter inherits the run's environment
+without the engine's own `PULSEFORGE_*` variables, so a cloud SDK finds its
+usual credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_*`, `AZURE_*`, a
+workload identity) and emulator settings. Its own network connections are
+outside pulseforge's allowlist: the engine passes `allow_hosts` to
+`Prepare`, and enforcing it is the adapter's job (`pkg/sqladapter` does
+not, as a DSN's host is driver-specific). The database it reaches is the
+one its options name.
+
+**Distributed runs.** Each worker starts its own copy of the adapter, so
+every worker needs the binary at the same path, and `adapters.lock` beside
+the plan. On Kubernetes, `pulseforge provision` ships `adapters.lock` in the
+scenario ConfigMap with the plan; build the adapter into the worker image
+and name it by absolute path or `PATH` in `command` (a `./bin/...` path
+would point into the ConfigMap, which holds no binaries). With
+`pulseforge local --remote`, copy the binary and the lock to each machine
+with the scenario files.
 
 ## Databases: pkg/sqladapter
 
@@ -102,10 +139,13 @@ ClickHouse, Databricks, SQLite) is one more blank import and a name in its
 `drivers` list.
 
 ```sh
-cd extensions/sql-adapter && go build -o bin/pulseforge-sql .
+# from the repository root; put the binary where the plan's command points
+(cd extensions/sql-adapter && go build -o ../../plans/bin/pulseforge-sql .)
+pulseforge adapters add --lock plans/adapters.lock orders-db plans/bin/pulseforge-sql
 ```
 
-Options: `driver` and `dsn` (required), `max_open_conns`, `max_idle_conns`
+Options: `driver` and `dsn` (required), `max_open_conns` (default 0, no
+limit: set it below the database's connection limit), `max_idle_conns`
 (default 64, so a load test does not reconnect between ops),
 `conn_max_lifetime`, `conn_max_idle_time`, `max_rows` (rows kept in
 captures, default 100) and `ping: false` to skip the connection check.
@@ -119,7 +159,9 @@ captures, default 100) and `ping: false` to skip the connection check.
 `args` is a list (positional) or a mapping (named). Templates render as
 strings, so a templated number in a strictly typed database needs its type:
 `{int: '{{0}}'}`, also `float`, `bool`, `string`, `bytes` (base64), `time`
-(RFC 3339) and `{null: true}`.
+(RFC 3339) and `{null: true}`. Column values come back as JSON: bytes as
+text (base64 when not UTF-8), times in RFC 3339, NaN and infinities as
+strings.
 
 Every row of a query is read, so its latency includes the transfer. Phases:
 `blocked` (waiting for a pooled connection, a sign the pool is too small),

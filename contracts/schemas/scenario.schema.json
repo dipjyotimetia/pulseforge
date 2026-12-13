@@ -46,7 +46,7 @@
     "hooks": { "$ref": "#/$defs/hooks" },
     "slos": {
       "type": "array",
-      "description": "Service level objectives: each is judged like a threshold (an SLA gate unless enforce is false) and reported with its error budget and burn rate. See docs/reporting.md.",
+      "description": "Service level objectives: each is judged like a threshold (an SLA gate unless enforce is false) and reported with its error budget and burn rate. See docs/guide.md (SLOs, error budgets and burn rate) and docs/reporting.md.",
       "items": { "$ref": "#/$defs/slo" }
     },
     "adapters": {
@@ -72,10 +72,11 @@
               },
               "oneOf": [{ "required": ["command"] }, { "required": ["socket"] }]
             },
-            "kinds": { "type": "array", "items": { "type": "string" } },
+            "kinds": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "defaultTimeout": { "type": "string" },
             "options": {
               "type": "object",
+              "propertyNames": { "pattern": "^(?!pf\\.)[A-Za-z0-9_.-]{1,64}$" },
               "additionalProperties": { "type": ["string", "number", "boolean"] }
             }
           }

@@ -51,9 +51,13 @@ func ValidName(name string) bool { return nameRE.MatchString(name) }
 
 var optionKeyRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
+// EngineOptions are the settings the run passes to every adapter's
+// Prepare. A declared adapter's options cannot override them.
+var EngineOptions = []string{"allow_hosts", "lab", "synthetic", "max_idle_per_host", "captures", "default_timeout"}
+
 // ValidOptionKey reports whether key can be a declared adapter's option.
 func ValidOptionKey(key string) bool {
-	return optionKeyRE.MatchString(key) && !strings.HasPrefix(key, ReservedPrefix)
+	return optionKeyRE.MatchString(key) && !strings.HasPrefix(key, ReservedPrefix) && !slices.Contains(EngineOptions, key)
 }
 
 // Sidecar is one declared adapter, as the plan carries it.
@@ -93,6 +97,10 @@ func FromPlan(plan *planv0.Plan) ([]Sidecar, error) {
 		}
 		if !ValidName(s.Name) || IsBuiltin(s.Name) {
 			return nil, fmt.Errorf("adapter %q cannot be a sidecar name", s.Name)
+		}
+		if s.ID == 0 {
+			// Steps that name no adapter (streams) carry adapter id 0.
+			return nil, fmt.Errorf("adapter %s: a sidecar cannot be the plan's first capability", s.Name)
 		}
 		out = append(out, s)
 	}

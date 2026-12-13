@@ -20,6 +20,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 )
 
 // SLI kinds.
@@ -150,11 +151,22 @@ func Count(spec Spec, series string, src Source) (good, valid uint64) {
 	if spec.SLI != Latency {
 		return valid - bad, valid
 	}
+	if n, ok := src.Counters[GoodKey(series, spec.Threshold)]; ok {
+		// Recorded by the run: ops that succeeded within the threshold.
+		return min(n, valid), valid
+	}
+	// Evidence from before that counter: a lower bound from the histogram.
 	within := WithinCount(src.Histograms[hist], spec.Threshold)
 	if within <= bad {
 		return 0, valid
 	}
 	return min(within-bad, valid), valid
+}
+
+// GoodKey is the counter of a series' operations that succeeded within
+// limit, which a run records for each latency SLO.
+func GoodKey(series string, limit time.Duration) string {
+	return series + ".slo_good." + strconv.FormatInt(int64(limit), 10)
 }
 
 // WithinCount is how many of h's samples are certainly at or under limit:
@@ -212,4 +224,35 @@ func ScopeLabel(series string) string {
 // as it needs: 0.999 is "99.9%", 0.99 "99%".
 func FormatObjective(f float64) string {
 	return strconv.FormatFloat(math.Round(f*1e8)/1e6, 'f', -1, 64) + "%"
+}
+
+// UncoveredFailures is how many failed journeys should fail the run on
+// their own. Without SLOs any failed journey fails a passing run (exit 1).
+// An SLO declares how many failures a scenario may have, its error budget,
+// so the failed journeys of a scenario with an SLO (on the scenario or on
+// one of its steps, enforced or report-only) are judged by that SLO and do
+// not fail the run by themselves. Failed journeys of other scenarios still
+// do. failed is the run's total; counters hold journeys.<scenario>.failed.
+func UncoveredFailures(plan *planv0.Plan, counters map[string]uint64, failed uint64) uint64 {
+	covered := map[string]bool{}
+	metrics := plan.GetMetrics()
+	for _, th := range plan.GetThresholds() {
+		if !IsStatistic(th.GetStatistic()) {
+			continue
+		}
+		if id := int(th.GetMetricId()); id < len(metrics) && metrics[id] != nil {
+			covered[metrics[id].GetScenario()] = true
+		}
+	}
+	if len(covered) == 0 {
+		return failed
+	}
+	var tolerated uint64
+	for scen := range covered {
+		tolerated += counters["journeys."+scen+".failed"]
+	}
+	if tolerated >= failed {
+		return 0
+	}
+	return failed - tolerated
 }

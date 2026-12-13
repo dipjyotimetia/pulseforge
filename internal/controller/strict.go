@@ -316,8 +316,12 @@ func (m *Manager) uploadStrict(req *workerv0.UploadEvidenceRequest) (*workerv0.U
 		Size:              int64(len(body)),
 		CommittedUnixNano: m.now().UnixNano(),
 	}
+	m.slots[slot].committing = true
 	m.unlock()
 	if err := m.commitBundle(rec, body); err != nil {
+		m.mu.Lock()
+		m.slots[slot].committing = false
+		m.unlock()
 		if errors.Is(err, errSlotConflict) {
 			return rejected(err.Error())
 		}
@@ -333,6 +337,7 @@ func (m *Manager) uploadStrict(req *workerv0.UploadEvidenceRequest) (*workerv0.U
 	m.receipts[slot] = rec
 	m.bundles[w.id] = ev
 	m.slots[slot].uploaded = true
+	m.slots[slot].committing = false
 	return accepted, nil
 }
 

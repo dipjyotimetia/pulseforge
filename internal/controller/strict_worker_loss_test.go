@@ -127,3 +127,74 @@ func TestLegacyWorkerLossDoesNotStopTheRun(t *testing.T) {
 		t.Fatalf("legacy replacement refused: %v", err)
 	}
 }
+
+// After a worker loss, heartbeat answers keep telling the rest of the
+// fleet to stop, so a worker that missed the AbortScenario frame does not
+// load the target until the hard end.
+func TestStrictWorkerLossHeartbeatsSayStop(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xstop", 2)
+	r.register("a")
+	r.register("b")
+	if err := r.m.Start(operator(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	lapse(r.m, "a")
+	if err := r.m.Tick(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.m.mu.Lock()
+	ack := &workerv0.HeartbeatAck{}
+	r.m.desiredStateLocked(r.m.workers["b"], ack)
+	r.m.mu.Unlock()
+	if !ack.GetStop() || ack.GetStart() != nil {
+		t.Fatalf("heartbeat ack after a loss: stop %v start %v, want stop and no start", ack.GetStop(), ack.GetStart())
+	}
+}
+
+// A lease that runs out after the hard end, before Tick has moved the run
+// to finalizing, is a missing upload (finish-grace rule), not a loss that
+// aborts the fleet's graceful stop.
+func TestStrictLeaseLapseAfterHardEndIsNotALoss(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xlate", 2)
+	r.register("a")
+	r.register("b")
+	if err := r.m.Start(operator(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	lapse(r.m, "a")
+	r.m.mu.Lock()
+	after := r.m.startAt.Add(r.m.hardEnd + 500*time.Millisecond)
+	r.m.mu.Unlock()
+	if err := r.m.Tick(after); err != nil {
+		t.Fatal(err)
+	}
+	p := r.m.Progress(after)
+	r.m.mu.Lock()
+	lost := r.m.workerLost
+	r.m.mu.Unlock()
+	if p.Lost != 0 || lost || p.Phase != PhaseFinalizing {
+		t.Fatalf("lapse after the hard end: lost %d workerLost %v phase %s, want 0, false, finalizing", p.Lost, lost, p.Phase)
+	}
+}
+
+// A slot whose upload is being written to disk is not lost when its lease
+// runs out meanwhile: its evidence is arriving.
+func TestStrictCommittingUploadIsNotALoss(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xcommit", 2)
+	r.register("a")
+	r.register("b")
+	if err := r.m.Start(operator(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	r.m.mu.Lock()
+	slot := r.m.workers["a"].slot
+	r.m.slots[slot].committing = true
+	r.m.mu.Unlock()
+	lapse(r.m, "a")
+	if err := r.m.Tick(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.m.Progress(time.Now()); p.Lost != 0 || p.Phase != PhaseRunning {
+		t.Fatalf("committing slot: lost %d phase %s, want 0 and running", p.Lost, p.Phase)
+	}
+}

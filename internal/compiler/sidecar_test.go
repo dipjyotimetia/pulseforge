@@ -77,6 +77,7 @@ func TestSidecarAdapterErrors(t *testing.T) {
 		{"op without kind", "  orders-db: {sidecar: {socket: /s}}\n",
 			"scenarios:\n  - name: s\n    workload: closed:1\n    slots: 1\n    steps:\n      - {name: q, op: orders-db, payload: {sql: x}}\n      - end: true\n", "needs a kind"},
 		{"undeclared adapter", "  http: {http2: true}\n", sidecarSteps, `unknown adapter "orders-db"`},
+		{"engine option", "  orders-db: {sidecar: {socket: /s}, options: {allow_hosts: '*'}}\n", sidecarSteps, "set by the run"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, diags := compileSrc(t, adaptersHead+"adapters:\n"+tc.block+tc.steps)
@@ -91,5 +92,19 @@ func TestSidecarAdapterErrors(t *testing.T) {
 				t.Fatalf("diagnostics %s, want %q", all, tc.want)
 			}
 		})
+	}
+}
+
+// Stream steps name no adapter and carry adapter id 0, so a sidecar may
+// not be the first capability: the streams would be routed to it.
+func TestSidecarCannotBeFirstCapability(t *testing.T) {
+	src := adaptersHead + "capabilities:\n  - adapter: orders-db\n  - adapter: http\nadapters:\n  orders-db: {sidecar: {socket: /s}}\n" + sidecarSteps
+	_, diags := compileSrc(t, src)
+	all := ""
+	for _, d := range diags {
+		all += d.Error()
+	}
+	if !strings.Contains(all, "first entry of capabilities") {
+		t.Fatalf("diagnostics %q", all)
 	}
 }

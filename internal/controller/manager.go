@@ -291,6 +291,10 @@ type slotState struct {
 	// lost marks a strict run's slot whose holder's lease ran out after
 	// Start, before it uploaded. Its evidence will not come.
 	lost bool
+	// committing is set while the slot's upload is being written to disk,
+	// with the lock released. The lease may run out meanwhile; the
+	// evidence is arriving, so that is not a loss.
+	committing bool
 }
 
 type workerState struct {
@@ -699,10 +703,16 @@ func (m *Manager) stopOnWorkerLossLocked(now time.Time) {
 		// rule, and an uploaded worker shutting down is not a loss.
 		return
 	}
+	if now.After(m.startAt.Add(m.hardEnd)) {
+		// The hard end has passed but Tick has not moved the run to
+		// finalizing yet: a lease that runs out in the graceful stop is a
+		// missing upload, not a loss that aborts the rest of the fleet.
+		return
+	}
 	var lost []int
 	for i := range m.slots {
 		sl := &m.slots[i]
-		if sl.holder == "" || sl.uploaded || sl.lost || !m.leaseDeadLocked(sl.holder, now) {
+		if sl.holder == "" || sl.uploaded || sl.committing || sl.lost || !m.leaseDeadLocked(sl.holder, now) {
 			continue
 		}
 		sl.lost = true
@@ -1043,9 +1053,9 @@ func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []deli
 // effect within one heartbeat.
 func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck) {
 	ack.StateVersion = m.stateVersion
-	if m.interrupted {
-		// Interrupt sent AbortScenario; repeat it as Stop so a worker
-		// that lost the frame stops its load too.
+	if m.interrupted || m.workerLost {
+		// Interrupt (or a strict worker loss) sent AbortScenario; repeat
+		// it as Stop so a worker that lost the frame stops its load too.
 		ack.Stop = true
 		return
 	}

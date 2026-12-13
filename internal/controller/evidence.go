@@ -18,6 +18,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 	runsummary "github.com/dipjyotimetia/pulseforge/internal/engine/summary"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
@@ -626,7 +627,7 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 	switch {
 	case report.Invalid:
 		report.ExitCode = 2
-	case report.ExitCode == 0 && journeys.GetJourneysFailed() > 0:
+	case report.ExitCode == 0 && slo.UncoveredFailures(plan, counters, journeys.GetJourneysFailed()) > 0:
 		report.ExitCode = 1
 		report.ObjectiveFail = true
 	}

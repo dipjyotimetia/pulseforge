@@ -2,7 +2,10 @@ package run
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
@@ -61,11 +64,50 @@ func TestSLOsJudgedAndReported(t *testing.T) {
 	if j := s.SLOs[byName["shop-journeys"]]; !j.Met || j.Valid == 0 || j.Scope != "shop journeys" {
 		t.Fatalf("shop-journeys %+v", j)
 	}
+	// The run counts ops that succeeded within each latency SLO's
+	// threshold: pay never did (60ms against 20ms).
+	if n, ok := sum.Counters["shop.pay.latency_nano.slo_good.20000000"]; !ok || n != 0 {
+		t.Fatalf("slo_good counter %d present %v, want 0 and present", n, ok)
+	}
 	// The report-only SLO missed too, but its record passes.
 	for i := range sum.Report.Objectives {
 		o := &sum.Report.Objectives[i]
 		if o.Statistic == "slo-report:latency:20000000:pay-fast-report" && !o.Passed {
 			t.Fatalf("report-only objective failed the gate: observed %v", o.Observed)
 		}
+	}
+}
+
+// An SLO is the scenario's error budget: failures within it do not fail
+// the run, while the same failures without an SLO do (exit 1).
+func TestSLOErrorBudgetToleratesFailures(t *testing.T) {
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if n.Add(1)%10 == 0 {
+			w.WriteHeader(http.StatusInternalServerError) // 10% fail
+		}
+	}))
+	t.Cleanup(srv.Close)
+	src := "name: budget\nseed: 1\nhardEnd: 2s\nallowHosts: [127.0.0.1]\nscenarios:\n" +
+		"  - name: shop\n    workload: constant:20/s\n    overload: Drop\n    slots: 1\n    steps:\n" +
+		"      - {name: pay, op: http, kind: get, url: '" + srv.URL + "/pay', expectStatus: [200]}\n      - end: true\n"
+	run := func(src string) Summary {
+		t.Helper()
+		sum, err := Execute(context.Background(), Config{Plan: compileYAML(t, src), OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	if sum := run(src); sum.ExitCode != 1 || sum.Failed == 0 {
+		t.Fatalf("no SLO: exit %d failed %d, want 1 with failures", sum.ExitCode, sum.Failed)
+	}
+	sum := run(src + "slos:\n  - {name: pay-ok, scenario: shop, step: pay, sli: availability, objective: 80%}\n")
+	if sum.Failed == 0 || sum.ExitCode != 0 {
+		t.Fatalf("within budget: exit %d failed %d, want 0 with failures (the SLO judges them)", sum.ExitCode, sum.Failed)
+	}
+	sum = run(src + "slos:\n  - {name: pay-ok, scenario: shop, step: pay, sli: availability, objective: 99%}\n")
+	if sum.ExitCode != 1 {
+		t.Fatalf("budget overspent: exit %d, want 1", sum.ExitCode)
 	}
 }

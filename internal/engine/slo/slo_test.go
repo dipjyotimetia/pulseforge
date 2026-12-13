@@ -1,6 +1,7 @@
 package slo
 
 import (
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"testing"
 	"time"
 
@@ -114,8 +115,25 @@ func TestEvaluateBudgetAndBurn(t *testing.T) {
 			fast = a
 		}
 	}
-	if !fast.Fired || fast.LongS != 10 || fast.ShortS != 1 || fast.Peak < 14.4 {
+	if !fast.Fired || fast.LongS != 3 || fast.ShortS != 1 || fast.Peak < 14.4 {
 		t.Fatalf("fast alert %+v", fast)
+	}
+
+	// A 3s burst at 20x spends half the budget: the SLO is met, and the
+	// fast alert fires, as a production page would. Alerts must be able to
+	// fire before the budget is gone, or they add nothing to the verdict.
+	burst := make([]uint64, 120)
+	for i := 30; i < 33; i++ {
+		burst[i] = 20
+	}
+	ivs = mk(burst)
+	r = Evaluate(rec, totals(ivs), ivs)[0]
+	fired := false
+	for _, a := range r.Alerts {
+		fired = fired || (a.Name == "fast" && a.Fired)
+	}
+	if !r.Met || !fired {
+		t.Fatalf("burst run met %v, fast fired %v: %+v", r.Met, fired, r.Alerts)
 	}
 
 	steady := make([]uint64, 120)
@@ -134,5 +152,51 @@ func TestEvaluateBudgetAndBurn(t *testing.T) {
 	}
 	if r.BudgetExhaustedAtS != nil {
 		t.Fatalf("a 1x burn exhausted the budget at %v", *r.BudgetExhaustedAtS)
+	}
+}
+
+// A latency SLO reads the run's exact count of ops that succeeded within
+// the threshold. The histogram holds failed ops too: a slow failure was
+// once subtracted from the in-threshold count a second time, so 990 fast
+// successes and 10 slow timeouts read 98% instead of 99%.
+func TestLatencyCountsSlowFailuresOnce(t *testing.T) {
+	spec := Spec{Name: "pay", SLI: Latency, Threshold: 300 * time.Millisecond, Enforced: true}
+	series := "shop.pay.latency_nano"
+	vals := make([]int64, 0, 1000)
+	for range 990 {
+		vals = append(vals, int64(50*time.Millisecond))
+	}
+	for range 10 {
+		vals = append(vals, int64(30*time.Second))
+	}
+	src := Source{
+		Counters: map[string]uint64{
+			series + ".total": 1000, series + ".errors": 10,
+			GoodKey(series, spec.Threshold): 990,
+		},
+		Histograms: map[string]*hdr.Histogram{series: hist(vals...)},
+	}
+	if good, valid := Count(spec, series, src); good != 990 || valid != 1000 {
+		t.Fatalf("good %d valid %d, want 990 of 1000", good, valid)
+	}
+}
+
+// Failed journeys of a scenario with an SLO are left to its error budget;
+// those of a scenario without one still fail the run.
+func TestUncoveredFailures(t *testing.T) {
+	plan := &planv0.Plan{
+		Metrics: []*planv0.MetricDef{{Scenario: "shop", Step: "pay", Measure: "latency_nano"}, {Scenario: "admin", Step: "x", Measure: "latency_nano"}},
+		Thresholds: []*planv0.Threshold{
+			{MetricId: 0, Statistic: Spec{Name: "pay", SLI: Availability}.Statistic()},
+			{MetricId: 1, Statistic: "p99"},
+		},
+	}
+	c := map[string]uint64{"journeys.shop.failed": 3, "journeys.admin.failed": 2}
+	if n := UncoveredFailures(plan, c, 5); n != 2 {
+		t.Fatalf("uncovered %d, want admin's 2", n)
+	}
+	plan.Thresholds = plan.Thresholds[1:]
+	if n := UncoveredFailures(plan, c, 5); n != 5 {
+		t.Fatalf("no SLOs: uncovered %d, want all 5", n)
 	}
 }

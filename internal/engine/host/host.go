@@ -53,6 +53,9 @@ type Options struct {
 	// line prefixed with the adapter name. Nil keeps only the tail, for
 	// errors.
 	AdapterLog io.Writer
+	// ChildEnv is the environment of spawned sidecars; nil inherits this
+	// process's.
+	ChildEnv []string
 }
 
 // Host registers built-in adapters and supervises sidecar processes.
@@ -126,6 +129,7 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 	}
 	a := newAdapter(name, h.opt)
 	cmd := exec.Command(binary, args...)
+	cmd.Env = h.opt.ChildEnv
 	cmd.Stderr = a.stderrWriter()
 	cmd.WaitDelay = pipeWaitDelay
 	if err := cmd.Start(); err != nil {
@@ -143,6 +147,7 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 		return err
 	}
 	a.managed = true
+	a.env = h.opt.ChildEnv
 	a.binary = binary
 	a.args = args
 	a.socket = socketPath

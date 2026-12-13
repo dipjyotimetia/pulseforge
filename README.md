@@ -27,6 +27,14 @@ you whether that number can be believed, and keeps the evidence.
   failure (1), invalid (2) or tool error (3). *Invalid* means the generator
   fell behind, a worker died, or evidence is missing, so a green run in CI
   really means the target was tested as planned.
+- **SLOs and SLAs, the SRE way.** Declare availability and latency SLOs per
+  step or per journey: the run reports the error budget, how much of it was
+  spent and when, the burn rate over time and multi-window burn alerts, and
+  an SLA (enforced SLO) gates the verdict.
+- **Any database or cloud SDK.** Anything that is not built in is a sidecar
+  adapter, in any language, declared in the YAML and pinned by digest; a
+  ready-made adapter covers every database with a Go `database/sql` driver
+  (Spanner, PostgreSQL, MySQL and their managed versions).
 - **Reproducible plans.** YAML compiles to a versioned protobuf plan with a
   stable digest. The same digest means the same test, on any machine and in
   any distributed layout.
@@ -50,7 +58,7 @@ you whether that number can be believed, and keeps the evidence.
 | Test definition | YAML compiled to a plan with a digest; Go builder | JavaScript | XML, usually edited in a GUI | Python |
 | Built-in protocols | HTTP/1.1 and 2, gRPC unary and streaming, WebSocket, Kafka, Pub/Sub, Temporal; anything else as a sidecar in any language | HTTP, WebSocket, gRPC; more through extensions | Many, through samplers and plugins | HTTP; others by writing Python clients |
 | Distributed | Built in: `local --processes`, controller and workers, rendered Kubernetes Jobs | Through a Kubernetes operator or a hosted service | Controller and remote engines | Master and workers |
-| Run result | Pass, fail or **invalid**, with the reasons and a sealed evidence bundle | Thresholds pass or fail | Assertions and listeners | Statistics and CSV |
+| Run result | Pass, fail or **invalid**, with the reasons, SLO error budgets and burn rate, and a sealed evidence bundle | Thresholds pass or fail | Assertions and listeners | Statistics and CSV |
 
 Moving over: `pulseforge import jmeter|k6|har|postman|openapi|vegeta FILE`
 writes a scenario and lists anything it could not map
@@ -125,7 +133,8 @@ Every run prints a grouped summary and writes `summary.json`; `--html` adds
 a single offline report with the verdict and its reasons, throughput and
 latency over time, the full latency distribution, where each request's time
 went (blocked, dns, connect, tls, sending, waiting, receiving), every
-scenario and step, errors, and proof that the generator kept up.
+scenario and step, errors, SLOs with their error budget and burn rate, and
+proof that the generator kept up.
 
 ![HTML report: verdict with reasons, key figures with sparklines, objectives and validity](docs/images/report-overview.png)
 

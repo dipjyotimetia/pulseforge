@@ -191,9 +191,11 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 				continue
 			}
 			m.observe(tx, m.key, v)
+			countGood(tx, m.keys, v, op.OK)
 			for _, w := range m.windows {
 				if w.win.Contains(time.Duration(op.Intended - r.start)) {
 					m.observe(tx, w.series, v)
+					countGood(tx, w.keys, v, op.OK)
 				}
 			}
 		}

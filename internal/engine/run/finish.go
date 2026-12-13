@@ -8,6 +8,7 @@ import (
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/bundle"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 )
 
@@ -44,7 +45,10 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 		Histograms: rec.Histograms(),
 		Gates:      gates,
 	})
-	report = judgeRun(report, r.aborted.Load(), r.failed.Load(), r.parent.Err() != nil)
+	// Failed journeys of a scenario with an SLO are judged by its error
+	// budget, not counted against the run on their own.
+	failed := slo.UncoveredFailures(cfg.Plan, rec.Counters(), r.failed.Load())
+	report = judgeRun(report, r.aborted.Load(), failed, r.parent.Err() != nil)
 
 	endUnix := clampEnd(time.Now().UnixNano(), r.hardEndUnix, r.lastSnap)
 	r.intervals = append(r.intervals, rec.SnapshotWith(r.lastSnap, endUnix, r.sampleGauges()))

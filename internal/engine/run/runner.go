@@ -308,6 +308,7 @@ func (r *runner) startAdapters() error {
 		// Each executor can have an op in flight per adapter, and forks add
 		// more: the credit window must not be the run's concurrency limit.
 		CreditWindow:   max(256, 4*cfg.Executors),
+		ChildEnv:       sidecarEnv(),
 		Clock:          r.clock,
 		OnCreditResume: func() { r.pressure.change(-1, r.clock.Mono) },
 		OnCreditStarve: func() { r.pressure.change(1, r.clock.Mono); rec.NoteCreditStarvation() },

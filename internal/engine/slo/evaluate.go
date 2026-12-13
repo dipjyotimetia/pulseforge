@@ -11,9 +11,14 @@ import (
 
 // Alert is a multi-window burn-rate alert, after the Google SRE workbook:
 // it fires when the burn rate over a long window and over a short window
-// inside it (1/12 of the long one) are both at least Factor. The workbook
-// sizes its windows against a 30-day budget; a test run is its own budget
-// period, so the windows here are fractions of the run (LongFraction).
+// inside it (1/12 of the long one) are both at least Factor. The factors are
+// the workbook's (14.4x pages, 6x opens a ticket): a rate that high in
+// production would spend a 30-day budget in about 2 or 5 days. The workbook
+// sizes its windows against that 30-day period; a test run is far shorter,
+// so the windows here are fractions of the run (LongFraction), small enough
+// that an alert can fire on a run whose SLO is still met. A fast alert that
+// fires has spent at least Factor x LongFraction (40%) of the run's budget
+// within its window, a slow one at least 50%.
 type Alert struct {
 	Name         string
 	LongFraction float64
@@ -21,11 +26,11 @@ type Alert struct {
 }
 
 // Alerts are the two workbook pairs scaled to the run: a fast burn (14.4x,
-// the page alert) over 1/12 of the run, and a slow burn (6x, the ticket
-// alert) over half the run.
+// the page alert) over 1/36 of the run, and a slow burn (6x, the ticket
+// alert) over 1/12 of it.
 var Alerts = []Alert{
-	{Name: "fast", LongFraction: 1.0 / 12, Factor: 14.4},
-	{Name: "slow", LongFraction: 0.5, Factor: 6},
+	{Name: "fast", LongFraction: 1.0 / 36, Factor: 14.4},
+	{Name: "slow", LongFraction: 1.0 / 12, Factor: 6},
 }
 
 // MinWindowEvents is the fewest valid events a window needs before its burn

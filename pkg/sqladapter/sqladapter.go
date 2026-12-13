@@ -6,15 +6,16 @@
 // The package holds no driver. A small main program imports the drivers it
 // needs (which keeps their dependencies out of pulseforge itself), and
 // serves New over the adapter.v0 contract with adaptersdk.Serve; the plan
-// declares that program as a sidecar adapter. See cmd/sql-adapter in this
-// repository's extensions for one.
+// declares that program as a sidecar adapter. extensions/sql-adapter in
+// this repository is one, with the Spanner, pgx and mysql drivers.
 //
 // Configuration (the adapter's options; dsn normally a secret:// value, so
 // it reaches Prepare as a secret and never lands in the plan or evidence):
 //
 //	driver              database/sql driver name, required
 //	dsn                 data source name, required
-//	max_open_conns      pool size (default 0: no limit)
+//	max_open_conns      pool size (default 0: no limit; set it below the
+//	                    database's connection limit)
 //	max_idle_conns      idle connections kept (default 64, so a load test
 //	                    does not reconnect between operations)
 //	conn_max_lifetime   e.g. 30m (default: no limit)
@@ -54,6 +55,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -561,6 +563,9 @@ func typedArg(m map[string]any) (any, error) {
 		case "time":
 			return time.Parse(time.RFC3339Nano, strings.TrimSpace(text))
 		case "null":
+			if b, ok := v.(bool); !ok || !b {
+				return nil, errors.New(`a null argument is written {"null": true}`)
+			}
 			return nil, nil
 		default:
 			return nil, fmt.Errorf("unknown argument type %q", k)
@@ -573,7 +578,15 @@ func typedArg(m map[string]any) (any, error) {
 // (base64 when not UTF-8), RFC 3339 for times, and a driver.Valuer's value.
 func jsonValue(v any) any {
 	switch t := v.(type) {
-	case nil, bool, int64, float64, string, int, int32, float32, uint64:
+	case float64:
+		if math.IsNaN(t) || math.IsInf(t, 0) {
+			// JSON has no NaN or infinity: send the database's value as text.
+			return strconv.FormatFloat(t, 'g', -1, 64)
+		}
+		return t
+	case float32:
+		return jsonValue(float64(t))
+	case nil, bool, int64, string, int, int32, uint64:
 		return t
 	case []byte:
 		if utf8.Valid(t) {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -310,5 +311,19 @@ func TestNotPreparedFailsCleanly(t *testing.T) {
 	out, err := exec(t, a, KindQuery, `{"sql":"SELECT 1"}`)
 	if err != nil || out.GetStatus() != adapterv0.Status_ERROR || out.GetErrorClass() != ClassConn {
 		t.Fatalf("%v %v %q", err, out.GetStatus(), out.GetErrorClass())
+	}
+}
+
+func TestJSONValueOddTypes(t *testing.T) {
+	for in, want := range map[float64]any{math.NaN(): "NaN", math.Inf(1): "+Inf", 1.5: 1.5} {
+		if got := jsonValue(in); got != want {
+			t.Fatalf("jsonValue(%v) = %#v, want %#v", in, got, want)
+		}
+	}
+	if got := jsonValue([]byte{0xff, 0x00}); got != "/wA=" {
+		t.Fatalf("binary bytes = %#v, want base64", got)
+	}
+	if _, err := typedArg(map[string]any{"null": false}); err == nil {
+		t.Fatal(`{"null": false} was taken as NULL`)
 	}
 }

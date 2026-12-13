@@ -67,20 +67,22 @@ func startSidecars(ctx context.Context, cfg Config, h *host.Host) (*sidecarSet, 
 			}
 			info["socket"] = sock
 		} else {
-			bin, digest, err := pinnedBinary(cfg, sc.Name, sc.Command[0])
-			if err != nil {
-				set.cleanup()
-				return nil, err
-			}
 			if sockDir == "" {
-				// Short: a unix socket path is limited to about 104 bytes.
+				// Private (0700) and short: a unix socket path is limited
+				// to about 104 bytes.
+				var err error
 				sockDir, err = os.MkdirTemp("", "pf-ad-")
 				if err != nil {
 					return nil, fmt.Errorf("run: adapter sockets: %w", err)
 				}
 			}
+			bin, run, digest, err := pinnedBinary(cfg, sc.Name, sc.Command[0], sockDir)
+			if err != nil {
+				set.cleanup()
+				return nil, err
+			}
 			sock := filepath.Join(sockDir, sc.Name+".sock")
-			if err := h.Spawn(ctx, sc.Name, sock, bin, sc.Command[1:]...); err != nil {
+			if err := h.Spawn(ctx, sc.Name, sock, run, sc.Command[1:]...); err != nil {
 				set.cleanup()
 				return nil, fmt.Errorf("run: adapter %s: start %s: %w", sc.Name, bin, err)
 			}
@@ -105,10 +107,14 @@ func startSidecars(ctx context.Context, cfg Config, h *host.Host) (*sidecarSet, 
 	return set, nil
 }
 
-// pinnedBinary resolves a sidecar's program and checks it against
-// adapters.lock in the plan's directory. It returns the path and digest.
-func pinnedBinary(cfg Config, name, program string) (string, string, error) {
-	bin := program
+// pinnedBinary resolves a sidecar's program, copies it into dir (private
+// to this run) and checks the copy against adapters.lock in the plan's
+// directory. It returns the program's path, the copy to run and its
+// digest. The run starts the copy, and a restart re-runs the same copy, so
+// replacing the file at the program's path after the check changes
+// nothing.
+func pinnedBinary(cfg Config, name, program, dir string) (bin, run, digest string, err error) {
+	bin = program
 	if strings.ContainsRune(program, '/') || strings.ContainsRune(program, filepath.Separator) {
 		if !filepath.IsAbs(bin) {
 			bin = filepath.Join(cfg.BaseDir, bin)
@@ -116,16 +122,20 @@ func pinnedBinary(cfg Config, name, program string) (string, string, error) {
 	} else {
 		p, err := exec.LookPath(program)
 		if err != nil {
-			return "", "", fmt.Errorf("run: adapter %s: %w", name, err)
+			return "", "", "", fmt.Errorf("run: adapter %s: %w", name, err)
 		}
 		bin = p
 	}
 	if abs, err := filepath.Abs(bin); err == nil {
 		bin = abs
 	}
-	digest, err := extadapter.FileDigest(bin)
+	run = filepath.Join(dir, name+".bin")
+	if err := copyExecutable(bin, run); err != nil {
+		return "", "", "", fmt.Errorf("run: adapter %s: %w", name, err)
+	}
+	digest, err = extadapter.FileDigest(run)
 	if err != nil {
-		return "", "", fmt.Errorf("run: adapter %s: %w", name, err)
+		return "", "", "", fmt.Errorf("run: adapter %s: %w", name, err)
 	}
 	lockPath := filepath.Join(cfg.BaseDir, extadapter.LockFile)
 	lock, err := extadapter.ReadLock(lockPath)
@@ -134,16 +144,49 @@ func pinnedBinary(cfg Config, name, program string) (string, string, error) {
 	}
 	switch {
 	case err == nil:
-		return bin, digest, nil
+		return bin, run, digest, nil
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, extadapter.ErrNotLocked):
 		if cfg.Lab {
 			warnf(cfg.Status, "warning: adapter %s runs %s, which %s does not pin (allowed in --lab only)\n", name, bin, lockPath)
-			return bin, digest, nil
+			return bin, run, digest, nil
 		}
-		return "", "", fmt.Errorf("run: adapter %s: %s is not pinned; pin it with `pulseforge adapters add --lock %s %s %s`", name, bin, lockPath, name, bin)
+		return "", "", "", fmt.Errorf("run: adapter %s: %s is not pinned; pin it with `pulseforge adapters add --lock %s %s %s`", name, bin, lockPath, name, bin)
 	default:
-		return "", "", fmt.Errorf("run: %w", err)
+		return "", "", "", fmt.Errorf("run: %w", err)
 	}
+}
+
+// copyExecutable copies src to dst (created, mode 0700).
+func copyExecutable(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// sidecarEnv is the environment sidecars start with: this process's,
+// without the engine's own PULSEFORGE_ variables (a worker's join secret
+// or token among them). Everything else stays, so a cloud SDK's default
+// credentials (GOOGLE_APPLICATION_CREDENTIALS, AWS_*, AZURE_*) and
+// emulator settings reach it.
+func sidecarEnv() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "PULSEFORGE_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func warnf(w io.Writer, format string, args ...any) {

@@ -70,7 +70,12 @@ func (b *builder) declareSidecars(doc *yNode) {
 		}
 		kinds := b.sidecarKinds(node.get("kinds"), field+".kinds")
 		b.sidecars[name] = kinds
-		c := b.sidecarCapability(name)
+		c, idx := b.sidecarCapability(name)
+		if idx == 0 {
+			// Stream steps, which name no adapter, carry adapter id 0.
+			b.diagf(node, "PF009", field, "adapter %s is the first entry of capabilities; list a built-in adapter (such as http) before it", name)
+			continue
+		}
 		if len(kinds) > 0 {
 			if len(c.OperationKinds) > 0 && !slices.Equal(c.OperationKinds, kinds) {
 				b.diagf(node.get("kinds"), "PF009", field+".kinds", "kinds disagree with capabilities[].operationKinds for %s", name)
@@ -86,10 +91,10 @@ func (b *builder) declareSidecars(doc *yNode) {
 
 // sidecarCapability returns name's capability, adding it when the plan's
 // capabilities do not list it.
-func (b *builder) sidecarCapability(name string) *planv0.Capability {
-	for _, c := range b.plan.Capabilities {
+func (b *builder) sidecarCapability(name string) (*planv0.Capability, int) {
+	for i, c := range b.plan.Capabilities {
 		if c.GetAdapter() == name {
-			return c
+			return c, i
 		}
 	}
 	if len(b.plan.Capabilities) == 0 {
@@ -99,7 +104,7 @@ func (b *builder) sidecarCapability(name string) *planv0.Capability {
 	}
 	c := &planv0.Capability{Adapter: name}
 	b.plan.Capabilities = append(b.plan.Capabilities, c)
-	return c
+	return c, len(b.plan.Capabilities) - 1
 }
 
 // sidecarLaunch reads sidecar: {command: ...} or sidecar: {socket: ...}.
@@ -154,12 +159,16 @@ func (b *builder) sidecarOptions(n *yNode, field string, opts map[string]string)
 	}
 	for _, k := range n.keys {
 		v := n.vals[k]
-		if !extadapter.ValidOptionKey(k) {
-			b.diagf(v, "PF009", field+"."+k, "option names are letters, digits, '_', '.' or '-' (at most 64) and cannot start with %q", extadapter.ReservedPrefix)
-			continue
-		}
 		if k == "default_timeout" {
 			b.diagf(v, "PF009", field+"."+k, "set defaultTimeout beside options, not inside them")
+			continue
+		}
+		if slices.Contains(extadapter.EngineOptions, k) {
+			b.diagf(v, "PF009", field+"."+k, "option %s is set by the run itself (%s are reserved)", k, strings.Join(extadapter.EngineOptions, ", "))
+			continue
+		}
+		if !extadapter.ValidOptionKey(k) {
+			b.diagf(v, "PF009", field+"."+k, "option names are letters, digits, '_', '.' or '-' (at most 64) and cannot start with %q", extadapter.ReservedPrefix)
 			continue
 		}
 		text, ok := literalText(v)

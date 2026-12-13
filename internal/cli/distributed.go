@@ -496,7 +496,7 @@ func interruptRun(cmd *cobra.Command, mgr *controller.Manager, op controller.Ide
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
 		p := mgr.Progress(time.Now())
-		if p.Slots > 0 && p.Uploaded+lost() >= p.Slots {
+		if p.Slots > 0 && p.Uploaded+p.Lost+lost() >= p.Slots {
 			break
 		}
 		if p.Slots == 0 && p.Uploaded > 0 {

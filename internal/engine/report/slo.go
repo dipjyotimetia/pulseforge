@@ -31,6 +31,9 @@ type sloRow struct {
 	Exhausted, ExhaustedAt string
 	Met                    bool
 	Enforced               bool
+	// Unjudged is a report-only SLO without data: it neither met nor
+	// missed, and the verdict passes it.
+	Unjudged bool
 	// Series is the burn rate per interval, for a chart.
 	Series []slo.BurnPoint
 }
@@ -56,7 +59,12 @@ func sloRows(ev *Evidence) []sloRow {
 			row.Kind = "SLA"
 		}
 		if r.NoData {
+			// An enforced SLO without data fails the run; a report-only
+			// one is simply not judged.
 			row.Attained, row.Budget, row.Burn, row.BudgetClass = "no data", "—", "—", "bad"
+			if !r.Enforced {
+				row.Unjudged, row.BudgetClass = true, "warn"
+			}
 			out = append(out, row)
 			continue
 		}

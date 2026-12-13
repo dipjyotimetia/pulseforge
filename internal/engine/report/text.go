@@ -101,7 +101,11 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 			if r.Met {
 				met++
 			}
-			rows = append(rows, []string{p.check(r.Met), r.Name, r.Kind, r.Attained, r.Objective, r.Budget, r.Burn, r.Alerts})
+			mark := p.check(r.Met)
+			if r.Unjudged {
+				mark = p.dim("–")
+			}
+			rows = append(rows, []string{mark, r.Name, r.Kind, r.Attained, r.Objective, r.Budget, r.Burn, r.Alerts})
 		}
 		p.section("SLOs  " + p.dim(strconv.Itoa(met)+" of "+strconv.Itoa(len(slos))+" met · budget left · burn rate"))
 		p.table(rows, []bool{false, false, false, true, false, true, true, false}, 4)

@@ -253,3 +253,14 @@ func moduleRootDir(t *testing.T) string {
 		dir = parent
 	}
 }
+
+// Sidecars do not inherit the engine's own settings (a worker's join
+// secret or token), only the rest of the environment.
+func TestSidecarEnvDropsEngineSecrets(t *testing.T) {
+	t.Setenv("PULSEFORGE_SECRET", "join")
+	t.Setenv("SPANNER_EMULATOR_HOST", "localhost:9010")
+	env := strings.Join(sidecarEnv(), "\n")
+	if strings.Contains(env, "PULSEFORGE_SECRET") || !strings.Contains(env, "SPANNER_EMULATOR_HOST=localhost:9010") {
+		t.Fatalf("sidecar env:\n%s", env)
+	}
+}
