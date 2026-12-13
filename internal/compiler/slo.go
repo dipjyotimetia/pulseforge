@@ -6,9 +6,9 @@ import (
 	"slices"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // buildSLOs lowers the slos: block. Each SLO becomes a threshold whose

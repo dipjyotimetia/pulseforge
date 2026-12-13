@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/engine/summary"
 )
 
 // SLOs declared in the scenario are judged as the run's SLA and reported

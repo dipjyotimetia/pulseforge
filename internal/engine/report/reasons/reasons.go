@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/humanize"
 )
 
 // Severity orders reasons: invalid first, then errors, failures, warnings.

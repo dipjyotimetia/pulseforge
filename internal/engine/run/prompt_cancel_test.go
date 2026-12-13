@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 )
 
 // Ctrl-C while the allow-list prompt waits for an answer must end Execute

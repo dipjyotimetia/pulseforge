@@ -13,20 +13,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/driver"
-	grpcadapter "github.com/dipjyotimetia/pulseforge/internal/adapters/grpc"
-	grpcstream "github.com/dipjyotimetia/pulseforge/internal/adapters/grpcstream"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/http"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/ws"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/correlator"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	pfotel "github.com/dipjyotimetia/pulseforge/internal/engine/otel"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	"github.com/dipjyotimetia/typhon/internal/adapters/driver"
+	grpcadapter "github.com/dipjyotimetia/typhon/internal/adapters/grpc"
+	grpcstream "github.com/dipjyotimetia/typhon/internal/adapters/grpcstream"
+	httpadapter "github.com/dipjyotimetia/typhon/internal/adapters/http"
+	"github.com/dipjyotimetia/typhon/internal/adapters/ws"
+	"github.com/dipjyotimetia/typhon/internal/engine/correlator"
+	"github.com/dipjyotimetia/typhon/internal/engine/data"
+	"github.com/dipjyotimetia/typhon/internal/engine/host"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	pfotel "github.com/dipjyotimetia/typhon/internal/engine/otel"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
 )
 
 // runner holds one Execute call's state. Execute builds it phase by phase:
@@ -442,7 +442,7 @@ func newMarkingPort(runID string, ports map[string]port.AdapterPort, kafka port.
 func (r *runner) startTelemetry() error {
 	cfg := r.cfg
 	pipe, err := pfotel.NewPipeline(r.ctx, pfotel.Config{
-		ServiceName: "pulseforge",
+		ServiceName: "typhon",
 		Endpoint:    cfg.OTELEndpoint,
 		Insecure:    cfg.OTELInsecure,
 		Interval:    cfg.Observe.OTELInterval,

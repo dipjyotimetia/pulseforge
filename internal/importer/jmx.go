@@ -120,14 +120,14 @@ type jmxCtx struct {
 	next *int
 }
 
-// JMeter converts a JMeter .jmx test plan into PulseForge YAML. Each enabled
+// JMeter converts a JMeter .jmx test plan into Typhon YAML. Each enabled
 // thread group becomes a closed-loop scenario (vus:N with the group's timers
 // as think time); each HTTP sampler becomes a step with its method, URL,
 // headers (from header managers in scope) and body. Static user-defined
 // variables and ${__P(name,default)} are resolved, CSV data sets become data
 // sources, regex and JSON extractors become captures, response and duration
 // assertions become expectStatus, asserts and thresholds, and loop
-// controllers become loop steps. Elements with no PulseForge equivalent are
+// controllers become loop steps. Elements with no Typhon equivalent are
 // listed as comments at the top.
 func JMeter(text string) (string, error) {
 	root, err := parseXML(text)
@@ -320,17 +320,17 @@ func (c *jmxCtx) csv(el *xnode, doc *Doc, planLevel bool) {
 	}
 	doc.DataSources = append(doc.DataSources, DataSource{Location: file, Format: "csv", Selection: selection})
 	if !planLevel {
-		c.notes["CSV data set "+name+" is inside a thread group: pulseforge data sources feed every scenario"] = true
+		c.notes["CSV data set "+name+" is inside a thread group: typhon data sources feed every scenario"] = true
 	}
 	if strings.TrimSpace(varNames) == "" {
 		c.notes["CSV data set "+name+" takes its column names from the file's first line: its variables are not bound; reference them as {{N}} slots in column order"] = true
 		return
 	}
 	if ignoreFirst != "true" {
-		c.notes["CSV data set "+name+": pulseforge reads the first line as a header; add the line \""+varNames+"\" to "+file] = true
+		c.notes["CSV data set "+name+": typhon reads the first line as a header; add the line \""+varNames+"\" to "+file] = true
 	}
 	if d, _ := el.prop("delimiter"); d != "" && d != "," {
-		c.notes["CSV data set "+name+" uses delimiter "+strconv.Quote(d)+": pulseforge reads commas"] = true
+		c.notes["CSV data set "+name+" uses delimiter "+strconv.Quote(d)+": typhon reads commas"] = true
 	}
 	for v := range strings.SplitSeq(varNames, ",") {
 		if v = strings.TrimSpace(v); v != "" {

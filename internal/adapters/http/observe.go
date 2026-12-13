@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/adapters/httpobs"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 )
 
 // Observability hooks, kept out of Execute's body so they stay a few lines

@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
+	"github.com/dipjyotimetia/typhon/internal/envvar"
+
+	"github.com/dipjyotimetia/typhon/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/logging"
 	"github.com/spf13/cobra"
 )
 
@@ -31,7 +32,7 @@ func (f *logFlags) register(cmd *cobra.Command) {
 type logState struct {
 	format logging.Format
 	level  slog.Level
-	// levelSet is true when --log-level or PULSEFORGE_LOG_LEVEL was given.
+	// levelSet is true when --log-level or TYPHON_LOG_LEVEL was given.
 	levelSet bool
 	// raw is the command's own stderr (synchronized in json format).
 	raw io.Writer
@@ -56,10 +57,10 @@ type logStateKey struct{}
 func (f *logFlags) resolve(errOut io.Writer, component string) (*logState, error) {
 	rawFormat, rawLevel := f.format, f.level
 	if rawFormat == "" {
-		rawFormat = os.Getenv(logging.EnvFormat)
+		rawFormat = envvar.Get(logging.EnvFormat)
 	}
 	if rawLevel == "" {
-		rawLevel = os.Getenv(logging.EnvLevel)
+		rawLevel = envvar.Get(logging.EnvLevel)
 	}
 	format, err := logging.ParseFormat(rawFormat)
 	if err != nil {

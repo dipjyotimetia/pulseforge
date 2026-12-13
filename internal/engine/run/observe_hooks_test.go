@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // A run exports journey durations, soft checks by name and result, and the

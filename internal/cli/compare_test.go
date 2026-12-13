@@ -10,10 +10,10 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/bundle"
-	"github.com/dipjyotimetia/pulseforge/internal/evidence"
-	"github.com/dipjyotimetia/pulseforge/internal/history"
+	"github.com/dipjyotimetia/typhon/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/engine/bundle"
+	"github.com/dipjyotimetia/typhon/internal/evidence"
+	"github.com/dipjyotimetia/typhon/internal/history"
 )
 
 // With 40 requests a single OS scheduling pause can change p99. Use

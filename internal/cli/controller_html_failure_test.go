@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
 // `controller --auto --html PATH` whose report cannot be written must not
@@ -45,7 +45,7 @@ func TestControllerHTMLWriteFailureExitsNonZero(t *testing.T) {
 	_ = lis.Close()
 	evidence := filepath.Join(dir, "evidence")
 
-	t.Setenv("PULSEFORGE_SECRET", "fleet-secret-0123456789abcdef0123456789")
+	t.Setenv("TYPHON_SECRET", "fleet-secret-0123456789abcdef0123456789")
 	ctrl := make(chan int, 1)
 	go func() {
 		ctrl <- cli.Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "1",

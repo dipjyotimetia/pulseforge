@@ -9,7 +9,7 @@ import (
 	"io"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 )
 
 // ADR-012 default histogram configuration.
@@ -19,7 +19,7 @@ const (
 	SignificantFigures   int32 = 3
 )
 
-// DefaultConfig returns the standard PulseForge histogram config proto.
+// DefaultConfig returns the standard Typhon histogram config proto.
 func DefaultConfig() *evidencev0.HistogramConfig {
 	return &evidencev0.HistogramConfig{
 		LowestTrackableNano:  LowestTrackableNano,
@@ -28,7 +28,7 @@ func DefaultConfig() *evidencev0.HistogramConfig {
 	}
 }
 
-// NewLatencyHistogram constructs an empty HDR histogram with PulseForge defaults.
+// NewLatencyHistogram constructs an empty HDR histogram with Typhon defaults.
 func NewLatencyHistogram() *hdr.Histogram {
 	return hdr.New(LowestTrackableNano, HighestTrackableNano, int(SignificantFigures))
 }
@@ -52,7 +52,7 @@ func Decompress(data []byte) (*hdr.Histogram, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Every PulseForge writer uses the default geometry. Merging needs it
+	// Every Typhon writer uses the default geometry. Merging needs it
 	// to match, and refusing anything else keeps an uploaded histogram from
 	// carrying an arbitrarily large bucket array into the controller.
 	if !defaultGeometry(h.LowestTrackableValue(), h.HighestTrackableValue(), h.SignificantFigures()) {

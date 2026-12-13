@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
-	"github.com/dipjyotimetia/pulseforge/pkg/plan"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/pkg/plan"
 )
 
 func shopServer() (*httptest.Server, *sync.Map) {

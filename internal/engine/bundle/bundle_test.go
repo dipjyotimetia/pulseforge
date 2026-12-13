@@ -10,13 +10,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	ce "github.com/dipjyotimetia/pulseforge/conformance/evidence"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	ce "github.com/dipjyotimetia/typhon/conformance/evidence"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 	"github.com/klauspost/compress/zstd"
 )
 

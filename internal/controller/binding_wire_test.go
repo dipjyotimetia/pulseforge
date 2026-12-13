@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/engine/data"
 	"google.golang.org/protobuf/proto"
 )
 

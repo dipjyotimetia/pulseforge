@@ -57,43 +57,57 @@ class AdapterServicer:
     """
 
     def Describe(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Describe returns what the adapter supports. The host calls it first.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Validate(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Validate dry-runs operation kinds and a sample payload without sending
+        anything. Used by the conformance kit; optional for the host.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Prepare(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Prepare does one-time setup before any operation. It is the only call
+        that carries secrets. The host calls it again after a sidecar restart.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Sessions(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
+        """Sessions opens and closes adapter sessions (connections, logins) for
+        adapters whose session_model needs them.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Execute(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
+        """Execute is the operation stream: the host sends operations, cancels and
+        credits; the adapter answers with one Outcome per operation, credits
+        and periodic stats.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Subscribe(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Subscribe streams events from a channel (such as a Kafka topic) until
+        the host cancels or the deadline passes. The host uses it for
+        Subscribe-shaped operation kinds.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Shutdown(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Shutdown tears the adapter down after every stream has closed.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')

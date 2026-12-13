@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	"github.com/dipjyotimetia/typhon/contracts"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 )
 
 // lookupAdapter is a sidecar offering one kind, "lookup", that records
@@ -257,10 +257,11 @@ func moduleRootDir(t *testing.T) string {
 // Sidecars do not inherit the engine's own settings (a worker's join
 // secret or token), only the rest of the environment.
 func TestSidecarEnvDropsEngineSecrets(t *testing.T) {
-	t.Setenv("PULSEFORGE_SECRET", "join")
+	t.Setenv("TYPHON_SECRET", "join")
+	t.Setenv("PULSEFORGE_TOKEN", "legacy")
 	t.Setenv("SPANNER_EMULATOR_HOST", "localhost:9010")
 	env := strings.Join(sidecarEnv(), "\n")
-	if strings.Contains(env, "PULSEFORGE_SECRET") || !strings.Contains(env, "SPANNER_EMULATOR_HOST=localhost:9010") {
+	if strings.Contains(env, "TYPHON_SECRET") || strings.Contains(env, "PULSEFORGE_TOKEN") || !strings.Contains(env, "SPANNER_EMULATOR_HOST=localhost:9010") {
 		t.Fatalf("sidecar env:\n%s", env)
 	}
 }

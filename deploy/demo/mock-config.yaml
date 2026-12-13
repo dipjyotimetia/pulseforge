@@ -1,5 +1,5 @@
-# Behaviour of the demo's mock server (pulseforge mock-server --config).
-# Anything left out keeps its default: `pulseforge mock-server
+# Behaviour of the demo's mock server (typhon mock-server --config).
+# Anything left out keeps its default: `typhon mock-server
 # --print-config` shows them all. Latency is the server's service time per
 # request: fixed, uniform (min..max) or lognormal (median and p99; a long
 # right tail like a real service). errorRate is the share of requests that

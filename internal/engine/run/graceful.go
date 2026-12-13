@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 )
 
 // DefaultGracefulStop is how long journeys in flight when the schedule ends

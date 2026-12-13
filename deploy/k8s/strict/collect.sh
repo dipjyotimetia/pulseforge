@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Collect one strict PulseForge execution's verdict and evidence from its
+# Collect one strict Typhon execution's verdict and evidence from its
 # claim, export it to $OUT, and only then delete the claim. Safe to run
 # again: it never starts load and never purges evidence it did not export.
 #
-#   EXECUTION_ID=x... NAMESPACE=load IMAGE=ghcr.io/you/pulseforge@sha256:... \
+#   EXECUTION_ID=x... NAMESPACE=load IMAGE=ghcr.io/you/typhon@sha256:... \
 #     deploy/k8s/strict/collect.sh
 #
 # KEEP_CLAIM=1 keeps the claim after a successful export (retention).
 set -euo pipefail
 
 : "${EXECUTION_ID:?}" "${IMAGE:?}"
-NAMESPACE=${NAMESPACE:-pulseforge}
-OUT=${OUT:-pulseforge-evidence}
-ctrl="pulseforge-${EXECUTION_ID}-controller"
-claim="pulseforge-${EXECUTION_ID}-evidence"
-helper="pulseforge-${EXECUTION_ID}-collect"
+NAMESPACE=${NAMESPACE:-typhon}
+OUT=${OUT:-typhon-evidence}
+ctrl="typhon-${EXECUTION_ID}-controller"
+claim="typhon-${EXECUTION_ID}-evidence"
+helper="typhon-${EXECUTION_ID}-collect"
 k() { kubectl -n "$NAMESPACE" "$@"; }
 
 # 1. Wait until the controller is done with the claim. The Job's condition
@@ -42,7 +42,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: ${helper}
-  labels: {app.kubernetes.io/name: pulseforge, pulseforge/run-id: "${EXECUTION_ID}", app.kubernetes.io/component: collect}
+  labels: {app.kubernetes.io/name: typhon, typhon/run-id: "${EXECUTION_ID}", app.kubernetes.io/component: collect}
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
@@ -50,7 +50,7 @@ spec:
   containers:
     - name: collect
       image: ${IMAGE}
-      command: [pulseforge]
+      command: [typhon]
       args: [collect, /evidence/${EXECUTION_ID}, --hold, 15m]
       securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
       volumeMounts: [{name: evidence, mountPath: /evidence, readOnly: true}]
@@ -68,7 +68,7 @@ fi
 #    verify the exported copy locally. The exec's exit code is the verdict.
 rm -rf "$OUT.tmp" && mkdir -p "$OUT.tmp"
 set +e
-k exec "$helper" -- pulseforge collect "/evidence/${EXECUTION_ID}" --tar > "$OUT.tmp/evidence.tar"
+k exec "$helper" -- typhon collect "/evidence/${EXECUTION_ID}" --tar > "$OUT.tmp/evidence.tar"
 remote=$?
 set -e
 if [ "$remote" -ge 4 ] || ! tar -xf "$OUT.tmp/evidence.tar" -C "$OUT.tmp"; then
@@ -76,7 +76,7 @@ if [ "$remote" -ge 4 ] || ! tar -xf "$OUT.tmp/evidence.tar" -C "$OUT.tmp"; then
   exit 4
 fi
 set +e
-pulseforge collect "$OUT.tmp/${EXECUTION_ID}" --json
+typhon collect "$OUT.tmp/${EXECUTION_ID}" --json
 code=$?
 set -e
 if [ "$code" -ne "$remote" ]; then
@@ -87,7 +87,7 @@ rm -rf "$OUT" && mv "$OUT.tmp/${EXECUTION_ID}" "$OUT" && rm -rf "$OUT.tmp"
 
 # 4. Clean up compute (never another execution's: selected by id), then
 #    purge the claim only now that its evidence is exported.
-k delete job,service,configmap,secret,poddisruptionbudget,networkpolicy -l "pulseforge/run-id=${EXECUTION_ID}" --ignore-not-found >/dev/null
+k delete job,service,configmap,secret,poddisruptionbudget,networkpolicy -l "typhon/run-id=${EXECUTION_ID}" --ignore-not-found >/dev/null
 k delete pod "$helper" --ignore-not-found >/dev/null
 if [ -z "${KEEP_CLAIM:-}" ]; then
   k delete persistentvolumeclaim "$claim" --ignore-not-found >/dev/null

@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/logging"
 )
 
-// anyToken matches a PulseForge bearer token of any role.
+// anyToken matches a Typhon bearer token of any role.
 var anyToken = regexp.MustCompile(`(?:operator|viewer|worker|join):[^\s":]*:[0-9a-f]{64}`)
 
 // jsonLines parses stderr as one JSON object per line and fails on any
@@ -203,14 +203,14 @@ func TestWorkerTokenNotLogged(t *testing.T) {
 	}
 }
 
-// buildBinary builds cmd/pulseforge, which `local` starts as its workers.
+// buildBinary builds cmd/typhon, which `local` starts as its workers.
 func buildBinary(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
-	bin := filepath.Join(t.TempDir(), "pulseforge")
-	out, err := exec.Command("go", "build", "-o", bin, "../../cmd/pulseforge").CombinedOutput()
+	bin := filepath.Join(t.TempDir(), "typhon")
+	out, err := exec.Command("go", "build", "-o", bin, "../../cmd/typhon").CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}

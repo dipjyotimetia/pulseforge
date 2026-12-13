@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // Warnings are findings in a compiled plan that do not stop it from running

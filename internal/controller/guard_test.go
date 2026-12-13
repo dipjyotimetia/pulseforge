@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
+	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
 )
 
 // An unauthenticated upload is refused from its headers, before the

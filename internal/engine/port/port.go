@@ -3,8 +3,8 @@ package port
 import (
 	"context"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // ExecuteRequest is one adapter operation issued by the interpreter.

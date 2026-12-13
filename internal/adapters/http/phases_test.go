@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 )
 
 // Canonical phase names, as the adapter reports them.

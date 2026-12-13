@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -86,7 +86,7 @@ func dxTarget(t *testing.T) *httptest.Server {
 func TestInitKeepsAndTargets(t *testing.T) {
 	dir := t.TempDir()
 	out, _, code := dxRun(t, nil, "init", dir, "--target", "http://127.0.0.1:9/health")
-	if code != 0 || !strings.Contains(out, "wrote "+filepath.Join(dir, "scenario.yaml")) || !strings.Contains(out, "pulseforge run scenario.yaml") {
+	if code != 0 || !strings.Contains(out, "wrote "+filepath.Join(dir, "scenario.yaml")) || !strings.Contains(out, "typhon run scenario.yaml") {
 		t.Fatalf("init: %d\n%s", code, out)
 	}
 	if strings.Contains(out, "demo-server") {
@@ -171,7 +171,7 @@ func TestRunOutRefusesNonEmptyDir(t *testing.T) {
 	}
 	mine := filepath.Join(dir, "mine")
 	dxWrite(t, filepath.Join(mine, "notes.txt"), "keep me")
-	if _, e, code := dxRun(t, nil, "run", scenario, "--out", mine, "--force", "--quiet", "--gate", "p99_scheduler_lag=off"); code != 3 || !strings.Contains(e, "not pulseforge evidence") {
+	if _, e, code := dxRun(t, nil, "run", scenario, "--out", mine, "--force", "--quiet", "--gate", "p99_scheduler_lag=off"); code != 3 || !strings.Contains(e, "not typhon evidence") {
 		t.Fatalf("--force over user files: %d %s", code, e)
 	}
 	if raw, _ := os.ReadFile(filepath.Join(mine, "notes.txt")); string(raw) != "keep me" {

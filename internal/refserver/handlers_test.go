@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	refserverv0 "github.com/dipjyotimetia/pulseforge/refserver/gen/v0"
+	refserverv0 "github.com/dipjyotimetia/typhon/refserver/gen/v0"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

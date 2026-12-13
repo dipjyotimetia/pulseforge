@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/pkg/sqladapter"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/pkg/sqladapter"
 )
 
 // TestSpannerEmulator runs the adapter against the Cloud Spanner emulator:

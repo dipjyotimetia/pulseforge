@@ -25,7 +25,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

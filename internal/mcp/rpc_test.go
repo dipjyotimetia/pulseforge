@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
 )
 
 func TestServeResponses(t *testing.T) {

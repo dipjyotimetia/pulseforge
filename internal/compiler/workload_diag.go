@@ -1,6 +1,6 @@
 package compiler
 
-import "github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+import "github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 
 // checkUsersDuration reports a bad users.think or users.rampUp in the
 // author's words, at the field that holds it, before it is folded into the

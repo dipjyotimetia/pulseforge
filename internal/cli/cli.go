@@ -1,4 +1,4 @@
-// Package cli is the standalone pulseforge command set.
+// Package cli is the standalone typhon command set.
 package cli
 
 import (
@@ -18,13 +18,13 @@ import (
 	"strings"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
-	"github.com/dipjyotimetia/pulseforge/internal/history"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/report"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/history"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 	"google.golang.org/protobuf/proto"
@@ -87,7 +87,7 @@ func exitCode(w io.Writer, err error) int {
 
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "pulseforge",
+		Use:           "typhon",
 		Short:         "Plan-driven load and journey engine",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -322,7 +322,7 @@ func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
 // to the caller.
 func (f *runFlags) config(cmd *cobra.Command, firstScenario string) (run.Config, error) {
 	base := filepath.Dir(firstScenario)
-	allowFile := filepath.Join(base, ".pulseforge", "allow")
+	allowFile := allowFilePath(base)
 	parsed, err := parseGates(f.gates)
 	if err != nil {
 		return run.Config{}, &ExitError{Code: 3, Err: err}
@@ -620,6 +620,21 @@ func parseGates(raw []string) (map[string]verdict.Gate, error) {
 		out[name] = verdict.Gate{Comparison: cmp, Limit: n}
 	}
 	return out, nil
+}
+
+// allowFilePath is the allowlist file next to a scenario in base:
+// .typhon/allow, or the .pulseforge/allow an older `init` wrote when only
+// that one exists, so projects from before the rename keep their hosts.
+func allowFilePath(base string) string {
+	current := filepath.Join(base, ".typhon", "allow")
+	if _, err := os.Stat(current); err == nil {
+		return current
+	}
+	legacy := filepath.Join(base, ".pulseforge", "allow")
+	if _, err := os.Stat(legacy); err == nil {
+		return legacy
+	}
+	return current
 }
 
 func readAllowFile(path string) []string {

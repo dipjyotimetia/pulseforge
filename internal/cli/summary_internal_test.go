@@ -10,12 +10,12 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
-	"github.com/dipjyotimetia/pulseforge/internal/history"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/history"
 )
 
 func TestWriteHuman(t *testing.T) {
@@ -154,10 +154,10 @@ func TestCheckOutDir(t *testing.T) {
 		{"empty", func(t *testing.T) string { return mk(t) }, false, ""},
 		{"a file", func(t *testing.T) string { return filepath.Join(mk(t, "f"), "f") }, false, "exists and is not a directory"},
 		{"not empty", func(t *testing.T) string { return mk(t, "x") }, false, "is not empty; pass --force"},
-		{"empty manifest with force", func(t *testing.T) string { return mk(t, "manifest.json", "counters.bin") }, true, "not pulseforge evidence"},
-		{"empty probe manifests with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "probe-02/manifest.json") }, true, "not pulseforge evidence"},
-		{"user files with force", func(t *testing.T) string { return mk(t, "notes.txt") }, true, "not pulseforge evidence"},
-		{"dir without manifest with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "other/x") }, true, "not pulseforge evidence"},
+		{"empty manifest with force", func(t *testing.T) string { return mk(t, "manifest.json", "counters.bin") }, true, "not typhon evidence"},
+		{"empty probe manifests with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "probe-02/manifest.json") }, true, "not typhon evidence"},
+		{"user files with force", func(t *testing.T) string { return mk(t, "notes.txt") }, true, "not typhon evidence"},
+		{"dir without manifest with force", func(t *testing.T) string { return mk(t, "probe-01/manifest.json", "other/x") }, true, "not typhon evidence"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,9 +188,9 @@ func TestVersionCommand(t *testing.T) {
 	tests := []struct {
 		name, commit, date, want string
 	}{
-		{"plain", "", "", "pulseforge " + version() + " "},
-		{"commit", "abc", "", "pulseforge " + version() + " (abc) "},
-		{"commit and date", "abc", "2026-01-01", "pulseforge " + version() + " (abc, 2026-01-01) "},
+		{"plain", "", "", "typhon " + version() + " "},
+		{"commit", "abc", "", "typhon " + version() + " (abc) "},
+		{"commit and date", "abc", "2026-01-01", "typhon " + version() + " (abc, 2026-01-01) "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

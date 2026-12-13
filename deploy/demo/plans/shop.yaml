@@ -1,9 +1,9 @@
-# A mixed-protocol load test of the mock shop (pulseforge mock-server) and a
+# A mixed-protocol load test of the mock shop (typhon mock-server) and a
 # real Kafka broker: the demo stack in deploy/demo runs it. Every protocol
-# PulseForge supports gets a scenario, so each Grafana row has data.
+# Typhon supports gets a scenario, so each Grafana row has data.
 #
 # The mock's latencies are known (mock-config.yaml), so the reported numbers
-# can be checked: `pulseforge mock-server verify` compares summary.json with
+# can be checked: `typhon mock-server verify` compares summary.json with
 # the server's own /mock/stats (README.md).
 name: mock-shop
 seed: 7

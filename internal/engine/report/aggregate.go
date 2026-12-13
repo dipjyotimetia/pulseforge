@@ -8,9 +8,9 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/humanize"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/reasons"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // Aggregates are typed numbers computed from Evidence; the HTML view and

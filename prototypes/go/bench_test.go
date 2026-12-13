@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/prototypes/go/internal/httpecho"
-	"github.com/dipjyotimetia/pulseforge/prototypes/go/internal/scheduler"
-	"github.com/dipjyotimetia/pulseforge/prototypes/go/internal/unixecho"
+	"github.com/dipjyotimetia/typhon/prototypes/go/internal/httpecho"
+	"github.com/dipjyotimetia/typhon/prototypes/go/internal/scheduler"
+	"github.com/dipjyotimetia/typhon/prototypes/go/internal/unixecho"
 )
 
 func TestShortHTTPLoop(t *testing.T) {

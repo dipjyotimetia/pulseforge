@@ -13,7 +13,7 @@ import (
 	"fmt"
 )
 
-// MaxLen keeps pulseforge-<id>-controller within the 63-character limit
+// MaxLen keeps typhon-<id>-controller within the 63-character limit
 // of a Kubernetes label value (a Job's pods carry its name as a label).
 const MaxLen = 40
 

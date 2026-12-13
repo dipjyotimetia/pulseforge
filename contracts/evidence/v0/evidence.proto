@@ -9,7 +9,7 @@ syntax = "proto3";
 // must still load.
 package pulseforge.evidence.v0;
 
-option go_package = "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0;evidencev0";
+option go_package = "github.com/dipjyotimetia/typhon/contracts/evidence/v0;evidencev0";
 
 // Counters is counters.pb: the run's counters by name.
 message Counters {

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/reasons"
+	"github.com/dipjyotimetia/typhon/internal/engine/summary"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 	"google.golang.org/protobuf/proto"
 )
 

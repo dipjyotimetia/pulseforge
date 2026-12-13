@@ -1,15 +1,15 @@
-# Loads the PulseForge run dashboard and the demo's client-vs-server
-# dashboard into a "PulseForge" folder.
+# Loads the Typhon run dashboard and the demo's client-vs-server
+# dashboard into a "Typhon" folder.
 apiVersion: 1
 providers:
-  - name: pulseforge
+  - name: typhon
     orgId: 1
-    folder: PulseForge
-    folderUid: pulseforge
+    folder: Typhon
+    folderUid: typhon
     type: file
     disableDeletion: false
     allowUiUpdates: true
     updateIntervalSeconds: 30
     options:
-      path: /var/lib/grafana/dashboards/pulseforge
+      path: /var/lib/grafana/dashboards/typhon
       foldersFromFilesStructure: false

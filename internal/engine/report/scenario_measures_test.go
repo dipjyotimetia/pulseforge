@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // One step measured twice (latency_nano, which the compiler gives every op

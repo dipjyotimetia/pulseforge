@@ -23,7 +23,7 @@ def fixture(main, demo, idle):
     series, tests = [], []
 
     def sample(metric, labels, slope):
-        series.append({"series": f'pulseforge_{metric}{{{labels}}}',
+        series.append({"series": f'typhon_{metric}{{{labels}}}',
                        "values": f"0+{0 if idle else slope}x5"})
 
     def expect(expr, value, labels="{}"):
@@ -51,7 +51,7 @@ def fixture(main, demo, idle):
 
 
 def main():
-    run = dict(expressions(ROOT / "pulseforge-dashboard.json"))
+    run = dict(expressions(ROOT / "typhon-dashboard.json"))
     demo = dict(expressions(ROOT.parent / "demo/mock-truth-dashboard.json"))
     rules = [{"record": "dashboard_query_" + str(i), "expr": expr}
              for i, expr in enumerate([*run.values(), *demo.values()])]

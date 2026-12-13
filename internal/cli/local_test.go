@@ -11,18 +11,18 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
-// buildPulseforge builds the real binary, which `local` starts as its
+// buildTyphon builds the real binary, which `local` starts as its
 // worker processes.
-func buildPulseforge(t *testing.T) string {
+func buildTyphon(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
-	bin := filepath.Join(t.TempDir(), "pulseforge")
-	out, err := exec.Command("go", "build", "-o", bin, "../../cmd/pulseforge").CombinedOutput()
+	bin := filepath.Join(t.TempDir(), "typhon")
+	out, err := exec.Command("go", "build", "-o", bin, "../../cmd/typhon").CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -30,7 +30,7 @@ func buildPulseforge(t *testing.T) string {
 }
 
 func TestLocalShardsAcrossWorkerProcesses(t *testing.T) {
-	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	restore := cli.SetWorkerExecutable(buildTyphon(t))
 	defer restore()
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -47,7 +47,7 @@ func TestLocalShardsAcrossWorkerProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	evidence := filepath.Join(dir, "evidence")
-	t.Setenv("PULSEFORGE_SECRET", "must-not-reach-workers")
+	t.Setenv("TYPHON_SECRET", "must-not-reach-workers")
 	// Each worker sends about 30 arrivals, so its p99 scheduler lag is its
 	// single slowest dispatch: one GC pause or a busy CI runner exceeds the
 	// default 2ms gate and makes the run INVALID. This test checks sharding,
@@ -71,7 +71,7 @@ func TestLocalShardsAcrossWorkerProcesses(t *testing.T) {
 }
 
 func TestLocalWorkersDoNotInheritCredentials(t *testing.T) {
-	env := cli.ScrubEnv([]string{"PATH=/bin", "PULSEFORGE_SECRET=s", "PULSEFORGE_TOKEN=t", "PULSEFORGE_SUBJECT=x", "HOME=/h"})
+	env := cli.ScrubEnv([]string{"PATH=/bin", "TYPHON_SECRET=s", "TYPHON_TOKEN=t", "TYPHON_SUBJECT=x", "HOME=/h"})
 	if got := strings.Join(env, " "); got != "PATH=/bin HOME=/h" {
 		t.Fatalf("env %s", got)
 	}

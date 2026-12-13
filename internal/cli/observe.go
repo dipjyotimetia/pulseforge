@@ -6,9 +6,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/summary"
 	"github.com/spf13/cobra"
 )
 

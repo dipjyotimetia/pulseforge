@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 type policy uint8

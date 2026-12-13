@@ -132,6 +132,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: docker build
-        run: docker build --build-arg VERSION=ci -t pulseforge:ci .
+        run: docker build --build-arg VERSION=ci -t typhon:ci .
       - name: smoke
-        run: docker run --rm pulseforge:ci version
+        run: docker run --rm typhon:ci version

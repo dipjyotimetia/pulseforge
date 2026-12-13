@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/correlator"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/correlator"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protowire"
 )

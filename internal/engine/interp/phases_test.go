@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 // phaseAdapter returns fixed phases and bytes, and optionally reports bytes

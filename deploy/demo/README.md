@@ -1,4 +1,4 @@
-# PulseForge demo stack: mock services under load
+# Typhon demo stack: mock services under load
 
 One command starts a system under test, a load test against it, and the
 dashboards to watch it:
@@ -9,8 +9,8 @@ docker compose -f deploy/demo/docker-compose.yaml up -d --build
 
 | Open | What |
 | --- | --- |
-| http://localhost:3000/d/pulseforge-run | The run, live: throughput, errors, latency, phases, generator health |
-| http://localhost:3000/d/pulseforge-mock-truth | The mock server's own record next to what PulseForge reported |
+| http://localhost:3000/d/typhon-run | The run, live: throughput, errors, latency, phases, generator health |
+| http://localhost:3000/d/typhon-mock-truth | The mock server's own record next to what Typhon reported |
 | http://localhost:16686 | Jaeger: one trace per journey, linked from the latency panels' exemplars |
 | http://localhost:8080/mock/stats | The server's exact per-endpoint counts and percentiles |
 
@@ -18,11 +18,11 @@ docker compose -f deploy/demo/docker-compose.yaml up -d --build
 
 | Service | Role |
 | --- | --- |
-| `mocks` | `pulseforge mock-server`: the system under test. A shop HTTP API (login, products, cart, checkout), a WebSocket chat, gRPC unary and bidi echo, and the Pub/Sub REST and Temporal HTTP APIs, each with the service time and error rate in [mock-config.yaml](mock-config.yaml) |
+| `mocks` | `typhon mock-server`: the system under test. A shop HTTP API (login, products, cart, checkout), a WebSocket chat, gRPC unary and bidi echo, and the Pub/Sub REST and Temporal HTTP APIs, each with the service time and error rate in [mock-config.yaml](mock-config.yaml) |
 | `kafka` | A one-node Kafka 4 broker (KRaft); `kafka-init` creates the `orders` topic |
-| `loadgen` | `pulseforge run plans/shop.yaml` for 10 minutes: seven scenarios, one per protocol, closed-loop shoppers and open-loop traffic. Serves /metrics to Prometheus and sends spans to Jaeger |
+| `loadgen` | `typhon run plans/shop.yaml` for 10 minutes: seven scenarios, one per protocol, closed-loop shoppers and open-loop traffic. Serves /metrics to Prometheus and sends spans to Jaeger |
 | `prometheus` | Scrapes `loadgen:9464`, the mock server's `/metrics`, and runs on the host at `host.docker.internal:9464`-`9468` |
-| `grafana` | The PulseForge dashboard and the client-vs-server dashboard, anonymous viewer (admin/admin to edit) |
+| `grafana` | The Typhon dashboard and the client-vs-server dashboard, anonymous viewer (admin/admin to edit) |
 | `jaeger` | Traces (OTLP on :4318) |
 
 The scenario mostly succeeds, as a healthy service would: checkout fails
@@ -39,7 +39,7 @@ ends with the summary):
 ```sh
 docker compose -f deploy/demo/docker-compose.yaml run --rm --no-deps loadgen \
   mock-server verify --summary /home/nonroot/evidence/summary.json \
-  --stats http://mocks:8080/mock/stats --map /etc/pulseforge/truth-map.yaml
+  --stats http://mocks:8080/mock/stats --map /etc/typhon/truth-map.yaml
 ```
 
 `verify` maps each mock endpoint to the plan steps that called it
@@ -98,12 +98,12 @@ docker compose -f deploy/demo/docker-compose.yaml restart loadgen
 - Run from the host instead: the mocks publish their ports (8080 HTTP and
   WebSocket, 50051 gRPC, 8085 Pub/Sub, 7243 Temporal) and Kafka listens on
   `localhost:29092`. Point a copy of the plan at `localhost`, set
-  `PULSEFORGE_PUBSUB_PROJECT=demo PUBSUB_EMULATOR_HOST=localhost:8085
-  PULSEFORGE_TEMPORAL_HTTP=http://localhost:7243
-  PULSEFORGE_TEMPORAL_TASK_QUEUE=fulfilment`, and run with
+  `TYPHON_PUBSUB_PROJECT=demo PUBSUB_EMULATOR_HOST=localhost:8085
+  TYPHON_TEMPORAL_HTTP=http://localhost:7243
+  TYPHON_TEMPORAL_TASK_QUEUE=fulfilment`, and run with
   `--metrics-listen :9464 --otel-endpoint localhost:4318 --otel-insecure
   --otel-metrics=false`.
-- Without Docker: `pulseforge mock-server` runs the same mocks on the same
+- Without Docker: `typhon mock-server` runs the same mocks on the same
   ports (`--print-config` shows every default).
 
 Stop everything with `docker compose -f deploy/demo/docker-compose.yaml down`.

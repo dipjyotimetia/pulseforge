@@ -3,8 +3,8 @@ package report
 import (
 	"testing"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // A check-rate threshold (statistic "rate": the pass fraction of

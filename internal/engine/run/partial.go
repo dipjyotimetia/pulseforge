@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	"google.golang.org/protobuf/proto"
 )
 

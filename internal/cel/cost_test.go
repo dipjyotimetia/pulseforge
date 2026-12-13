@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
+	pfcel "github.com/dipjyotimetia/typhon/internal/cel"
 )
 
 func nestHex(n int, inner string) string {

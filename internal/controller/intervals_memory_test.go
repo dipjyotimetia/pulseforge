@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // Merging a fleet's intervals decodes one time bucket at a time. Holding

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 func benchExecute(b *testing.B, plan *planv0.Plan) {

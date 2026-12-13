@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/prototypes/go/internal/scheduler"
+	"github.com/dipjyotimetia/typhon/prototypes/go/internal/scheduler"
 )
 
 func main() {

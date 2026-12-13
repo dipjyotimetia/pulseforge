@@ -12,9 +12,9 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
 )
 
 func connectClient(t *testing.T, m *Manager) (workerv0connect.WorkerControlClient, *httptest.Server) {
@@ -120,10 +120,10 @@ func TestStatusMetricsAndDashboard(t *testing.T) {
 		t.Fatalf("status json %s %v", body, err)
 	}
 	code, body = get("/metrics", "")
-	if code != http.StatusOK || !strings.Contains(body, `pulseforge_controller_phase{phase="validated"} 1`) || !strings.Contains(body, "pulseforge_controller_slots 2") {
+	if code != http.StatusOK || !strings.Contains(body, `typhon_controller_phase{phase="validated"} 1`) || !strings.Contains(body, "typhon_controller_slots 2") {
 		t.Fatalf("metrics %d\n%s", code, body)
 	}
-	if code, body = get("/", ""); code != http.StatusOK || !strings.Contains(body, "PulseForge controller") {
+	if code, body = get("/", ""); code != http.StatusOK || !strings.Contains(body, "Typhon controller") {
 		t.Fatalf("dashboard %d", code)
 	}
 }

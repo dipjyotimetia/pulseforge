@@ -1,13 +1,13 @@
-# Ready-to-run demo stack: Prometheus scraping a PulseForge run on this
-# machine, and Grafana with the PulseForge dashboard provisioned.
+# Ready-to-run demo stack: Prometheus scraping a Typhon run on this
+# machine, and Grafana with the Typhon dashboard provisioned.
 #
 #   docker compose -f deploy/grafana/docker-compose.yaml up -d
-#   pulseforge run plan.yaml --metrics-listen :9464 --metrics-linger 15s
-#   open http://localhost:3000/d/pulseforge-run
+#   typhon run plan.yaml --metrics-listen :9464 --metrics-linger 15s
+#   open http://localhost:3000/d/typhon-run
 #
 # Prometheus also accepts remote-write, for runs it cannot scrape:
-#   pulseforge run plan.yaml --prom-remote-write http://localhost:9090/api/v1/write
-name: pulseforge-grafana
+#   typhon run plan.yaml --prom-remote-write http://localhost:9090/api/v1/write
+name: typhon-grafana
 
 # Third-party images are pinned by tag and multi-arch index digest, so a
 # re-pushed tag cannot change the stack; refresh both together with
@@ -21,7 +21,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yaml
       - --storage.tsdb.retention.time=15d
       - --web.enable-remote-write-receiver
-      # Keep the trace_id exemplars on the latency buckets (pulseforge runs
+      # Keep the trace_id exemplars on the latency buckets (typhon runs
       # with tracing on); Grafana shows them on the latency panels.
       - --enable-feature=exemplar-storage
     ports:
@@ -30,7 +30,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
-      - ../prometheus/pulseforge-rules.yaml:/etc/prometheus/rules/pulseforge-rules.yaml:ro
+      - ../prometheus/typhon-rules.yaml:/etc/prometheus/rules/typhon-rules.yaml:ro
       - prometheus-data:/prometheus
     restart: unless-stopped
   grafana:
@@ -43,13 +43,13 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_AUTH_DISABLE_LOGIN_FORM: "false"
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pulseforge/pulseforge-dashboard.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/typhon/typhon-dashboard.json
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
     volumes:
       - ./provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
-      - ./pulseforge-dashboard.json:/var/lib/grafana/dashboards/pulseforge/pulseforge-dashboard.json:ro
+      - ./typhon-dashboard.json:/var/lib/grafana/dashboards/typhon/typhon-dashboard.json:ro
       - grafana-data:/var/lib/grafana
     restart: unless-stopped
 volumes:

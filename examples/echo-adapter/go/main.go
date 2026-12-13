@@ -10,12 +10,12 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/dipjyotimetia/pulseforge/examples/echo-adapter/go/echo"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	"github.com/dipjyotimetia/typhon/examples/echo-adapter/go/echo"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 )
 
 func main() {
-	socket := flag.String("socket", "/tmp/pulseforge-echo.sock", "Unix domain socket path for gRPC")
+	socket := flag.String("socket", "/tmp/typhon-echo.sock", "Unix domain socket path for gRPC")
 	flag.Parse()
 	if err := run(*socket); err != nil {
 		fmt.Fprintln(os.Stderr, "echo-adapter:", err)

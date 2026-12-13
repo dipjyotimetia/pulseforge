@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	httpadapter "github.com/dipjyotimetia/pulseforge/internal/adapters/http"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	httpadapter "github.com/dipjyotimetia/typhon/internal/adapters/http"
 )
 
 // A resolved secret in a URL must not appear in --http-debug output in any

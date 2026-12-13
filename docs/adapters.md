@@ -1,6 +1,6 @@
 # Adapters for any database, cloud SDK or protocol
 
-pulseforge runs HTTP, gRPC, WebSocket, Kafka, Pub/Sub and Temporal in
+typhon runs HTTP, gRPC, WebSocket, Kafka, Pub/Sub and Temporal in
 process. Everything else (a database, a cloud service's SDK, a message bus,
 a proprietary protocol) is an **adapter you declare in the scenario**: a
 sidecar process, written in any language, that speaks the
@@ -9,7 +9,7 @@ starts it, routes the plan's ops to it, and measures every op the same way
 it measures HTTP: intended-start latency, phases, errors by class, SLOs and
 thresholds, in local and distributed runs alike.
 
-Nothing in pulseforge changes to add one. The engine knows an adapter only
+Nothing in typhon changes to add one. The engine knows an adapter only
 by its name in the plan and the kinds its `Describe` offers.
 
 ## Declaring an adapter
@@ -23,7 +23,7 @@ allowHosts: [127.0.0.1]   # HTTP targets; the adapter's own connections are not 
 adapters:
   orders-db:                              # the name ops use: op: orders-db
     sidecar:
-      command: [./bin/pulseforge-sql]     # the run starts it...
+      command: [./bin/typhon-sql]     # the run starts it...
       # socket: /run/pf/orders-db.sock    # ...or dials one already running
     kinds: [query, exec, tx]              # optional: checked at compile time
     defaultTimeout: 2s                    # ops without their own timeout
@@ -79,8 +79,8 @@ A `command` adapter runs with the run's secrets, so it runs only when its
 binary is pinned by sha256 in `adapters.lock` next to the plan:
 
 ```sh
-pulseforge adapters add --lock adapters.lock orders-db bin/pulseforge-sql
-pulseforge adapters verify --lock adapters.lock orders-db bin/pulseforge-sql
+typhon adapters add --lock adapters.lock orders-db bin/typhon-sql
+typhon adapters verify --lock adapters.lock orders-db bin/typhon-sql
 ```
 
 - An unpinned binary is refused before any load (exit 3); a `--lab` run
@@ -99,25 +99,25 @@ pulseforge adapters verify --lock adapters.lock orders-db bin/pulseforge-sql
 - The binary, its digest and the kinds it offered are recorded in the
   evidence bundle's `adapters.json`.
 
-A `socket` adapter is not started by pulseforge, so it is not pinned: use it
+A `socket` adapter is not started by typhon, so it is not pinned: use it
 for an adapter you run yourself (a container beside the worker, a debugger).
 
 **What a sidecar can reach.** The adapter inherits the run's environment
-without the engine's own `PULSEFORGE_*` variables, so a cloud SDK finds its
+without the engine's own `TYPHON_*` variables, so a cloud SDK finds its
 usual credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_*`, `AZURE_*`, a
 workload identity) and emulator settings. Its own network connections are
-outside pulseforge's allowlist: the engine passes `allow_hosts` to
+outside typhon's allowlist: the engine passes `allow_hosts` to
 `Prepare`, and enforcing it is the adapter's job (`pkg/sqladapter` does
 not, as a DSN's host is driver-specific). The database it reaches is the
 one its options name.
 
 **Distributed runs.** Each worker starts its own copy of the adapter, so
 every worker needs the binary at the same path, and `adapters.lock` beside
-the plan. On Kubernetes, `pulseforge provision` ships `adapters.lock` in the
+the plan. On Kubernetes, `typhon provision` ships `adapters.lock` in the
 scenario ConfigMap with the plan; build the adapter into the worker image
 and name it by absolute path or `PATH` in `command` (a `./bin/...` path
 would point into the ConfigMap, which holds no binaries). With
-`pulseforge local --remote`, copy the binary and the lock to each machine
+`typhon local --remote`, copy the binary and the lock to each machine
 with the scenario files.
 
 ## Databases: pkg/sqladapter
@@ -134,14 +134,14 @@ one with three drivers, which covers most managed databases on every cloud:
 | `mysql` | MySQL, Cloud SQL, Aurora MySQL, Azure Database for MySQL, PlanetScale, TiDB |
 
 It is its own Go module, so the drivers' dependencies stay out of
-pulseforge. Another database (SQL Server, Oracle, Snowflake, BigQuery,
+typhon. Another database (SQL Server, Oracle, Snowflake, BigQuery,
 ClickHouse, Databricks, SQLite) is one more blank import and a name in its
 `drivers` list.
 
 ```sh
 # from the repository root; put the binary where the plan's command points
-(cd extensions/sql-adapter && go build -o ../../plans/bin/pulseforge-sql .)
-pulseforge adapters add --lock plans/adapters.lock orders-db plans/bin/pulseforge-sql
+(cd extensions/sql-adapter && go build -o ../../plans/bin/typhon-sql .)
+typhon adapters add --lock plans/adapters.lock orders-db plans/bin/typhon-sql
 ```
 
 Options: `driver` and `dsn` (required), `max_open_conns` (default 0, no
@@ -179,7 +179,7 @@ Against the Spanner emulator:
 docker run -d -p 9010:9010 gcr.io/cloud-spanner-emulator/emulator
 export SPANNER_EMULATOR_HOST=localhost:9010
 export ORDERS_DSN='projects/p/instances/i/databases/d?autoConfigEmulator=true'
-pulseforge run plan.yaml
+typhon run plan.yaml
 ```
 
 ## Cloud SDKs and anything else

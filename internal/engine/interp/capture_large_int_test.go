@@ -3,7 +3,7 @@ package interp
 import (
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // A JSON pointer capture of a large integer id (common for snowflake /

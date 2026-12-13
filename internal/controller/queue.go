@@ -3,7 +3,7 @@ package controller
 import (
 	"sync"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 )
 
 // frameQueue is a worker's ordered inbox of control frames. Unlike a

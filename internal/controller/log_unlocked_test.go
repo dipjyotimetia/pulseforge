@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
+	"github.com/dipjyotimetia/typhon/internal/logging"
 )
 
 // lockProbe is a log handler that notes, for each record, whether the

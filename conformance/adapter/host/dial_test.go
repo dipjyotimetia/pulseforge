@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/conformance/adapter/host"
+	"github.com/dipjyotimetia/typhon/conformance/adapter/host"
 )
 
 func TestDialUnix(t *testing.T) {

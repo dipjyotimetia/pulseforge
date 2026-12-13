@@ -1,10 +1,10 @@
 # Logging
 
-What `pulseforge run`, `debug`, `local`, `controller` and `worker` write to
+What `typhon run`, `debug`, `local`, `controller` and `worker` write to
 stderr, and how to get it as structured logs.
 
 By default, nothing changes from earlier releases: commands print short human
-status lines (`warning: ...`, `metrics: http://...`, `pulseforge local: run
+status lines (`warning: ...`, `metrics: http://...`, `typhon local: run
 demo, 3 worker process(es)`, the readable run summary). With `--log-format
 json` every one of those lines becomes a JSON record, and the controller and
 workers add lifecycle events (worker registered, run started, verdict and so
@@ -19,15 +19,15 @@ both formats, so scripts that read stdout keep working.
 
 | Flag | Environment | Values | Default |
 | --- | --- | --- | --- |
-| `--log-format` | `PULSEFORGE_LOG_FORMAT` | `text`, `json` | `text` |
-| `--log-level` | `PULSEFORGE_LOG_LEVEL` | `debug`, `info`, `warn` (or `warning`), `error` | `info` |
+| `--log-format` | `TYPHON_LOG_FORMAT` | `text`, `json` | `text` |
+| `--log-level` | `TYPHON_LOG_LEVEL` | `debug`, `info`, `warn` (or `warning`), `error` | `info` |
 
 The flags are on `run`, `debug`, `local`, `controller` and `worker`. A flag
 wins over its environment variable. An unknown value is a tool error (exit 3).
 
 - **text, no level given** (the default): the status lines exactly as before,
   and no lifecycle events.
-- **text with `--log-level`** (or `PULSEFORGE_LOG_LEVEL`): the same status
+- **text with `--log-level`** (or `TYPHON_LOG_LEVEL`): the same status
   lines, plus lifecycle events at that level and above as `key=value` lines
   (`time=... level=INFO msg="worker registered" component=controller
   run_id=demo event=worker.registered worker_id=w-1 ...`). `--log-level debug`
@@ -36,11 +36,11 @@ wins over its environment variable. An unknown value is a tool error (exit 3).
   are records (see below); lifecycle events are records with an `event`
   field. Records under `--log-level` are dropped, status lines included.
 
-`pulseforge local` passes its log format and level on to the worker
+`typhon local` passes its log format and level on to the worker
 processes it starts. In json format their records are relayed whole (with
 `worker_id` added if a record lacks it), not prefixed with `[local-1]`.
 
-`pulseforge provision` renders the controller and worker pods with
+`typhon provision` renders the controller and worker pods with
 `--log-format json` (`--pod-log-format text` keeps the human lines). Pod
 logs combine stdout and stderr, so the controller's stdout lines
 (`listening ...`, `started ...`, `verdict exit=...`) still appear there as
@@ -83,7 +83,7 @@ since it is found before logging is set up.
 
 ### Controller (`component=controller`)
 
-Used by `pulseforge controller` and the controller inside `pulseforge local`.
+Used by `typhon controller` and the controller inside `typhon local`.
 
 | Event | Level | Meaning | Fields |
 | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ Used by `pulseforge controller` and the controller inside `pulseforge local`.
 
 ### Worker (`component=worker`)
 
-Used by `pulseforge worker` and the worker processes of `pulseforge local`.
+Used by `typhon worker` and the worker processes of `typhon local`.
 Every record carries `run_id` and `worker_id`.
 
 | Event | Level | Meaning | Fields |
@@ -143,11 +143,11 @@ Logs never carry the auth secret, worker or join tokens, or the join nonce.
 The code does not log them, and as a safety net every record is filtered:
 an attribute named like a credential (`token`, `secret`, `password`,
 `authorization`, `*_token`, `*_secret`, `nonce`, ...) is replaced by
-`[REDACTED]`, and any text shaped like a PulseForge token
+`[REDACTED]`, and any text shaped like a Typhon token
 (`role:subject:<64 hex>`) or a `Bearer ...` value is replaced in every
 message and field.
 
-This also applies to the two lines `pulseforge local` prints for people: in
+This also applies to the two lines `typhon local` prints for people: in
 json format the dashboard viewer token and the token in the `--remote` join
 command come out as `[REDACTED]`. Run `local` in text format to see them (they
 go to the terminal, not to a log pipeline).
@@ -156,13 +156,13 @@ go to the terminal, not to a log pipeline).
 
 ```sh
 # Structured logs from a fleet on one machine, info and above:
-pulseforge local --processes 4 --log-format json scenario.yaml 2> run.log.jsonl
+typhon local --processes 4 --log-format json scenario.yaml 2> run.log.jsonl
 
 # Lifecycle events next to the usual lines, with heartbeats:
-pulseforge controller --log-level debug --workers 2 --secret "$S" scenario.yaml
+typhon controller --log-level debug --workers 2 --secret "$S" scenario.yaml
 
 # Only warnings and errors, as JSON, from the environment:
-PULSEFORGE_LOG_FORMAT=json PULSEFORGE_LOG_LEVEL=warn pulseforge worker --token "$T" scenario.yaml
+TYPHON_LOG_FORMAT=json TYPHON_LOG_LEVEL=warn typhon worker --token "$T" scenario.yaml
 ```
 
 Picking events out of a JSON log:

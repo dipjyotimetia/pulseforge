@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"

@@ -7,7 +7,7 @@ import (
 	"net/http/httptrace"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/netguard"
+	"github.com/dipjyotimetia/typhon/internal/netguard"
 )
 
 const dnsTTL = 5 * time.Second

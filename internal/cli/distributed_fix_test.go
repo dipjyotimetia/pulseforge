@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/controller"
 )
 
 const longSecret = "cli-test-secret-0123456789abcdef0123456789"
@@ -102,7 +102,7 @@ func TestProvisionMintJoinOverwritesWithPrivateMode(t *testing.T) {
 	if err := os.WriteFile(out, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PULSEFORGE_SECRET", longSecret)
+	t.Setenv("TYPHON_SECRET", longSecret)
 	if code := cli.Execute([]string{"provision", "--image", "img:1", "--mint-join-token", "--out", out, scenario}); code != 0 {
 		t.Fatalf("provision exit %d", code)
 	}
@@ -114,7 +114,7 @@ func TestProvisionMintJoinOverwritesWithPrivateMode(t *testing.T) {
 		t.Fatalf("manifest mode %o, want 600", st.Mode().Perm())
 	}
 	raw, _ := os.ReadFile(out)
-	if !bytes.Contains(raw, []byte("pulseforge-starter-join")) || !bytes.Contains(raw, []byte("PULSEFORGE_JOIN_NONCE")) {
+	if !bytes.Contains(raw, []byte("typhon-starter-join")) || !bytes.Contains(raw, []byte("TYPHON_JOIN_NONCE")) {
 		t.Fatalf("manifest lacks the per-run join Secret or nonce:\n%s", raw)
 	}
 }
@@ -170,7 +170,7 @@ func TestProvisionMintJoinTokenOutlivesLongRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "manifest.yaml")
-	t.Setenv("PULSEFORGE_SECRET", longSecret)
+	t.Setenv("TYPHON_SECRET", longSecret)
 	if code := cli.Execute([]string{"provision", "--image", "img:1", "--mint-join-token", "--out", out, scenario}); code != 0 {
 		t.Fatalf("provision exit %d", code)
 	}

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 )
 
 // applyDuration overrides the plan's hard end with d, as `run --duration`

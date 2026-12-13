@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 func compileSrc(t *testing.T, src string) (*planv0.Plan, []Diagnostic) {

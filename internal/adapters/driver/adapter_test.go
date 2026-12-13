@@ -6,9 +6,9 @@ import (
 	"errors"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	grpcadapter "github.com/dipjyotimetia/pulseforge/internal/adapters/grpc"
-	httpadapter "github.com/dipjyotimetia/pulseforge/internal/adapters/http"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	grpcadapter "github.com/dipjyotimetia/typhon/internal/adapters/grpc"
+	httpadapter "github.com/dipjyotimetia/typhon/internal/adapters/http"
 )
 
 func TestStepEchoesNameAndInput(t *testing.T) {

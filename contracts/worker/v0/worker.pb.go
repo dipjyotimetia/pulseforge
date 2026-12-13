@@ -2387,7 +2387,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\bRegister\x12%.pulseforge.worker.v0.RegisterRequest\x1a&.pulseforge.worker.v0.RegisterResponse\x12U\n" +
 	"\aSession\x12\".pulseforge.worker.v0.SessionFrame\x1a\".pulseforge.worker.v0.SessionFrame(\x010\x01\x12k\n" +
 	"\x0eUploadEvidence\x12+.pulseforge.worker.v0.UploadEvidenceRequest\x1a,.pulseforge.worker.v0.UploadEvidenceResponse\x12N\n" +
-	"\x05Watch\x12\".pulseforge.worker.v0.WatchRequest\x1a\x1f.pulseforge.worker.v0.RunStatus0\x01BBZ@github.com/dipjyotimetia/pulseforge/contracts/worker/v0;workerv0b\x06proto3"
+	"\x05Watch\x12\".pulseforge.worker.v0.WatchRequest\x1a\x1f.pulseforge.worker.v0.RunStatus0\x01B>Z<github.com/dipjyotimetia/typhon/contracts/worker/v0;workerv0b\x06proto3"
 
 var (
 	file_contracts_worker_v0_worker_proto_rawDescOnce sync.Once

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
 )
 
 const starterYAML = `name: starter
@@ -54,7 +54,7 @@ func TestInitializeAndList(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &init); err != nil {
 		t.Fatal(err)
 	}
-	if init.Result.ProtocolVersion != "2024-11-05" || init.Result.ServerInfo.Name != "pulseforge" {
+	if init.Result.ProtocolVersion != "2024-11-05" || init.Result.ServerInfo.Name != "typhon" {
 		t.Fatalf("init %+v", init.Result)
 	}
 	if len(init.Result.Capabilities.Tools) == 0 || init.Result.Capabilities.Tools[0] != '{' {

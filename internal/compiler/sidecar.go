@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 )
 
 // sidecarKeys are the keys of an adapters.<name> block that declares a
@@ -18,7 +18,7 @@ var sidecarKeys = map[string]bool{"sidecar": true, "options": true, "kinds": tru
 //
 //	adapters:
 //	  orders-db:
-//	    sidecar: {command: [./bin/pulseforge-sql]}   # or {socket: /run/pf/db.sock}
+//	    sidecar: {command: [./bin/typhon-sql]}   # or {socket: /run/pf/db.sock}
 //	    kinds: [query, exec]
 //	    defaultTimeout: 2s
 //	    options: {driver: spanner, dsn: secret://env/SPANNER_DSN}

@@ -6,7 +6,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/dipjyotimetia/pulseforge/internal/refserver"
+	"github.com/dipjyotimetia/typhon/internal/refserver"
 	"github.com/spf13/cobra"
 )
 
@@ -14,8 +14,8 @@ func newDemoServer() *cobra.Command {
 	var listen, grpcListen, truth string
 	cmd := &cobra.Command{
 		Use:   "demo-server",
-		Short: "Serve a local target for trying PulseForge (the reference server)",
-		Long: `Serve the reference target the starter scenario from ` + "`pulseforge init`" + ` points
+		Short: "Serve a local target for trying Typhon (the reference server)",
+		Long: `Serve the reference target the starter scenario from ` + "`typhon init`" + ` points
 at, until interrupted:
 
   GET  /control/health   {"status":"ok"}

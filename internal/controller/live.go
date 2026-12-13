@@ -4,8 +4,8 @@ import (
 	"math"
 	"time"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 )
 
 // progressStale is how old a worker's last heartbeat may be for its

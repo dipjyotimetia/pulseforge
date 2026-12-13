@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
 	"github.com/goccy/go-yaml"
 )
 
@@ -48,10 +48,10 @@ func TestContractCoversExportedFamilies(t *testing.T) {
 	}
 }
 
-var metricRe = regexp.MustCompile(`\bpulseforge_[a-z_]+`)
+var metricRe = regexp.MustCompile(`\btyphon_[a-z_]+`)
 
 // selectorRe matches a metric and its {label selector}.
-var selectorRe = regexp.MustCompile(`\b(pulseforge_[a-z_]+)\{([^}]*)\}`)
+var selectorRe = regexp.MustCompile(`\b(typhon_[a-z_]+)\{([^}]*)\}`)
 
 var labelRe = regexp.MustCompile(`([a-z_]+)\s*(=~|!~|!=|=)`)
 
@@ -143,7 +143,7 @@ type dashboard struct {
 	Panels []panel `json:"panels"`
 }
 
-const dashboardPath = "grafana/pulseforge-dashboard.json"
+const dashboardPath = "grafana/typhon-dashboard.json"
 
 func loadDashboard(t *testing.T) dashboard {
 	t.Helper()
@@ -170,10 +170,10 @@ func (d dashboard) all() []panel {
 
 func TestDashboardIdentity(t *testing.T) {
 	d := loadDashboard(t)
-	if d.UID != "pulseforge-run" {
-		t.Errorf("uid %q: keep it stable, links point at /d/pulseforge-run", d.UID)
+	if d.UID != "typhon-run" {
+		t.Errorf("uid %q: keep it stable, links point at /d/typhon-run", d.UID)
 	}
-	if d.Title == "" || !slices.Contains(d.Tags, "pulseforge") || len(d.Links) == 0 {
+	if d.Title == "" || !slices.Contains(d.Tags, "typhon") || len(d.Links) == 0 {
 		t.Errorf("title %q tags %v links %d", d.Title, d.Tags, len(d.Links))
 	}
 	vars := map[string]variable{}
@@ -313,7 +313,7 @@ func TestDashboardPhaseRow(t *testing.T) {
 		t.Fatalf("Request phases row has no %q panel", title)
 		return panel{}
 	}
-	sumOverCount := regexp.MustCompile(`sum by \(phase\) \(rate\(pulseforge_request_phase_seconds_sum\{[^}]*\}\[\$__rate_interval\]\)\) / sum by \(phase\) \(rate\(pulseforge_request_phase_seconds_count\{[^}]*\}\[\$__rate_interval\]\)\)`)
+	sumOverCount := regexp.MustCompile(`sum by \(phase\) \(rate\(typhon_request_phase_seconds_sum\{[^}]*\}\[\$__rate_interval\]\)\) / sum by \(phase\) \(rate\(typhon_request_phase_seconds_count\{[^}]*\}\[\$__rate_interval\]\)\)`)
 	mean := find("Mean time per phase")
 	if len(mean.Targets) != 1 || !sumOverCount.MatchString(mean.Targets[0].Expr) {
 		t.Errorf("mean phase panel: %+v", mean.Targets)
@@ -324,11 +324,11 @@ func TestDashboardPhaseRow(t *testing.T) {
 	if st, _ := custom["stacking"].(map[string]any); st["mode"] != "normal" || defaults["unit"] != "s" {
 		t.Errorf("mean phase panel: stacking %v, unit %v; want stacked seconds", custom["stacking"], defaults["unit"])
 	}
-	if p95 := find("p95 by phase"); len(p95.Targets) != 1 || !strings.HasPrefix(p95.Targets[0].Expr, "histogram_quantile(0.95, sum by (le, phase) (rate(pulseforge_request_phase_seconds_bucket{") {
+	if p95 := find("p95 by phase"); len(p95.Targets) != 1 || !strings.HasPrefix(p95.Targets[0].Expr, "histogram_quantile(0.95, sum by (le, phase) (rate(typhon_request_phase_seconds_bucket{") {
 		t.Errorf("p95 phase panel: %+v", p95.Targets)
 	}
 	tab := find("Mean phase time by step")
-	if tab.Type != "table" || len(tab.Targets) != 1 || !strings.Contains(tab.Targets[0].Expr, "sum by (scenario, step, phase) (increase(pulseforge_request_phase_seconds_sum{") {
+	if tab.Type != "table" || len(tab.Targets) != 1 || !strings.Contains(tab.Targets[0].Expr, "sum by (scenario, step, phase) (increase(typhon_request_phase_seconds_sum{") {
 		t.Errorf("step x phase table: %+v", tab)
 	}
 	if len(tab.Transformations) == 0 || tab.Transformations[0].ID != "groupingToMatrix" || tab.Transformations[0].Options["columnField"] != "phase" || tab.Transformations[0].Options["rowField"] != "step_name" {
@@ -451,10 +451,10 @@ func TestWindowCheckRejectsFixedWindows(t *testing.T) {
 		expr string
 		ok   bool
 	}{
-		{`sum(rate(pulseforge_requests_total{run=~"$run"}[$__rate_interval]))`, true},
-		{`sum(increase(pulseforge_requests_total[$__range]))`, true},
-		{`avg_over_time((sum(rate(pulseforge_requests_total[$__rate_interval])) > 0)[$__range:])`, true},
-		{`sum(rate(pulseforge_requests_total[1m]))`, false},
+		{`sum(rate(typhon_requests_total{run=~"$run"}[$__rate_interval]))`, true},
+		{`sum(increase(typhon_requests_total[$__range]))`, true},
+		{`avg_over_time((sum(rate(typhon_requests_total[$__rate_interval])) > 0)[$__range:])`, true},
+		{`sum(rate(typhon_requests_total[1m]))`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.expr, func(t *testing.T) {
@@ -502,7 +502,7 @@ func TestGrafanaProvisioning(t *testing.T) {
 			} `yaml:"options"`
 		} `yaml:"providers"`
 	}
-	readYAML(t, "grafana/provisioning/dashboards/pulseforge.yaml", &dp)
+	readYAML(t, "grafana/provisioning/dashboards/typhon.yaml", &dp)
 	if dp.APIVersion != 1 || len(dp.Providers) != 1 || dp.Providers[0].Type != "file" || dp.Providers[0].Options.Path == "" {
 		t.Fatalf("dashboard provisioning %+v", dp)
 	}
@@ -531,7 +531,7 @@ func TestGrafanaProvisioning(t *testing.T) {
 			}
 		}
 	}
-	if src := mounts[path.Join(dir, "pulseforge-dashboard.json")]; src != "./pulseforge-dashboard.json" {
+	if src := mounts[path.Join(dir, "typhon-dashboard.json")]; src != "./typhon-dashboard.json" {
 		t.Errorf("compose does not mount the dashboard into the provider path %s (mounts %v)", dir, mounts)
 	}
 	if g.Environment["GF_AUTH_ANONYMOUS_ENABLED"] != "true" || g.Environment["GF_AUTH_ANONYMOUS_ORG_ROLE"] != "Viewer" {
@@ -586,7 +586,7 @@ func TestRulesUseContractMetrics(t *testing.T) {
 	var plain struct {
 		Groups []group `yaml:"groups"`
 	}
-	readYAML(t, "prometheus/pulseforge-rules.yaml", &plain)
+	readYAML(t, "prometheus/typhon-rules.yaml", &plain)
 	var crd struct {
 		Kind string `yaml:"kind"`
 		Spec struct {
@@ -606,7 +606,7 @@ func TestRulesUseContractMetrics(t *testing.T) {
 			if r.Record != "" {
 				recorded[r.Record] = true
 			}
-			// Recorded series (pulseforge:...) are not metric names.
+			// Recorded series (typhon:...) are not metric names.
 			checkExpr(t, g.Name+"/"+r.Record+r.Alert, r.Expr)
 			if ri < len(crd.Spec.Groups[gi].Rules) && strings.TrimSpace(crd.Spec.Groups[gi].Rules[ri].Expr) != strings.TrimSpace(r.Expr) {
 				t.Errorf("rule %s%s differs between the two files", r.Record, r.Alert)
@@ -615,7 +615,7 @@ func TestRulesUseContractMetrics(t *testing.T) {
 	}
 	for _, g := range plain.Groups {
 		for _, r := range g.Rules {
-			for _, ref := range regexp.MustCompile(`pulseforge:[a-z_0-9:]+`).FindAllString(r.Expr, -1) {
+			for _, ref := range regexp.MustCompile(`typhon:[a-z_0-9:]+`).FindAllString(r.Expr, -1) {
 				if !recorded[ref] {
 					t.Errorf("%s reads %s, which no rule records", r.Alert+r.Record, ref)
 				}
@@ -642,7 +642,7 @@ func TestServiceMonitorSelectsMetricsPort(t *testing.T) {
 		found = true
 		spec := doc["spec"].(map[string]any)
 		sel := spec["selector"].(map[string]any)["matchLabels"].(map[string]any)
-		if sel["app.kubernetes.io/name"] != "pulseforge" {
+		if sel["app.kubernetes.io/name"] != "typhon" {
 			t.Errorf("selector %v", sel)
 		}
 		ep := spec["endpoints"].([]any)[0].(map[string]any)

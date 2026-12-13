@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 )
 
 // The status API carries live fleet aggregates from the workers'

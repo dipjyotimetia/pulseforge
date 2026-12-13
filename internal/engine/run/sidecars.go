@@ -12,10 +12,11 @@ import (
 	"slices"
 	"strings"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/host"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/envvar"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 )
 
 // sidecarSet is the plan's declared adapters once they are running.
@@ -150,7 +151,7 @@ func pinnedBinary(cfg Config, name, program, dir string) (bin, run, digest strin
 			warnf(cfg.Status, "warning: adapter %s runs %s, which %s does not pin (allowed in --lab only)\n", name, bin, lockPath)
 			return bin, run, digest, nil
 		}
-		return "", "", "", fmt.Errorf("run: adapter %s: %s is not pinned; pin it with `pulseforge adapters add --lock %s %s %s`", name, bin, lockPath, name, bin)
+		return "", "", "", fmt.Errorf("run: adapter %s: %s is not pinned; pin it with `typhon adapters add --lock %s %s %s`", name, bin, lockPath, name, bin)
 	default:
 		return "", "", "", fmt.Errorf("run: %w", err)
 	}
@@ -175,14 +176,14 @@ func copyExecutable(src, dst string) error {
 }
 
 // sidecarEnv is the environment sidecars start with: this process's,
-// without the engine's own PULSEFORGE_ variables (a worker's join secret
-// or token among them). Everything else stays, so a cloud SDK's default
+// without the engine's own TYPHON_ (and legacy PULSEFORGE_) variables (a
+// worker's join secret or token among them). Everything else stays, so a cloud SDK's default
 // credentials (GOOGLE_APPLICATION_CREDENTIALS, AWS_*, AZURE_*) and
 // emulator settings reach it.
 func sidecarEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(kv), "PULSEFORGE_") {
+		if name, _, _ := strings.Cut(kv, "="); !envvar.Owned(name) {
 			out = append(out, kv)
 		}
 	}

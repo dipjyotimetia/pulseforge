@@ -1,4 +1,4 @@
-// Package cel implements the PulseForge plan expression subset (ADR-006).
+// Package cel implements the Typhon plan expression subset (ADR-006).
 package cel
 
 import (
@@ -21,7 +21,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/interpreter"
 
-	"github.com/dipjyotimetia/pulseforge/internal/syncmap"
+	"github.com/dipjyotimetia/typhon/internal/syncmap"
 )
 
 // DefaultStepBudget is the maximum evaluation cost for a single expression.
@@ -39,7 +39,7 @@ type costLimitError struct{ err error }
 func (e costLimitError) Error() string   { return e.err.Error() }
 func (e costLimitError) Unwrap() []error { return []error{e.err, ErrCostLimit} }
 
-// Env wraps a type-checked CEL environment with PulseForge builtins.
+// Env wraps a type-checked CEL environment with Typhon builtins.
 type Env struct {
 	inner *cel.Env
 	// progs caches compiled programs by budget and source. A plan has a
@@ -332,7 +332,7 @@ func RandomUUID() (string, error) {
 		hexStr[0:8], hexStr[8:12], hexStr[12:16], hexStr[16:20], hexStr[20:32])), nil
 }
 
-// MaxBuiltinOutputBytes caps the string any PulseForge builtin may return.
+// MaxBuiltinOutputBytes caps the string any Typhon builtin may return.
 // The cost budget is size-aware, but a single call still materialises its
 // result before it is charged, so the cap bounds memory per call.
 const MaxBuiltinOutputBytes = 1 << 20
@@ -341,7 +341,7 @@ func outputTooLarge(fn string) ref.Val {
 	return types.NewErr("%s: output exceeds %d bytes", fn, MaxBuiltinOutputBytes)
 }
 
-// sizeCost charges PulseForge builtins by the bytes they read and write,
+// sizeCost charges Typhon builtins by the bytes they read and write,
 // at the same per-byte rate CEL uses for string traversal. It is both the
 // static estimator (compile time) and the runtime tracker, so the two agree.
 type sizeCost struct{}

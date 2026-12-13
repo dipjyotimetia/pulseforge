@@ -3,9 +3,9 @@ package compiler
 import (
 	"errors"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	pfcel "github.com/dipjyotimetia/typhon/internal/cel"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 

@@ -2,7 +2,7 @@
 // Kubernetes objects for one distributed run. It does not talk to a cluster.
 //
 // The rendered run is self-driving: a controller Job runs
-// `pulseforge controller --auto`, which waits for every worker, starts the
+// `typhon controller --auto`, which waits for every worker, starts the
 // run, merges evidence, and exits with the fleet verdict code. Worker pods
 // come from a Job that replaces failed pods; a replacement takes over the
 // dead worker's slot once that worker's lease lapses.
@@ -23,19 +23,19 @@ import (
 	"time"
 	"unicode/utf8"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	engine "github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/execid"
-	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	engine "github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/execid"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 	"github.com/goccy/go-yaml"
 )
 
 const (
 	controllerPort = 9090
 	correlatorPort = 9091
-	scenarioMount  = "/etc/pulseforge/scenarios"
-	evidenceMount  = "/var/lib/pulseforge/evidence"
-	tlsMount       = "/etc/pulseforge/tls"
+	scenarioMount  = "/etc/typhon/scenarios"
+	evidenceMount  = "/var/lib/typhon/evidence"
+	tlsMount       = "/etc/typhon/tls"
 	// minHardEnd and defaultHardEnd mirror the controller's reading of
 	// Header.hard_end_unix_nano as a duration.
 	minHardEnd     = time.Second
@@ -55,7 +55,7 @@ type Resources struct {
 }
 
 // ScenarioFile is one shipped file. In RenderInput.Scenarios it is a scenario
-// YAML passed to `pulseforge controller` and `pulseforge worker`, in argument
+// YAML passed to `typhon controller` and `typhon worker`, in argument
 // order (the first is the base, the rest are overlays). In RenderInput.Files
 // it is a file the scenarios read: an include or a data source.
 // Name is the file's path on the machine that renders; the shipped files keep
@@ -80,23 +80,23 @@ type RenderInput struct {
 	// the same ConfigMap, at the same paths relative to the scenarios.
 	Files []ScenarioFile
 	// SecretName is an existing Secret whose key "secret" holds the auth
-	// secret. Empty is "pulseforge-auth". Only the controller mounts it, and
+	// secret. Empty is "typhon-auth". Only the controller mounts it, and
 	// its value is never rendered.
 	SecretName string
 	// JoinSecretName is the Secret whose key "token" holds the run's join
-	// token (`pulseforge token --role join --subject <run id>`). Workers
+	// token (`typhon token --role join --subject <run id>`). Workers
 	// register with it and get a token of their own back, so no worker pod
-	// holds the auth secret. Empty is "pulseforge-<run id>-join", so runs
+	// holds the auth secret. Empty is "typhon-<run id>-join", so runs
 	// in one namespace do not share (or overwrite) a join token.
 	JoinSecretName string
 	// JoinToken, when set, renders the JoinSecretName Secret with this
 	// token. Leave it empty to reference a Secret created separately.
 	JoinToken string
 	// JoinNonce, when set, is passed to the controller as
-	// PULSEFORGE_JOIN_NONCE: it then accepts only join tokens minted with
+	// TYPHON_JOIN_NONCE: it then accepts only join tokens minted with
 	// it. It is not a credential (minting needs the auth secret).
 	JoinNonce string
-	// Binary is the executable inside Image. Empty is "pulseforge".
+	// Binary is the executable inside Image. Empty is "typhon".
 	Binary string
 	// EvidenceClaim is an optional PersistentVolumeClaim for the controller's
 	// evidence directory. Empty keeps evidence in an emptyDir, which is lost
@@ -107,10 +107,10 @@ type RenderInput struct {
 	// TLSSecret is an existing Secret holding tls.crt, tls.key and ca.crt
 	// (the cert-manager layout). When set, the controller serves TLS with
 	// it and workers verify the controller against ca.crt. The certificate
-	// must name pulseforge-controller.<namespace>.svc.
+	// must name typhon-controller.<namespace>.svc.
 	TLSSecret string
 	// CorrelatorSecret is the Secret whose key "token" the correlator
-	// requires as a bearer token. Empty is "pulseforge-correlator".
+	// requires as a bearer token. Empty is "typhon-correlator".
 	CorrelatorSecret string
 	// CorrelatorAllowNamespaces may also reach the correlator (for example
 	// the namespace of the system under test, which delivers callbacks).
@@ -225,7 +225,7 @@ func Render(in RenderInput) ([]byte, error) {
 // NetworkPolicies, and then the optional objects (correlator Service and
 // Job, the run's TLS Secret, join Secret, evidence claim, metrics Service
 // and ServiceMonitor). Image and at least one scenario file are required.
-// An empty namespace is pulseforge.
+// An empty namespace is typhon.
 func RenderManifest(in RenderInput) (Manifest, error) {
 	var m Manifest
 	if err := validateInput(in); err != nil {
@@ -370,7 +370,7 @@ func newRun(in RenderInput) (*run, error) {
 	if err != nil {
 		return nil, err
 	}
-	ns, err := dnsLabel(in.Namespace, "pulseforge")
+	ns, err := dnsLabel(in.Namespace, "typhon")
 	if err != nil {
 		return nil, err
 	}
@@ -387,9 +387,9 @@ func newRun(in RenderInput) (*run, error) {
 		res:        res,
 		ns:         ns,
 		id:         id,
-		secret:     cmp.Or(in.SecretName, "pulseforge-auth"),
+		secret:     cmp.Or(in.SecretName, "typhon-auth"),
 		joinSecret: cmp.Or(in.JoinSecretName, scopedName(id, "join")),
-		bin:        cmp.Or(in.Binary, "pulseforge"),
+		bin:        cmp.Or(in.Binary, "typhon"),
 		layout:     layout,
 		cmName:     scopedName(id, "scenarios"),
 		ctrlName:   scopedName(id, "controller"),
@@ -580,9 +580,9 @@ func (r *run) controllerService() object {
 }
 
 func (r *run) controllerEnv() []envVar {
-	env := []envVar{{Name: "PULSEFORGE_SECRET", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: r.secret, Key: "secret"}}}}
+	env := []envVar{{Name: "TYPHON_SECRET", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: r.secret, Key: "secret"}}}}
 	if r.in.JoinNonce != "" {
-		env = append(env, envVar{Name: "PULSEFORGE_JOIN_NONCE", Value: r.in.JoinNonce})
+		env = append(env, envVar{Name: "TYPHON_JOIN_NONCE", Value: r.in.JoinNonce})
 	}
 	return env
 }
@@ -666,10 +666,10 @@ func (r *run) workerJob(w wiring) object {
 						Env: []envVar{
 							// The join token only registers workers of this run;
 							// the controller hands each pod a token of its own.
-							{Name: "PULSEFORGE_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: r.joinSecret, Key: "token"}}},
+							{Name: "TYPHON_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: r.joinSecret, Key: "token"}}},
 							// Each pod name is unique, so each worker has its own
 							// identity and a replacement pod gets a new one.
-							{Name: "PULSEFORGE_SUBJECT", ValueFrom: &envSource{FieldRef: &fieldRef{FieldPath: "metadata.name"}}},
+							{Name: "TYPHON_SUBJECT", ValueFrom: &envSource{FieldRef: &fieldRef{FieldPath: "metadata.name"}}},
 						},
 						Ports:           []containerPort{{Name: "metrics", ContainerPort: workerMetricsPort}},
 						VolumeMounts:    w.mounts,
@@ -694,7 +694,7 @@ func (r *run) disruptionBudget() object {
 		Spec: pdbSpec{
 			MaxUnavailable: new(0),
 			Selector: runSelector{
-				MatchLabels: map[string]string{"pulseforge/run-id": r.id, "app.kubernetes.io/name": "pulseforge"},
+				MatchLabels: map[string]string{"typhon/run-id": r.id, "app.kubernetes.io/name": "typhon"},
 				MatchExpressions: []selectorRequirement{{
 					Key: "app.kubernetes.io/component", Operator: "In", Values: []string{"controller", "worker"},
 				}},
@@ -706,7 +706,7 @@ func (r *run) disruptionBudget() object {
 // correlatorObjects are the correlator's Service and Job.
 func (r *run) correlatorObjects() []any {
 	name := scopedName(r.id, "correlator")
-	secret := cmp.Or(r.in.CorrelatorSecret, "pulseforge-correlator")
+	secret := cmp.Or(r.in.CorrelatorSecret, "typhon-correlator")
 	return []any{object{
 		APIVersion: "v1", Kind: "Service",
 		Metadata: meta(name, r.ns, r.id, "correlator"),
@@ -736,7 +736,7 @@ func (r *run) correlatorObjects() []any {
 						Name: "correlator", Image: r.in.Image,
 						Command: []string{r.bin}, Args: []string{"correlator", "--listen", fmt.Sprintf("0.0.0.0:%d", correlatorPort)},
 						// Every request needs this bearer token.
-						Env:             []envVar{{Name: "PULSEFORGE_CORRELATOR_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: secret, Key: "token"}}}},
+						Env:             []envVar{{Name: "TYPHON_CORRELATOR_TOKEN", ValueFrom: &envSource{SecretKeyRef: &keyRef{Name: secret, Key: "token"}}}},
 						Ports:           []containerPort{{Name: "http", ContainerPort: correlatorPort}},
 						Resources:       correlatorResources(),
 						SecurityContext: restrictedContainer(),
@@ -785,7 +785,7 @@ func cleanupCommand(ns, runID string, claim, serviceMonitor bool) string {
 	if serviceMonitor {
 		kinds += ",servicemonitor"
 	}
-	return fmt.Sprintf("kubectl delete -n %s %s -l pulseforge/run-id=%s", ns, kinds, runID)
+	return fmt.Sprintf("kubectl delete -n %s %s -l typhon/run-id=%s", ns, kinds, runID)
 }
 
 // encodeManifest writes the header and then each document.
@@ -839,11 +839,11 @@ type objectMeta struct {
 type labels struct {
 	App       string `yaml:"app.kubernetes.io/name"`
 	Component string `yaml:"app.kubernetes.io/component"`
-	RunID     string `yaml:"pulseforge/run-id"`
+	RunID     string `yaml:"typhon/run-id"`
 }
 
 func selectorLabels(runID, component string) labels {
-	return labels{App: "pulseforge", Component: component, RunID: runID}
+	return labels{App: "typhon", Component: component, RunID: runID}
 }
 
 func meta(name, ns, runID, component string) objectMeta {
@@ -955,19 +955,19 @@ func restrictedContainer() *containerSecurity {
 	return &containerSecurity{ReadOnlyRootFilesystem: true, Capabilities: capabilities{Drop: []string{"ALL"}}}
 }
 
-// scopedName is "pulseforge-<run>-<suffix>", kept within the 63 characters
+// scopedName is "typhon-<run>-<suffix>", kept within the 63 characters
 // a Service or Job name may have. A run id too long to fit is cut and
 // given a hash of the whole id, so two long ids still get distinct names.
 func scopedName(runID, suffix string) string {
-	name := "pulseforge-" + runID + "-" + suffix
+	name := "typhon-" + runID + "-" + suffix
 	if len(name) <= 63 {
 		return name
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(runID))
 	tag := fmt.Sprintf("%08x", h.Sum32())
-	keep := 63 - len("pulseforge-") - len("-"+tag) - len("-"+suffix)
-	return "pulseforge-" + strings.Trim(runID[:keep], "-") + "-" + tag + "-" + suffix
+	keep := 63 - len("typhon-") - len("-"+tag) - len("-"+suffix)
+	return "typhon-" + strings.Trim(runID[:keep], "-") + "-" + tag + "-" + suffix
 }
 
 type labelSelector struct {

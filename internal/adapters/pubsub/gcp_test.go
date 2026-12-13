@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 )
 
 // fakePubSub implements the REST calls the backend makes, with one queue per

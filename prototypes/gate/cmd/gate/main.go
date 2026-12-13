@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/prototypes/gate"
+	"github.com/dipjyotimetia/typhon/prototypes/gate"
 )
 
 func main() {

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/capacity"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/bundle"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/capacity"
+	"github.com/dipjyotimetia/typhon/internal/engine/bundle"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"github.com/spf13/cobra"
 )
 
@@ -72,7 +72,7 @@ nothing about the target), 3 on a tool or configuration error.`,
 				}
 			)
 			probe := capacity.ExecuteProbeWith(plan, run.Config{
-				AllowHosts:    append(readAllowFile(filepath.Join(base, ".pulseforge", "allow")), allows...),
+				AllowHosts:    append(readAllowFile(allowFilePath(base)), allows...),
 				Lab:           lab,
 				AllowHighLoad: highLoad,
 				BaseDir:       base,
@@ -101,7 +101,7 @@ nothing about the target), 3 on a tool or configuration error.`,
 			writeKnee(out, res)
 			switch {
 			case invalid:
-				fmt.Fprintln(out, "verdict      INVALID: a probe could not offer its rate; raise resources or use `pulseforge local`")
+				fmt.Fprintln(out, "verdict      INVALID: a probe could not offer its rate; raise resources or use `typhon local`")
 				return &ExitError{Code: 2}
 			case res.Knee == 0:
 				return &ExitError{Code: 1}
@@ -187,7 +187,7 @@ func anyFailed(steps []capacity.Step) bool {
 }
 
 // checkOutDir refuses to write evidence into a directory that already holds
-// files, unless force is set and they are an earlier pulseforge output (an
+// files, unless force is set and they are an earlier typhon output (an
 // evidence bundle, or a capacity search's probe bundles). User files are
 // never replaced.
 func checkOutDir(dir string, force bool) error {
@@ -210,7 +210,7 @@ func checkOutDir(dir string, force bool) error {
 		return &ExitError{Code: 3, Err: fmt.Errorf("--out %s is not empty; pass --force to replace an earlier run's evidence, or choose another directory", dir)}
 	}
 	if !isEvidenceDir(dir, entries) {
-		return &ExitError{Code: 3, Err: fmt.Errorf("--out %s holds files that are not pulseforge evidence; refusing to replace them even with --force", dir)}
+		return &ExitError{Code: 3, Err: fmt.Errorf("--out %s holds files that are not typhon evidence; refusing to replace them even with --force", dir)}
 	}
 	return nil
 }

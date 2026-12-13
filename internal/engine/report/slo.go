@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/humanize"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
 )
 
 // sloRow is one SLO as the text and HTML reports show it.

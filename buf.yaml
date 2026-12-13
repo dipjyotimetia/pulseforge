@@ -1,4 +1,4 @@
-# Buf configuration for the PulseForge contracts.
+# Buf configuration for the Typhon contracts.
 # The root module keeps descriptor paths as contracts/<name>/v0/<name>.proto,
 # so generated code and registered file names match the protoc era exactly.
 version: v2

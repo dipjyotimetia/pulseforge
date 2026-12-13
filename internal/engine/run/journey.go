@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
 )
 
 // runJourney runs one session of scenario and records its outcome. Arrival

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"sync"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // ErrClosed is returned by Next and Reload after Close.

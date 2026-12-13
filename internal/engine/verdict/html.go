@@ -146,7 +146,7 @@ var reportTmpl = template.Must(template.New("verdict").Parse(`<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PulseForge verdict: {{.Banner}}</title>
+<title>Typhon verdict: {{.Banner}}</title>
 <style>
 :root { color-scheme: light dark; --ink: #191919; --ink-2: #5f6368; --hair: #e3e5e8; --page: #f6f7f9; --surface: #fff; --good: #0a7d1f; --good-bg: #e6f4e9; --bad: #b42318; --bad-bg: #fdecea; --warn: #8a5a00; --warn-bg: #fff4dc; }
 @media (prefers-color-scheme: dark) { :root { --ink: #efefef; --ink-2: #9c9c9c; --hair: #303030; --page: #0b0b0b; --surface: #191919; --good: #53c556; --good-bg: #12301a; --bad: #ff8a80; --bad-bg: #3a1513; --warn: #fbb315; --warn-bg: #352a0c; } }
@@ -166,7 +166,7 @@ th { font-size: 12px; color: var(--ink-2); text-transform: uppercase; }
 </head>
 <body data-status="{{.Status}}">
 <main>
-<h1 class="verdict v-{{.Status}}">PulseForge verdict: {{.Banner}}</h1>
+<h1 class="verdict v-{{.Status}}">Typhon verdict: {{.Banner}}</h1>
 <p>Exit code {{.ExitCode}}</p>
 <section class="card"><h2>Validity</h2>
 <table><thead><tr><th>Signal</th><th>Observed</th><th>Limit</th><th>Result</th></tr></thead><tbody>

@@ -12,10 +12,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/dipjyotimetia/typhon/internal/envvar"
 )
 
 // HTTPClient talks to a real Temporal cluster through the frontend's HTTP
@@ -36,16 +37,16 @@ type HTTPClient struct {
 
 // Environment variables read by FromEnv.
 const (
-	EnvHTTP      = "PULSEFORGE_TEMPORAL_HTTP"
-	EnvNamespace = "PULSEFORGE_TEMPORAL_NAMESPACE"
-	EnvTaskQueue = "PULSEFORGE_TEMPORAL_TASK_QUEUE"
-	EnvAPIKey    = "PULSEFORGE_TEMPORAL_API_KEY"
+	EnvHTTP      = "TYPHON_TEMPORAL_HTTP"
+	EnvNamespace = "TYPHON_TEMPORAL_NAMESPACE"
+	EnvTaskQueue = "TYPHON_TEMPORAL_TASK_QUEUE"
+	EnvAPIKey    = "TYPHON_TEMPORAL_API_KEY"
 )
 
-// FromEnv returns an HTTPClient when PULSEFORGE_TEMPORAL_HTTP is set, and nil
+// FromEnv returns an HTTPClient when TYPHON_TEMPORAL_HTTP is set, and nil
 // otherwise (the adapter then uses MemClient).
 func FromEnv() (*HTTPClient, error) {
-	base := strings.TrimSpace(os.Getenv(EnvHTTP))
+	base := strings.TrimSpace(envvar.Get(EnvHTTP))
 	if base == "" {
 		return nil, nil
 	}
@@ -53,16 +54,16 @@ func FromEnv() (*HTTPClient, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("temporal: %s must be an http(s) URL", EnvHTTP)
 	}
-	ns := strings.TrimSpace(os.Getenv(EnvNamespace))
+	ns := strings.TrimSpace(envvar.Get(EnvNamespace))
 	if ns == "" {
 		ns = "default"
 	}
 	return &HTTPClient{
 		BaseURL:   strings.TrimRight(base, "/"),
 		Namespace: ns,
-		TaskQueue: strings.TrimSpace(os.Getenv(EnvTaskQueue)),
-		APIKey:    os.Getenv(EnvAPIKey),
-		Identity:  "pulseforge",
+		TaskQueue: strings.TrimSpace(envvar.Get(EnvTaskQueue)),
+		APIKey:    envvar.Get(EnvAPIKey),
+		Identity:  "typhon",
 		HTTP:      &http.Client{Timeout: 30 * time.Second},
 	}, nil
 }
@@ -108,7 +109,7 @@ func (c *HTTPClient) StartWorkflow(ctx context.Context, workflow, id, input stri
 		return "", fmt.Errorf("temporal: %s is required to start workflows", EnvTaskQueue)
 	}
 	if id == "" {
-		id = "pulseforge-" + randomHex(8)
+		id = "typhon-" + randomHex(8)
 	}
 	body := map[string]any{
 		"workflowType": map[string]string{"name": workflow},

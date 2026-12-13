@@ -12,7 +12,7 @@ import (
 
 	_ "embed"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -201,9 +201,9 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 			v = 1
 		}
 		if p == PhaseCreated {
-			fmt.Fprintf(&b, "# HELP pulseforge_controller_phase 1 for the run's current phase.\n# TYPE pulseforge_controller_phase gauge\n")
+			fmt.Fprintf(&b, "# HELP typhon_controller_phase 1 for the run's current phase.\n# TYPE typhon_controller_phase gauge\n")
 		}
-		fmt.Fprintf(&b, "pulseforge_controller_phase{phase=%q} %g\n", string(p), v)
+		fmt.Fprintf(&b, "typhon_controller_phase{phase=%q} %g\n", string(p), v)
 	}
 	active := 0
 	for _, ws := range st.GetWorkers() {
@@ -211,10 +211,10 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 			active++
 		}
 	}
-	gauge("pulseforge_controller_slots", "Expected worker slots.", float64(st.GetSlots()), "")
-	gauge("pulseforge_controller_slots_uploaded", "Slots whose holder uploaded evidence.", float64(st.GetSlotsUploaded()), "")
-	gauge("pulseforge_controller_workers_active", "Workers holding a live lease.", float64(active), "")
-	gauge("pulseforge_controller_failovers", "Slots handed to a replacement worker.", float64(st.GetFailovers()), "")
+	gauge("typhon_controller_slots", "Expected worker slots.", float64(st.GetSlots()), "")
+	gauge("typhon_controller_slots_uploaded", "Slots whose holder uploaded evidence.", float64(st.GetSlotsUploaded()), "")
+	gauge("typhon_controller_workers_active", "Workers holding a live lease.", float64(active), "")
+	gauge("typhon_controller_failovers", "Slots handed to a replacement worker.", float64(st.GetFailovers()), "")
 	var worstOffset, worstRTT float64
 	for _, ws := range st.GetWorkers() {
 		if !ws.GetClockMeasured() {
@@ -227,15 +227,15 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 		worstOffset = max(worstOffset, off)
 		worstRTT = max(worstRTT, float64(ws.GetClockRttNano())/1e9)
 	}
-	gauge("pulseforge_controller_clock_offset_max_seconds", "Largest |controller minus worker| wall-clock offset any worker measured.", worstOffset, "")
-	gauge("pulseforge_controller_clock_rtt_max_seconds", "Largest heartbeat round trip behind a worker's clock measurement.", worstRTT, "")
+	gauge("typhon_controller_clock_offset_max_seconds", "Largest |controller minus worker| wall-clock offset any worker measured.", worstOffset, "")
+	gauge("typhon_controller_clock_rtt_max_seconds", "Largest heartbeat round trip behind a worker's clock measurement.", worstRTT, "")
 	ready := 0.0
 	if st.GetVerdictReady() {
 		ready = 1
 	}
-	gauge("pulseforge_controller_verdict_ready", "1 once the fleet verdict exists.", ready, "")
+	gauge("typhon_controller_verdict_ready", "1 once the fleet verdict exists.", ready, "")
 	if st.GetVerdictReady() {
-		gauge("pulseforge_controller_exit_code", "Fleet verdict exit code.", float64(st.GetExitCode()), "")
+		gauge("typhon_controller_exit_code", "Fleet verdict exit code.", float64(st.GetExitCode()), "")
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = io.WriteString(w, b.String())

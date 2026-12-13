@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // Soft checks record pass or fail without failing the journey:

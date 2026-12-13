@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for contributing to PulseForge. This project is spec-driven: **acceptance tests in CI define done**.
+Thank you for contributing to Typhon. This project is spec-driven: **acceptance tests in CI define done**.
 
 ## Before you open a PR
 
@@ -19,7 +19,7 @@ Examples:
 
 ## Clean room (required)
 
-**Never read AGPL or source-available competitor source code** for PulseForge implementation, including forks of k6, Locust, or similar tools. See [ADR-020](docs/adr/ADR-020.md).
+**Never read AGPL or source-available competitor source code** for Typhon implementation, including forks of k6, Locust, or similar tools. See [ADR-020](docs/adr/ADR-020.md).
 
 Benchmarking and comparison (SPEC-06) use installed CLIs and black-box behaviour only.
 

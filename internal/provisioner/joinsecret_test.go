@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // S6: the join Secret is per run, and a minted join nonce reaches the
@@ -29,10 +29,10 @@ func TestJoinSecretIsPerRunAndNonceReachesController(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := string(raw)
-	if strings.Contains(out, "name: pulseforge-join\n") || strings.Count(out, "pulseforge-run-7-join") < 2 {
+	if strings.Contains(out, "name: typhon-join\n") || strings.Count(out, "typhon-run-7-join") < 2 {
 		t.Fatalf("join Secret is not per run:\n%s", out)
 	}
-	if !strings.Contains(out, "PULSEFORGE_JOIN_NONCE") || !strings.Contains(out, "0123456789abcdef") {
+	if !strings.Contains(out, "TYPHON_JOIN_NONCE") || !strings.Contains(out, "0123456789abcdef") {
 		t.Fatalf("controller does not get the join nonce:\n%s", out)
 	}
 }

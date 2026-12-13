@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 // Status is the terminal state of one session execution.

@@ -3,7 +3,7 @@ package interp
 import (
 	"sync"
 
-	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
+	pfcel "github.com/dipjyotimetia/typhon/internal/cel"
 )
 
 const (

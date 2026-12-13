@@ -11,16 +11,16 @@ import (
 	"sync"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	pfotel "github.com/dipjyotimetia/pulseforge/internal/engine/otel"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	pfotel "github.com/dipjyotimetia/typhon/internal/engine/otel"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/engine/summary"
 	"go.opentelemetry.io/otel/attribute"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
@@ -50,7 +50,7 @@ type Observe struct {
 	OutRequests string
 	// SampleRate keeps this fraction of requests in OutRequests (0 or 1: all).
 	SampleRate float64
-	// Version is the pulseforge version for pulseforge_run_info. Empty uses
+	// Version is the typhon version for typhon_run_info. Empty uses
 	// the module version recorded in the binary.
 	Version string
 }
@@ -213,11 +213,11 @@ func (o *observer) userActive(scenario uint32, delta int64) {
 // journeyAttrs are the journey span's attributes.
 func (o *observer) journeyAttrs(scenario uint32, index uint64) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("pulseforge.scenario", o.scenario(scenario)),
-		attribute.Int("pulseforge.scenario.index", int(scenario)),
-		attribute.Int64("pulseforge.journey.index", int64(index)),
-		attribute.String("pulseforge.run", o.reg.Run()),
-		attribute.String("pulseforge.worker", o.reg.Worker()),
+		attribute.String("typhon.scenario", o.scenario(scenario)),
+		attribute.Int("typhon.scenario.index", int(scenario)),
+		attribute.Int64("typhon.journey.index", int64(index)),
+		attribute.String("typhon.run", o.reg.Run()),
+		attribute.String("typhon.worker", o.reg.Worker()),
 	}
 }
 
@@ -360,7 +360,7 @@ func (o *observer) request(ctx context.Context, kind string) (context.Context, f
 	if info.method != "" || info.urlTemplate != "" {
 		name = strings.TrimSpace(info.method + " " + pathOf(info.urlTemplate))
 	}
-	attrs := []attribute.KeyValue{attribute.String("pulseforge.step", info.name), attribute.String("pulseforge.kind", kind)}
+	attrs := []attribute.KeyValue{attribute.String("typhon.step", info.name), attribute.String("typhon.kind", kind)}
 	if info.method != "" {
 		attrs = append(attrs, attribute.String("http.request.method", info.method))
 	}

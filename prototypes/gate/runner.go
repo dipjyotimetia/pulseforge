@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/prototypes/echolib"
+	"github.com/dipjyotimetia/typhon/prototypes/echolib"
 )
 
 // Config controls the measurement harness.
@@ -95,7 +95,7 @@ func Run(ctx context.Context, cfg Config) (Decision, error) {
 	}
 	defer echo.Close()
 
-	sockPath := filepath.Join(os.TempDir(), "pulseforge-gate-echo.sock")
+	sockPath := filepath.Join(os.TempDir(), "typhon-gate-echo.sock")
 	sockSrv, err := echolib.StartUnixEcho(sockPath)
 	if err != nil {
 		return Decision{}, err

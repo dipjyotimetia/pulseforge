@@ -2,7 +2,7 @@
 
 ## License
 
-PulseForge is distributed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE).
+Typhon is distributed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE).
 
 ## Contract changes
 
@@ -36,7 +36,7 @@ Work is organized into [34 specs](docs/specs/INDEX.md) across milestones M0–M6
 
 ## Clean room
 
-Implementation must follow [ADR-020](docs/adr/ADR-020.md): no use of AGPL or source-available competitor **source code** when building PulseForge. Benchmarks use published binaries and documented CLIs only.
+Implementation must follow [ADR-020](docs/adr/ADR-020.md): no use of AGPL or source-available competitor **source code** when building Typhon. Benchmarks use published binaries and documented CLIs only.
 
 ## Security reports
 

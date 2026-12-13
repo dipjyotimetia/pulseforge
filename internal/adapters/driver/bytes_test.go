@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 )
 
 func TestBytes(t *testing.T) {

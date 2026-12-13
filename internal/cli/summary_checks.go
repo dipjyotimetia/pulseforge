@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 )
 
 // writeFailures prints why journeys failed: each reason's total, then the

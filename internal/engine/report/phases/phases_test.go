@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 func hist(vals ...int64) *hdr.Histogram {

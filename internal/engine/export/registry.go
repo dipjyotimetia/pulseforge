@@ -1,25 +1,25 @@
-// Package export is pulseforge's live metric surface: a lock-light registry
+// Package export is typhon's live metric surface: a lock-light registry
 // the run feeds on its hot path, rendered as the Prometheus text exposition
 // format at /metrics, pushed with Prometheus remote-write, and mirrored into
 // the machine-readable per-request output.
 //
 // Metric names and labels follow the shared contract (docs/observability.md):
 //
-//	pulseforge_requests_total{run,scenario,step,status,error_class,worker}  counter
-//	pulseforge_request_duration_seconds{run,scenario,step,worker}           histogram
-//	pulseforge_request_phase_seconds{run,scenario,step,phase,worker}        histogram
-//	pulseforge_journeys_total{run,scenario,outcome,worker}                  counter
-//	pulseforge_vus{run,scenario,worker}                                     gauge
-//	pulseforge_users{run,scenario,worker}                                   gauge
-//	pulseforge_in_flight{run,worker}                                        gauge
-//	pulseforge_data_sent_bytes_total{run,scenario,worker}                   counter
-//	pulseforge_data_received_bytes_total{run,scenario,worker}               counter
-//	pulseforge_dropped_arrivals_total{run,scenario,worker}                  counter
-//	pulseforge_scheduler_lag_seconds{run,worker}                            histogram
-//	pulseforge_journey_duration_seconds{run,scenario,worker}                histogram
-//	pulseforge_checks_total{run,scenario,check,result,worker}               counter
-//	pulseforge_run_info{run,plan,version,worker}                            gauge (1)
-//	pulseforge_run_start_timestamp_seconds{run,worker}                      gauge
+//	typhon_requests_total{run,scenario,step,status,error_class,worker}  counter
+//	typhon_request_duration_seconds{run,scenario,step,worker}           histogram
+//	typhon_request_phase_seconds{run,scenario,step,phase,worker}        histogram
+//	typhon_journeys_total{run,scenario,outcome,worker}                  counter
+//	typhon_vus{run,scenario,worker}                                     gauge
+//	typhon_users{run,scenario,worker}                                   gauge
+//	typhon_in_flight{run,worker}                                        gauge
+//	typhon_data_sent_bytes_total{run,scenario,worker}                   counter
+//	typhon_data_received_bytes_total{run,scenario,worker}               counter
+//	typhon_dropped_arrivals_total{run,scenario,worker}                  counter
+//	typhon_scheduler_lag_seconds{run,worker}                            histogram
+//	typhon_journey_duration_seconds{run,scenario,worker}                histogram
+//	typhon_checks_total{run,scenario,check,result,worker}               counter
+//	typhon_run_info{run,plan,version,worker}                            gauge (1)
+//	typhon_run_start_timestamp_seconds{run,worker}                      gauge
 //
 // The phase label takes the canonical phase names (engine/opmeta.Phases)
 // plus at most opmeta.MaxPhaseNames distinct names in all; the run enforces
@@ -38,8 +38,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	"github.com/dipjyotimetia/pulseforge/internal/syncmap"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/syncmap"
 )
 
 // DurationBuckets are the request-duration histogram's upper bounds in
@@ -93,13 +93,13 @@ const MaxChecks = 256
 // OverflowCheck is the check label of checks past MaxChecks.
 const OverflowCheck = "_other"
 
-// Check results for pulseforge_checks_total.
+// Check results for typhon_checks_total.
 const (
 	CheckPass = "pass"
 	CheckFail = "fail"
 )
 
-// Journey outcomes for pulseforge_journeys_total.
+// Journey outcomes for typhon_journeys_total.
 const (
 	OutcomeCompleted   = "completed"
 	OutcomeFailed      = "failed"
@@ -113,21 +113,21 @@ var Outcomes = []string{OutcomeCompleted, OutcomeFailed, OutcomeInterrupted, Out
 
 // Metric family names.
 const (
-	NameRequests      = "pulseforge_requests_total"
-	NameDuration      = "pulseforge_request_duration_seconds"
-	NamePhase         = "pulseforge_request_phase_seconds"
-	NameJourneys      = "pulseforge_journeys_total"
-	NameVUs           = "pulseforge_vus"
-	NameUsers         = "pulseforge_users"
-	NameInFlight      = "pulseforge_in_flight"
-	NameBytesSent     = "pulseforge_data_sent_bytes_total"
-	NameBytesReceived = "pulseforge_data_received_bytes_total"
-	NameDropped       = "pulseforge_dropped_arrivals_total"
-	NameSchedulerLag  = "pulseforge_scheduler_lag_seconds"
-	NameJourneyDur    = "pulseforge_journey_duration_seconds"
-	NameChecks        = "pulseforge_checks_total"
-	NameRunInfo       = "pulseforge_run_info"
-	NameRunStart      = "pulseforge_run_start_timestamp_seconds"
+	NameRequests      = "typhon_requests_total"
+	NameDuration      = "typhon_request_duration_seconds"
+	NamePhase         = "typhon_request_phase_seconds"
+	NameJourneys      = "typhon_journeys_total"
+	NameVUs           = "typhon_vus"
+	NameUsers         = "typhon_users"
+	NameInFlight      = "typhon_in_flight"
+	NameBytesSent     = "typhon_data_sent_bytes_total"
+	NameBytesReceived = "typhon_data_received_bytes_total"
+	NameDropped       = "typhon_dropped_arrivals_total"
+	NameSchedulerLag  = "typhon_scheduler_lag_seconds"
+	NameJourneyDur    = "typhon_journey_duration_seconds"
+	NameChecks        = "typhon_checks_total"
+	NameRunInfo       = "typhon_run_info"
+	NameRunStart      = "typhon_run_start_timestamp_seconds"
 )
 
 // Names lists every metric family the registry exports, in exposition
@@ -173,11 +173,11 @@ type checkKey struct {
 	pass            bool
 }
 
-// RunInfo describes the run for pulseforge_run_info and
-// pulseforge_run_start_timestamp_seconds.
+// RunInfo describes the run for typhon_run_info and
+// typhon_run_start_timestamp_seconds.
 type RunInfo struct {
 	Plan    string // plan name
-	Version string // pulseforge version; empty uses BuildVersion
+	Version string // typhon version; empty uses BuildVersion
 	Start   time.Time
 }
 
@@ -225,7 +225,7 @@ func NewRegistry(run, worker string) *Registry {
 }
 
 // SetRunInfo sets the plan name, version and start time exported as
-// pulseforge_run_info and pulseforge_run_start_timestamp_seconds.
+// typhon_run_info and typhon_run_start_timestamp_seconds.
 func (r *Registry) SetRunInfo(info RunInfo) {
 	if r == nil {
 		return
@@ -387,7 +387,7 @@ func (r *Registry) ObserveRequest(q Request) {
 }
 
 // ObservePhases records one operation's phases in
-// pulseforge_request_phase_seconds. A nil or empty set records nothing.
+// typhon_request_phase_seconds. A nil or empty set records nothing.
 func (r *Registry) ObservePhases(scenario, step string, ps *opmeta.PhaseSet) {
 	if r == nil || ps == nil || ps.Empty() {
 		return
@@ -420,7 +420,7 @@ func (r *Registry) Journey(scenario, outcome string) {
 }
 
 // ObserveJourney records one journey's duration, from its intended start to
-// its end, in pulseforge_journey_duration_seconds.
+// its end, in typhon_journey_duration_seconds.
 func (r *Registry) ObserveJourney(scenario string, nanos int64) {
 	if r == nil {
 		return
@@ -766,7 +766,7 @@ func (r *Registry) Gather() []Family {
 	if p := r.info.Load(); p != nil {
 		info = *p
 	}
-	fams = append(fams, Family{Name: NameRunInfo, Type: "gauge", Help: "Always 1; labels name the run's plan and the pulseforge version.",
+	fams = append(fams, Family{Name: NameRunInfo, Type: "gauge", Help: "Always 1; labels name the run's plan and the typhon version.",
 		Samples: []Sample{{Labels: base(Label{"plan", info.Plan}, Label{"version", info.Version}), Value: 1}}})
 	if !info.Start.IsZero() {
 		fams = append(fams, Family{Name: NameRunStart, Type: "gauge", Help: "When the run started, in seconds since the Unix epoch.",

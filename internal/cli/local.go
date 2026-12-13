@@ -22,11 +22,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/engine/report"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/envvar"
+	"github.com/dipjyotimetia/typhon/internal/logging"
 )
 
 // workerExecutable is the binary `local` starts for each worker process.
@@ -73,7 +74,7 @@ on --listen (pick a reachable address), and prints the command each remote
 machine runs; that command carries a join token good for this run only and
 for --join-ttl. Without --tls-cert and --tls-key that traffic is plaintext.
 Remote machines need the same scenario and data files and the same
-PulseForge version: the controller refuses a worker whose build or data
+Typhon version: the controller refuses a worker whose build or data
 files differ.
 
 The dashboard is served on the controller address; paste the viewer token
@@ -137,7 +138,7 @@ printed at the start.`,
 					return &ExitError{Code: 3, Err: err}
 				}
 				if tlsCfg == nil && !isLoopback(listen) {
-					warnPlaintext(errOut, "pulseforge local", pubLis.Addr().String())
+					warnPlaintext(errOut, "typhon local", pubLis.Addr().String())
 				}
 			} else if tlsCfg != nil {
 				_ = loopLis.Close()
@@ -223,7 +224,7 @@ printed at the start.`,
 				hard = 30 * time.Second
 			}
 			viewer := controller.IssueScopedToken(secret, controller.RoleViewer, "local", runID, time.Now().Add(registerTimeout+hard+finishGrace+time.Hour))
-			fmt.Fprintf(errOut, "pulseforge local: run %s, %d worker process(es)", runID, processes)
+			fmt.Fprintf(errOut, "typhon local: run %s, %d worker process(es)", runID, processes)
 			if remote > 0 {
 				fmt.Fprintf(errOut, " and %d remote slot(s)", remote)
 			}
@@ -248,7 +249,7 @@ printed at the start.`,
 				for _, a := range relArgs(args) {
 					files = append(files, shellQuote(a))
 				}
-				fmt.Fprintf(errOut, "on each remote machine, from a directory with the same scenario files, run (the token expires in %s):\n  pulseforge worker --controller %s --token %s --subject <unique name> %s\n",
+				fmt.Fprintf(errOut, "on each remote machine, from a directory with the same scenario files, run (the token expires in %s):\n  typhon worker --controller %s --token %s --subject <unique name> %s\n",
 					joinTTL, shellQuote(target), shellQuote(join), strings.Join(append(extra, files...), " "))
 			}
 
@@ -256,7 +257,7 @@ printed at the start.`,
 			// worker token; none sees the secret.
 			exe, err := workerExecutable()
 			if err != nil {
-				return &ExitError{Code: 3, Err: fmt.Errorf("local: find the pulseforge binary: %w", err)}
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: find the typhon binary: %w", err)}
 			}
 			var wg sync.WaitGroup
 			failed := make(chan error, processes)
@@ -324,7 +325,7 @@ printed at the start.`,
 							lost.Add(1)
 							continue
 						}
-						fmt.Fprintf(errOut, "pulseforge local: %v\n", err)
+						fmt.Fprintf(errOut, "typhon local: %v\n", err)
 						ph, _ := mgr.Phase(runID, op)
 						switch ph {
 						case controller.PhaseRunning, controller.PhasePaused, controller.PhaseFinalizing:
@@ -382,7 +383,7 @@ printed at the start.`,
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals (or --max-arrivals above it)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
-	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .pulseforge/allow next to the scenario is read too")
+	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
@@ -518,7 +519,8 @@ func scrubEnv(env []string) []string {
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case secretEnv, tokenEnv, "PULSEFORGE_SUBJECT":
+		case secretEnv, tokenEnv, "TYPHON_SUBJECT",
+			legacyEnv(secretEnv), legacyEnv(tokenEnv), "PULSEFORGE_SUBJECT":
 			continue
 		}
 		out = append(out, kv)
@@ -619,4 +621,9 @@ func stopProcs(procs []*workerProc) {
 			return
 		}
 	}
+}
+
+// legacyEnv is name's spelling from before the rename to Typhon.
+func legacyEnv(name string) string {
+	return envvar.LegacyPrefix + strings.TrimPrefix(name, envvar.Prefix)
 }

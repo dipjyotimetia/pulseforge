@@ -4,8 +4,8 @@ import (
 	"errors"
 	"strconv"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	pfcel "github.com/dipjyotimetia/typhon/internal/cel"
 )
 
 // exprIndex maps a proto3 id to an expressions-table index.

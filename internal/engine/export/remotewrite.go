@@ -151,7 +151,7 @@ func PushOnce(ctx context.Context, cfg RemoteWriteConfig, fams []Family, at time
 	}
 	req.Header.Set("Content-Encoding", "snappy")
 	req.Header.Set("Content-Type", "application/x-protobuf")
-	req.Header.Set("User-Agent", "pulseforge")
+	req.Header.Set("User-Agent", "typhon")
 	req.Header.Set("X-Prometheus-Remote-Write-Version", "0.1.0")
 	client := cfg.Client
 	if client == nil {

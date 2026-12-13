@@ -8,4 +8,4 @@ inputs:
 plugins:
   - local: ["go", "tool", "protoc-gen-connect-go"]
     out: .
-    opt: module=github.com/dipjyotimetia/pulseforge
+    opt: module=github.com/dipjyotimetia/typhon

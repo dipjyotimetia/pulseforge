@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
 )
 
 // Plan is the fluent plan builder: the same plans a scenario YAML file
@@ -435,7 +435,7 @@ func (p *Plan) Build() (*planv0.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp("", "pulseforge-sdk-")
+	dir, err := os.MkdirTemp("", "typhon-sdk-")
 	if err != nil {
 		return nil, err
 	}

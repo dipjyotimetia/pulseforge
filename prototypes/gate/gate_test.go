@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/prototypes/gate"
+	"github.com/dipjyotimetia/typhon/prototypes/gate"
 )
 
 func TestGateRunnerWritesDecision(t *testing.T) {

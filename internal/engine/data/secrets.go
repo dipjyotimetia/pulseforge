@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/dipjyotimetia/typhon/internal/envvar"
 )
 
 // Resolver materialises a secret:// URI at prepare time.
@@ -65,7 +67,7 @@ func (EnvResolver) Resolve(ctx context.Context, uri string) (string, error) {
 		return "", fmt.Errorf("env resolver: invalid name %q", name)
 	}
 	if reservedEnvName(name) {
-		return "", fmt.Errorf("env resolver: %s is reserved for PulseForge itself and cannot be read by a plan", name)
+		return "", fmt.Errorf("env resolver: %s is reserved for Typhon itself and cannot be read by a plan", name)
 	}
 	v, ok := os.LookupEnv(name)
 	if !ok {
@@ -74,14 +76,13 @@ func (EnvResolver) Resolve(ctx context.Context, uri string) (string, error) {
 	return v, nil
 }
 
-// reservedEnvPrefix covers PulseForge's own credentials (join and controller
-// tokens, adapter keys). A plan, which may come from an untrusted author,
-// must not be able to read them via secret://env and send them to a target.
-// The match is case-insensitive because Windows environment names are.
-const reservedEnvPrefix = "PULSEFORGE_"
-
+// reservedEnvName covers Typhon's own credentials (join and controller
+// tokens, adapter keys), under TYPHON_ and the legacy PULSEFORGE_ prefix.
+// A plan, which may come from an untrusted author, must not be able to read
+// them via secret://env and send them to a target. The match is
+// case-insensitive because Windows environment names are.
 func reservedEnvName(name string) bool {
-	return len(name) >= len(reservedEnvPrefix) && strings.EqualFold(name[:len(reservedEnvPrefix)], reservedEnvPrefix)
+	return envvar.Owned(name)
 }
 
 func validEnvName(name string) bool {

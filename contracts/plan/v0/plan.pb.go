@@ -1496,7 +1496,7 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\x06ASSERT\x10\x0f\x12\r\n" +
 	"\tTXN_BEGIN\x10\x10\x12\v\n" +
 	"\aTXN_END\x10\x11\x12\a\n" +
-	"\x03END\x10\x12B>Z<github.com/dipjyotimetia/pulseforge/contracts/plan/v0;planv0b\x06proto3"
+	"\x03END\x10\x12B:Z8github.com/dipjyotimetia/typhon/contracts/plan/v0;planv0b\x06proto3"
 
 var (
 	file_contracts_plan_v0_plan_proto_rawDescOnce sync.Once

@@ -33,11 +33,11 @@ func (p *Pipeline) Collect(ctx) (metricdata.ResourceMetrics, error) // in-proces
 
 ## Behaviour
 
-- Meter name `pulseforge`. Counter `pulseforge.ops` with attribute `name` set to the recorder counter name. Histogram `pulseforge.latency` with attribute `series`, unit `ns`.
+- Meter name `typhon`. Counter `typhon.ops` with attribute `name` set to the recorder counter name. Histogram `typhon.latency` with attribute `series`, unit `ns`.
 - `RecordCounters` exports the delta since the previous call for each name so a periodic snapshot is not double-counted. The first call exports the absolute values.
 - When `Endpoint` is non-empty, an OTLP HTTP exporter is installed for metrics and traces. `Insecure` selects HTTP without TLS. When `Endpoint` is empty, only the manual reader is installed.
 - `Shutdown` flushes and is safe to call twice.
-- Spans created by `StartSession` use the pipeline tracer named `pulseforge`.
+- Spans created by `StartSession` use the pipeline tracer named `typhon`.
 - No secret values are attached as attributes.
 
 ## Acceptance

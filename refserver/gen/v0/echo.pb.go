@@ -127,7 +127,7 @@ const file_echo_proto_rawDesc = "" +
 	"\fEchoResponse\x12\x12\n" +
 	"\x04body\x18\x01 \x01(\fR\x04body2[\n" +
 	"\x04Echo\x12S\n" +
-	"\x04Echo\x12$.pulseforge.refserver.v0.EchoRequest\x1a%.pulseforge.refserver.v0.EchoResponseBBZ@github.com/dipjyotimetia/pulseforge/refserver/gen/v0;refserverv0b\x06proto3"
+	"\x04Echo\x12$.pulseforge.refserver.v0.EchoRequest\x1a%.pulseforge.refserver.v0.EchoResponseB>Z<github.com/dipjyotimetia/typhon/refserver/gen/v0;refserverv0b\x06proto3"
 
 var (
 	file_echo_proto_rawDescOnce sync.Once

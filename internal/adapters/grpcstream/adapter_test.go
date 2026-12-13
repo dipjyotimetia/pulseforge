@@ -6,7 +6,7 @@ import (
 	"net"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/encoding"
 )

@@ -1,4 +1,4 @@
-# Grafana data source provisioning for the PulseForge dashboard.
+# Grafana data source provisioning for the Typhon dashboard.
 # Mount at /etc/grafana/provisioning/datasources/. Point url at your
 # Prometheus (or Mimir, Thanos, VictoriaMetrics); the demo stack in
 # docker-compose.yaml runs one at http://prometheus:9090.

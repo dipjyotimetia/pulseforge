@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	ce "github.com/dipjyotimetia/pulseforge/conformance/evidence"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	ce "github.com/dipjyotimetia/typhon/conformance/evidence"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	"google.golang.org/protobuf/proto"
 )
 

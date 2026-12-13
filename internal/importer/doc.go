@@ -77,7 +77,7 @@ func SlotRef(n int) string { return fmt.Sprintf("\x00%d\x00", n) }
 // Scenario is one emitted scenario.
 type Scenario struct {
 	Name string
-	// Workload is a PulseForge workload token, e.g. "vus:10,think=1s".
+	// Workload is a Typhon workload token, e.g. "vus:10,think=1s".
 	Workload string
 	InFlight int
 	// Slots is the session slot count; 0 sizes it from the captures and
@@ -409,7 +409,7 @@ func commentText(n string) string {
 	}, n)
 }
 
-// literalTemplate keeps recorded text literal: pulseforge reads {{...}} in
+// literalTemplate keeps recorded text literal: typhon reads {{...}} in
 // URLs, headers and bodies as substitutions, so a recorded "{{" (GraphQL,
 // mustache) is written as the template escape {{"{{"}}.
 func literalTemplate(s string) string {

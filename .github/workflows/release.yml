@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag like v0.2.0 to publish binaries to a GitHub release and a
-# multi-arch image to ghcr.io/<owner>/pulseforge.
+# multi-arch image to ghcr.io/<owner>/typhon.
 #
 # Supply chain: every action is pinned by commit SHA (the tag is in the
 # comment). Release archives get an SPDX SBOM each (syft), checksums.txt is
@@ -11,11 +11,11 @@ name: Release
 # signature on its digest. Verify with, for example:
 #
 #   cosign verify-blob --bundle checksums.txt.sigstore.json \
-#     --certificate-identity-regexp 'https://github.com/<owner>/pulseforge/.github/workflows/release.yml@refs/tags/v.*' \
+#     --certificate-identity-regexp 'https://github.com/<owner>/typhon/.github/workflows/release.yml@refs/tags/v.*' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
-#   gh attestation verify pulseforge_<version>_linux_amd64.tar.gz --repo <owner>/pulseforge
-#   cosign verify ghcr.io/<owner>/pulseforge@sha256:... \
-#     --certificate-identity-regexp 'https://github.com/<owner>/pulseforge/.github/workflows/release.yml@refs/tags/v.*' \
+#   gh attestation verify typhon_<version>_linux_amd64.tar.gz --repo <owner>/typhon
+#   cosign verify ghcr.io/<owner>/typhon@sha256:... \
+#     --certificate-identity-regexp 'https://github.com/<owner>/typhon/.github/workflows/release.yml@refs/tags/v.*' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 on:
   push:

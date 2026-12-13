@@ -38,7 +38,7 @@ Rust prototypes remain in-tree for comparison; do not flip the decision without 
 ## Name and repository
 
 - Name availability recorded in [NAME_CHECK.md](NAME_CHECK.md) (2026-12-10).
-- Canonical repository: [github.com/dipjyotimetia/pulseforge](https://github.com/dipjyotimetia/pulseforge) (`main` published 2026-12-10, Australia/Sydney).
+- Canonical repository: [github.com/dipjyotimetia/typhon](https://github.com/dipjyotimetia/typhon) (`main` published 2026-12-10, Australia/Sydney).
 
 ## Milestone sequencing
 

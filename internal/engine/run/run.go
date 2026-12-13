@@ -14,17 +14,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dipjyotimetia/typhon/internal/envvar"
+
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/pubsub"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/temporal"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/correlator"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/adapters/pubsub"
+	"github.com/dipjyotimetia/typhon/internal/adapters/temporal"
+	"github.com/dipjyotimetia/typhon/internal/engine/correlator"
+	"github.com/dipjyotimetia/typhon/internal/engine/data"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 const defaultHardEnd = 30 * time.Second
@@ -85,7 +87,7 @@ type Config struct {
 	RunID       string
 	BaseDir     string
 	// SecretsDir is where secret://file/NAME reads NAME from. Empty uses
-	// $PULSEFORGE_SECRETS_DIR, then BaseDir.
+	// $TYPHON_SECRETS_DIR, then BaseDir.
 	SecretsDir string
 	Debug      bool
 	ShardID    uint32
@@ -530,7 +532,7 @@ func LoadSummary(dir string) (verdict.Report, error) {
 }
 
 // realBackends picks the Pub/Sub and Temporal backends. With
-// PULSEFORGE_PUBSUB_PROJECT or PULSEFORGE_TEMPORAL_HTTP set the adapters talk
+// TYPHON_PUBSUB_PROJECT or TYPHON_TEMPORAL_HTTP set the adapters talk
 // to the real service, whose host must be allowlisted like any target. A
 // plan that uses one without it set fails, unless the run is a lab run,
 // which uses the in-memory stand-in and says so.
@@ -576,7 +578,7 @@ func resolveSecrets(ctx context.Context, cfg Config) (map[string]string, error) 
 	}
 	dir := cfg.SecretsDir
 	if dir == "" {
-		dir = os.Getenv("PULSEFORGE_SECRETS_DIR")
+		dir = envvar.Get("TYPHON_SECRETS_DIR")
 	}
 	if dir == "" {
 		dir = cfg.BaseDir

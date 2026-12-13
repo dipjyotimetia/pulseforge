@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
 )
 
 func TestVegetaAndK6(t *testing.T) {

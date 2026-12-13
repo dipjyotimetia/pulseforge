@@ -3,7 +3,7 @@ package cel_test
 import (
 	"testing"
 
-	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
+	pfcel "github.com/dipjyotimetia/typhon/internal/cel"
 )
 
 func TestBuiltinSha256(t *testing.T) {

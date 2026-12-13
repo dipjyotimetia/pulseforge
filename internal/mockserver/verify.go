@@ -14,8 +14,8 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	"google.golang.org/protobuf/proto"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 
 	"github.com/goccy/go-yaml"
 )

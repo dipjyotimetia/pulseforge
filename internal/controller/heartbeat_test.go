@@ -3,7 +3,7 @@ package controller
 import (
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
 )
 
 // Heartbeats report the run's in-flight ops and a CPU utilisation in range

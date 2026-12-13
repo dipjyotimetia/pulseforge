@@ -24,8 +24,8 @@ import (
 	"strings"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // Prefix starts every phase histogram key.

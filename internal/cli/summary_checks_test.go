@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 )
 
 func TestHumanSummaryShowsFailureReasonsAndChecks(t *testing.T) {

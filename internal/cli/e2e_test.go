@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
 func TestInitValidatePlanAndLock(t *testing.T) {
@@ -63,7 +63,7 @@ func TestDebugPrintsSourceLine(t *testing.T) {
 	}
 	// Capture stdout by running the package main in a subprocess so the
 	// printed trace is observable. cli.Execute writes to os.Stdout.
-	cmd := exec.Command("go", "run", "./cmd/pulseforge", "debug", scenario, "--out", filepath.Join(dir, "evidence"), "--max-arrivals", "1")
+	cmd := exec.Command("go", "run", "./cmd/typhon", "debug", scenario, "--out", filepath.Join(dir, "evidence"), "--max-arrivals", "1")
 	cmd.Dir = moduleRoot(t)
 	out, err := cmd.CombinedOutput()
 	if err == nil {

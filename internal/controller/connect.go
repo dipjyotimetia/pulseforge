@@ -11,8 +11,8 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )

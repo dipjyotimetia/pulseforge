@@ -20,7 +20,7 @@ Methods:
 
 | Method | Behaviour |
 | --- | --- |
-| `initialize` | Result protocol version `2024-11-05`, server name `pulseforge`, capabilities `tools` |
+| `initialize` | Result protocol version `2024-11-05`, server name `typhon`, capabilities `tools` |
 | `notifications/initialized` | No response body (notification) |
 | `tools/list` | Tools `validate_scenario`, `compile_scenario`, `digest_plan` |
 | `tools/call` | Dispatch on tool name |

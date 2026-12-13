@@ -19,7 +19,7 @@ import (
 	"slices"
 	"strings"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // Reserved capability option keys. Options under ReservedPrefix are the

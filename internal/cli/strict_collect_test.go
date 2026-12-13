@@ -41,8 +41,8 @@ func TestStrictExecutionCollect(t *testing.T) {
 	_ = lis.Close()
 	evidence := filepath.Join(dir, "evidence")
 	const id = "xclitest"
-	t.Setenv("PULSEFORGE_SECRET", "fleet-secret-0123456789abcdef0123456789")
-	t.Setenv("PULSEFORGE_EXECUTION_ID", id)
+	t.Setenv("TYPHON_SECRET", "fleet-secret-0123456789abcdef0123456789")
+	t.Setenv("TYPHON_EXECUTION_ID", id)
 	ctrl := make(chan int, 1)
 	go func() {
 		ctrl <- Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "2",
@@ -149,8 +149,8 @@ func TestProvisionStrict(t *testing.T) {
 	if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pinned := "ghcr.io/example/pulseforge@sha256:" + strings.Repeat("ab", 32)
-	t.Setenv("PULSEFORGE_SECRET", "fleet-secret-0123456789abcdef0123456789")
+	pinned := "ghcr.io/example/typhon@sha256:" + strings.Repeat("ab", 32)
+	t.Setenv("TYPHON_SECRET", "fleet-secret-0123456789abcdef0123456789")
 	ids := map[string]bool{}
 	for range 2 {
 		var out, errOut bytes.Buffer
@@ -170,10 +170,10 @@ func TestProvisionStrict(t *testing.T) {
 		}
 		ids[id] = true
 		yaml := out.String()
-		if !strings.Contains(yaml, "pulseforge-"+id+"-controller") || !strings.Contains(yaml, "kubectl create -f") {
+		if !strings.Contains(yaml, "typhon-"+id+"-controller") || !strings.Contains(yaml, "kubectl create -f") {
 			t.Fatalf("manifest is not scoped to %s", id)
 		}
-		if strings.Contains(yaml, "pulseforge-demo-") {
+		if strings.Contains(yaml, "typhon-demo-") {
 			t.Fatal("strict manifest names objects after the scenario")
 		}
 		if !strings.Contains(yaml, "join:"+id+"|") && !strings.Contains(yaml, "|"+id+"|") {
@@ -181,7 +181,7 @@ func TestProvisionStrict(t *testing.T) {
 		}
 	}
 	var errOut bytes.Buffer
-	if code := execute(context.Background(), []string{"provision", "--strict", "--image", "pulseforge:dev", "--evidence-size", "1Gi", scenario}, io.Discard, &errOut); code != 3 {
+	if code := execute(context.Background(), []string{"provision", "--strict", "--image", "typhon:dev", "--evidence-size", "1Gi", scenario}, io.Discard, &errOut); code != 3 {
 		t.Fatalf("strict provision with an unpinned image exit %d", code)
 	}
 }

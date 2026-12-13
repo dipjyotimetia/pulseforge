@@ -5,7 +5,7 @@ import (
 	"net/http/httptrace"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
+	"github.com/dipjyotimetia/typhon/internal/adapters/httpobs"
 )
 
 // The adapter resolves names itself, so it must report the lookup to the

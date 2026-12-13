@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
 func main() {

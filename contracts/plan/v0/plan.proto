@@ -13,7 +13,7 @@ syntax = "proto3";
 // the field says 1-based; a 1-based field uses 0 for "none".
 package pulseforge.plan.v0;
 
-option go_package = "github.com/dipjyotimetia/pulseforge/contracts/plan/v0;planv0";
+option go_package = "github.com/dipjyotimetia/typhon/contracts/plan/v0;planv0";
 
 // Plan is the compiled, scheduler-ready workload description.
 message Plan {

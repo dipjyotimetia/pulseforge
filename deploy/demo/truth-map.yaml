@@ -1,5 +1,5 @@
 # Which steps of plans/shop.yaml each mock endpoint served, for
-# `pulseforge mock-server verify` (see README.md). Steps are
+# `typhon mock-server verify` (see README.md). Steps are
 # <scenario>.<step>.
 - {endpoint: http.login, steps: [shopper.login]}
 - {endpoint: http.products, steps: [shopper.products]}

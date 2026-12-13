@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 )
 
 func TestPhaseHistogramAndScenarioBytes(t *testing.T) {
@@ -190,15 +190,15 @@ func TestOpenMetricsExpositionWithExemplars(t *testing.T) {
 	if n := checkOpenMetrics(t, body); n != 1 {
 		t.Fatalf("%d exemplars, want 1:\n%s", n, body)
 	}
-	want := `pulseforge_request_duration_seconds_bucket{run="r1",scenario="browse",step="get",worker="local",le="0.005"} 3 # {trace_id="ab0102030405060708090a0b0c0d0ecd"} 0.0045 1765000000.250`
+	want := `typhon_request_duration_seconds_bucket{run="r1",scenario="browse",step="get",worker="local",le="0.005"} 3 # {trace_id="ab0102030405060708090a0b0c0d0ecd"} 0.0045 1765000000.250`
 	if !strings.Contains(body, want+"\n") {
 		t.Fatalf("exemplar line missing, want\n%s\nin\n%s", want, body)
 	}
 	for _, s := range []string{
-		"# TYPE pulseforge_requests counter\n",
-		"# TYPE pulseforge_request_phase_seconds histogram\n",
+		"# TYPE typhon_requests counter\n",
+		"# TYPE typhon_request_phase_seconds histogram\n",
 		`le="1.0"}`, `le="+Inf"}`,
-		`pulseforge_data_sent_bytes_total{run="r1",scenario="browse",worker="local"} 200` + "\n",
+		`typhon_data_sent_bytes_total{run="r1",scenario="browse",worker="local"} 200` + "\n",
 	} {
 		if !strings.Contains(body, s) {
 			t.Errorf("missing %q", s)

@@ -39,9 +39,9 @@ func TestRequestSpanIsChildOfJourney(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sctx, endJourney := p.StartSession(context.Background(), "journey", attribute.String("pulseforge.scenario", "browse"))
+	sctx, endJourney := p.StartSession(context.Background(), "journey", attribute.String("typhon.scenario", "browse"))
 	rctx, endReq := p.StartRequest(sctx, "GET /items/{id}",
-		attribute.String("pulseforge.step", "get"),
+		attribute.String("typhon.step", "get"),
 		attribute.String("http.request.method", "GET"),
 		attribute.String("url.template", "/items/{id}"))
 	tp := Inject(nil, rctx)["traceparent"]
@@ -59,7 +59,7 @@ func TestRequestSpanIsChildOfJourney(t *testing.T) {
 	if !strings.Contains(tp, req.SpanContext.SpanID().String()) {
 		t.Fatalf("traceparent %q does not name the request span %s", tp, req.SpanContext.SpanID())
 	}
-	want := map[string]string{"pulseforge.step": "get", "http.request.method": "GET", "url.template": "/items/{id}", "pulseforge.status": "503"}
+	want := map[string]string{"typhon.step": "get", "http.request.method": "GET", "url.template": "/items/{id}", "typhon.status": "503"}
 	for _, kv := range req.Attributes {
 		if w, ok := want[string(kv.Key)]; ok && kv.Value.AsString() == w {
 			delete(want, string(kv.Key))
@@ -70,7 +70,7 @@ func TestRequestSpanIsChildOfJourney(t *testing.T) {
 	}
 	var scen bool
 	for _, kv := range journey.Attributes {
-		scen = scen || (kv.Key == "pulseforge.scenario" && kv.Value.AsString() == "browse")
+		scen = scen || (kv.Key == "typhon.scenario" && kv.Value.AsString() == "browse")
 	}
 	if !scen {
 		t.Fatalf("journey span lacks scenario attribute: %v", journey.Attributes)
@@ -96,11 +96,11 @@ func TestRecordOpCounterAndHistogram(t *testing.T) {
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			switch m.Name {
-			case "pulseforge.requests":
+			case "typhon.requests":
 				for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
 					count += dp.Value
 				}
-			case "pulseforge.request.duration":
+			case "typhon.request.duration":
 				dps := m.Data.(metricdata.Histogram[float64]).DataPoints
 				if len(dps) == 1 {
 					hist = &dps[0]

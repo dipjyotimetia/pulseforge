@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/dipjyotimetia/typhon/internal/envvar"
 )
 
 // GCPBackend publishes and pulls with the Google Cloud Pub/Sub REST API, or
@@ -34,17 +36,17 @@ type GCPBackend struct {
 
 // Environment variables read by FromEnv.
 const (
-	EnvProject  = "PULSEFORGE_PUBSUB_PROJECT"
-	EnvToken    = "PULSEFORGE_PUBSUB_TOKEN"
+	EnvProject  = "TYPHON_PUBSUB_PROJECT"
+	EnvToken    = "TYPHON_PUBSUB_TOKEN"
 	EnvEmulator = "PUBSUB_EMULATOR_HOST"
 )
 
-// FromEnv returns a GCPBackend when PULSEFORGE_PUBSUB_PROJECT is set, and nil
+// FromEnv returns a GCPBackend when TYPHON_PUBSUB_PROJECT is set, and nil
 // otherwise (the adapter then keeps its in-memory broker). Credentials, in
-// order: none for the emulator, PULSEFORGE_PUBSUB_TOKEN, then the GCE/GKE
+// order: none for the emulator, TYPHON_PUBSUB_TOKEN, then the GCE/GKE
 // metadata server (workload identity).
 func FromEnv() (*GCPBackend, error) {
-	project := strings.TrimSpace(os.Getenv(EnvProject))
+	project := strings.TrimSpace(envvar.Get(EnvProject))
 	if project == "" {
 		return nil, nil
 	}
@@ -57,7 +59,7 @@ func FromEnv() (*GCPBackend, error) {
 		b.Endpoint = "http://" + host
 		return b, nil
 	}
-	if tok := strings.TrimSpace(os.Getenv(EnvToken)); tok != "" {
+	if tok := strings.TrimSpace(envvar.Get(EnvToken)); tok != "" {
 		b.Token = func(context.Context) (string, error) { return tok, nil }
 		return b, nil
 	}

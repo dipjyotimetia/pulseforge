@@ -1,4 +1,4 @@
-// Package contracts carries the version shared by the PulseForge wire
+// Package contracts carries the version shared by the Typhon wire
 // contracts under this directory (adapter, plan, evidence, worker).
 package contracts
 

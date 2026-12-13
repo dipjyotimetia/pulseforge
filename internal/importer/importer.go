@@ -1,5 +1,5 @@
 // Package importer turns Vegeta targets, simple k6 scripts, HAR captures and
-// JMeter test plans into PulseForge scenario YAML.
+// JMeter test plans into Typhon scenario YAML.
 package importer
 
 import (
@@ -128,7 +128,7 @@ var (
 	k6Target       = regexp.MustCompile(`\btarget\s*:\s*(\d+)`)
 )
 
-// k6Options maps a k6 options block onto pulseforge: "vus: N" becomes N
+// k6Options maps a k6 options block onto typhon: "vus: N" becomes N
 // closed-loop users, "stages: [...]" a user target that follows the
 // stages (k6's ramping-vus shortcut, starting from vus or 1), and
 // "duration" (or the stages' total) the hard end. Text outside the

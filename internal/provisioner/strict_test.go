@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
-const pinned = "ghcr.io/example/pulseforge@sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const pinned = "ghcr.io/example/typhon@sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func strictInput(id string) RenderInput {
 	return RenderInput{
@@ -40,19 +40,19 @@ func TestRenderStrictExecution(t *testing.T) {
 			t.Fatalf("%s %s is not scoped to the execution: labels %+v", d.Kind, d.Metadata.Name, d.Metadata.Labels)
 		}
 	}
-	ctrl := findDoc(t, docs, "Job", "pulseforge-xabc-controller").Spec.Template.Spec.Containers[0]
+	ctrl := findDoc(t, docs, "Job", "typhon-xabc-controller").Spec.Template.Spec.Containers[0]
 	if !hasArgs(ctrl.Args, "--execution-id", "xabc") || !hasArgs(ctrl.Args, "--image", pinned) {
 		t.Fatalf("controller args %v", ctrl.Args)
 	}
-	worker := findDoc(t, docs, "Job", "pulseforge-xabc-worker").Spec.Template.Spec.Containers[0]
+	worker := findDoc(t, docs, "Job", "typhon-xabc-worker").Spec.Template.Spec.Containers[0]
 	if !hasArgs(worker.Args, "--execution-id", "xabc") {
 		t.Fatalf("worker args %v", worker.Args)
 	}
-	findDoc(t, docs, "PersistentVolumeClaim", "pulseforge-xabc-evidence")
-	if strings.Contains(m.Cleanup, "persistentvolumeclaim") || !strings.Contains(m.Cleanup, "pulseforge/run-id=xabc") {
+	findDoc(t, docs, "PersistentVolumeClaim", "typhon-xabc-evidence")
+	if strings.Contains(m.Cleanup, "persistentvolumeclaim") || !strings.Contains(m.Cleanup, "typhon/run-id=xabc") {
 		t.Fatalf("compute cleanup %q must spare the evidence claim and select only this execution", m.Cleanup)
 	}
-	if !strings.Contains(m.Purge, "persistentvolumeclaim") || !strings.Contains(m.Purge, "pulseforge-xabc-evidence") {
+	if !strings.Contains(m.Purge, "persistentvolumeclaim") || !strings.Contains(m.Purge, "typhon-xabc-evidence") {
 		t.Fatalf("purge %q", m.Purge)
 	}
 	if m.ExecutionID != "xabc" || !strings.Contains(string(m.YAML), "kubectl create -f") || strings.Contains(string(m.YAML), "kubectl apply") {
@@ -68,7 +68,7 @@ func TestRenderStrictExecution(t *testing.T) {
 
 func TestRenderStrictRefuses(t *testing.T) {
 	for name, edit := range map[string]func(*RenderInput){
-		"unpinned image": func(in *RenderInput) { in.Image = "ghcr.io/example/pulseforge:1" },
+		"unpinned image": func(in *RenderInput) { in.Image = "ghcr.io/example/typhon:1" },
 		"bad id":         func(in *RenderInput) { in.ExecutionID = "Bad_ID" },
 		"shared claim":   func(in *RenderInput) { in.EvidenceClaim = "shared"; in.EvidenceSize = "" },
 		"no claim":       func(in *RenderInput) { in.EvidenceSize = "" },
@@ -96,14 +96,14 @@ func hasArgs(args []string, flag, value string) bool {
 // and stops the run on a worker loss, so a retried pod would only be
 // refused. The legacy Job keeps its retries and the disruption exception.
 func TestRenderStrictWorkersNeverRetry(t *testing.T) {
-	strict := findDoc(t, renderDocs(t, strictInput("xabc")), "Job", "pulseforge-xabc-worker").Spec
+	strict := findDoc(t, renderDocs(t, strictInput("xabc")), "Job", "typhon-xabc-worker").Spec
 	if strict.BackoffLimit == nil || *strict.BackoffLimit != 0 || strict.PodFailurePolicy != nil {
 		t.Fatalf("strict worker Job backoffLimit %v, podFailurePolicy %+v; want 0 and none", strict.BackoffLimit, strict.PodFailurePolicy)
 	}
 	legacyIn := strictInput("")
-	legacyIn.Image = "pulseforge:dev"
+	legacyIn.Image = "typhon:dev"
 	legacyIn.EvidenceSize = ""
-	legacy := findDoc(t, renderDocs(t, legacyIn), "Job", "pulseforge-demo-worker").Spec
+	legacy := findDoc(t, renderDocs(t, legacyIn), "Job", "typhon-demo-worker").Spec
 	if legacy.BackoffLimit == nil || *legacy.BackoffLimit != 2 || legacy.PodFailurePolicy == nil {
 		t.Fatalf("legacy worker Job backoffLimit %v, podFailurePolicy %+v; want 2 and the disruption rule", legacy.BackoffLimit, legacy.PodFailurePolicy)
 	}

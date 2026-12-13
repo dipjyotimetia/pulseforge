@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/dipjyotimetia/pulseforge/internal/mockserver"
+	"github.com/dipjyotimetia/typhon/internal/mockserver"
 	"github.com/spf13/cobra"
 )
 
@@ -21,7 +21,7 @@ func newMockServer() *cobra.Command {
 		Use:   "mock-server",
 		Short: "Serve a multi-protocol system under test (HTTP, WebSocket, gRPC, Pub/Sub, Temporal) with configured latency",
 		Long: `Serve mock services with seeded, configured service times and error rates,
-for demos and for checking what PulseForge reports against the truth:
+for demos and for checking what Typhon reports against the truth:
 
   HTTP (--http, default :8080)
     POST /api/login           {"user":"u1"} -> {"token":"tok_..."}
@@ -33,12 +33,12 @@ for demos and for checking what PulseForge reports against the truth:
     GET  /mock/stats          server-side count, errors, bytes and p50/p90/p95/p99 per endpoint
     POST /mock/reset          clear the stats
     GET  /mock/config         the effective configuration
-    GET  /metrics             the same as Prometheus metrics (pulseforge_mock_*)
+    GET  /metrics             the same as Prometheus metrics (typhon_mock_*)
   gRPC (--grpc, default :50051): pulseforge.refserver.v0.Echo/Echo (unary,
     with server reflection) and pulseforge.stream.v0.Echo/Talk (bidi, the
     grpcstream adapter's default method)
   Pub/Sub REST (--pubsub, default :8085): set PUBSUB_EMULATOR_HOST to it
-  Temporal HTTP API (--temporal, default :7243): set PULSEFORGE_TEMPORAL_HTTP
+  Temporal HTTP API (--temporal, default :7243): set TYPHON_TEMPORAL_HTTP
 
 --config reads a YAML or JSON file over the defaults (see --print-config):
 per-endpoint latency (fixed, uniform, or lognormal by median and p99),

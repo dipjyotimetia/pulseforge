@@ -5,7 +5,7 @@
 
 ## Scope
 
-Turn two foreign text formats into PulseForge scenario YAML that `compiler.Validate` accepts. The subset is deliberate and small.
+Turn two foreign text formats into Typhon scenario YAML that `compiler.Validate` accepts. The subset is deliberate and small.
 
 ## Interfaces
 

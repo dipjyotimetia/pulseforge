@@ -20,7 +20,7 @@ or later at run time (`requirements.txt`).
 ```bash
 cd examples/echo-adapter/python
 pip install -r requirements.txt
-PYTHONPATH=gen python echo_server.py --socket /tmp/pulseforge-echo-python.sock
+PYTHONPATH=gen python echo_server.py --socket /tmp/typhon-echo-python.sock
 ```
 
 Monotonic timestamps use `time.perf_counter()` from a process-local origin (same approximation as the Go adapter).

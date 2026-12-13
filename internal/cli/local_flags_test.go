@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/controller"
 )
 
 // D6 and R3: `local` takes run's --duration, --gate, --allow, --html,
 // --history and --out, and prints a viewer token for its dashboard.
 func TestLocalRunFlagsAndViewerToken(t *testing.T) {
-	bin := buildPulseforge(t)
+	bin := buildTyphon(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 	dir := t.TempDir()

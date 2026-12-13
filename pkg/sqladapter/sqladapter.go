@@ -1,10 +1,10 @@
-// Package sqladapter is a pulseforge adapter for any database with a Go
+// Package sqladapter is a typhon adapter for any database with a Go
 // database/sql driver: PostgreSQL, MySQL, SQL Server, Cloud Spanner,
 // CockroachDB, AlloyDB, Aurora, Azure SQL, Snowflake, BigQuery, ClickHouse,
 // SQLite and the rest.
 //
 // The package holds no driver. A small main program imports the drivers it
-// needs (which keeps their dependencies out of pulseforge itself), and
+// needs (which keeps their dependencies out of typhon itself), and
 // serves New over the adapter.v0 contract with adaptersdk.Serve; the plan
 // declares that program as a sidecar adapter. extensions/sql-adapter in
 // this repository is one, with the Spanner, pgx and mysql drivers.
@@ -63,9 +63,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	"github.com/dipjyotimetia/typhon/contracts"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 )
 
 // Kinds this adapter runs.
@@ -91,7 +91,7 @@ type Classifier func(error) string
 
 // Options configures an adapter beyond its plan options.
 type Options struct {
-	// Name is the adapter's descriptor name (default "pulseforge-sql").
+	// Name is the adapter's descriptor name (default "typhon-sql").
 	Name string
 	// Drivers, when set, are the only driver names Prepare accepts.
 	Drivers []string
@@ -114,7 +114,7 @@ var _ adaptersdk.Handler = (*Adapter)(nil)
 // New returns an adapter. Serve it with adaptersdk.Serve.
 func New(opt Options) *Adapter {
 	if opt.Name == "" {
-		opt.Name = "pulseforge-sql"
+		opt.Name = "typhon-sql"
 	}
 	if opt.Open == nil {
 		opt.Open = sql.Open

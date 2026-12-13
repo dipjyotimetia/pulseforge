@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 func compileChecksDoc(t *testing.T, doc string) (*planv0.Plan, []Diagnostic, error) {

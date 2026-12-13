@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 // pollCountingClock is the system clock, counting the 1 ms sleeps the
