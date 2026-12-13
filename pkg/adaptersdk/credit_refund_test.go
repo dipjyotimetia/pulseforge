@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 )
 
 // recordingBlock blocks every op until its context ends and records which

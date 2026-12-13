@@ -15,7 +15,7 @@ Run the Go one:
 
 ```bash
 go build -o bin/echo-adapter ./examples/echo-adapter/go
-bin/echo-adapter -socket /tmp/pulseforge-echo.sock
+bin/echo-adapter -socket /tmp/typhon-echo.sock
 ```
 
 For a new Go adapter, start from the Go echo adapter:
@@ -32,7 +32,7 @@ SQL databases (Spanner, PostgreSQL, MySQL and their managed versions) is in
 
 ## Scenarios
 
-`pulseforge init` writes a starter scenario. The demo stack's mixed-protocol
+`typhon init` writes a starter scenario. The demo stack's mixed-protocol
 plans are in [`deploy/demo/plans`](../deploy/demo/plans/), and the
 [user guide](../docs/guide.md) has an example for every feature (each one is
 compiled by the test suite).

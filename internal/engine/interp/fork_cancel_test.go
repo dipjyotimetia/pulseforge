@@ -7,9 +7,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 // branchAdapter holds a "block" op until its context ends (or a long

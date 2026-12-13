@@ -90,7 +90,7 @@ func (w *LineWriter) Flush() {
 }
 
 // Relay logs line from another process. A line that is already a JSON
-// object (a record from a PulseForge process logging JSON) is copied to
+// object (a record from a Typhon process logging JSON) is copied to
 // the raw writer whole, with any of attrs it lacks appended; any other
 // line is logged as Write would, with attrs.
 func (w *LineWriter) Relay(line string, attrs ...slog.Attr) {

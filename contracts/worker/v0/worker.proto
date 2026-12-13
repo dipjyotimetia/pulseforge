@@ -14,7 +14,7 @@ syntax = "proto3";
 // SHA-256 (32 bytes) unless a field says otherwise.
 package pulseforge.worker.v0;
 
-option go_package = "github.com/dipjyotimetia/pulseforge/contracts/worker/v0;workerv0";
+option go_package = "github.com/dipjyotimetia/typhon/contracts/worker/v0;workerv0";
 
 // WorkerControl connects load workers to the controller for a run. The
 // controller serves it over Connect, gRPC and gRPC-Web on one port. Every

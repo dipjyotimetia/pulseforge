@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 )
 
 // exported is what a fully fed engine/export registry gathers: every family
@@ -88,9 +88,9 @@ func (e exported) seriesType(name string) (typ string, ok bool) {
 
 var (
 	// counterFnRe matches a counter-only function applied to a selector.
-	counterFnRe = regexp.MustCompile(`\b(rate|irate|increase|resets)\(\s*(pulseforge_[a-z_]+)`)
+	counterFnRe = regexp.MustCompile(`\b(rate|irate|increase|resets)\(\s*(typhon_[a-z_]+)`)
 	// gaugeFnRe matches a gauge-only function applied to a selector.
-	gaugeFnRe   = regexp.MustCompile(`\b(delta|idelta|deriv|predict_linear)\(\s*(pulseforge_[a-z_]+)`)
+	gaugeFnRe   = regexp.MustCompile(`\b(delta|idelta|deriv|predict_linear)\(\s*(typhon_[a-z_]+)`)
 	quantileRe  = regexp.MustCompile(`\bhistogram_quantile\(`)
 	groupingRe  = regexp.MustCompile(`\b(by|without|on|ignoring|group_left|group_right)\s*\(([^)]*)\)`)
 	byLeRe      = regexp.MustCompile(`\bby\s*\([^)]*\ble\b[^)]*\)`)
@@ -142,7 +142,7 @@ func (e exported) typeErrors(expr string) []string {
 		body := callBody(expr, loc[1]-1)
 		names := metricRe.FindAllString(body, -1)
 		if len(names) == 0 {
-			errs = append(errs, "histogram_quantile over no pulseforge series")
+			errs = append(errs, "histogram_quantile over no typhon series")
 		}
 		for _, n := range names {
 			if !strings.HasSuffix(n, "_bucket") {
@@ -181,20 +181,20 @@ func TestTypeErrorsCatchesMisuse(t *testing.T) {
 		name, expr string
 		bad        bool
 	}{
-		{"rate on counter", `sum(rate(pulseforge_requests_total[$__rate_interval]))`, false},
-		{"rate on bucket", `sum by (le) (rate(pulseforge_request_duration_seconds_bucket[$__rate_interval]))`, false},
-		{"quantile", `histogram_quantile(0.95, sum by (le, scenario) (rate(pulseforge_request_duration_seconds_bucket[$__rate_interval])))`, false},
-		{"join", `pulseforge_run_start_timestamp_seconds * on (run, worker) group_left (plan, version) pulseforge_run_info`, false},
-		{"gauge over time", `max_over_time(pulseforge_vus[$__range])`, false},
-		{"rate on gauge", `rate(pulseforge_vus[$__rate_interval])`, true},
-		{"increase on gauge", `increase(pulseforge_in_flight[$__range])`, true},
-		{"deriv on counter", `deriv(pulseforge_requests_total[$__range])`, true},
-		{"quantile on count", `histogram_quantile(0.9, sum by (le) (rate(pulseforge_request_duration_seconds_count[$__rate_interval])))`, true},
-		{"quantile without le", `histogram_quantile(0.9, sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket[$__rate_interval])))`, true},
-		{"bare histogram", `pulseforge_request_duration_seconds`, true},
-		{"unknown metric", `pulseforge_requests_count`, true},
-		{"unknown grouping label", `sum by (endpoint) (rate(pulseforge_requests_total[$__rate_interval]))`, true},
-		{"le on a counter", `sum by (le) (rate(pulseforge_requests_total[$__rate_interval]))`, true},
+		{"rate on counter", `sum(rate(typhon_requests_total[$__rate_interval]))`, false},
+		{"rate on bucket", `sum by (le) (rate(typhon_request_duration_seconds_bucket[$__rate_interval]))`, false},
+		{"quantile", `histogram_quantile(0.95, sum by (le, scenario) (rate(typhon_request_duration_seconds_bucket[$__rate_interval])))`, false},
+		{"join", `typhon_run_start_timestamp_seconds * on (run, worker) group_left (plan, version) typhon_run_info`, false},
+		{"gauge over time", `max_over_time(typhon_vus[$__range])`, false},
+		{"rate on gauge", `rate(typhon_vus[$__rate_interval])`, true},
+		{"increase on gauge", `increase(typhon_in_flight[$__range])`, true},
+		{"deriv on counter", `deriv(typhon_requests_total[$__range])`, true},
+		{"quantile on count", `histogram_quantile(0.9, sum by (le) (rate(typhon_request_duration_seconds_count[$__rate_interval])))`, true},
+		{"quantile without le", `histogram_quantile(0.9, sum by (scenario) (rate(typhon_request_duration_seconds_bucket[$__rate_interval])))`, true},
+		{"bare histogram", `typhon_request_duration_seconds`, true},
+		{"unknown metric", `typhon_requests_count`, true},
+		{"unknown grouping label", `sum by (endpoint) (rate(typhon_requests_total[$__rate_interval]))`, true},
+		{"le on a counter", `sum by (le) (rate(typhon_requests_total[$__rate_interval]))`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -252,12 +252,12 @@ func TestRulesPromQLTypes(t *testing.T) {
 			} `yaml:"rules"`
 		} `yaml:"groups"`
 	}
-	readYAML(t, "prometheus/pulseforge-rules.yaml", &rules)
+	readYAML(t, "prometheus/typhon-rules.yaml", &rules)
 	for _, g := range rules.Groups {
 		for _, r := range g.Rules {
-			// A recorded series (pulseforge:...) carries the labels its
+			// A recorded series (typhon:...) carries the labels its
 			// rule kept; only check expressions over raw series.
-			if strings.Contains(r.Expr, "pulseforge:") {
+			if strings.Contains(r.Expr, "typhon:") {
 				continue
 			}
 			for _, msg := range e.typeErrors(r.Expr) {

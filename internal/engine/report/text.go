@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/reasons"
 )
 
 // TextOptions tunes the terminal summary.
@@ -60,7 +60,7 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		workers = plural(len(ev.Workers), "worker", "workers")
 	}
 	p.line("")
-	p.line("  " + p.bold("PulseForge") + p.dim(" · "+name+" · "+fmtDur(ev.Duration())+" · "+workers))
+	p.line("  " + p.bold("Typhon") + p.dim(" · "+name+" · "+fmtDur(ev.Duration())+" · "+workers))
 	p.line("")
 
 	// Verdict and reasons.

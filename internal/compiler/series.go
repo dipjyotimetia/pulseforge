@@ -2,7 +2,7 @@ package compiler
 
 import (
 	"fmt"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 	"unicode"
 )
 

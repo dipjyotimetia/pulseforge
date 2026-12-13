@@ -13,7 +13,7 @@
 | Surface | Role |
 | --- | --- |
 | Evidence writer | Atomic directory or tar bundle per SPEC-05 |
-| `pulseforge report <bundle>` | Regenerate HTML + JSON from bundle alone |
+| `typhon report <bundle>` | Regenerate HTML + JSON from bundle alone |
 | CLI exit codes | `0` pass, `1` objective fail, `2` invalid, `3` tool error |
 
 ## Behaviour
@@ -40,7 +40,7 @@ Verifier in `conformance/evidence/` re-validates any engine-produced bundle.
 ## Acceptance
 
 - Evidence **validator** passes every bundle from integration tests.
-- `pulseforge report` on committed golden bundles matches byte-stable JSON summary.
+- `typhon report` on committed golden bundles matches byte-stable JSON summary.
 - CI fixtures exercise all **four exit codes**.
 - Objective fail vs invalid distinguished in reports.
 

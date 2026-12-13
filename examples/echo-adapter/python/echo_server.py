@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PulseForge echo adapter (adapter.v0) over Unix domain socket."""
+"""Typhon echo adapter (adapter.v0) over Unix domain socket."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def mono_nano() -> int:
 class EchoAdapter(pb_grpc.AdapterServicer):
     def Describe(self, request: pb.DescribeRequest, context: grpc.ServicerContext) -> pb.AdapterDescriptor:
         return pb.AdapterDescriptor(
-            name="pulseforge-echo-python",
+            name="typhon-echo-python",
             contract_version=CONTRACT_VERSION,
             session_model="none",
             kinds=[pb.OperationKind(name="echo", interaction_shape="Call", json_schema='{"type":"object"}')],
@@ -196,8 +196,8 @@ def serve(socket_path: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="PulseForge Python echo adapter")
-    parser.add_argument("--socket", default="/tmp/pulseforge-echo-python.sock")
+    parser = argparse.ArgumentParser(description="Typhon Python echo adapter")
+    parser.add_argument("--socket", default="/tmp/typhon-echo-python.sock")
     args = parser.parse_args()
     serve(args.socket)
 

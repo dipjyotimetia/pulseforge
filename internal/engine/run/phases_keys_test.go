@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
 )
 
 func TestPhaseKeyNames(t *testing.T) {

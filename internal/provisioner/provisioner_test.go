@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/goccy/go-yaml"
 )
 
@@ -135,7 +135,7 @@ func TestRender(t *testing.T) {
 		t.Fatal("expected missing scenario error")
 	}
 	docs := renderDocs(t, RenderInput{
-		Image:             "ghcr.io/example/pulseforge:1",
+		Image:             "ghcr.io/example/typhon:1",
 		RunID:             "run-1",
 		Workers:           2,
 		Plan:              plan,
@@ -147,7 +147,7 @@ func TestRender(t *testing.T) {
 		t.Fatalf("docs %d", len(docs))
 	}
 	for i, d := range docs {
-		if d.Kind != wantKinds[i] || d.Metadata.Namespace != "pulseforge" || d.Metadata.Labels.RunID != "run-1" {
+		if d.Kind != wantKinds[i] || d.Metadata.Namespace != "typhon" || d.Metadata.Labels.RunID != "run-1" {
 			t.Fatalf("doc %d %+v", i, d)
 		}
 	}
@@ -165,18 +165,18 @@ func TestRender(t *testing.T) {
 		t.Fatalf("controller job %+v", ctrl.Spec)
 	}
 	c := ctrl.Spec.Template.Spec.Containers[0]
-	wantCtrl := "controller --auto --listen 0.0.0.0:9090 --workers 2 --evidence-dir /var/lib/pulseforge/evidence /etc/pulseforge/scenarios/dir/base.yaml /etc/pulseforge/scenarios/over lay.yaml"
-	if strings.Join(c.Args, " ") != wantCtrl || c.Command[0] != "pulseforge" {
+	wantCtrl := "controller --auto --listen 0.0.0.0:9090 --workers 2 --evidence-dir /var/lib/typhon/evidence /etc/typhon/scenarios/dir/base.yaml /etc/typhon/scenarios/over lay.yaml"
+	if strings.Join(c.Args, " ") != wantCtrl || c.Command[0] != "typhon" {
 		t.Fatalf("controller args %v", c.Args)
 	}
-	if len(c.Env) != 1 || c.Env[0].ValueFrom.SecretKeyRef.Name != "pulseforge-auth" || c.Env[0].Value != "" {
+	if len(c.Env) != 1 || c.Env[0].ValueFrom.SecretKeyRef.Name != "typhon-auth" || c.Env[0].Value != "" {
 		t.Fatalf("controller env %+v", c.Env)
 	}
 	if *worker.Spec.Parallelism != 2 || *worker.Spec.Completions != 2 || *worker.Spec.BackoffLimit != 2 {
 		t.Fatalf("worker job %+v", worker.Spec)
 	}
 	w := worker.Spec.Template.Spec.Containers[0]
-	if cm.Metadata.Name != "pulseforge-run-1-scenarios" || svc.Metadata.Name != "pulseforge-run-1-controller" || worker.Metadata.Name != "pulseforge-run-1-worker" {
+	if cm.Metadata.Name != "typhon-run-1-scenarios" || svc.Metadata.Name != "typhon-run-1-controller" || worker.Metadata.Name != "typhon-run-1-worker" {
 		t.Fatalf("object names must carry the run id: %s %s %s", cm.Metadata.Name, svc.Metadata.Name, worker.Metadata.Name)
 	}
 	for _, d := range []doc{ctrl, worker} {
@@ -202,17 +202,17 @@ func TestRender(t *testing.T) {
 	if worker.Spec.PodFailurePolicy == nil || len(worker.Spec.Template.Spec.TopologySpreadConstraints) != 1 {
 		t.Fatalf("worker job %+v", worker.Spec)
 	}
-	if w.Args[0] != "worker" || w.Args[2] != "pulseforge-run-1-controller.pulseforge.svc:9090" || w.Args[3] != "--metrics-listen" || w.Args[4] != ":9464" {
+	if w.Args[0] != "worker" || w.Args[2] != "typhon-run-1-controller.typhon.svc:9090" || w.Args[3] != "--metrics-listen" || w.Args[4] != ":9464" {
 		t.Fatalf("worker args %v", w.Args)
 	}
 	var subject, join bool
 	for _, e := range w.Env {
 		switch {
-		case e.Name == "PULSEFORGE_SUBJECT" && e.ValueFrom != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.name":
+		case e.Name == "TYPHON_SUBJECT" && e.ValueFrom != nil && e.ValueFrom.FieldRef.FieldPath == "metadata.name":
 			subject = true
-		case e.Name == "PULSEFORGE_TOKEN" && e.ValueFrom != nil && e.ValueFrom.SecretKeyRef.Name == "pulseforge-run-1-join" && e.ValueFrom.SecretKeyRef.Key == "token":
+		case e.Name == "TYPHON_TOKEN" && e.ValueFrom != nil && e.ValueFrom.SecretKeyRef.Name == "typhon-run-1-join" && e.ValueFrom.SecretKeyRef.Key == "token":
 			join = true
-		case e.Name == "PULSEFORGE_SECRET":
+		case e.Name == "TYPHON_SECRET":
 			t.Fatal("worker pods must not hold the auth secret")
 		}
 	}
@@ -232,11 +232,11 @@ func TestRenderCorrelatorAndClaim(t *testing.T) {
 		EvidenceClaim: "evidence-pvc",
 		Correlator:    true,
 	})
-	corrSvc, corr := findDoc(t, docs, "Service", "pulseforge-r-correlator"), findDoc(t, docs, "Job", "pulseforge-r-correlator")
+	corrSvc, corr := findDoc(t, docs, "Service", "typhon-r-correlator"), findDoc(t, docs, "Job", "typhon-r-correlator")
 	if corrSvc.Spec.Selector.Component != "correlator" || corr.Spec.Template.Metadata.Labels.Component != "correlator" {
 		t.Fatalf("correlator %+v", corr)
 	}
-	if env := corr.Spec.Template.Spec.Containers[0].Env; len(env) != 1 || env[0].Name != "PULSEFORGE_CORRELATOR_TOKEN" {
+	if env := corr.Spec.Template.Spec.Containers[0].Env; len(env) != 1 || env[0].Name != "TYPHON_CORRELATOR_TOKEN" {
 		t.Fatalf("correlator must require a token: %+v", env)
 	}
 	vols := docs[2].Spec.Template.Spec.Volumes
@@ -256,14 +256,14 @@ func TestRenderTLS(t *testing.T) {
 	})
 	ctrl := docs[2].Spec.Template.Spec
 	args := strings.Join(ctrl.Containers[0].Args, " ")
-	if !strings.Contains(args, "--tls-cert /etc/pulseforge/tls/tls.crt --tls-key /etc/pulseforge/tls/tls.key") {
+	if !strings.Contains(args, "--tls-cert /etc/typhon/tls/tls.crt --tls-key /etc/typhon/tls/tls.key") {
 		t.Fatalf("controller args %s", args)
 	}
 	if last := ctrl.Containers[0].Args[len(ctrl.Containers[0].Args)-1]; !strings.HasSuffix(last, "s.yaml") {
 		t.Fatalf("scenario path must stay last: %s", args)
 	}
 	wargs := strings.Join(docs[3].Spec.Template.Spec.Containers[0].Args, " ")
-	if !strings.Contains(wargs, "--tls-ca /etc/pulseforge/tls/ca.crt --tls-server-name pulseforge-r-controller.load.svc") {
+	if !strings.Contains(wargs, "--tls-ca /etc/typhon/tls/ca.crt --tls-server-name typhon-r-controller.load.svc") {
 		t.Fatalf("worker args %s", wargs)
 	}
 	for _, d := range docs[2:4] {
@@ -290,7 +290,7 @@ func TestScopedNameFits(t *testing.T) {
 	if len(a) > 63 || len(b) > 63 || a == b {
 		t.Fatalf("scoped names %q %q", a, b)
 	}
-	if got := scopedName("run-1", "worker"); got != "pulseforge-run-1-worker" {
+	if got := scopedName("run-1", "worker"); got != "typhon-run-1-worker" {
 		t.Fatal(got)
 	}
 }
@@ -351,7 +351,7 @@ func TestRenderShipsSupportFilesWithLayout(t *testing.T) {
 		t.Fatal("binary file must go in binaryData")
 	}
 	args := docs[3].Spec.Template.Spec.Containers[0].Args
-	if last := args[len(args)-1]; last != "/etc/pulseforge/scenarios/perf/scenario.yaml" {
+	if last := args[len(args)-1]; last != "/etc/typhon/scenarios/perf/scenario.yaml" {
 		t.Fatalf("scenario arg %s", last)
 	}
 
@@ -395,7 +395,7 @@ func TestRenderJoinSecret(t *testing.T) {
 		t.Fatalf("join secret missing:\n%s", out)
 	}
 	for _, e := range renderDocs(t, in)[3].Spec.Template.Spec.Containers[0].Env {
-		if e.Name == "PULSEFORGE_TOKEN" && e.ValueFrom.SecretKeyRef.Name != "my-join" {
+		if e.Name == "TYPHON_TOKEN" && e.ValueFrom.SecretKeyRef.Name != "my-join" {
 			t.Fatalf("worker token env %+v", e)
 		}
 	}
@@ -409,8 +409,8 @@ func TestRenderLogFormat(t *testing.T) {
 	in := RenderInput{Image: "img", RunID: "run-1", Workers: 1, Plan: plan, Scenarios: files, InsecurePlaintext: true}
 	argsOf := func(in RenderInput) (ctrl, worker string) {
 		docs := renderDocs(t, in)
-		c := findDoc(t, docs, "Job", "pulseforge-run-1-controller")
-		w := findDoc(t, docs, "Job", "pulseforge-run-1-worker")
+		c := findDoc(t, docs, "Job", "typhon-run-1-controller")
+		w := findDoc(t, docs, "Job", "typhon-run-1-worker")
 		return strings.Join(c.Spec.Template.Spec.Containers[0].Args, " "), strings.Join(w.Spec.Template.Spec.Containers[0].Args, " ")
 	}
 	ctrl, worker := argsOf(in)

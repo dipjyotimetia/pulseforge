@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// defaultTarget is what `pulseforge demo-server` serves by default.
+// defaultTarget is what `typhon demo-server` serves by default.
 const (
 	defaultDemoListen = "127.0.0.1:8088"
 	defaultTarget     = "http://" + defaultDemoListen + "/control/health"
@@ -24,9 +24,9 @@ func newInit() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init [dir]",
 		Short: "Write a starter scenario, allowlist, and gitignore",
-		Long: `Write a starter scenario.yaml, a .pulseforge/allow allowlist and a
+		Long: `Write a starter scenario.yaml, a .typhon/allow allowlist and a
 .gitignore. The scenario sends one GET per second to --target, by default
-the health endpoint of ` + "`pulseforge demo-server`" + ` on ` + defaultDemoListen + `.
+the health endpoint of ` + "`typhon demo-server`" + ` on ` + defaultDemoListen + `.
 Existing files are kept.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -48,7 +48,7 @@ Existing files are kept.`,
 // writeStarter writes the starter files into dir, keeping any that exist,
 // and prints what it did and the next steps to out.
 func writeStarter(out io.Writer, dir, target, host string) error {
-	if err := os.MkdirAll(filepath.Join(dir, ".pulseforge"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".typhon"), 0o755); err != nil {
 		return err
 	}
 	scenario := filepath.Join(dir, "scenario.yaml")
@@ -61,7 +61,7 @@ func writeStarter(out io.Writer, dir, target, host string) error {
 	} else {
 		fmt.Fprintf(out, "kept existing %s\n", scenario)
 	}
-	allow := filepath.Join(dir, ".pulseforge", "allow")
+	allow := filepath.Join(dir, ".typhon", "allow")
 	if wrote, err := writeIfMissing(allow, host+"\n"); err != nil {
 		return err
 	} else if !wrote {
@@ -75,9 +75,9 @@ func writeStarter(out io.Writer, dir, target, host string) error {
 		fmt.Fprintf(out, "  cd %s\n", dir)
 	}
 	if target == defaultTarget {
-		fmt.Fprintf(out, "  pulseforge demo-server &        # a local target on %s; or rerun init with --target URL\n", defaultDemoListen)
+		fmt.Fprintf(out, "  typhon demo-server &        # a local target on %s; or rerun init with --target URL\n", defaultDemoListen)
 	}
-	fmt.Fprintln(out, "  pulseforge run scenario.yaml --html report.html")
+	fmt.Fprintln(out, "  typhon run scenario.yaml --html report.html")
 	return nil
 }
 

@@ -3,7 +3,7 @@ package compiler
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"math"
 	"regexp"
 	"strconv"
@@ -12,7 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // workloadRe matches constant:N/s, poisson:N/s, ramp:A-B/s, closed:N,

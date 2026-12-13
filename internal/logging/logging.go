@@ -1,4 +1,4 @@
-// Package logging sets up PulseForge's structured logs on log/slog.
+// Package logging sets up Typhon's structured logs on log/slog.
 //
 // Two formats exist. Text is the default: commands print the same human
 // status lines they always have, and slog records (controller and worker
@@ -38,13 +38,13 @@ const (
 // Environment variables that set the format and level when the flags are
 // not given.
 const (
-	EnvFormat = "PULSEFORGE_LOG_FORMAT"
-	EnvLevel  = "PULSEFORGE_LOG_LEVEL"
+	EnvFormat = "TYPHON_LOG_FORMAT"
+	EnvLevel  = "TYPHON_LOG_LEVEL"
 )
 
 // Attribute keys shared by every component.
 const (
-	// KeyComponent names the part of PulseForge that logged the record:
+	// KeyComponent names the part of Typhon that logged the record:
 	// controller, worker, local or run.
 	KeyComponent = "component"
 	// KeyRunID is the run's id (the plan name for fleet runs).

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pulseforge.dev/schemas/scenario-v0.1.json",
-  "title": "PulseForge scenario document",
-  "description": "Authoring YAML for a PulseForge plan, contract 0.1.0. Includes are expanded and overlays merged before this schema applies.",
+  "$id": "https://typhon.dev/schemas/scenario-v0.1.json",
+  "title": "Typhon scenario document",
+  "description": "Authoring YAML for a Typhon plan, contract 0.1.0. Includes are expanded and overlays merged before this schema applies.",
   "type": "object",
   "additionalProperties": false,
   "properties": {

@@ -6,8 +6,8 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // histOf records every value once.

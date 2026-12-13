@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/phases"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/phases"
 )
 
 // Request timing breakdown: where each request's time went (blocked, dns,

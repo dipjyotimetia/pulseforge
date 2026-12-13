@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/mockserver"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/mockserver"
 )
 
 // The demo stack in demo/ runs the mock server, Kafka, a load generator,
@@ -102,7 +102,7 @@ func TestDemoMockConfig(t *testing.T) {
 }
 
 // TestDemoDashboardMetrics checks the client-vs-server dashboard: its
-// pulseforge_mock_* series are ones the mock server writes, and the rest
+// typhon_mock_* series are ones the mock server writes, and the rest
 // pass the same checks as the main dashboard.
 func TestDemoDashboardMetrics(t *testing.T) {
 	raw, err := os.ReadFile("demo/mock-truth-dashboard.json")
@@ -131,7 +131,7 @@ func TestDemoDashboardMetrics(t *testing.T) {
 		t.Fatal("no queries")
 	}
 	for where, expr := range exprs {
-		if strings.Contains(expr, "pulseforge_mock_") {
+		if strings.Contains(expr, "typhon_mock_") {
 			for _, name := range metricRe.FindAllString(expr, -1) {
 				if !mockSeries[name] {
 					t.Errorf("%s: %s is not written by the mock server", where, name)

@@ -1,6 +1,6 @@
-# PulseForge Grafana dashboard
+# Typhon Grafana dashboard
 
-`pulseforge-dashboard.json` (uid `pulseforge-run`) shows a PulseForge run
+`typhon-dashboard.json` (uid `typhon-run`) shows a Typhon run
 from its Prometheus metrics, live while it runs and afterwards. It needs
 Grafana 11 or later and any Prometheus-compatible data source (Prometheus,
 Mimir, Thanos, VictoriaMetrics).
@@ -24,29 +24,29 @@ start on the host:
 
 ```sh
 docker compose -f deploy/grafana/docker-compose.yaml up -d
-pulseforge demo-server --listen 127.0.0.1:8080 &
-pulseforge run plan.yaml --metrics-listen :9464 --metrics-linger 15s
-open http://localhost:3000/d/pulseforge-run
+typhon demo-server --listen 127.0.0.1:8080 &
+typhon run plan.yaml --metrics-listen :9464 --metrics-linger 15s
+open http://localhost:3000/d/typhon-run
 ```
 
 The stack runs Prometheus 3 (port 9090, scraping `host.docker.internal:9464`
 to `:9468` every 5s, with the alert rules from
-`deploy/prometheus/pulseforge-rules.yaml` loaded) and Grafana (port 3000,
+`deploy/prometheus/typhon-rules.yaml` loaded) and Grafana (port 3000,
 anonymous viewer access, `admin`/`admin` to edit). Runs that Prometheus
 cannot scrape can push instead:
 `--prom-remote-write http://localhost:9090/api/v1/write`.
 
-A distributed run on one machine: `pulseforge local plan.yaml --processes 3
+A distributed run on one machine: `typhon local plan.yaml --processes 3
 --metrics-listen-base :9465` gives worker i the metrics port 9465+i (add
 `--otel-endpoint` for traces and exemplars). Or start the controller (off
 port 9090, which Prometheus uses) and the workers yourself, each with its
 own metrics port:
 
 ```sh
-export PULSEFORGE_SECRET=$(openssl rand -hex 32)
-pulseforge controller plan.yaml --workers 3 --auto --listen 127.0.0.1:7070 &
+export TYPHON_SECRET=$(openssl rand -hex 32)
+typhon controller plan.yaml --workers 3 --auto --listen 127.0.0.1:7070 &
 for i in 1 2 3; do
-  pulseforge worker plan.yaml --controller 127.0.0.1:7070 --subject worker-$i \
+  typhon worker plan.yaml --controller 127.0.0.1:7070 --subject worker-$i \
     --metrics-listen :946$((i + 4)) &
 done
 ```
@@ -57,9 +57,9 @@ done
   `url`, and keep `timeInterval` equal to your scrape interval. For
   exemplars, scrape with OpenMetrics and enable exemplar storage on your
   Prometheus (see below).
-- `provisioning/dashboards/pulseforge.yaml`: a file provider that loads every
-  dashboard in `/var/lib/grafana/dashboards/pulseforge` into a `PulseForge`
-  folder. Put `pulseforge-dashboard.json` there.
+- `provisioning/dashboards/typhon.yaml`: a file provider that loads every
+  dashboard in `/var/lib/grafana/dashboards/typhon` into a `Typhon`
+  folder. Put `typhon-dashboard.json` there.
 
 Or import the JSON by hand (Dashboards > New > Import) and pick the data
 source.
@@ -83,7 +83,7 @@ before `histogram_quantile`, so they are fleet percentiles, not averages of
 per-worker percentiles. They are estimates within one bucket; the exact
 values are in the evidence bundle, `summary.json` and the HTML report.
 
-The request phases row reads `pulseforge_request_phase_seconds`: the mean
+The request phases row reads `typhon_request_phase_seconds`: the mean
 of a phase is `rate(_sum) / rate(_count)`, so the stacked means add up to
 about the mean request latency. A thick connect or tls band means
 connections are not being reused; a thick blocked band means requests wait
@@ -91,7 +91,7 @@ for a pool connection or stream.
 
 Exemplars: the latency graphs (percentiles, heatmap, p95 and p99 by step,
 latency against load, p99 by worker) request exemplars. With tracing on
-(`--otel-endpoint`), pulseforge puts a `trace_id` exemplar on the
+(`--otel-endpoint`), typhon puts a `trace_id` exemplar on the
 request-duration buckets when Prometheus scrapes OpenMetrics. The demo
 stack is set up for it: `prometheus.yaml` lists OpenMetrics first in
 `scrape_protocols` and `docker-compose.yaml` starts Prometheus with
@@ -104,7 +104,7 @@ Variables: `run` (latest first), `scenario`, `step`, `worker`, `apdex_t` and
 `apdex_f` (Apdex satisfied and frustrated thresholds; bucket bounds, since
 Apdex is computed from the buckets), `slo_p95` (ms) and `slo_error` (%).
 Each run's start is an annotation, from
-`pulseforge_run_start_timestamp_seconds`.
+`typhon_run_start_timestamp_seconds`.
 
 The metrics are described in [docs/observability.md](../../docs/observability.md).
 `deploy/deploy_test.go` checks that every query uses metrics and labels that

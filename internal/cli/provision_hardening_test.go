@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
 func TestProvisionSecureDefaults(t *testing.T) {
@@ -16,7 +16,7 @@ func TestProvisionSecureDefaults(t *testing.T) {
 	}
 	scenario := filepath.Join(dir, "scenario.yaml")
 	out := filepath.Join(dir, "run.yaml")
-	code := cli.Execute([]string{"provision", "--image", "pulseforge:dev", "--workers", "2", "--out", out,
+	code := cli.Execute([]string{"provision", "--image", "typhon:dev", "--workers", "2", "--out", out,
 		"--node-selector", "pool=load", "--tolerations", "dedicated=load:NoSchedule", "--priority-class", "high",
 		"--service-account", "pf", "--worker-resources", "limits.memory=2Gi", "--metrics-namespace", "monitoring",
 		"--service-monitor", "--linger", "5m", scenario})
@@ -32,7 +32,7 @@ func TestProvisionSecureDefaults(t *testing.T) {
 	}
 	body, _ := os.ReadFile(out)
 	for _, want := range []string{"kind: NetworkPolicy", "kubernetes.io/tls", "--tls-cert", "kind: ServiceMonitor",
-		"priorityClassName: high", "serviceAccountName: pf", "memory: 2Gi", "--linger", "kubectl apply --server-side", "pulseforge/run-id="} {
+		"priorityClassName: high", "serviceAccountName: pf", "memory: 2Gi", "--linger", "kubectl apply --server-side", "typhon/run-id="} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("manifest lacks %q", want)
 		}

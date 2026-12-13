@@ -16,7 +16,7 @@ syntax = "proto3";
 // the host maps times that fall outside its dispatch window back into it.
 package pulseforge.adapter.v0;
 
-option go_package = "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0;adapterv0";
+option go_package = "github.com/dipjyotimetia/typhon/contracts/adapter/v0;adapterv0";
 
 // Adapter is the host↔sidecar contract for protocol drivers.
 service Adapter {

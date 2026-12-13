@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 var yamlBlock = regexp.MustCompile("(?s)```yaml\n(.*?)```")

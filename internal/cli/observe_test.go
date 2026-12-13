@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
-	"github.com/dipjyotimetia/pulseforge/internal/history"
+	"github.com/dipjyotimetia/typhon/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/history"
 )
 
 // run executes the CLI in-process and returns stdout and the exit code.
@@ -140,7 +140,7 @@ func TestRunObservabilityOutputs(t *testing.T) {
 		t.Fatalf("summary exit %d, process %d", s.ExitCode, code)
 	}
 	raw, err := os.ReadFile(junit)
-	if err != nil || !strings.Contains(string(raw), "<testsuites") || !strings.Contains(string(raw), `classname="pulseforge.run"`) {
+	if err != nil || !strings.Contains(string(raw), "<testsuites") || !strings.Contains(string(raw), `classname="typhon.run"`) {
 		t.Fatalf("junit %v\n%s", err, raw)
 	}
 	lines, err := os.ReadFile(reqs)

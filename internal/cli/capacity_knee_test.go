@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/capacity"
+	"github.com/dipjyotimetia/typhon/internal/capacity"
 )
 
 // When every probe passes, --high was never probed: `capacity` must not

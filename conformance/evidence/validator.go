@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 	"google.golang.org/protobuf/proto"
 )
 

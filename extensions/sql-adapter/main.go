@@ -1,15 +1,15 @@
-// Command pulseforge-sql is a pulseforge adapter for SQL databases: Cloud
+// Command typhon-sql is a typhon adapter for SQL databases: Cloud
 // Spanner (GoogleSQL and PostgreSQL dialects), PostgreSQL and everything that
 // speaks its protocol (Cloud SQL, AlloyDB, Aurora, Azure Database,
 // CockroachDB, YugabyteDB), and MySQL (Cloud SQL, Aurora, Azure, PlanetScale,
 // TiDB). It serves pkg/sqladapter over the adapter.v0 contract.
 //
 // It is a module of its own so the drivers' dependencies stay out of
-// pulseforge. To add a database, import its database/sql driver below and
-// list its name in drivers; nothing in pulseforge changes.
+// typhon. To add a database, import its database/sql driver below and
+// list its name in drivers; nothing in typhon changes.
 //
-//	go build -o bin/pulseforge-sql .
-//	pulseforge adapters add --lock <plan dir>/adapters.lock orders-db bin/pulseforge-sql
+//	go build -o bin/typhon-sql .
+//	typhon adapters add --lock <plan dir>/adapters.lock orders-db bin/typhon-sql
 package main
 
 import (
@@ -23,8 +23,8 @@ import (
 	"syscall"
 
 	"cloud.google.com/go/spanner"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
-	"github.com/dipjyotimetia/pulseforge/pkg/sqladapter"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
+	"github.com/dipjyotimetia/typhon/pkg/sqladapter"
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/googleapis/go-sql-spanner"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -38,11 +38,11 @@ func main() {
 	socket := flag.String("socket", "", "unix socket to serve the adapter on (the engine passes it)")
 	flag.Parse()
 	if *socket == "" {
-		fmt.Fprintln(os.Stderr, "pulseforge-sql: -socket is required")
+		fmt.Fprintln(os.Stderr, "typhon-sql: -socket is required")
 		os.Exit(2)
 	}
 	if err := serve(*socket); err != nil {
-		fmt.Fprintln(os.Stderr, "pulseforge-sql:", err)
+		fmt.Fprintln(os.Stderr, "typhon-sql:", err)
 		os.Exit(1)
 	}
 }
@@ -58,7 +58,7 @@ func serve(socket string) error {
 	defer os.Remove(socket)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	a := sqladapter.New(sqladapter.Options{Name: "pulseforge-sql", Drivers: drivers, Classify: classify})
+	a := sqladapter.New(sqladapter.Options{Name: "typhon-sql", Drivers: drivers, Classify: classify})
 	if err := adaptersdk.Serve(ctx, lis, a); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}

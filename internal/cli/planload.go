@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"io"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
 	"github.com/spf13/cobra"
 )
 
@@ -48,6 +48,6 @@ func warnHooks(w io.Writer, plan *planv0.Plan) {
 		}
 	}
 	if n > 0 {
-		fmt.Fprintf(w, "warning: the plan declares %d hook(s); pulseforge run does not execute hook commands (an embedding program runs them through run.Config.Hook)\n", n)
+		fmt.Fprintf(w, "warning: the plan declares %d hook(s); typhon run does not execute hook commands (an embedding program runs them through run.Config.Hook)\n", n)
 	}
 }

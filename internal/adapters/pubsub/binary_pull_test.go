@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 )
 
 // A pulled message whose data is not UTF-8 (published by another producer)

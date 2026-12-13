@@ -10,10 +10,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/temporal"
+	"github.com/dipjyotimetia/typhon/internal/adapters/temporal"
 )
 
-// With PULSEFORGE_TEMPORAL_HTTP set, temporal steps reach the real HTTP API,
+// With TYPHON_TEMPORAL_HTTP set, temporal steps reach the real HTTP API,
 // and only when its host is allowlisted.
 func TestTemporalHTTPBackend(t *testing.T) {
 	var mu sync.Mutex

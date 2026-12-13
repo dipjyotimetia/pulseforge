@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-DASHBOARD = Path(__file__).with_name("pulseforge-dashboard.json")
+DASHBOARD = Path(__file__).with_name("typhon-dashboard.json")
 REQUESTS = "requests_total"
 LATENCY = "request_duration_seconds"
 LAG = "scheduler_lag_seconds"
@@ -25,7 +25,7 @@ def selector(metric, extra=""):
     filters = [f'{k}=~"${k}"' for k in labels]
     if extra:
         filters.append(extra)
-    return f'pulseforge_{metric}{{{", ".join(filters)}}}'
+    return f'typhon_{metric}{{{", ".join(filters)}}}'
 
 
 def aggregate(expr, by=""):

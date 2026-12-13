@@ -1,21 +1,25 @@
-# PulseForge
+# Typhon
 
-PulseForge is a load and journey testing tool for HTTP, gRPC, WebSocket,
+Typhon is a load and journey testing tool for HTTP, gRPC, WebSocket,
 Kafka, Google Cloud Pub/Sub and Temporal. You describe a test in YAML, run it
 from one binary on a laptop, across processes, across machines or on
 Kubernetes, and get one verdict you can trust in CI: did the service meet its
 objectives, and did the load generator actually offer the load it claims.
 
+Typhon was called PulseForge before its first release. Old `PULSEFORGE_*`
+environment variables still work; everything else is listed in
+[Migrating from PulseForge](docs/migrating-from-pulseforge.md).
+
 ```bash
-go install github.com/dipjyotimetia/pulseforge/cmd/pulseforge@latest
-pulseforge demo-server &                 # a local target on 127.0.0.1:8088
-pulseforge init demo && cd demo          # a starter scenario aimed at it
-pulseforge run scenario.yaml --html report.html
+go install github.com/dipjyotimetia/typhon/cmd/typhon@latest
+typhon demo-server &                 # a local target on 127.0.0.1:8088
+typhon init demo && cd demo          # a starter scenario aimed at it
+typhon run scenario.yaml --html report.html
 ```
 
-## Why PulseForge
+## Why Typhon
 
-Most load tools tell you what latency they measured. PulseForge also tells
+Most load tools tell you what latency they measured. Typhon also tells
 you whether that number can be believed, and keeps the evidence.
 
 - **Correct under overload.** Open-loop arrivals (constant, Poisson, staged
@@ -53,22 +57,22 @@ you whether that number can be believed, and keeps the evidence.
 
 ### Compared with k6, JMeter and Locust
 
-| | PulseForge | k6 | JMeter | Locust |
+| | Typhon | k6 | JMeter | Locust |
 | --- | --- | --- | --- | --- |
 | Test definition | YAML compiled to a plan with a digest; Go builder | JavaScript | XML, usually edited in a GUI | Python |
 | Built-in protocols | HTTP/1.1 and 2, gRPC unary and streaming, WebSocket, Kafka, Pub/Sub, Temporal; anything else as a sidecar in any language | HTTP, WebSocket, gRPC; more through extensions | Many, through samplers and plugins | HTTP; others by writing Python clients |
 | Distributed | Built in: `local --processes`, controller and workers, rendered Kubernetes Jobs | Through a Kubernetes operator or a hosted service | Controller and remote engines | Master and workers |
 | Run result | Pass, fail or **invalid**, with the reasons, SLO error budgets and burn rate, and a sealed evidence bundle | Thresholds pass or fail | Assertions and listeners | Statistics and CSV |
 
-Moving over: `pulseforge import jmeter|k6|har|postman|openapi|vegeta FILE`
+Moving over: `typhon import jmeter|k6|har|postman|openapi|vegeta FILE`
 writes a scenario and lists anything it could not map
 ([guide](docs/guide.md#coming-from-other-tools)).
 
 ## Install
 
-- **Go:** `go install github.com/dipjyotimetia/pulseforge/cmd/pulseforge@latest`
-- **Container:** `docker run --rm ghcr.io/dipjyotimetia/pulseforge:latest version`
-  (distroless, nonroot, entrypoint `pulseforge`)
+- **Go:** `go install github.com/dipjyotimetia/typhon/cmd/typhon@latest`
+- **Container:** `docker run --rm ghcr.io/dipjyotimetia/typhon:latest version`
+  (distroless, nonroot, entrypoint `typhon`)
 - **Binaries:** archives for Linux, macOS and Windows on the GitHub release page
 
 ## A first scenario
@@ -98,8 +102,8 @@ thresholds:
 ```
 
 ```bash
-pulseforge validate checkout.yaml
-pulseforge run checkout.yaml --html report.html
+typhon validate checkout.yaml
+typhon run checkout.yaml --html report.html
 ```
 
 Only hosts in `allowHosts` (or `--allow`) are reachable, every run stops at
@@ -114,12 +118,12 @@ the evidence are the same in each.
 
 | Setup | Command |
 | --- | --- |
-| One process | `pulseforge run checkout.yaml` |
-| Several processes on one machine | `pulseforge local checkout.yaml --processes 4` |
-| A few machines, no Kubernetes | `pulseforge local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090`, then the printed `pulseforge worker ...` line on each machine |
-| Long-lived controller and workers | `pulseforge controller ...` and `pulseforge worker ...` ([guide](docs/guide.md#controller-and-workers)) |
-| Kubernetes | `pulseforge provision checkout.yaml --image IMAGE --workers 8` renders the controller and worker Jobs for `kubectl apply` ([guide](docs/guide.md#controller-and-workers)) |
-| Kubernetes from CI, fail closed | `pulseforge provision checkout.yaml --strict --image IMAGE@sha256:... --evidence-size 1Gi`, then `pulseforge collect` reads the committed verdict back from the run's own volume ([strict executions](docs/strict-execution.md)) |
+| One process | `typhon run checkout.yaml` |
+| Several processes on one machine | `typhon local checkout.yaml --processes 4` |
+| A few machines, no Kubernetes | `typhon local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090`, then the printed `typhon worker ...` line on each machine |
+| Long-lived controller and workers | `typhon controller ...` and `typhon worker ...` ([guide](docs/guide.md#controller-and-workers)) |
+| Kubernetes | `typhon provision checkout.yaml --image IMAGE --workers 8` renders the controller and worker Jobs for `kubectl apply` ([guide](docs/guide.md#controller-and-workers)) |
+| Kubernetes from CI, fail closed | `typhon provision checkout.yaml --strict --image IMAGE@sha256:... --evidence-size 1Gi`, then `typhon collect` reads the committed verdict back from the run's own volume ([strict executions](docs/strict-execution.md)) |
 
 The controller shards the plan, keeps workers on fenced leases, merges their
 histograms into one fleet verdict, and serves a live dashboard, a status API
@@ -163,11 +167,11 @@ Prometheus, Grafana and Jaeger:
 
 ```bash
 docker compose -f deploy/demo/docker-compose.yaml up -d --build
-# then open http://localhost:3000/d/pulseforge-run
+# then open http://localhost:3000/d/typhon-run
 ```
 
 The mock server records every request it serves, and
-`pulseforge mock-server verify` checks the run's counts and percentiles
+`typhon mock-server verify` checks the run's counts and percentiles
 against that record. CI runs the same check on every engine change.
 
 ## Extend it
@@ -186,13 +190,13 @@ against that record. CI runs the same check on every engine change.
   Azure, CockroachDB and more).
 - **Plans in Go:** [`pkg/plan`](pkg/plan/fluent.go) builds the same plan as
   the YAML, with the same digest ([guide](docs/guide.md#building-plans-in-go)).
-- **AI assistants:** `pulseforge mcp` serves validate, compile and digest
+- **AI assistants:** `typhon mcp` serves validate, compile and digest
   tools over MCP.
 
 ## Repository layout
 
 ```text
-cmd/            binaries: pulseforge, kafka-adapter, refserver
+cmd/            binaries: typhon, kafka-adapter, refserver
 pkg/            public Go APIs: adaptersdk, adapterkit, plan, sqladapter
 contracts/      v0 protobuf contracts and their generated Go (frozen on the wire)
 internal/       everything else: cli, compiler, engine, controller, adapters, ...
@@ -219,6 +223,7 @@ Details in [docs/architecture.md](docs/architecture.md#repository-layout).
 | Grafana dashboard | [deploy/grafana](deploy/grafana/README.md) |
 | Demo stack | [deploy/demo](deploy/demo/README.md) |
 | Contracts and compatibility rules | [contracts/README.md](contracts/README.md) |
+| Migrating from PulseForge | [docs/migrating-from-pulseforge.md](docs/migrating-from-pulseforge.md) |
 | Architecture and layout | [docs/architecture.md](docs/architecture.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
 | Milestone specs | [docs/specs/](docs/specs/INDEX.md) |
@@ -237,7 +242,7 @@ make proto-lint   # buf lint, format and breaking checks
 make vuln         # govulncheck
 ```
 
-PulseForge targets Go 1.27. The protobuf contracts are frozen on the wire
+Typhon targets Go 1.27. The protobuf contracts are frozen on the wire
 at v0; read [contracts/README.md](contracts/README.md) before changing a
 `.proto` file, and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
 request.

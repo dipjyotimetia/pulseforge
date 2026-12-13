@@ -12,19 +12,21 @@ import (
 	"strings"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/kafka"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
+	"github.com/dipjyotimetia/typhon/internal/envvar"
+
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/adapters/kafka"
+	"github.com/dipjyotimetia/typhon/internal/engine/data"
+	"github.com/dipjyotimetia/typhon/internal/engine/host"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 	"google.golang.org/grpc"
 )
 
 // Environment variables for a Kafka cluster when the plan names none.
 const (
-	EnvKafkaBrokers = "PULSEFORGE_KAFKA_BROKERS"
+	EnvKafkaBrokers = "TYPHON_KAFKA_BROKERS"
 )
 
 // planKinds returns the kinds the plan's op and stream steps use on the
@@ -119,7 +121,7 @@ func resolveOptionSecret(ctx context.Context, cfg Config, uri string) (string, e
 	}
 	dir := cfg.SecretsDir
 	if dir == "" {
-		dir = os.Getenv("PULSEFORGE_SECRETS_DIR")
+		dir = envvar.Get("TYPHON_SECRETS_DIR")
 	}
 	if dir == "" {
 		dir = cfg.BaseDir
@@ -163,7 +165,7 @@ func prepareAdapters(ctx context.Context, cfg Config, ports map[string]port.Adap
 
 // startKafka serves the Kafka adapter in this process, on a private unix
 // socket, and registers it with the host. Brokers come from the plan's
-// adapters.kafka.brokers or PULSEFORGE_KAFKA_BROKERS and must be
+// adapters.kafka.brokers or TYPHON_KAFKA_BROKERS and must be
 // allowlisted. Without brokers, a lab run uses the in-memory broker (with
 // a warning) and any other run fails before load starts.
 // kafkaStopGrace bounds how long stopping the in-process Kafka server
@@ -181,7 +183,7 @@ func startKafka(ctx context.Context, cfg Config, h *host.Host, allow map[string]
 	}
 	brokers := strings.TrimSpace(opts["brokers"])
 	if brokers == "" {
-		brokers = strings.TrimSpace(os.Getenv(EnvKafkaBrokers))
+		brokers = strings.TrimSpace(envvar.Get(EnvKafkaBrokers))
 	}
 	prep := map[string]string{}
 	if brokers == "" {

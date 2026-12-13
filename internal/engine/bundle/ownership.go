@@ -6,11 +6,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"github.com/dipjyotimetia/typhon/contracts"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
-// Owned reports whether dir contains exactly one intact PulseForge bundle.
+// Owned reports whether dir contains exactly one intact Typhon bundle.
 // Only read paths discovered in the directory, never paths supplied by JSON.
 func Owned(dir string) bool {
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))

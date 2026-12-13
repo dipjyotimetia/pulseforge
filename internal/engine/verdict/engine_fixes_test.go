@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 func lagHist(t *testing.T, vals ...int64) *hdr.Histogram {

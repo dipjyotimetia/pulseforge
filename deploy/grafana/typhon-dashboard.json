@@ -1,9 +1,9 @@
 {
-  "uid": "pulseforge-run",
-  "title": "PulseForge run",
-  "description": "Live and post-run view of PulseForge load tests from the Prometheus metrics (scrape /metrics or remote-write): SLO verdicts, throughput, errors, latency percentiles and distribution, Apdex, request phases, journeys and checks, the distributed fleet and load-generator health. Metric contract: docs/observability.md.",
+  "uid": "typhon-run",
+  "title": "Typhon run",
+  "description": "Live and post-run view of Typhon load tests from the Prometheus metrics (scrape /metrics or remote-write): SLO verdicts, throughput, errors, latency percentiles and distribution, Apdex, request phases, journeys and checks, the distributed fleet and load-generator health. Metric contract: docs/observability.md.",
   "tags": [
-    "pulseforge",
+    "typhon",
     "load-testing",
     "performance"
   ],
@@ -31,10 +31,10 @@
   "weekStart": "",
   "links": [
     {
-      "title": "PulseForge dashboards",
+      "title": "Typhon dashboards",
       "type": "dashboards",
       "tags": [
-        "pulseforge"
+        "typhon"
       ],
       "asDropdown": true,
       "includeVars": true,
@@ -47,10 +47,10 @@
     {
       "title": "Metric reference",
       "type": "link",
-      "url": "https://github.com/dipjyotimetia/pulseforge/blob/main/docs/observability.md",
+      "url": "https://github.com/dipjyotimetia/typhon/blob/main/docs/observability.md",
       "icon": "doc",
       "targetBlank": true,
-      "tooltip": "Prometheus metrics exported by pulseforge",
+      "tooltip": "Prometheus metrics exported by typhon",
       "tags": [],
       "asDropdown": false,
       "includeVars": false,
@@ -80,11 +80,11 @@
         "enable": true,
         "hide": false,
         "iconColor": "#B877D9",
-        "expr": "min by (run, plan, version) (pulseforge_run_start_timestamp_seconds{run=~\"$run\"} * on (run, worker) group_left (plan, version) pulseforge_run_info{run=~\"$run\"}) * 1000",
+        "expr": "min by (run, plan, version) (typhon_run_start_timestamp_seconds{run=~\"$run\"} * on (run, worker) group_left (plan, version) typhon_run_info{run=~\"$run\"}) * 1000",
         "useValueForTime": true,
         "step": "60s",
         "titleFormat": "Run {{run}} started",
-        "textFormat": "plan {{plan}}, pulseforge {{version}}",
+        "textFormat": "plan {{plan}}, typhon {{version}}",
         "tagKeys": "run,plan"
       }
     ]
@@ -113,11 +113,11 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(pulseforge_requests_total, run)",
+          "query": "label_values(typhon_requests_total, run)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
-        "definition": "label_values(pulseforge_requests_total, run)",
+        "definition": "label_values(typhon_requests_total, run)",
         "refresh": 2,
         "multi": true,
         "includeAll": false,
@@ -137,11 +137,11 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(pulseforge_requests_total{run=~\"$run\"}, scenario)",
+          "query": "label_values(typhon_requests_total{run=~\"$run\"}, scenario)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
-        "definition": "label_values(pulseforge_requests_total{run=~\"$run\"}, scenario)",
+        "definition": "label_values(typhon_requests_total{run=~\"$run\"}, scenario)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -161,11 +161,11 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\"}, step)",
+          "query": "label_values(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\"}, step)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
-        "definition": "label_values(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\"}, step)",
+        "definition": "label_values(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\"}, step)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -185,11 +185,11 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(pulseforge_requests_total{run=~\"$run\"}, worker)",
+          "query": "label_values(typhon_requests_total{run=~\"$run\"}, worker)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery",
           "qryType": 1
         },
-        "definition": "label_values(pulseforge_requests_total{run=~\"$run\"}, worker)",
+        "definition": "label_values(typhon_requests_total{run=~\"$run\"}, worker)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -393,7 +393,7 @@
       "id": 2,
       "type": "stat",
       "title": "Plan",
-      "description": "Plan name and pulseforge version of the selected run(s), from pulseforge_run_info.",
+      "description": "Plan name and typhon version of the selected run(s), from typhon_run_info.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -404,7 +404,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (plan, version) (max_over_time(pulseforge_run_info{run=~\"$run\", worker=~\"$worker\"}[$__range]))",
+          "expr": "max by (plan, version) (max_over_time(typhon_run_info{run=~\"$run\", worker=~\"$worker\"}[$__range]))",
           "legendFormat": "{{plan}}  \u00b7  {{version}}",
           "refId": "A",
           "range": false,
@@ -473,7 +473,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(histogram_quantile(0.95, sum by (le) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) <= bool ($slo_p95 / 1000)) and (sum(increase(pulseforge_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
+          "expr": "(histogram_quantile(0.95, sum by (le) (increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) <= bool ($slo_p95 / 1000)) and (sum(increase(typhon_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -566,7 +566,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "((sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)) <= bool ($slo_error / 100)",
+          "expr": "((sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)) <= bool ($slo_error / 100)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -659,7 +659,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0",
+          "expr": "sum(rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0",
           "legendFormat": "__auto",
           "refId": "A",
           "range": true,
@@ -725,7 +725,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
+          "expr": "(sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -814,7 +814,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -892,7 +892,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -970,7 +970,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t(\\\\.0)?\"}[$__range])) + sum(increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f(\\\\.0)?\"}[$__range]))) / 2 / (sum(increase(pulseforge_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0) * (1 - ((sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0))) and on() (vector($apdex_f) >= $apdex_t)",
+          "expr": "(sum(increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t(\\\\.0)?\"}[$__range])) + sum(increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f(\\\\.0)?\"}[$__range]))) / 2 / (sum(increase(typhon_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0) * (1 - ((sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0))) and on() (vector($apdex_f) >= $apdex_t)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1059,7 +1059,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(pulseforge_users{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
+          "expr": "sum(typhon_users{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
           "legendFormat": "__auto",
           "refId": "A",
           "range": true,
@@ -1125,7 +1125,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "round(sum(increase(pulseforge_journeys_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", outcome=\"failed\"}[$__range])) or 0 * sum(increase(pulseforge_journeys_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])))",
+          "expr": "round(sum(increase(typhon_journeys_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", outcome=\"failed\"}[$__range])) or 0 * sum(increase(typhon_journeys_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1195,7 +1195,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) or 0 * sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))) / (sum(increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])) > 0)",
+          "expr": "(sum(increase(typhon_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) or 0 * sum(increase(typhon_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))) / (sum(increase(typhon_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1285,7 +1285,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(rate(pulseforge_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])) + sum(rate(pulseforge_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))) > 0",
+          "expr": "(sum(rate(typhon_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])) + sum(rate(typhon_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))) > 0",
           "legendFormat": "__auto",
           "refId": "A",
           "range": true,
@@ -1351,7 +1351,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "round(sum(increase(pulseforge_dropped_arrivals_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])))",
+          "expr": "round(sum(increase(typhon_dropped_arrivals_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1421,7 +1421,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (increase(pulseforge_scheduler_lag_seconds_bucket{run=~\"$run\", worker=~\"$worker\"}[$__range])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (increase(typhon_scheduler_lag_seconds_bucket{run=~\"$run\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1495,7 +1495,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count(count by (worker) (max_over_time(pulseforge_run_info{run=~\"$run\", worker=~\"$worker\"}[$__range])))",
+          "expr": "count(count by (worker) (max_over_time(typhon_run_info{run=~\"$run\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -1576,7 +1576,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario, step) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (scenario, step) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{scenario}} / {{step}}",
           "refId": "A",
           "range": true,
@@ -1667,7 +1667,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (error_class, status) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval]))",
+          "expr": "sum by (error_class, status) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval]))",
           "legendFormat": "{{error_class}} \u00b7 {{status}}",
           "refId": "A",
           "range": true,
@@ -1758,7 +1758,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)",
+          "expr": "(sum by (scenario) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (scenario) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (scenario) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,
@@ -1901,7 +1901,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (status) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (status) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{status}}",
           "refId": "A",
           "range": true,
@@ -2067,7 +2067,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true,
@@ -2080,7 +2080,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.9, sum by (le) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.9, sum by (le) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p90",
           "refId": "B",
           "range": true,
@@ -2093,7 +2093,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "C",
           "range": true,
@@ -2106,7 +2106,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "D",
           "range": true,
@@ -2310,7 +2310,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (le) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (le) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{le}}",
           "refId": "A",
           "range": true,
@@ -2396,7 +2396,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, scenario, step) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, scenario, step) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "{{scenario}} / {{step}}",
           "refId": "A",
           "range": true,
@@ -2488,7 +2488,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, scenario, step) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le, scenario, step) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "{{scenario}} / {{step}}",
           "refId": "A",
           "range": true,
@@ -2580,7 +2580,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t(\\\\.0)?\"}[$__rate_interval])) + sum by (scenario) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f(\\\\.0)?\"}[$__rate_interval]))) / 2 / (sum by (scenario) (rate(pulseforge_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0) * (1 - ((sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (scenario) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0))) and on() (vector($apdex_f) >= $apdex_t)",
+          "expr": "(sum by (scenario) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_t(\\\\.0)?\"}[$__rate_interval])) + sum by (scenario) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", le=~\"$apdex_f(\\\\.0)?\"}[$__rate_interval]))) / 2 / (sum by (scenario) (rate(typhon_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0) * (1 - ((sum by (scenario) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (scenario) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (scenario) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0))) and on() (vector($apdex_f) >= $apdex_t)",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,
@@ -2685,7 +2685,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum(rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "requests/s",
           "refId": "A",
           "range": true,
@@ -2697,7 +2697,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(pulseforge_vus{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
+          "expr": "sum(typhon_vus{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
           "legendFormat": "journeys executing",
           "refId": "B",
           "range": true,
@@ -2709,7 +2709,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "C",
           "range": true,
@@ -2722,7 +2722,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "D",
           "range": true,
@@ -2930,7 +2930,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(pulseforge_journey_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(typhon_journey_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true,
@@ -2942,7 +2942,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(pulseforge_journey_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(typhon_journey_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p95",
           "refId": "B",
           "range": true,
@@ -2954,7 +2954,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(pulseforge_journey_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(typhon_journey_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "p99",
           "refId": "C",
           "range": true,
@@ -3091,7 +3091,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (rate(pulseforge_journeys_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])) > 0",
+          "expr": "sum by (outcome) (rate(typhon_journeys_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval])) > 0",
           "legendFormat": "{{outcome}}",
           "refId": "A",
           "range": true,
@@ -3258,7 +3258,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) or 0 * sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))) / (sum by (scenario, check) (increase(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])) > 0)",
+          "expr": "(sum by (scenario, check) (increase(typhon_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"pass\"}[$__range])) or 0 * sum by (scenario, check) (increase(typhon_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range]))) / (sum by (scenario, check) (increase(typhon_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "{{scenario}}: {{check}}",
           "refId": "A",
           "range": false,
@@ -3354,7 +3354,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario) (pulseforge_users{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
+          "expr": "sum by (scenario) (typhon_users{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,
@@ -3445,7 +3445,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario, check) (rate(pulseforge_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"fail\"}[$__rate_interval]))",
+          "expr": "sum by (scenario, check) (rate(typhon_checks_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\", result=\"fail\"}[$__rate_interval]))",
           "legendFormat": "{{scenario}}: {{check}}",
           "refId": "A",
           "range": true,
@@ -3550,7 +3550,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (worker) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": true,
@@ -3641,7 +3641,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, worker) (rate(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le, worker) (rate(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": true,
@@ -3733,7 +3733,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (worker) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / scalar(sum(increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
+          "expr": "sum by (worker) (increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / scalar(sum(increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": false,
@@ -3804,7 +3804,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (worker) (pulseforge_in_flight{run=~\"$run\", worker=~\"$worker\"})",
+          "expr": "sum by (worker) (typhon_in_flight{run=~\"$run\", worker=~\"$worker\"})",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": true,
@@ -3895,7 +3895,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (worker) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)",
+          "expr": "(sum by (worker) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__rate_interval])) or 0 * sum by (worker) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval]))) / (sum by (worker) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": true,
@@ -4000,7 +4000,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, worker) (rate(pulseforge_scheduler_lag_seconds_bucket{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le, worker) (rate(typhon_scheduler_lag_seconds_bucket{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "{{worker}}",
           "refId": "A",
           "range": true,
@@ -4095,7 +4095,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario) (rate(pulseforge_dropped_arrivals_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (scenario) (rate(typhon_dropped_arrivals_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,
@@ -4187,7 +4187,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(pulseforge_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum(rate(typhon_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "received",
           "refId": "A",
           "range": true,
@@ -4199,7 +4199,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(pulseforge_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum(rate(typhon_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "sent",
           "refId": "B",
           "range": true,
@@ -4325,7 +4325,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (le) (rate(pulseforge_scheduler_lag_seconds_bucket{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (le) (rate(typhon_scheduler_lag_seconds_bucket{run=~\"$run\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{le}}",
           "refId": "A",
           "range": true,
@@ -4410,7 +4410,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(pulseforge_in_flight{run=~\"$run\", worker=~\"$worker\"})",
+          "expr": "sum(typhon_in_flight{run=~\"$run\", worker=~\"$worker\"})",
           "legendFormat": "in flight",
           "refId": "A",
           "range": true,
@@ -4422,7 +4422,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(pulseforge_vus{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
+          "expr": "sum(typhon_vus{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
           "legendFormat": "journeys executing",
           "refId": "B",
           "range": true,
@@ -4434,7 +4434,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(pulseforge_users{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
+          "expr": "sum(typhon_users{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"})",
           "legendFormat": "active VUs",
           "refId": "C",
           "range": true,
@@ -4585,7 +4585,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "round(sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
+          "expr": "round(sum by (scenario, step) (increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -4598,7 +4598,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg_over_time((sum by (scenario, step) (rate(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)[$__range:])",
+          "expr": "avg_over_time((sum by (scenario, step) (rate(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])) > 0)[$__range:])",
           "legendFormat": "__auto",
           "refId": "B",
           "range": false,
@@ -4611,7 +4611,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum by (scenario, step) (increase(pulseforge_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
+          "expr": "(sum by (scenario, step) (increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", error_class!=\"\"}[$__range])) or 0 * sum by (scenario, step) (increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))) / (sum by (scenario, step) (increase(typhon_requests_total{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) > 0)",
           "legendFormat": "__auto",
           "refId": "C",
           "range": false,
@@ -4624,7 +4624,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, scenario, step) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
+          "expr": "histogram_quantile(0.5, sum by (le, scenario, step) (increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "D",
           "range": false,
@@ -4637,7 +4637,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, scenario, step) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
+          "expr": "histogram_quantile(0.95, sum by (le, scenario, step) (increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "E",
           "range": false,
@@ -4650,7 +4650,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, scenario, step) (increase(pulseforge_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
+          "expr": "histogram_quantile(0.99, sum by (le, scenario, step) (increase(typhon_request_duration_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])))",
           "legendFormat": "__auto",
           "refId": "F",
           "range": false,
@@ -4663,7 +4663,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario, step) (increase(pulseforge_request_duration_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / sum by (scenario, step) (increase(pulseforge_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))",
+          "expr": "sum by (scenario, step) (increase(typhon_request_duration_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / sum by (scenario, step) (increase(typhon_request_duration_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range]))",
           "legendFormat": "__auto",
           "refId": "G",
           "range": false,
@@ -5018,7 +5018,7 @@
       "type": "row",
       "title": "Request phases",
       "collapsed": false,
-      "description": "Where request time goes, phase by phase (blocked, dns, connect, tls, sending, waiting, receiving, and any protocol-specific phase), from pulseforge_request_phase_seconds, and data volume by scenario. Like the HTML report's Request timing breakdown.",
+      "description": "Where request time goes, phase by phase (blocked, dns, connect, tls, sending, waiting, receiving, and any protocol-specific phase), from typhon_request_phase_seconds, and data volume by scenario. Like the HTML report's Request timing breakdown.",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -5042,7 +5042,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (phase) (rate(pulseforge_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"blocked|dns|connect|tls|sending|waiting|receiving\"}[$__rate_interval])) / sum by (phase) (rate(pulseforge_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"blocked|dns|connect|tls|sending|waiting|receiving\"}[$__rate_interval]))",
+          "expr": "sum by (phase) (rate(typhon_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"blocked|dns|connect|tls|sending|waiting|receiving\"}[$__rate_interval])) / sum by (phase) (rate(typhon_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"blocked|dns|connect|tls|sending|waiting|receiving\"}[$__rate_interval]))",
           "legendFormat": "{{phase}}",
           "refId": "A",
           "range": true,
@@ -5238,7 +5238,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, phase) (rate(pulseforge_request_phase_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, phase) (rate(typhon_request_phase_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__rate_interval])))",
           "legendFormat": "{{phase}}",
           "refId": "A",
           "range": true,
@@ -5434,7 +5434,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "label_join(sum by (scenario, step, phase) (increase(pulseforge_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / sum by (scenario, step, phase) (increase(pulseforge_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])), \"step_name\", \" / \", \"scenario\", \"step\")",
+          "expr": "label_join(sum by (scenario, step, phase) (increase(typhon_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])) / sum by (scenario, step, phase) (increase(typhon_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\"}[$__range])), \"step_name\", \" / \", \"scenario\", \"step\")",
           "legendFormat": "__auto",
           "refId": "A",
           "range": false,
@@ -5573,7 +5573,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (phase) (rate(pulseforge_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval])) / sum by (phase) (rate(pulseforge_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval]))",
+          "expr": "sum by (phase) (rate(typhon_request_phase_seconds_sum{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval])) / sum by (phase) (rate(typhon_request_phase_seconds_count{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval]))",
           "legendFormat": "mean {{phase}}",
           "refId": "A",
           "range": true,
@@ -5585,7 +5585,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, phase) (rate(pulseforge_request_phase_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, phase) (rate(typhon_request_phase_seconds_bucket{run=~\"$run\", scenario=~\"$scenario\", step=~\"$step\", worker=~\"$worker\", phase=~\"waiting|receiving\"}[$__rate_interval])))",
           "legendFormat": "p95 {{phase}}",
           "refId": "B",
           "range": true,
@@ -5757,7 +5757,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario) (rate(pulseforge_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (scenario) (rate(typhon_data_received_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,
@@ -5848,7 +5848,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (scenario) (rate(pulseforge_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
+          "expr": "sum by (scenario) (rate(typhon_data_sent_bytes_total{run=~\"$run\", scenario=~\"$scenario\", worker=~\"$worker\"}[$__rate_interval]))",
           "legendFormat": "{{scenario}}",
           "refId": "A",
           "range": true,

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/capacity"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/history"
-	"github.com/dipjyotimetia/pulseforge/internal/importer"
+	"github.com/dipjyotimetia/typhon/internal/capacity"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/history"
+	"github.com/dipjyotimetia/typhon/internal/importer"
 )
 
 func TestExitCode(t *testing.T) {
@@ -63,7 +63,7 @@ func TestExecute(t *testing.T) {
 		wantOut  string
 		wantErr  string
 	}{
-		{"version", []string{"version"}, 0, "pulseforge ", ""},
+		{"version", []string{"version"}, 0, "typhon ", ""},
 		{"unknown command", []string{"nope"}, 3, "", "unknown command"},
 		{"missing scenario", []string{"validate", filepath.Join(t.TempDir(), "missing.yaml")}, 3, "", ""},
 		{"bad flag", []string{"compare", "--tolerance", "x", "a", "b"}, 3, "", "invalid argument"},

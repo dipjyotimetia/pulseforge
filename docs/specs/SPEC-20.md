@@ -10,7 +10,7 @@ A Go **SDK** that hosts an adapter behind adapter contract v0, and a **conforman
 
 ## Interfaces
 
-Package `pkg/adaptersdk/` (Go import `github.com/dipjyotimetia/pulseforge/pkg/adaptersdk`):
+Package `pkg/adaptersdk/` (Go import `github.com/dipjyotimetia/typhon/pkg/adaptersdk`):
 
 ```text
 type Handler interface {

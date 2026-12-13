@@ -1,7 +1,7 @@
 name: Demo accuracy
 
 # Runs the dockerised demo stack (deploy/demo: cross-protocol mock server,
-# Kafka, Jaeger, Prometheus) with a real `pulseforge run` against it, then
+# Kafka, Jaeger, Prometheus) with a real `typhon run` against it, then
 # checks the reported numbers against the mock server's own record and
 # against what Prometheus (and so Grafana) holds. See deploy/demo/ci-check.sh.
 

@@ -3,25 +3,25 @@
 # The container image is built by the release workflow's image job.
 version: 2
 
-project_name: pulseforge
+project_name: typhon
 
 before:
   hooks:
     - go mod download
 
 builds:
-  - id: pulseforge
-    main: ./cmd/pulseforge
-    binary: pulseforge
+  - id: typhon
+    main: ./cmd/typhon
+    binary: typhon
     env:
       - CGO_ENABLED=0
     flags:
       - -trimpath
     ldflags:
       - -s -w
-      - -X github.com/dipjyotimetia/pulseforge/internal/cli.Version={{ .Version }}
-      - -X github.com/dipjyotimetia/pulseforge/internal/cli.Commit={{ .ShortCommit }}
-      - -X github.com/dipjyotimetia/pulseforge/internal/cli.Date={{ .Date }}
+      - -X github.com/dipjyotimetia/typhon/internal/cli.Version={{ .Version }}
+      - -X github.com/dipjyotimetia/typhon/internal/cli.Commit={{ .ShortCommit }}
+      - -X github.com/dipjyotimetia/typhon/internal/cli.Date={{ .Date }}
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     ignore:

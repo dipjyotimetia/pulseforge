@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // hangServer never answers until the test ends.

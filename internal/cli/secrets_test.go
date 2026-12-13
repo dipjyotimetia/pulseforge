@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
 // A declared secret fills {{secret.NAME}} at run start; a missing one stops

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
 )
 
 // Human formatting. Every number a report shows goes through these: no raw

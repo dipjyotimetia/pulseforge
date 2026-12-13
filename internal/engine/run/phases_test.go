@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	evidencecheck "github.com/dipjyotimetia/pulseforge/conformance/evidence"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	evidencecheck "github.com/dipjyotimetia/typhon/conformance/evidence"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/engine/report"
+	"github.com/dipjyotimetia/typhon/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 const phasePlan = `name: phases
@@ -242,7 +242,7 @@ func TestRunRecordsPhasesAndBytes(t *testing.T) {
 		t.Fatalf("content type %q", ct)
 	}
 	om := string(body)
-	if !strings.HasSuffix(om, "# EOF\n") || !regexp.MustCompile(`(?m)^pulseforge_request_duration_seconds_bucket\{[^}]*\} \d+ # \{trace_id="[0-9a-f]{32}"\} \S+ \S+$`).MatchString(om) {
+	if !strings.HasSuffix(om, "# EOF\n") || !regexp.MustCompile(`(?m)^typhon_request_duration_seconds_bucket\{[^}]*\} \d+ # \{trace_id="[0-9a-f]{32}"\} \S+ \S+$`).MatchString(om) {
 		t.Fatalf("OpenMetrics scrape lacks exemplars or # EOF:\n%s", om)
 	}
 

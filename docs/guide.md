@@ -1,38 +1,38 @@
-# PulseForge user guide
+# Typhon user guide
 
-This guide covers installing PulseForge, writing a scenario, choosing a load
+This guide covers installing Typhon, writing a scenario, choosing a load
 model, reading the verdict, and running distributed. For internals see
 [architecture.md](architecture.md).
 
 ## Install
 
 - **Binary:** download an archive for your platform from the GitHub release
-  page, or `go install github.com/dipjyotimetia/pulseforge/cmd/pulseforge@latest`.
-- **Container:** `docker run --rm ghcr.io/dipjyotimetia/pulseforge:latest version`.
-  The image is distroless, runs as nonroot, and its entrypoint is `pulseforge`.
+  page, or `go install github.com/dipjyotimetia/typhon/cmd/typhon@latest`.
+- **Container:** `docker run --rm ghcr.io/dipjyotimetia/typhon:latest version`.
+  The image is distroless, runs as nonroot, and its entrypoint is `typhon`.
 
-`pulseforge version` prints the build.
+`typhon version` prints the build.
 
 ## Try it locally
 
-`pulseforge demo-server` starts the reference target on
+`typhon demo-server` starts the reference target on
 `127.0.0.1:8088` (`--listen` picks another address, `--grpc ADDR` adds a gRPC
-echo service). `pulseforge init DIR` writes a starter `scenario.yaml` and
-`.pulseforge/allow` aimed at it; `--target URL` aims them at your own
+echo service). `typhon init DIR` writes a starter `scenario.yaml` and
+`.typhon/allow` aimed at it; `--target URL` aims them at your own
 service instead. Files that already exist are kept, and init says so.
 
 ```bash
-pulseforge demo-server &
-pulseforge init demo && cd demo
-pulseforge run scenario.yaml --html report.html
+typhon demo-server &
+typhon init demo && cd demo
+typhon run scenario.yaml --html report.html
 ```
 
-For something closer to a real service, `pulseforge mock-server` serves a
+For something closer to a real service, `typhon mock-server` serves a
 small shop over several protocols with configured latency and error rates:
 an HTTP API (login, products, cart, checkout), a WebSocket chat, gRPC unary
 and bidi echo, and the Pub/Sub REST and Temporal HTTP APIs. It records
 every request's service time (`/mock/stats`, `/metrics`), and
-`pulseforge mock-server verify` checks a run's `summary.json` against that
+`typhon mock-server verify` checks a run's `summary.json` against that
 record. [deploy/demo](../deploy/demo/README.md) runs it in Docker with a
 Kafka broker, a mixed-protocol scenario, Prometheus, Grafana and Jaeger.
 
@@ -65,8 +65,8 @@ thresholds:
 ```
 
 ```bash
-pulseforge validate checkout.yaml
-pulseforge run checkout.yaml --out evidence --html report.html
+typhon validate checkout.yaml
+typhon run checkout.yaml --out evidence --html report.html
 ```
 
 Every op step is measured: reports, `summary.json` and Prometheus show
@@ -130,7 +130,7 @@ exit 3 before any request is sent.
 ```yaml
 secrets:
   - secret://env/API_TOKEN        # from the environment
-  - secret://file/db-password     # from $PULSEFORGE_SECRETS_DIR (default: the scenario's directory)
+  - secret://file/db-password     # from $TYPHON_SECRETS_DIR (default: the scenario's directory)
 ...
         headers:
           Authorization: "Bearer {{secret.API_TOKEN}}"
@@ -138,8 +138,8 @@ secrets:
 
 In a distributed run each worker reads its own environment or secrets
 directory, so on Kubernetes mount the Secret into the worker pods.
-`secret://env/` refuses names starting with `PULSEFORGE_` (any case): those
-hold PulseForge's own credentials, such as the worker join token.
+`secret://env/` refuses names starting with `TYPHON_` (any case): those
+hold Typhon's own credentials, such as the worker join token.
 
 ## Journey flow, data and checks
 
@@ -236,7 +236,7 @@ hooks:
   setup: ["./seed-db.sh"]
 ```
 
-`hooks` are stored in the plan but `pulseforge run` does not execute them;
+`hooks` are stored in the plan but `typhon run` does not execute them;
 it prints a warning so a skipped setup step is never silent.
 
 **Checks** are reported as `checks 98.5% (985/1000)` with one line per check
@@ -255,9 +255,9 @@ start time. Named checks store counts in `checks.<name>.total` and successes in
 | `grpc` | unary | gRPC unary calls: raw bytes (`body`, `message_b64`) or protobuf JSON (`json`) |
 | `grpcstream` | bidi | gRPC streams: `mode: bidi` (default), `server` (read until the server ends) or `client` |
 | `websocket` | websocket, ws_connect, ws_send, ws_receive, ws_close | WebSocket: one-shot, or a connection kept for the journey |
-| `kafka` | produce, consume | Kafka, run in-process. Brokers from `adapters.kafka.brokers` or `PULSEFORGE_KAFKA_BROKERS` |
-| `pubsub` | publish, pull | Google Cloud Pub/Sub when `PULSEFORGE_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `PULSEFORGE_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
-| `temporal` | start_workflow, signal, query | A real cluster's HTTP API when `PULSEFORGE_TEMPORAL_HTTP` is set (with `PULSEFORGE_TEMPORAL_NAMESPACE`, `PULSEFORGE_TEMPORAL_TASK_QUEUE`, `PULSEFORGE_TEMPORAL_API_KEY`) |
+| `kafka` | produce, consume | Kafka, run in-process. Brokers from `adapters.kafka.brokers` or `TYPHON_KAFKA_BROKERS` |
+| `pubsub` | publish, pull | Google Cloud Pub/Sub when `TYPHON_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `TYPHON_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
+| `temporal` | start_workflow, signal, query | A real cluster's HTTP API when `TYPHON_TEMPORAL_HTTP` is set (with `TYPHON_TEMPORAL_NAMESPACE`, `TYPHON_TEMPORAL_TASK_QUEUE`, `TYPHON_TEMPORAL_API_KEY`) |
 
 The Pub/Sub, Temporal and Kafka hosts must be in `allowHosts` like any
 target. A plan that uses Kafka, Pub/Sub or Temporal without a real service
@@ -310,7 +310,7 @@ sidecar in any language that the run starts and routes ops to:
 ```yaml
 adapters:
   orders-db:
-    sidecar: {command: [./bin/pulseforge-sql]}   # pinned in adapters.lock
+    sidecar: {command: [./bin/typhon-sql]}   # pinned in adapters.lock
     kinds: [query, exec, tx]
     options: {driver: spanner, dsn: 'secret://env/ORDERS_DSN'}
 ```
@@ -473,8 +473,8 @@ disjoint and cover the range.
 ### Live metrics
 
 `run --metrics-listen 127.0.0.1:9464` (and `worker --metrics-listen`) serves
-Prometheus metrics during the run: `pulseforge_requests_total` by scenario,
-step, status and error class, the `pulseforge_request_duration_seconds`
+Prometheus metrics during the run: `typhon_requests_total` by scenario,
+step, status and error class, the `typhon_request_duration_seconds`
 histogram, journeys by outcome, VUs, in-flight ops, bytes sent and received,
 dropped arrivals and scheduler lag. `--metrics-linger 30s` keeps the endpoint
 up after the run so the last scrape sees final values (default 0 for `run`,
@@ -484,8 +484,8 @@ directory; `--junit FILE` writes thresholds and validity signals as JUnit, and
 `--out-requests FILE.csv|.jsonl` writes one row per request.
 `--otel-endpoint host:port` sends OTLP traces (and metrics, unless
 `--otel-metrics=false`) and puts a W3C `traceparent` on requests. Releases
-before the current metric set exported `pulseforge_<counter>_total` and a
-`pulseforge_latency_seconds` summary; those series are gone. Details:
+before the current metric set exported `typhon_<counter>_total` and a
+`typhon_latency_seconds` summary; those series are gone. Details:
 [observability.md](observability.md). `--log-format json` turns stderr into
 structured JSON records ([logging.md](logging.md)).
 
@@ -519,7 +519,7 @@ limit 5%) ignores a single interrupted journey, and makes a run against a
 target that never answers invalid instead of passing.
 
 The evidence directory holds the plan, counters, HDR histograms per metric,
-`validity.json`, `objectives.json` and `summary.json`. `pulseforge report
+`validity.json`, `objectives.json` and `summary.json`. `typhon report
 <dir>` recomputes the verdict from it and prints it as JSON, `--text`
 prints the readable summary again (on stderr), and `report <dir> --html
 out.html` writes a self-contained HTML report (charts over time, per-step
@@ -638,7 +638,7 @@ counts failed requests, including ones a step allowed with
 | --- | --- |
 | `--duration 2m` | Override the plan's `hardEnd`. |
 | `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`); the others keep their defaults. |
-| `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `pulseforge history list DIR` prints them. |
+| `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `typhon history list DIR` prints them. |
 | `--out DIR` | Evidence directory. A directory that is not empty is refused unless `--force`, so earlier evidence is never mixed in. |
 | `--http-debug[=N]` | Print the first N (default 10) HTTP exchanges to stderr, with secrets, credential headers, query parameters and JSON or form fields redacted and bodies cut at 2 KiB. |
 
@@ -650,12 +650,12 @@ outside the built-in list remain in evidence but cannot be used as gates.
 `generator_fault`. The backpressure gate measures the fraction of worker time
 spent waiting for adapter credits. Overlapping waits on a worker count once.
 
-Use a dedicated evidence directory. With `--force`, PulseForge checks the
+Use a dedicated evidence directory. With `--force`, Typhon checks the
 previous bundle's file digests and refuses unrelated files. Keep custom reports
 outside that directory.
 
 `run`, `validate`, `plan` and `capacity` also accept a compiled `plan.pb`
-(from `pulseforge compile`); its digest is checked before it runs, and it
+(from `typhon compile`); its digest is checked before it runs, and it
 cannot be combined with YAML files. When the target host is missing from
 `allowHosts` and stdin is not a terminal, the run stops with
 `targets not allowlisted: HOST (use --allow HOST or add it to allowHosts)`.
@@ -664,13 +664,13 @@ cannot be combined with YAML files. When the target host is missing from
 
 ### On one machine, or a few, in one command
 
-`pulseforge local` is the lightweight way to go distributed: no Kubernetes,
+`typhon local` is the lightweight way to go distributed: no Kubernetes,
 no secrets to manage. It starts a controller in-process and worker
 processes on this machine (one per core, up to 8, by default), shards the
 plan across them, merges their evidence and exits with the fleet verdict:
 
 ```bash
-pulseforge local checkout.yaml --processes 4
+typhon local checkout.yaml --processes 4
 ```
 
 Separate processes spread the load over cores and each gets its own
@@ -679,9 +679,9 @@ To add other machines, give them slots with `--remote`; the command prints
 what each machine runs, with a join token good for this run only:
 
 ```bash
-pulseforge local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090 --advertise 10.0.0.5:9090
+typhon local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090 --advertise 10.0.0.5:9090
 # printed for you, run on each remote machine from a copy of the scenario files:
-pulseforge worker --controller 10.0.0.5:9090 --token '<join token>' --subject <unique name> checkout.yaml
+typhon worker --controller 10.0.0.5:9090 --token '<join token>' --subject <unique name> checkout.yaml
 ```
 
 The printed line is shell-quoted (the join token contains `|`), so paste it
@@ -694,7 +694,7 @@ every worker process. A plan with a sidecar adapter (see
 every worker machine too.
 
 Remote machines need the same scenario and data files and the same
-PulseForge build; the controller refuses a worker whose build or data
+Typhon build; the controller refuses a worker whose build or data
 digest differs from the rest of the fleet. A worker process that dies after
 the start leaves the others to finish, and the verdict is invalid (exit 2).
 Local worker processes talk to the controller over loopback only. With
@@ -723,14 +723,14 @@ and uploads evidence; the controller merges histograms and computes one
 fleet verdict.
 
 ```bash
-export PULSEFORGE_SECRET=$(openssl rand -hex 32)
-pulseforge controller checkout.yaml --workers 4 --auto \
+export TYPHON_SECRET=$(openssl rand -hex 32)
+typhon controller checkout.yaml --workers 4 --auto \
   --max-arrivals 200000 --allow-high-load \
   --tls-cert server.crt --tls-key server.key
 # where the secret lives, mint one token per worker, so workers never hold it
-pulseforge token --role worker --subject worker-1 > worker-1.token
+typhon token --role worker --subject worker-1 > worker-1.token
 # on that worker host
-PULSEFORGE_TOKEN=$(cat worker-1.token) pulseforge worker checkout.yaml \
+TYPHON_TOKEN=$(cat worker-1.token) typhon worker checkout.yaml \
   --controller ctrl:9090 --tls-ca ca.crt
 ```
 
@@ -764,8 +764,8 @@ is unmeasured or uncertain by more than that.
 On Kubernetes, render Jobs instead:
 
 ```bash
-kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
-pulseforge provision checkout.yaml --image ghcr.io/dipjyotimetia/pulseforge@sha256:<digest> \
+kubectl create secret generic typhon-auth --from-literal=secret=$TYPHON_SECRET
+typhon provision checkout.yaml --image ghcr.io/dipjyotimetia/typhon@sha256:<digest> \
   --workers 4 --namespace load --mint-join-token --out run.yaml
 kubectl apply --server-side -f run.yaml
 ```
@@ -788,28 +788,28 @@ registers under its pod name and gets a worker token of its own back.
 of them, create it yourself and leave the flag off:
 
 ```bash
-kubectl create secret generic pulseforge-<run id>-join \
-  --from-literal=token=$(pulseforge token --role join --subject <run id>)
+kubectl create secret generic typhon-<run id>-join \
+  --from-literal=token=$(typhon token --role join --subject <run id>)
 ```
 
 Join tokens expire (`--ttl`, default 24h; one from `--mint-join-token`
 lasts the run's `hardEnd` plus 2h when that is longer, so a replacement pod
 can still join a long soak) and carry a per-run nonce that
-`pulseforge token` prints on stderr; give it to the controller as
-`--join-nonce` (or `PULSEFORGE_JOIN_NONCE`) so a token minted for an
+`typhon token` prints on stderr; give it to the controller as
+`--join-nonce` (or `TYPHON_JOIN_NONCE`) so a token minted for an
 earlier run of the same name cannot join. `--mint-join-token` does this for
 you. Registrations stop at the expected worker count; a replacement gets a
-slot only after a holder's lease is lost. `pulseforge token --ttl` also
+slot only after a holder's lease is lost. `typhon token --ttl` also
 gives viewer, operator and worker tokens an expiry.
 
 The run id is the scenario's `name:` field. Object names carry it
-(`pulseforge-<run id>-controller`, `-worker`, `-scenarios`), so several runs
+(`typhon-<run id>-controller`, `-worker`, `-scenarios`), so several runs
 can share a namespace.
 
 For CI, `provision --strict` renders a *strict execution* instead: an
 opaque execution id replaces the scenario name as the run id, the
 controller claims the execution once on a volume of its own, commits each
-worker's bundle and the final verdict there, and `pulseforge collect` reads
+worker's bundle and the final verdict there, and `typhon collect` reads
 the verdict back even after every pod is gone. Rerunning the same scenario
 never clears an earlier execution's evidence. See
 [strict executions](strict-execution.md).
@@ -817,8 +817,8 @@ never clears an earlier execution's evidence. See
 Security defaults:
 
 - **TLS.** `provision` generates a throwaway CA and a certificate for
-  `pulseforge-<run id>-controller.<namespace>.svc` into the Secret
-  `pulseforge-<run id>-tls` (the CA key is discarded). The manifest then
+  `typhon-<run id>-controller.<namespace>.svc` into the Secret
+  `typhon-<run id>-tls` (the CA key is discarded). The manifest then
   holds a private key, so `--out` writes it owner-only; render a fresh one
   per run. Bring your own with `--tls-secret` (cert-manager layout:
   `tls.crt`, `tls.key`, `ca.crt`). `--insecure-plaintext` keeps the old h2c
@@ -848,7 +848,7 @@ Security defaults:
   [logging.md](logging.md).
 - **Health and metrics.** The controller has TCP readiness and liveness
   probes on its port. Workers serve Prometheus metrics on port 9464 (port
-  name `metrics`, label `app.kubernetes.io/name=pulseforge`).
+  name `metrics`, label `app.kubernetes.io/name=typhon`).
   `--service-monitor` adds a headless worker metrics Service and a
   Prometheus Operator ServiceMonitor for workers and controller.
 
@@ -859,10 +859,10 @@ replaced without using their crash budget. The correlator is a Job that is
 stopped at the run's deadline (it then shows `DeadlineExceeded`, which is
 expected). Finished Jobs are removed after an hour (workers, correlator) or
 a day (controller). Static YAML cannot point an ownerReference at a Job, so
-every object carries `pulseforge/run-id=<run id>`; delete a run with:
+every object carries `typhon/run-id=<run id>`; delete a run with:
 
 ```bash
-kubectl delete -n load job,service,configmap,secret,poddisruptionbudget,networkpolicy -l pulseforge/run-id=<run id>
+kubectl delete -n load job,service,configmap,secret,poddisruptionbudget,networkpolicy -l typhon/run-id=<run id>
 ```
 
 (`provision` prints the exact command, including any claim or ServiceMonitor
@@ -883,7 +883,7 @@ so relative paths resolve the same way in the pods (1 MB in all; build
 larger data into the image).
 
 While a run is live, the controller's address also serves a dashboard at
-`/` (paste a token from `pulseforge token --role viewer --subject you`), `GET /api/status` as JSON, and Prometheus gauges at
+`/` (paste a token from `typhon token --role viewer --subject you`), `GET /api/status` as JSON, and Prometheus gauges at
 `/metrics`. Operators can stream the same status with the `Watch` RPC from
 any Connect or gRPC client, for example:
 
@@ -898,7 +898,7 @@ the load was not offered as planned.
 
 ## Capacity search
 
-`pulseforge capacity scenario.yaml --low 10 --high 400 --rounds 6 --window 20s`
+`typhon capacity scenario.yaml --low 10 --high 400 --rounds 6 --window 20s`
 finds the knee: the highest constant arrival rate at which the scenario still
 passes its thresholds. Each probe runs every scenario at the probed rate for
 `--window`, writes its evidence to `--out/probe-NN-RATE`, and halves the
@@ -914,13 +914,13 @@ about the target), 3 on a configuration error. `--allow`, `--lab`, `--gate`,
 
 | Command | What it does |
 | --- | --- |
-| `pulseforge compare BASE CANDIDATE` | Compares two evidence directories (latency percentiles per metric, error rate, throughput, objectives). Exit 1 on a regression beyond `--tolerance` (10% relative), `--error-tolerance` (one point) and `--min-delta` (1ms); 2 when either run is invalid. |
-| `pulseforge debug FILE` | Runs one journey on one executor and prints each step with its source location. Takes `run`'s flags. |
-| `pulseforge validate FILE` / `plan FILE` | Static checks only; `plan` also prints the digest and table sizes. |
-| `pulseforge compile FILE -o plan.pb` | Writes the compiled plan, which `run`, `validate`, `plan` and `capacity` accept. |
-| `pulseforge adapters add\|list\|verify` | Pins sidecar adapter binaries by digest in `adapters.lock` (`--lock` picks another file). |
-| `pulseforge mcp` | Serves `validate_scenario`, `compile_scenario` and `digest_plan` as MCP tools over stdio, for AI assistants. |
-| `pulseforge mock-server` / `demo-server` | Local targets: see [Try it locally](#try-it-locally). |
+| `typhon compare BASE CANDIDATE` | Compares two evidence directories (latency percentiles per metric, error rate, throughput, objectives). Exit 1 on a regression beyond `--tolerance` (10% relative), `--error-tolerance` (one point) and `--min-delta` (1ms); 2 when either run is invalid. |
+| `typhon debug FILE` | Runs one journey on one executor and prints each step with its source location. Takes `run`'s flags. |
+| `typhon validate FILE` / `plan FILE` | Static checks only; `plan` also prints the digest and table sizes. |
+| `typhon compile FILE -o plan.pb` | Writes the compiled plan, which `run`, `validate`, `plan` and `capacity` accept. |
+| `typhon adapters add\|list\|verify` | Pins sidecar adapter binaries by digest in `adapters.lock` (`--lock` picks another file). |
+| `typhon mcp` | Serves `validate_scenario`, `compile_scenario` and `digest_plan` as MCP tools over stdio, for AI assistants. |
+| `typhon mock-server` / `demo-server` | Local targets: see [Try it locally](#try-it-locally). |
 
 ## Building plans in Go
 
@@ -946,7 +946,7 @@ See `ExampleNewPlan` in `pkg/plan` for a complete run.
 
 ## Coming from other tools
 
-`pulseforge import <format> <file>` writes a scenario to stdout:
+`typhon import <format> <file>` writes a scenario to stdout:
 
 | Format | Input | Notes |
 | --- | --- | --- |

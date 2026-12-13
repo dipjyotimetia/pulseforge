@@ -1,6 +1,6 @@
 # Reporting
 
-How to read a pulseforge run while it runs and after it ends. Metric names,
+How to read a typhon run while it runs and after it ends. Metric names,
 remote-write and OTLP details are in [observability.md](observability.md).
 
 ## Live console
@@ -20,7 +20,7 @@ in place; otherwise it prints every 5 seconds. `--quiet` turns it off.
 --text` prints it again from evidence, on stderr):
 
 ```
-  PulseForge · shopdemo · run-1796… · 40s · 1 process
+  Typhon · shopdemo · run-1796… · 40s · 1 process
 
   ✗ FAIL  Every objective passed, but journeys failed. (exit 1)
       ✗ 415 journeys failed (4.84% of 8,572); most often op_failed at pay (300).
@@ -67,9 +67,9 @@ HTML report and in `summary.json` as `reasons`.
 ## HTML report
 
 ```bash
-pulseforge run scenario.yaml --html report.html
-pulseforge local scenario.yaml --processes 4 --html report.html
-pulseforge report evidence/<run> --html report.html   # rebuild from evidence
+typhon run scenario.yaml --html report.html
+typhon local scenario.yaml --processes 4 --html report.html
+typhon report evidence/<run> --html report.html   # rebuild from evidence
 ```
 
 The report is one self-contained file. Its Content-Security-Policy
@@ -86,7 +86,7 @@ It holds:
 
 - **Verdict**: PASS, FAIL, INVALID or ERROR, a one-line headline, and the
   ordered reasons; plan, scenarios, start and end, duration, workers,
-  pulseforge version and exit code.
+  typhon version and exit code.
 - **Key figures** with sparklines: requests, throughput (mean and peak),
   error rate, p50/p95/p99, journeys, data received and sent, peak in-flight
   journeys and VUs, checks pass rate, APDEX.
@@ -212,7 +212,7 @@ to the worst step p99 or target latency regressions. The all-request latency
 distribution uses only intended-to-completion measurements. Service time
 and time to first byte retain their own distributions.
 
-When regenerating a verdict, PulseForge reads validity and objective records
+When regenerating a verdict, Typhon reads validity and objective records
 independently. A missing set can be recovered from the corresponding
 `summary/v1` or `evidence/v0` summary. Failed validity gates take precedence
 over failed objectives, and failed journeys prevent a passing verdict.
@@ -315,8 +315,8 @@ suits short-lived pods. Add auth with `--prom-remote-write-header
 
 Shipped assets:
 
-- [deploy/grafana/pulseforge-dashboard.json](../deploy/grafana/pulseforge-dashboard.json)
-  (uid `pulseforge-run`, Grafana 11+): rows for the run overview (PASS/FAIL
+- [deploy/grafana/typhon-dashboard.json](../deploy/grafana/typhon-dashboard.json)
+  (uid `typhon-run`, Grafana 11+): rows for the run overview (PASS/FAIL
   against `slo_p95` and `slo_error`, RPS, error rate, p95, p99, Apdex, VUs,
   failed journeys, checks passed, data rate, dropped arrivals, scheduler
   lag, workers), throughput and errors, latency (percentiles, bucket
@@ -334,13 +334,13 @@ Shipped assets:
   [deploy/grafana/docker-compose.yaml](../deploy/grafana/docker-compose.yaml),
   a Prometheus and Grafana demo stack: `docker compose -f
   deploy/grafana/docker-compose.yaml up -d`, run with `--metrics-listen :9464`,
-  open http://localhost:3000/d/pulseforge-run. See
+  open http://localhost:3000/d/typhon-run. See
   [deploy/grafana/README.md](../deploy/grafana/README.md). The demo
   Prometheus scrapes OpenMetrics first (`scrape_protocols`) and runs with
   `--enable-feature=exemplar-storage`, so it keeps the `trace_id` exemplars
-  pulseforge puts on the request-duration buckets when tracing is on; the
+  typhon puts on the request-duration buckets when tracing is on; the
   data source file has a commented `exemplarTraceIdDestinations` example
   for linking them to a tracing data source such as Tempo.
-- [deploy/prometheus/pulseforge-rules.yaml](../deploy/prometheus/pulseforge-rules.yaml)
+- [deploy/prometheus/typhon-rules.yaml](../deploy/prometheus/typhon-rules.yaml)
   and [deploy/k8s/prometheusrule.yaml](../deploy/k8s/prometheusrule.yaml):
   alerts for error rate, p99 latency, dropped arrivals and scheduler lag.

@@ -1,22 +1,22 @@
-# Prometheus Operator scrape config for PulseForge.
+# Prometheus Operator scrape config for Typhon.
 #
 # Workers serve /metrics on the container port named "metrics" for the
-# length of a run (worker --metrics-listen; `pulseforge provision` sets it).
+# length of a run (worker --metrics-listen; `typhon provision` sets it).
 # The ServiceMonitor scrapes any Service labelled
-# app.kubernetes.io/name=pulseforge with a port named "metrics", such as the
+# app.kubernetes.io/name=typhon with a port named "metrics", such as the
 # headless Service below. The release label must match your Prometheus's
 # serviceMonitorSelector. Runs are short, so the interval is short too.
 apiVersion: v1
 kind: Service
 metadata:
-  name: pulseforge-worker-metrics
+  name: typhon-worker-metrics
   labels:
-    app.kubernetes.io/name: pulseforge
+    app.kubernetes.io/name: typhon
     app.kubernetes.io/component: worker
 spec:
   clusterIP: None
   selector:
-    app.kubernetes.io/name: pulseforge
+    app.kubernetes.io/name: typhon
     app.kubernetes.io/component: worker
   ports:
     - name: metrics
@@ -26,14 +26,14 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: pulseforge
+  name: typhon
   labels:
-    app.kubernetes.io/name: pulseforge
+    app.kubernetes.io/name: typhon
     release: prometheus
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: pulseforge
+      app.kubernetes.io/name: typhon
   namespaceSelector:
     any: true
   endpoints:

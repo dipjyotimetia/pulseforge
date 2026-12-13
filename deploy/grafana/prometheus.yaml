@@ -1,22 +1,22 @@
 # Prometheus configuration for the demo stack (docker-compose.yaml): scrapes
-# a PulseForge run on the Docker host every 5s and loads the PulseForge
+# a Typhon run on the Docker host every 5s and loads the Typhon
 # recording and alerting rules.
 #
-#   pulseforge run plan.yaml --metrics-listen :9464 --metrics-linger 15s
+#   typhon run plan.yaml --metrics-listen :9464 --metrics-linger 15s
 #
 # Distributed runs on one host: give each worker its own port
-# (pulseforge worker --metrics-listen :9465, :9466, ...).
+# (typhon worker --metrics-listen :9465, :9466, ...).
 global:
   scrape_interval: 5s
   evaluation_interval: 15s
 rule_files:
-  - /etc/prometheus/rules/pulseforge-rules.yaml
+  - /etc/prometheus/rules/typhon-rules.yaml
 scrape_configs:
-  - job_name: pulseforge
-    # Keep the run and worker labels pulseforge sets on every series.
+  - job_name: typhon
+    # Keep the run and worker labels typhon sets on every series.
     honor_labels: true
     # Ask for OpenMetrics first: only that format carries the trace_id
-    # exemplars on pulseforge_request_duration_seconds buckets.
+    # exemplars on typhon_request_duration_seconds buckets.
     scrape_protocols:
       - OpenMetricsText1.0.0
       - OpenMetricsText0.0.1

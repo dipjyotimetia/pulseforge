@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/coder/websocket"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 )
 
 func TestEchoAndReject(t *testing.T) {

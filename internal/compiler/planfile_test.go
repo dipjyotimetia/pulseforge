@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )

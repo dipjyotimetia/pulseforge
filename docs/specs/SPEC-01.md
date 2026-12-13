@@ -5,7 +5,7 @@
 
 ## Scope
 
-Establish the PulseForge repository, governance docs, name checks, and CI skeleton for Milestone 0.
+Establish the Typhon repository, governance docs, name checks, and CI skeleton for Milestone 0.
 
 ## Interfaces
 

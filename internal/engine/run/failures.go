@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // CheckMeasure is the MetricDef measure of a soft-check metric. A metric

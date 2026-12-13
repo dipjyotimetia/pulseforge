@@ -5,7 +5,7 @@ import (
 	"net"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"

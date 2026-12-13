@@ -8,17 +8,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
 // `local --out DIR` works "as in run": --out must be empty or new unless
 // --force, which replaces an earlier run's evidence whole. Copying the
 // merged evidence on top of whatever DIR holds would leave an earlier run's
-// histograms beside the new ones, so `pulseforge report --text DIR` /
+// histograms beside the new ones, so `typhon report --text DIR` /
 // compare / mock-server verify would read a mix of two runs. (controller
 // --out shares fleetOutputs.)
 func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
-	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	restore := cli.SetWorkerExecutable(buildTyphon(t))
 	defer restore()
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
@@ -99,7 +99,7 @@ func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
 // merged/ evidence: otherwise the earlier run's histograms stay and the new
 // merged/summary.json reports a step the new run does not have.
 func TestLocalRerunKeepsStaleMergedEvidence(t *testing.T) {
-	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	restore := cli.SetWorkerExecutable(buildTyphon(t))
 	defer restore()
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
@@ -132,7 +132,7 @@ func TestLocalRerunKeepsStaleMergedEvidence(t *testing.T) {
 // --evidence-dir (controller.Manager joins dir/runID/merged). A name with
 // ".." must be refused, with nothing written outside --evidence-dir.
 func TestLocalRunIDEscapesEvidenceDir(t *testing.T) {
-	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	restore := cli.SetWorkerExecutable(buildTyphon(t))
 	defer restore()
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()

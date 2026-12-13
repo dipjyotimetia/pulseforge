@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 )
 
 // A record produced with value_b64 (binary) comes back intact from a

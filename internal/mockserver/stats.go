@@ -10,7 +10,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
 )
 
 // bucketBounds are the /metrics histogram bounds, in seconds: the load
@@ -148,31 +148,31 @@ func fmtFloat(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 func (s *Stats) WritePrometheus(w io.Writer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fmt.Fprintln(w, "# HELP pulseforge_mock_requests_total Requests the mock server handled, by endpoint and outcome.")
-	fmt.Fprintln(w, "# TYPE pulseforge_mock_requests_total counter")
+	fmt.Fprintln(w, "# HELP typhon_mock_requests_total Requests the mock server handled, by endpoint and outcome.")
+	fmt.Fprintln(w, "# TYPE typhon_mock_requests_total counter")
 	for _, name := range EndpointNames {
 		e := s.eps[name]
-		fmt.Fprintf(w, "pulseforge_mock_requests_total{endpoint=%q,protocol=%q,outcome=\"ok\"} %d\n", name, protocolOf(name), e.count-e.errors)
-		fmt.Fprintf(w, "pulseforge_mock_requests_total{endpoint=%q,protocol=%q,outcome=\"error\"} %d\n", name, protocolOf(name), e.errors)
+		fmt.Fprintf(w, "typhon_mock_requests_total{endpoint=%q,protocol=%q,outcome=\"ok\"} %d\n", name, protocolOf(name), e.count-e.errors)
+		fmt.Fprintf(w, "typhon_mock_requests_total{endpoint=%q,protocol=%q,outcome=\"error\"} %d\n", name, protocolOf(name), e.errors)
 	}
-	fmt.Fprintln(w, "# HELP pulseforge_mock_service_seconds Server-side service time: handler entry to the response handed to the transport.")
-	fmt.Fprintln(w, "# TYPE pulseforge_mock_service_seconds histogram")
+	fmt.Fprintln(w, "# HELP typhon_mock_service_seconds Server-side service time: handler entry to the response handed to the transport.")
+	fmt.Fprintln(w, "# TYPE typhon_mock_service_seconds histogram")
 	for _, name := range EndpointNames {
 		e := s.eps[name]
 		p := protocolOf(name)
 		for i, b := range bucketBounds {
-			fmt.Fprintf(w, "pulseforge_mock_service_seconds_bucket{endpoint=%q,protocol=%q,le=%q} %d\n", name, p, fmtFloat(b), e.buckets[i])
+			fmt.Fprintf(w, "typhon_mock_service_seconds_bucket{endpoint=%q,protocol=%q,le=%q} %d\n", name, p, fmtFloat(b), e.buckets[i])
 		}
-		fmt.Fprintf(w, "pulseforge_mock_service_seconds_bucket{endpoint=%q,protocol=%q,le=\"+Inf\"} %d\n", name, p, e.count)
-		fmt.Fprintf(w, "pulseforge_mock_service_seconds_sum{endpoint=%q,protocol=%q} %s\n", name, p, fmtFloat(float64(e.sumNS)/1e9))
-		fmt.Fprintf(w, "pulseforge_mock_service_seconds_count{endpoint=%q,protocol=%q} %d\n", name, p, e.count)
+		fmt.Fprintf(w, "typhon_mock_service_seconds_bucket{endpoint=%q,protocol=%q,le=\"+Inf\"} %d\n", name, p, e.count)
+		fmt.Fprintf(w, "typhon_mock_service_seconds_sum{endpoint=%q,protocol=%q} %s\n", name, p, fmtFloat(float64(e.sumNS)/1e9))
+		fmt.Fprintf(w, "typhon_mock_service_seconds_count{endpoint=%q,protocol=%q} %d\n", name, p, e.count)
 	}
-	fmt.Fprintln(w, "# HELP pulseforge_mock_bytes_total Request (in) and response (out) payload bytes, by endpoint.")
-	fmt.Fprintln(w, "# TYPE pulseforge_mock_bytes_total counter")
+	fmt.Fprintln(w, "# HELP typhon_mock_bytes_total Request (in) and response (out) payload bytes, by endpoint.")
+	fmt.Fprintln(w, "# TYPE typhon_mock_bytes_total counter")
 	for _, name := range EndpointNames {
 		e := s.eps[name]
-		fmt.Fprintf(w, "pulseforge_mock_bytes_total{endpoint=%q,protocol=%q,direction=\"in\"} %d\n", name, protocolOf(name), e.bytesIn)
-		fmt.Fprintf(w, "pulseforge_mock_bytes_total{endpoint=%q,protocol=%q,direction=\"out\"} %d\n", name, protocolOf(name), e.bytesOut)
+		fmt.Fprintf(w, "typhon_mock_bytes_total{endpoint=%q,protocol=%q,direction=\"in\"} %d\n", name, protocolOf(name), e.bytesIn)
+		fmt.Fprintf(w, "typhon_mock_bytes_total{endpoint=%q,protocol=%q,direction=\"out\"} %d\n", name, protocolOf(name), e.bytesOut)
 	}
 }
 

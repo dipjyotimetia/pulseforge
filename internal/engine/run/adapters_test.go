@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/pubsub"
-	"github.com/dipjyotimetia/pulseforge/internal/tlsconf/tlstest"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/adapters/pubsub"
+	"github.com/dipjyotimetia/typhon/internal/tlsconf/tlstest"
 )
 
 const kafkaPlan = `name: k

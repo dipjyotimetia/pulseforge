@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"google.golang.org/grpc/test/bufconn"
 )
 
@@ -33,7 +33,7 @@ func newTestPKI(t *testing.T) testPKI {
 		t.Fatal(err)
 	}
 	caTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "pulseforge-test-ca"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "typhon-test-ca"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}

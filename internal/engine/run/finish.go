@@ -5,11 +5,11 @@ import (
 	"maps"
 	"time"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/bundle"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/bundle"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // finish judges the run and writes its evidence bundle and summary.json.

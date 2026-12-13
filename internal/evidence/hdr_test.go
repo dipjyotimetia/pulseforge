@@ -3,7 +3,7 @@ package evidence_test
 import (
 	"testing"
 
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 func TestHDRRoundTrip(t *testing.T) {

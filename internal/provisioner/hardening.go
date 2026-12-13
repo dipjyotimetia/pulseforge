@@ -36,7 +36,7 @@ type Manifest struct {
 	Warnings []string
 	// Cleanup is a one-line kubectl command that deletes every object of
 	// the run. Static YAML cannot carry an ownerReference to a Job's UID,
-	// so every object carries the pulseforge/run-id label instead.
+	// so every object carries the typhon/run-id label instead.
 	Cleanup string
 	// Sensitive is true when the manifest holds a credential (a generated
 	// TLS private key or a minted join token); write it owner-only.
@@ -44,7 +44,7 @@ type Manifest struct {
 	// ExecutionID is the strict execution the manifest runs, or "".
 	ExecutionID string
 	// Purge deletes a strict execution's evidence claim. Run it only after
-	// `pulseforge collect` exported the evidence.
+	// `typhon collect` exported the evidence.
 	Purge string
 }
 
@@ -230,7 +230,7 @@ func generateRunTLS(ctrlName, ns string, now time.Time, life time.Duration) (run
 	}
 	caTmpl := &x509.Certificate{
 		SerialNumber:          caSerial,
-		Subject:               pkix.Name{CommonName: "pulseforge run CA " + ctrlName},
+		Subject:               pkix.Name{CommonName: "typhon run CA " + ctrlName},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
 		IsCA:                  true,
@@ -318,7 +318,7 @@ type netpolPort struct {
 }
 
 func labelMap(l labels) map[string]string {
-	return map[string]string{"app.kubernetes.io/name": l.App, "app.kubernetes.io/component": l.Component, "pulseforge/run-id": l.RunID}
+	return map[string]string{"app.kubernetes.io/name": l.App, "app.kubernetes.io/component": l.Component, "typhon/run-id": l.RunID}
 }
 
 // metricsPeer is who may scrape metrics: pods matching podLabels in
@@ -363,15 +363,15 @@ type monitorSecretRef struct {
 func header(runID, ns string, m Manifest) []byte {
 	var b strings.Builder
 	if m.ExecutionID != "" {
-		fmt.Fprintf(&b, "# PulseForge strict execution %q in namespace %q.\n", m.ExecutionID, ns)
+		fmt.Fprintf(&b, "# Typhon strict execution %q in namespace %q.\n", m.ExecutionID, ns)
 		b.WriteString("# Submit create-only, so nothing of another execution is ever replaced:\n")
 		b.WriteString("#   kubectl create -f <this file>\n")
 		b.WriteString("# Delete the execution's compute objects (its evidence claim stays):\n")
 		fmt.Fprintf(&b, "#   %s\n", m.Cleanup)
-		b.WriteString("# Purge the evidence claim only after `pulseforge collect` exported it:\n")
+		b.WriteString("# Purge the evidence claim only after `typhon collect` exported it:\n")
 		fmt.Fprintf(&b, "#   %s\n", m.Purge)
 	} else {
-		fmt.Fprintf(&b, "# PulseForge run %q in namespace %q.\n", runID, ns)
+		fmt.Fprintf(&b, "# Typhon run %q in namespace %q.\n", runID, ns)
 		b.WriteString("# Apply with server-side apply (client-side apply fails for ConfigMaps over 256 KiB):\n")
 		b.WriteString("#   kubectl apply --server-side -f <this file>\n")
 		b.WriteString("# Delete every object of this run (copy the evidence first):\n")
@@ -462,7 +462,7 @@ func metricsObjects(in RenderInput, ns, runID, ctrlName, tlsSecret string) []any
 			APIVersion: "monitoring.coreos.com/v1", Kind: "ServiceMonitor",
 			Metadata: meta(scopedName(runID, "metrics"), ns, runID, "metrics"),
 			Spec: serviceMonitorSpec{
-				Selector: labelSelectorAny{MatchLabels: map[string]string{"app.kubernetes.io/name": "pulseforge", "pulseforge/run-id": runID}},
+				Selector: labelSelectorAny{MatchLabels: map[string]string{"app.kubernetes.io/name": "typhon", "typhon/run-id": runID}},
 				Endpoints: []monitorEndpoint{
 					{Port: "metrics", Path: "/metrics", Scheme: "http", Interval: "15s"},
 					ctrlEP,

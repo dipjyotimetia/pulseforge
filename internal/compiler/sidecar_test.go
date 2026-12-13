@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 )
 
 const sidecarSteps = "scenarios:\n  - name: s\n    workload: closed:1\n    slots: 1\n    steps:\n" +
@@ -17,7 +17,7 @@ const sidecarSteps = "scenarios:\n  - name: s\n    workload: closed:1\n    slots
 func TestSidecarAdapterLowers(t *testing.T) {
 	src := adaptersHead + `adapters:
   orders-db:
-    sidecar: {command: [./bin/pulseforge-sql, -v]}
+    sidecar: {command: [./bin/typhon-sql, -v]}
     kinds: [query, exec]
     defaultTimeout: 2s
     options: {driver: spanner, dsn: 'secret://env/SPANNER_DSN', max_open_conns: 64, ping: false}
@@ -36,7 +36,7 @@ func TestSidecarAdapterLowers(t *testing.T) {
 	}
 	o := caps[1].GetOptions()
 	want := map[string]string{
-		extadapter.KeyCommand: `["./bin/pulseforge-sql","-v"]`,
+		extadapter.KeyCommand: `["./bin/typhon-sql","-v"]`,
 		"driver":              "spanner", "dsn": "secret://env/SPANNER_DSN", "max_open_conns": "64", "ping": "false",
 		"default_timeout": "2s",
 	}

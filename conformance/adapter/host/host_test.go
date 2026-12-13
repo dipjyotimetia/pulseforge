@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/conformance/adapter/host"
-	"github.com/dipjyotimetia/pulseforge/examples/echo-adapter/go/echo"
+	"github.com/dipjyotimetia/typhon/conformance/adapter/host"
+	"github.com/dipjyotimetia/typhon/examples/echo-adapter/go/echo"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -56,7 +56,7 @@ func TestEchoSubprocess(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
 	echoMain := filepath.Join(repoRoot, "examples", "echo-adapter", "go")
 
-	socket := filepath.Join(os.TempDir(), fmt.Sprintf("pulseforge-echo-test-%d.sock", time.Now().UnixNano()))
+	socket := filepath.Join(os.TempDir(), fmt.Sprintf("typhon-echo-test-%d.sock", time.Now().UnixNano()))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

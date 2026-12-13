@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 )
 
 // A worker configured for TLS never sends its bearer token in cleartext,

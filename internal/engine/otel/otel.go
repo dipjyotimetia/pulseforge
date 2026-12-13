@@ -1,7 +1,7 @@
 // Package otel exports run metrics and request spans through OpenTelemetry.
 //
 // Metrics: per-op counters, a latency histogram and, when the adapter
-// reports them, per-phase durations (pulseforge.request.phase) are recorded
+// reports them, per-phase durations (typhon.request.phase) are recorded
 // as each op completes and pushed by a periodic reader every
 // Config.Interval (5s by default), so a collector sees the run while it is
 // in progress, not only at the end. An empty endpoint keeps export inside
@@ -10,7 +10,7 @@
 // Traces: with Config.Tracing set, each journey is a span and each adapter
 // request is a child span; the request span's W3C traceparent is what the
 // adapters send to the target. A request span carries the adapter's phase
-// durations as pulseforge.phase.<phase>_ms attributes. With tracing off no
+// durations as typhon.phase.<phase>_ms attributes. With tracing off no
 // spans are created and no traceparent is sent.
 package otel
 
@@ -21,8 +21,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -37,7 +37,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-const instrumentation = "pulseforge"
+const instrumentation = "typhon"
 
 // DefaultInterval is the OTLP metric export interval.
 const DefaultInterval = 5 * time.Second
@@ -81,7 +81,7 @@ type Pipeline struct {
 	stop bool
 }
 
-// LatencyBoundsNanos are the pulseforge.latency bucket bounds, the same
+// LatencyBoundsNanos are the typhon.latency bucket bounds, the same
 // ms-scale ladder as the Prometheus request-duration histogram.
 func LatencyBoundsNanos() []float64 {
 	out := make([]float64, len(export.DurationBuckets))
@@ -161,36 +161,36 @@ func NewPipeline(ctx context.Context, cfg Config) (*Pipeline, error) {
 
 func (p *Pipeline) instruments(meter metric.Meter) error {
 	var err error
-	if p.ops, err = meter.Int64Counter("pulseforge.ops",
+	if p.ops, err = meter.Int64Counter("typhon.ops",
 		metric.WithDescription("Run counters (engine counter table), by name.")); err != nil {
 		return err
 	}
-	if p.latency, err = meter.Int64Histogram("pulseforge.latency",
+	if p.latency, err = meter.Int64Histogram("typhon.latency",
 		metric.WithDescription("Plan metric series values in nanoseconds."),
 		metric.WithUnit("ns"),
 		metric.WithExplicitBucketBoundaries(LatencyBoundsNanos()...),
 	); err != nil {
 		return err
 	}
-	if p.requests, err = meter.Int64Counter("pulseforge.requests",
+	if p.requests, err = meter.Int64Counter("typhon.requests",
 		metric.WithDescription("Operations sent, by scenario, step, status and error class.")); err != nil {
 		return err
 	}
-	if p.duration, err = meter.Float64Histogram("pulseforge.request.duration",
+	if p.duration, err = meter.Float64Histogram("typhon.request.duration",
 		metric.WithDescription("Intended-to-completed operation latency."),
 		metric.WithUnit("s"),
 		metric.WithExplicitBucketBoundaries(export.DurationBuckets...),
 	); err != nil {
 		return err
 	}
-	if p.phase, err = meter.Float64Histogram("pulseforge.request.phase",
+	if p.phase, err = meter.Float64Histogram("typhon.request.phase",
 		metric.WithDescription("Time an operation spent in each phase reported by the adapter (blocked, dns, connect, tls, sending, waiting, receiving, or protocol-specific)."),
 		metric.WithUnit("s"),
 		metric.WithExplicitBucketBoundaries(export.PhaseBuckets...),
 	); err != nil {
 		return err
 	}
-	if p.journeys, err = meter.Int64Counter("pulseforge.journeys",
+	if p.journeys, err = meter.Int64Counter("typhon.journeys",
 		metric.WithDescription("Journeys by scenario and outcome.")); err != nil {
 		return err
 	}
@@ -291,7 +291,7 @@ func (p *Pipeline) RecordOp(ctx context.Context, scenario, step, status, errClas
 }
 
 // RecordPhases records each phase of one operation in the
-// pulseforge.request.phase histogram, in seconds, with the scenario, step
+// typhon.request.phase histogram, in seconds, with the scenario, step
 // and phase attributes.
 func (p *Pipeline) RecordPhases(ctx context.Context, scenario, step string, phases *opmeta.PhaseSet) {
 	if p == nil || p.phase == nil || phases == nil || phases.Empty() {
@@ -316,11 +316,11 @@ var phaseAttrKeys = func() []attribute.Key {
 }()
 
 func phaseAttrKey(phase string) attribute.Key {
-	return attribute.Key("pulseforge.phase." + phase + "_ms")
+	return attribute.Key("typhon.phase." + phase + "_ms")
 }
 
 // PhaseAttrKey is the request span attribute of a phase:
-// pulseforge.phase.<phase>_ms.
+// typhon.phase.<phase>_ms.
 func PhaseAttrKey(phase string) attribute.Key {
 	if i := opmeta.PhaseIndex(phase); i >= 0 {
 		return phaseAttrKeys[i]
@@ -329,7 +329,7 @@ func PhaseAttrKey(phase string) attribute.Key {
 }
 
 // PhaseAttributes are an outcome's phases as request span attributes,
-// pulseforge.phase.<phase>_ms (float milliseconds). Invalid names are
+// typhon.phase.<phase>_ms (float milliseconds). Invalid names are
 // skipped, and at most opmeta.MaxPhaseNames are kept.
 func PhaseAttributes(phasesNano map[string]int64) []attribute.KeyValue {
 	if len(phasesNano) == 0 {
@@ -385,9 +385,9 @@ func (p *Pipeline) StartRequest(ctx context.Context, name string, attrs ...attri
 		if len(extra) > 0 {
 			span.SetAttributes(extra...)
 		}
-		span.SetAttributes(attribute.String("pulseforge.status", status))
+		span.SetAttributes(attribute.String("typhon.status", status))
 		if errClass != "" {
-			span.SetAttributes(attribute.String("pulseforge.error_class", errClass))
+			span.SetAttributes(attribute.String("typhon.error_class", errClass))
 		}
 		if !ok {
 			span.SetStatus(codes.Error, errClass)

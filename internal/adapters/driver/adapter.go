@@ -7,11 +7,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	"github.com/dipjyotimetia/typhon/contracts"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 )
 
 const payloadSchema = `{"type":"object","properties":{"name":{"type":"string"},"input":{"type":"string"}},"required":["name"]}`

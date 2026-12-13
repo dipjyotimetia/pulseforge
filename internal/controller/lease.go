@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
+	"github.com/dipjyotimetia/typhon/internal/logging"
 )
 
 const (

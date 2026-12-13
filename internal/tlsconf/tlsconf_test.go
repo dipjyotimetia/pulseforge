@@ -4,8 +4,8 @@ import (
 	"crypto/tls"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
-	"github.com/dipjyotimetia/pulseforge/internal/tlsconf/tlstest"
+	"github.com/dipjyotimetia/typhon/internal/tlsconf"
+	"github.com/dipjyotimetia/typhon/internal/tlsconf/tlstest"
 )
 
 func TestParseDefaultsAndHosts(t *testing.T) {

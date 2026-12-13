@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/controller"
 	"github.com/spf13/cobra"
 )
 

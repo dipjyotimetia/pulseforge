@@ -1,6 +1,6 @@
 package report
 
-import "github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
+import "github.com/dipjyotimetia/typhon/internal/engine/report/humanize"
 
 // Short local names for the humanize formatters every view uses.
 var (

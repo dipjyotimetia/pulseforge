@@ -6,9 +6,9 @@ import (
 	"sync"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // sessionAdapter records which session keys ran ops and which were closed.

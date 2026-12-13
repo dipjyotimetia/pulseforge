@@ -9,13 +9,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
-	"github.com/dipjyotimetia/pulseforge/internal/provisioner"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/provisioner"
 	"github.com/spf13/cobra"
 )
 
-// provisionHardening holds the `pulseforge provision` flags for transport
+// provisionHardening holds the `typhon provision` flags for transport
 // security, network isolation, resources, placement and evidence lifetime.
 type provisionHardening struct {
 	insecure          bool
@@ -134,7 +134,7 @@ func reportManifest(w io.Writer, m provisioner.Manifest) {
 		fmt.Fprintf(w, "WARNING: %s\n", warn)
 	}
 	if m.ExecutionID != "" {
-		fmt.Fprintf(w, "submit with: kubectl create -f <manifest>   (create-only)\ncollect:     pulseforge collect <evidence-dir>/%s   (docs/strict-execution.md)\ncleanup:     %s\npurge:       %s   (only after the evidence was exported)\n", m.ExecutionID, m.Cleanup, m.Purge)
+		fmt.Fprintf(w, "submit with: kubectl create -f <manifest>   (create-only)\ncollect:     typhon collect <evidence-dir>/%s   (docs/strict-execution.md)\ncleanup:     %s\npurge:       %s   (only after the evidence was exported)\n", m.ExecutionID, m.Cleanup, m.Purge)
 		return
 	}
 	fmt.Fprintf(w, "apply with: kubectl apply --server-side -f <manifest>\ncleanup:    %s\n", m.Cleanup)

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	httpadapter "github.com/dipjyotimetia/pulseforge/internal/adapters/http"
+	httpadapter "github.com/dipjyotimetia/typhon/internal/adapters/http"
 )
 
 // setHTTPDebug prints the first cfg.HTTPDebugN HTTP exchanges to

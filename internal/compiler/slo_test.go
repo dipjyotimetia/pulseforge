@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 const sloBase = `name: s

@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -137,15 +137,15 @@ func TestFailingThresholdInSummaryAndJUnit(t *testing.T) {
 	var thFailed, verdictFailed, validity int
 	for _, c := range doc.Suites[0].Cases {
 		switch c.Classname {
-		case "pulseforge.thresholds":
+		case "typhon.thresholds":
 			if c.Failure != nil && strings.Contains(c.Name, "browse.get.latency_nano p99") {
 				thFailed++
 			}
-		case "pulseforge.run":
+		case "typhon.run":
 			if c.Failure != nil {
 				verdictFailed++
 			}
-		case "pulseforge.validity":
+		case "typhon.validity":
 			validity++
 		}
 	}

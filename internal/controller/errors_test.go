@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

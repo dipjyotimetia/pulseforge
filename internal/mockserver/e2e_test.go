@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
-	"github.com/dipjyotimetia/pulseforge/internal/mockserver"
+	"github.com/dipjyotimetia/typhon/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/mockserver"
 )
 
 // TestRunMatchesServerTruth runs a real load test against the mock server
 // and checks the report against what the server recorded: every request
 // and error counted once, and every latency figure just above the
 // server's service time. It is the end-to-end check of the numbers
-// PulseForge reports.
+// Typhon reports.
 func TestRunMatchesServerTruth(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a 6s load test")
@@ -95,10 +95,10 @@ scenarios:
 	if err := os.WriteFile(path, []byte(plan), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PULSEFORGE_PUBSUB_PROJECT", "p")
+	t.Setenv("TYPHON_PUBSUB_PROJECT", "p")
 	t.Setenv("PUBSUB_EMULATOR_HOST", srv.PubSubAddr)
-	t.Setenv("PULSEFORGE_TEMPORAL_HTTP", "http://"+srv.TemporalAddr)
-	t.Setenv("PULSEFORGE_TEMPORAL_TASK_QUEUE", "q")
+	t.Setenv("TYPHON_TEMPORAL_HTTP", "http://"+srv.TemporalAddr)
+	t.Setenv("TYPHON_TEMPORAL_TASK_QUEUE", "q")
 	out := filepath.Join(dir, "evidence")
 	// Exit 1: checkout fails 10% of the time on purpose. The mock server
 	// shares this process, so on a busy machine the scheduler-lag gate can

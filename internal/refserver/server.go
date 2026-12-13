@@ -1,5 +1,5 @@
 // Package refserver is the reference target behind the refserver command and
-// `pulseforge demo-server`: an HTTP echo with scripted latency, a control
+// `typhon demo-server`: an HTTP echo with scripted latency, a control
 // API and a gRPC echo, with a ground-truth log of service times (SPEC-06).
 package refserver
 

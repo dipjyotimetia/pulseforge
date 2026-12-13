@@ -1,10 +1,10 @@
-# A complete PulseForge demo on one machine: mock services as the system
+# A complete Typhon demo on one machine: mock services as the system
 # under test, a real Kafka broker, a load generator running a mixed-protocol
 # scenario, Prometheus, Grafana and Jaeger.
 #
 #   docker compose -f deploy/demo/docker-compose.yaml up -d --build
-#   open http://localhost:3000/d/pulseforge-run        (the run, live)
-#   open http://localhost:3000/d/pulseforge-mock-truth (client vs server)
+#   open http://localhost:3000/d/typhon-run        (the run, live)
+#   open http://localhost:3000/d/typhon-mock-truth (client vs server)
 #   open http://localhost:16686                        (request traces)
 #
 # The load runs for 10 minutes (plans/shop.yaml) and its /metrics stay up
@@ -12,7 +12,7 @@
 # restart loadgen`, and check its numbers against the mock server's own
 # (README.md, "Check the numbers"). Copy the HTML report out with
 #   docker compose -f deploy/demo/docker-compose.yaml cp loadgen:/home/nonroot/report.html .
-name: pulseforge-demo
+name: typhon-demo
 
 # Third-party images are pinned by tag and multi-arch index digest, so a
 # re-pushed tag cannot change the stack; refresh both together with
@@ -20,8 +20,8 @@ name: pulseforge-demo
 # Prometheus comes from quay.io (its official mirror), away from Docker
 # Hub's anonymous pull rate limit.
 
-x-pulseforge-image: &pulseforge
-  image: pulseforge:local
+x-typhon-image: &typhon
+  image: typhon:local
   build:
     context: ../..
     dockerfile: Dockerfile
@@ -32,15 +32,15 @@ services:
   # error rates in mock-config.yaml. /mock/stats and /metrics on :8080 hold
   # its server-side truth.
   mocks:
-    <<: *pulseforge
-    command: ["mock-server", "--config", "/etc/pulseforge/mock-config.yaml"]
+    <<: *typhon
+    command: ["mock-server", "--config", "/etc/typhon/mock-config.yaml"]
     ports:
       - "8080:8080"   # HTTP, WebSocket, /mock/stats, /metrics
       - "50051:50051" # gRPC
       - "8085:8085"   # Pub/Sub REST
       - "7243:7243"   # Temporal HTTP API
     volumes:
-      - ./mock-config.yaml:/etc/pulseforge/mock-config.yaml:ro
+      - ./mock-config.yaml:/etc/typhon/mock-config.yaml:ro
     restart: unless-stopped
 
   # A one-node Kafka in KRaft mode for the kafka adapter.
@@ -81,16 +81,16 @@ services:
   # Runs plans/shop.yaml once against the mocks and Kafka, serving live
   # metrics on :9464 for Prometheus and sending spans to Jaeger.
   loadgen:
-    <<: *pulseforge
+    <<: *typhon
     depends_on:
       mocks: {condition: service_started}
       jaeger: {condition: service_started}
       kafka-init: {condition: service_completed_successfully}
     environment:
-      PULSEFORGE_PUBSUB_PROJECT: demo
+      TYPHON_PUBSUB_PROJECT: demo
       PUBSUB_EMULATOR_HOST: mocks:8085
-      PULSEFORGE_TEMPORAL_HTTP: http://mocks:7243
-      PULSEFORGE_TEMPORAL_TASK_QUEUE: fulfilment
+      TYPHON_TEMPORAL_HTTP: http://mocks:7243
+      TYPHON_TEMPORAL_TASK_QUEUE: fulfilment
     command:
       - run
       - /plans/shop.yaml
@@ -110,7 +110,7 @@ services:
     # on the host, and scraping one run twice would double every sum.
     volumes:
       - ./plans:/plans:ro
-      - ./truth-map.yaml:/etc/pulseforge/truth-map.yaml:ro
+      - ./truth-map.yaml:/etc/typhon/truth-map.yaml:ro
       - loadgen-home:/home/nonroot
     restart: "no"
 
@@ -127,7 +127,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
-      - ../prometheus/pulseforge-rules.yaml:/etc/prometheus/rules/pulseforge-rules.yaml:ro
+      - ../prometheus/typhon-rules.yaml:/etc/prometheus/rules/typhon-rules.yaml:ro
     restart: unless-stopped
 
   # Held at 2.20: Jaeger 2.21 and later no longer serve the /api/services
@@ -148,14 +148,14 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pulseforge/pulseforge-dashboard.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/typhon/typhon-dashboard.json
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
     volumes:
       - ./provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
-      - ../grafana/pulseforge-dashboard.json:/var/lib/grafana/dashboards/pulseforge/pulseforge-dashboard.json:ro
-      - ./mock-truth-dashboard.json:/var/lib/grafana/dashboards/pulseforge/mock-truth-dashboard.json:ro
+      - ../grafana/typhon-dashboard.json:/var/lib/grafana/dashboards/typhon/typhon-dashboard.json:ro
+      - ./mock-truth-dashboard.json:/var/lib/grafana/dashboards/typhon/mock-truth-dashboard.json:ro
     restart: unless-stopped
 
 volumes:

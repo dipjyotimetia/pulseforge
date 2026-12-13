@@ -1,7 +1,7 @@
 package compiler
 
 import (
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
 	"os"
 	"path/filepath"
 	"strings"

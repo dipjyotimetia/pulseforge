@@ -30,7 +30,7 @@ func TestCounterDelta(t *testing.T) {
 
 func TestLatencyHistogram(t *testing.T) {
 	ctx := context.Background()
-	p, err := NewPipeline(ctx, Config{ServiceName: "pulseforge-test"})
+	p, err := NewPipeline(ctx, Config{ServiceName: "typhon-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func counterSum(t *testing.T, rm metricdata.ResourceMetrics, name string) int64 
 	var sum int64
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name != "pulseforge.ops" {
+			if m.Name != "typhon.ops" {
 				continue
 			}
 			data, ok := m.Data.(metricdata.Sum[int64])
@@ -105,7 +105,7 @@ func counterSum(t *testing.T, rm metricdata.ResourceMetrics, name string) int64 
 func hasHistogram(rm metricdata.ResourceMetrics, series string) bool {
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name != "pulseforge.latency" {
+			if m.Name != "typhon.latency" {
 				continue
 			}
 			h, ok := m.Data.(metricdata.Histogram[int64])

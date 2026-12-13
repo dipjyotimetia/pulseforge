@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/kafka"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/adapters/kafka"
+	"github.com/dipjyotimetia/typhon/internal/engine/host"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"google.golang.org/grpc"
 )
 

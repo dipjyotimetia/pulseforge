@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	"github.com/dipjyotimetia/typhon/internal/cli"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -19,7 +19,7 @@ import (
 // process, each with its share of the users, instead of on whichever
 // worker the weighted split gave it.
 func TestLocalSpreadsVirtualUsersOverWorkers(t *testing.T) {
-	restore := cli.SetWorkerExecutable(buildPulseforge(t))
+	restore := cli.SetWorkerExecutable(buildTyphon(t))
 	defer restore()
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()

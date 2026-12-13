@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	ce "github.com/dipjyotimetia/pulseforge/conformance/evidence"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	ce "github.com/dipjyotimetia/typhon/conformance/evidence"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // Soft checks record pass and fail without failing the journey, and a

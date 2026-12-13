@@ -10,8 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/kafka"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	"github.com/dipjyotimetia/typhon/internal/adapters/kafka"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 )
 
 func main() {

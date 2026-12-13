@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/dipjyotimetia/pulseforge/internal/refserver"
+	"github.com/dipjyotimetia/typhon/internal/refserver"
 )
 
 func main() {

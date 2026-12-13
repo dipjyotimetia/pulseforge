@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 )
 
 // Assignment is one worker slot's scenario shard.

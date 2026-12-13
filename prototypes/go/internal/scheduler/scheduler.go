@@ -16,8 +16,8 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	"github.com/dipjyotimetia/pulseforge/internal/evidence"
-	"github.com/dipjyotimetia/pulseforge/prototypes/go/internal/unixecho"
+	"github.com/dipjyotimetia/typhon/internal/evidence"
+	"github.com/dipjyotimetia/typhon/prototypes/go/internal/unixecho"
 )
 
 // Config drives an open-loop load generator.

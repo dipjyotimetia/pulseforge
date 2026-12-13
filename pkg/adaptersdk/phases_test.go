@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/pkg/adapterkit"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/pkg/adapterkit"
 )
 
 // phaseHandler reports phases and bytes the way an out-of-process adapter

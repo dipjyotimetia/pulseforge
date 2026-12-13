@@ -5,8 +5,8 @@ import (
 	"io"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 )
 
 // withDefaults fills the Config fields Execute derives when they are unset.

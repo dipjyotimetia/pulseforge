@@ -8,7 +8,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // MaxPoints caps the samples per time series, so a long run's report stays

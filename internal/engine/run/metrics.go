@@ -4,11 +4,11 @@ import (
 	"slices"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/interp"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // metricRouter maps an operation to the metric series it feeds.

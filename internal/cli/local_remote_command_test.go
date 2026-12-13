@@ -35,7 +35,7 @@ func TestLocalRemoteCommandIsShellSafe(t *testing.T) {
 
 	var line string
 	for l := range strings.SplitSeq(errb.String(), "\n") {
-		if strings.Contains(l, "pulseforge worker --controller") {
+		if strings.Contains(l, "typhon worker --controller") {
 			line = strings.TrimSpace(l)
 		}
 	}
@@ -44,9 +44,9 @@ func TestLocalRemoteCommandIsShellSafe(t *testing.T) {
 	}
 	// The token as printed, without the quotes around it.
 	token := regexp.MustCompile(`join:[^\s']+`).FindString(line)
-	// Run the printed line as a user would paste it, with pulseforge
+	// Run the printed line as a user would paste it, with typhon
 	// replaced by a command that prints its arguments one per line.
-	shLine := strings.Replace(line, "pulseforge", "printf '%s\\n'", 1)
+	shLine := strings.Replace(line, "typhon", "printf '%s\\n'", 1)
 	shLine = strings.Replace(shLine, "<unique name>", "w1", 1)
 	got, _ := exec.Command("sh", "-c", shLine).CombinedOutput()
 	if !strings.Contains(string(got), "\n"+token+"\n") {

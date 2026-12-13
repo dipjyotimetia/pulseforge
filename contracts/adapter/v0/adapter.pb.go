@@ -2108,7 +2108,7 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\bSessions\x12%.pulseforge.adapter.v0.SessionCommand\x1a#.pulseforge.adapter.v0.SessionEvent(\x010\x01\x12W\n" +
 	"\aExecute\x12#.pulseforge.adapter.v0.ExecuteFrame\x1a#.pulseforge.adapter.v0.OutcomeFrame(\x010\x01\x12Y\n" +
 	"\tSubscribe\x12'.pulseforge.adapter.v0.SubscribeRequest\x1a!.pulseforge.adapter.v0.EventFrame0\x01\x12[\n" +
-	"\bShutdown\x12&.pulseforge.adapter.v0.ShutdownRequest\x1a'.pulseforge.adapter.v0.ShutdownResponseBDZBgithub.com/dipjyotimetia/pulseforge/contracts/adapter/v0;adapterv0b\x06proto3"
+	"\bShutdown\x12&.pulseforge.adapter.v0.ShutdownRequest\x1a'.pulseforge.adapter.v0.ShutdownResponseB@Z>github.com/dipjyotimetia/typhon/contracts/adapter/v0;adapterv0b\x06proto3"
 
 var (
 	file_contracts_adapter_v0_adapter_proto_rawDescOnce sync.Once

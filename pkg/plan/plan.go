@@ -4,9 +4,9 @@ package plan
 import (
 	"errors"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/typhon/contracts"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
 )
 
 // Builder accumulates one scenario, steps, and expressions at the plan

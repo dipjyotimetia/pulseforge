@@ -5,11 +5,11 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
 )
 
 // ci-check.sh compares Prometheus' journey total with summary.json's
-// counters.started. pulseforge_journeys_total also counts outcome="missed"
+// counters.started. typhon_journeys_total also counts outcome="missed"
 // (arrivals that never started: queue full, late, cancelled) and
 // outcome="paused", which "started" does not, and the default validity gate
 // lets a valid run miss up to 0.1% of arrivals. Summing every outcome makes

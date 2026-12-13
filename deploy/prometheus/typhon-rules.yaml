@@ -1,0 +1,55 @@
+# Prometheus recording and alerting rules for Typhon runs.
+# Load with rule_files: [typhon-rules.yaml]. The same rules for the
+# Prometheus Operator are in deploy/k8s/prometheusrule.yaml; keep them in step.
+# Metric names follow the contract in docs/reporting.md.
+groups:
+  - name: typhon.recording
+    interval: 15s
+    rules:
+      - record: typhon:requests:rate1m
+        expr: sum by (run, scenario, step) (rate(typhon_requests_total[1m]))
+      - record: typhon:request_errors:ratio_rate1m
+        expr: |
+          sum by (run, scenario, step) (rate(typhon_requests_total{error_class!=""}[1m]))
+          /
+          sum by (run, scenario, step) (rate(typhon_requests_total[1m]))
+      - record: typhon:request_duration_seconds:p95_1m
+        expr: histogram_quantile(0.95, sum by (le, run, scenario, step) (rate(typhon_request_duration_seconds_bucket[1m])))
+      - record: typhon:request_duration_seconds:p99_1m
+        expr: histogram_quantile(0.99, sum by (le, run, scenario, step) (rate(typhon_request_duration_seconds_bucket[1m])))
+      - record: typhon:scheduler_lag_seconds:p99_1m
+        expr: histogram_quantile(0.99, sum by (le, run, worker) (rate(typhon_scheduler_lag_seconds_bucket[1m])))
+  - name: typhon.alerts
+    rules:
+      - alert: TyphonHighErrorRate
+        expr: typhon:request_errors:ratio_rate1m > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Typhon run {{ $labels.run }}: {{ $labels.scenario }}/{{ $labels.step }} errors above 5%"
+          description: "{{ $value | humanizePercentage }} of operations failed over the last minute."
+      - alert: TyphonDroppedArrivals
+        expr: sum by (run, worker) (rate(typhon_dropped_arrivals_total[1m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Typhon run {{ $labels.run }}: worker {{ $labels.worker }} is dropping arrivals"
+          description: "The generator cannot send the planned load; the run will likely be judged INVALID. Add workers or raise inFlight."
+      - alert: TyphonSchedulerLag
+        expr: typhon:scheduler_lag_seconds:p99_1m > 0.002
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Typhon run {{ $labels.run }}: scheduler lag p99 above 2 ms on {{ $labels.worker }}"
+          description: "The load generator is saturated (p99 lag {{ $value | humanizeDuration }}). The default validity gate fails above 2 ms."
+      - alert: TyphonHighLatencyP99
+        expr: typhon:request_duration_seconds:p99_1m > 1
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "Typhon run {{ $labels.run }}: {{ $labels.scenario }}/{{ $labels.step }} p99 above 1 s"
+          description: "p99 latency {{ $value | humanizeDuration }} over the last minute. Tune the threshold to your objective."

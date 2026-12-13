@@ -809,7 +809,7 @@ const file_contracts_evidence_v0_evidence_proto_rawDesc = "" +
 	"media_type\x18\x02 \x01(\tR\tmediaType\x12%\n" +
 	"\x0econtent_digest\x18\x03 \x01(\fR\rcontentDigest\x12\x1d\n" +
 	"\n" +
-	"size_bytes\x18\x04 \x01(\x03R\tsizeBytesBFZDgithub.com/dipjyotimetia/pulseforge/contracts/evidence/v0;evidencev0b\x06proto3"
+	"size_bytes\x18\x04 \x01(\x03R\tsizeBytesBBZ@github.com/dipjyotimetia/typhon/contracts/evidence/v0;evidencev0b\x06proto3"
 
 var (
 	file_contracts_evidence_v0_evidence_proto_rawDescOnce sync.Once

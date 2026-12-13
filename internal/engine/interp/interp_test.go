@@ -13,9 +13,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 func TestRequestErrors(t *testing.T) {
@@ -771,8 +771,8 @@ func TestRSSSmoke(t *testing.T) {
 }
 
 func TestHourSoak(t *testing.T) {
-	if os.Getenv("PULSEFORGE_SOAK") != "1" {
-		t.Skip("set PULSEFORGE_SOAK=1 to run the one-hour soak")
+	if os.Getenv("TYPHON_SOAK") != "1" {
+		t.Skip("set TYPHON_SOAK=1 to run the one-hour soak")
 	}
 	pool := NewPool(1, 1, 64<<10)
 	req := Request{

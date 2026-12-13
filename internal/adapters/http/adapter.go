@@ -25,12 +25,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/httpobs"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/internal/netguard"
-	"github.com/dipjyotimetia/pulseforge/internal/tlsconf"
+	"github.com/dipjyotimetia/typhon/contracts"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/adapters/httpobs"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/internal/netguard"
+	"github.com/dipjyotimetia/typhon/internal/tlsconf"
 )
 
 const (
@@ -40,7 +40,7 @@ const (
 	// the connection instead.
 	drainLimit      = 64 << 20
 	maxRedirects    = 5
-	syntheticHeader = "X-PulseForge-Synthetic"
+	syntheticHeader = "X-Typhon-Synthetic"
 )
 
 const payloadSchema = `{"type":"object","properties":{"url":{"type":"string"},"method":{"type":"string"},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"}},"required":["url"]}`

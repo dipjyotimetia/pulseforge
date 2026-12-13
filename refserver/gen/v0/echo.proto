@@ -4,7 +4,7 @@ syntax = "proto3";
 // a gRPC target for the accuracy harness and adapter tests.
 package pulseforge.refserver.v0;
 
-option go_package = "github.com/dipjyotimetia/pulseforge/refserver/gen/v0;refserverv0";
+option go_package = "github.com/dipjyotimetia/typhon/refserver/gen/v0;refserverv0";
 
 // Echo returns what it is sent.
 service Echo {

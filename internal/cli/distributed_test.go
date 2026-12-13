@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/cli"
 )
 
 func TestProvisionAndImport(t *testing.T) {
@@ -29,7 +29,7 @@ func TestProvisionAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Stdout = w
-	code := cli.Execute([]string{"provision", "--image", "pulseforge:dev", "--workers", "2", scenario})
+	code := cli.Execute([]string{"provision", "--image", "typhon:dev", "--workers", "2", scenario})
 	_ = w.Close()
 	os.Stdout = old
 	var buf bytes.Buffer
@@ -37,7 +37,7 @@ func TestProvisionAndImport(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("provision %d\n%s", code, buf.String())
 	}
-	if !strings.Contains(buf.String(), "-worker\n") || !strings.Contains(buf.String(), "pulseforge:dev") {
+	if !strings.Contains(buf.String(), "-worker\n") || !strings.Contains(buf.String(), "typhon:dev") {
 		t.Fatalf("manifest missing worker image:\n%s", buf.String())
 	}
 
@@ -132,7 +132,7 @@ func TestAutoDistributedRun(t *testing.T) {
 	_ = lis.Close()
 	evidence := filepath.Join(dir, "evidence")
 
-	t.Setenv("PULSEFORGE_SECRET", "fleet-secret-0123456789abcdef0123456789")
+	t.Setenv("TYPHON_SECRET", "fleet-secret-0123456789abcdef0123456789")
 	ctrl := make(chan int, 1)
 	go func() {
 		ctrl <- cli.Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "2",

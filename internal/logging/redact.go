@@ -9,7 +9,7 @@ import (
 // Redacted replaces a value that must not be logged.
 const Redacted = "[REDACTED]"
 
-// tokenRe matches a PulseForge bearer token, role:subject:hex-MAC, as the
+// tokenRe matches a Typhon bearer token, role:subject:hex-MAC, as the
 // controller issues them (viewer, operator, worker and join tokens). It is
 // anchored on the role prefix and the trailing :<64 hex> MAC. The subject
 // of a scoped token carries the run id (the plan name), which may hold
@@ -27,7 +27,7 @@ var tokenRe = regexp.MustCompile(`\b(?:operator|viewer|worker|join):(?:[^\r\n|"'
 // bearerRe matches an Authorization header value.
 var bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[^\s"']+`)
 
-// Redact replaces credentials in s: PulseForge tokens and "Bearer ..."
+// Redact replaces credentials in s: Typhon tokens and "Bearer ..."
 // values. It is a safety net; callers do not log credentials to begin with.
 func Redact(s string) string {
 	if !strings.Contains(s, ":") && !strings.Contains(strings.ToLower(s), "bearer") {

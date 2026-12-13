@@ -27,11 +27,11 @@ Calibration:
 
 `Render` emits a multi-document YAML stream using `github.com/goccy/go-yaml`:
 
-1. `Deployment` `pulseforge-controller` (1 replica) command `controller`.
-2. `Deployment` `pulseforge-worker` (`replicas` from calibration) command `worker`.
-3. `Deployment` `pulseforge-correlator` (1 replica) command `correlator`.
+1. `Deployment` `typhon-controller` (1 replica) command `controller`.
+2. `Deployment` `typhon-worker` (`replicas` from calibration) command `worker`.
+3. `Deployment` `typhon-correlator` (1 replica) command `correlator`.
 
-Each pod template sets image, namespace, and labels `app.kubernetes.io/name=pulseforge` and `pulseforge/run-id`. Resource requests use the calibrated CPU and memory. The namespace is `pulseforge` when input namespace is empty. Image is required.
+Each pod template sets image, namespace, and labels `app.kubernetes.io/name=typhon` and `typhon/run-id`. Resource requests use the calibrated CPU and memory. The namespace is `typhon` when input namespace is empty. Image is required.
 
 ## Behaviour
 

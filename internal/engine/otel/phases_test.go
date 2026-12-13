@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -17,7 +17,7 @@ func TestPhaseAttributes(t *testing.T) {
 	for _, kv := range attrs {
 		got[string(kv.Key)] = kv.Value.AsFloat64()
 	}
-	want := map[string]float64{"pulseforge.phase.dns_ms": 1.5, "pulseforge.phase.waiting_ms": 0, "pulseforge.phase.handshake_ms": 0.25}
+	want := map[string]float64{"typhon.phase.dns_ms": 1.5, "typhon.phase.waiting_ms": 0, "typhon.phase.handshake_ms": 0.25}
 	if len(got) != len(want) {
 		t.Fatalf("attrs %v, want %v", got, want)
 	}
@@ -46,12 +46,12 @@ func TestRequestSpanCarriesPhases(t *testing.T) {
 	}
 	var found bool
 	for _, kv := range spans[0].Attributes {
-		if kv.Key == "pulseforge.phase.connect_ms" && kv.Value.Type() == attribute.FLOAT64 && kv.Value.AsFloat64() == 2 {
+		if kv.Key == "typhon.phase.connect_ms" && kv.Value.Type() == attribute.FLOAT64 && kv.Value.AsFloat64() == 2 {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("span lacks pulseforge.phase.connect_ms: %v", spans[0].Attributes)
+		t.Fatalf("span lacks typhon.phase.connect_ms: %v", spans[0].Attributes)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestRecordPhasesHistogram(t *testing.T) {
 	counts := map[string]uint64{}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name != "pulseforge.request.phase" {
+			if m.Name != "typhon.request.phase" {
 				continue
 			}
 			if m.Unit != "s" {

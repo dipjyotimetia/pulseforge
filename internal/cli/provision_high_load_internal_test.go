@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/goccy/go-yaml"
 )
 
@@ -35,7 +35,7 @@ scenarios:
       - end: true
 `
 
-// provisionContainers renders `pulseforge provision` and returns each Job
+// provisionContainers renders `typhon provision` and returns each Job
 // container's args by container name.
 func provisionContainers(t *testing.T, extra ...string) (map[string][]string, string) {
 	t.Helper()
@@ -45,7 +45,7 @@ func provisionContainers(t *testing.T, extra ...string) (map[string][]string, st
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	args := append([]string{"provision", "--image", "pulseforge:dev", "--workers", "4", "--correlator"}, extra...)
+	args := append([]string{"provision", "--image", "typhon:dev", "--workers", "4", "--correlator"}, extra...)
 	args = append(args, scenario)
 	if code := execute(context.Background(), args, &out, &errOut); code != 0 {
 		t.Fatalf("provision exit %d: %s", code, errOut.String())
@@ -121,13 +121,13 @@ func TestProvisionedHighLoadPlanCanRun(t *testing.T) {
 		t.Fatalf("scenario schedules %d arrivals; the test needs more than %d", total, run.SafetyCap)
 	}
 	var out, errOut bytes.Buffer
-	code := execute(context.Background(), []string{"provision", "--image", "pulseforge:dev", "--workers", "4", scenario}, &out, &errOut)
+	code := execute(context.Background(), []string{"provision", "--image", "typhon:dev", "--workers", "4", scenario}, &out, &errOut)
 	if code != 0 || !strings.Contains(errOut.String(), "WARNING: the profile schedules about") || !strings.Contains(errOut.String(), "--allow-high-load") {
 		t.Fatalf("plan schedules %d arrivals (> %d cap) and nothing lifts the cap: provision exit %d (%s), want a warning naming --allow-high-load",
 			total, run.SafetyCap, code, errOut.String())
 	}
 	errOut.Reset()
-	code = execute(context.Background(), []string{"provision", "--image", "pulseforge:dev", "--max-arrivals", "20000", scenario}, &out, &errOut)
+	code = execute(context.Background(), []string{"provision", "--image", "typhon:dev", "--max-arrivals", "20000", scenario}, &out, &errOut)
 	if code != 3 || !strings.Contains(errOut.String(), "--allow-high-load") {
 		t.Fatalf("--max-arrivals above the cap without --allow-high-load: exit %d (%s), want 3", code, errOut.String())
 	}

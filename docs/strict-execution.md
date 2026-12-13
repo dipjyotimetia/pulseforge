@@ -18,10 +18,10 @@ acceptance runs are still to do.
 ## Quick start
 
 ```bash
-export PULSEFORGE_SECRET=$(openssl rand -hex 32)
-kubectl -n load create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
+export TYPHON_SECRET=$(openssl rand -hex 32)
+kubectl -n load create secret generic typhon-auth --from-literal=secret=$TYPHON_SECRET
 
-IMAGE=ghcr.io/you/pulseforge@sha256:... NAMESPACE=load \
+IMAGE=ghcr.io/you/typhon@sha256:... NAMESPACE=load \
   deploy/k8s/strict/run-and-collect.sh checkout.yaml --workers 4
 ```
 
@@ -33,8 +33,8 @@ again on its own later with `EXECUTION_ID=...` if the CI job died.
 By hand:
 
 ```bash
-pulseforge provision checkout.yaml --strict --workers 4 \
-  --image ghcr.io/you/pulseforge@sha256:... --evidence-size 1Gi \
+typhon provision checkout.yaml --strict --workers 4 \
+  --image ghcr.io/you/typhon@sha256:... --evidence-size 1Gi \
   --mint-join-token --out run.yaml        # prints "execution id: x..."
 kubectl create -f run.yaml                # create-only, never apply
 ```
@@ -52,7 +52,7 @@ kubectl create -f run.yaml                # create-only, never apply
 | Image | any; a warning when not pinned | must be pinned by digest; workers must report the controller's build |
 | Data files | workers must agree with each other | workers must match the data the controller was given |
 | Uploaded bundles | the latest upload of a worker replaces the earlier one | the first accepted bundle of a slot is committed with a receipt and never replaced |
-| Result | the controller's exit code and `merged/summary.json` | `final.json`, verified by `pulseforge collect` |
+| Result | the controller's exit code and `merged/summary.json` | `final.json`, verified by `typhon collect` |
 | Correlator Deployment | `--correlator` | refused for now: workers use a local correlator, so external callbacks cannot reach them |
 | Worker lost after start | its slot fails over to a replacement; the verdict is invalid (`worker_failover`) | no replacement: the controller stops every other worker at once, stops waiting for the lost slot and commits an invalid verdict (`worker_lost`) |
 | Worker Job retries | a retry per replica, and pods lost to a node drain are replaced | none (`backoffLimit: 0`, no disruption exception) |
@@ -95,10 +95,10 @@ back, also while the run is finalizing or after it completed, and is not
 counted again. Different bytes for a committed slot, a stale fence, or a
 bundle of another plan or execution are refused.
 
-## Reading the result: `pulseforge collect`
+## Reading the result: `typhon collect`
 
 ```bash
-pulseforge collect <evidence-dir>/<execution id> [--json] [--out DIR | --tar] [--hold 15m]
+typhon collect <evidence-dir>/<execution id> [--json] [--out DIR | --tar] [--hold 15m]
 ```
 
 `collect` verifies the directory, or an exported copy of it, and exits with

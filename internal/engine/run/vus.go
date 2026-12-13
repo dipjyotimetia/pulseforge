@@ -4,8 +4,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 )
 
 // vuShard is the shard closed-loop users are split by: VUShardID and

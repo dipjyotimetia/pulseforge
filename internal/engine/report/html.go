@@ -45,13 +45,13 @@ const pageHTML = `<!DOCTYPE html>
 <meta http-equiv="Content-Security-Policy" content="` + CSP + `">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="generator" content="pulseforge">
+<meta name="generator" content="typhon">
 <title>{{.Title}}</title>
 <style>{{.CSS}}</style>
 </head>
 <body data-status="{{.Status}}">
 <nav class="topbar" aria-label="Sections">
-  <span class="brand">PulseForge</span>
+  <span class="brand">Typhon</span>
   <a href="#overview">Overview</a><a href="#time">Over time</a>{{if .Dist}}<a href="#dist">Distribution</a>{{end}}{{if .Timing}}<a href="#timing">Timing</a>{{end}}<a href="#tables">Scenarios &amp; steps</a><a href="#errors">Errors</a><a href="#correctness">Correctness</a>{{if .Fleet}}<a href="#workers">Workers</a>{{end}}
   <button type="button" id="theme-toggle" class="theme" aria-label="Switch between light and dark theme" hidden>Theme</button>
 </nav>
@@ -171,7 +171,7 @@ const pageHTML = `<!DOCTYPE html>
 <div class="grid2 gap-top">
   <section class="card">
     <h3>How latency is measured</h3>
-    <p class="prose">PulseForge stamps every request with the time it <em>should</em> have been sent and measures latency from there, not from when the generator got round to sending it. If the target stalls and requests back up, the wait counts against the target, so a slow system cannot hide behind a generator that slowed down with it (coordinated omission).{{if .Correct.Open}} Open-model scenarios send on a fixed arrival schedule whatever the target does; an arrival that could not leave on time is counted as missed.{{end}}{{if .Correct.Closed}} Closed-loop virtual users wait for each journey before the next, so their throughput falls when the target slows; read their latency with that in mind.{{end}}</p>
+    <p class="prose">Typhon stamps every request with the time it <em>should</em> have been sent and measures latency from there, not from when the generator got round to sending it. If the target stalls and requests back up, the wait counts against the target, so a slow system cannot hide behind a generator that slowed down with it (coordinated omission).{{if .Correct.Open}} Open-model scenarios send on a fixed arrival schedule whatever the target does; an arrival that could not leave on time is counted as missed.{{end}}{{if .Correct.Closed}} Closed-loop virtual users wait for each journey before the next, so their throughput falls when the target slows; read their latency with that in mind.{{end}}</p>
     {{if .Correct.Arrivals}}<h4>Arrivals</h4>{{template "bars" .Correct.Arrivals}}{{end}}
   </section>
   <section class="card">

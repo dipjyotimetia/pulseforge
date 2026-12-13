@@ -55,7 +55,7 @@ func waitNoProcs(t *testing.T, marker string) {
 }
 
 func localSignalSetup(t *testing.T) (bin, scenario, evidence string, hits *atomic.Int64) {
-	bin = buildPulseforge(t)
+	bin = buildTyphon(t)
 	hits = new(atomic.Int64)
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(srv.Close)

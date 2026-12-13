@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/pkg/adapterkit"
-	sdk "github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/pkg/adapterkit"
+	sdk "github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"

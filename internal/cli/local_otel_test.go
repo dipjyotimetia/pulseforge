@@ -14,7 +14,7 @@ import (
 // `local --otel-endpoint` hands tracing to its worker processes: their
 // spans reach the collector, and --otel-metrics=false keeps metrics off it.
 func TestLocalSendsWorkerSpans(t *testing.T) {
-	bin := buildPulseforge(t)
+	bin := buildTyphon(t)
 	var mu sync.Mutex
 	paths := map[string]int{}
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

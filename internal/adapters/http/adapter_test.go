@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 )
 
 func TestDescriptor(t *testing.T) {
@@ -33,7 +33,7 @@ func TestDescriptor(t *testing.T) {
 func TestKindsPhasesAndSynthetic(t *testing.T) {
 	var sawSynthetic, sawKey string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sawSynthetic = r.Header.Get("X-PulseForge-Synthetic")
+		sawSynthetic = r.Header.Get("X-Typhon-Synthetic")
 		sawKey = r.Header.Get("Idempotency-Key")
 		if r.URL.Path == "/missing" {
 			http.NotFound(w, r)
@@ -117,7 +117,7 @@ func TestKindsPhasesAndSynthetic(t *testing.T) {
 func TestSyntheticDisabled(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Header.Get("X-PulseForge-Synthetic")
+		got = r.Header.Get("X-Typhon-Synthetic")
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
@@ -282,8 +282,8 @@ func TestGeneratorFaultClass(t *testing.T) {
 
 func TestRawURLPayload(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-PulseForge-Synthetic") != "1" {
-			t.Errorf("synthetic header = %q", r.Header.Get("X-PulseForge-Synthetic"))
+		if r.Header.Get("X-Typhon-Synthetic") != "1" {
+			t.Errorf("synthetic header = %q", r.Header.Get("X-Typhon-Synthetic"))
 		}
 		_, _ = w.Write([]byte("ok"))
 	}))

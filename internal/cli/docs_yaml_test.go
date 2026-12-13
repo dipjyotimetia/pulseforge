@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
 )
 
 // docBlock is one ```yaml block from a Markdown file.

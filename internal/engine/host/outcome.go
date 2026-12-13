@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
 // unixDeadlineFloor is the smallest DeadlineMono treated as a Unix-nano

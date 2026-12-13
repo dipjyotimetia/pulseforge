@@ -12,15 +12,15 @@
 
 | Command | Purpose |
 | --- | --- |
-| `pulseforge init` | Starter scenario, allowlist template, gitignore |
-| `pulseforge validate` | SPEC-08 |
-| `pulseforge compile` | SPEC-08 |
-| `pulseforge plan` | Inspect digest, tables, capabilities |
-| `pulseforge run` | Execute plan against targets |
-| `pulseforge debug` | One session, full capture |
-| `pulseforge report` | SPEC-14 |
-| `pulseforge compare` | Diff two bundles (objectives + validity) |
-| `pulseforge adapters list\|add\|verify` | Lockfile and digest verify |
+| `typhon init` | Starter scenario, allowlist template, gitignore |
+| `typhon validate` | SPEC-08 |
+| `typhon compile` | SPEC-08 |
+| `typhon plan` | Inspect digest, tables, capabilities |
+| `typhon run` | Execute plan against targets |
+| `typhon debug` | One session, full capture |
+| `typhon report` | SPEC-14 |
+| `typhon compare` | Diff two bundles (objectives + validity) |
+| `typhon adapters list\|add\|verify` | Lockfile and digest verify |
 
 ## Behaviour
 

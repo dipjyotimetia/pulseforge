@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/opmeta"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 )
 
 func execMeasured(t *testing.T, a *Adapter, ctx context.Context, target, body string) (*adapterv0.Outcome, int64, int64) {

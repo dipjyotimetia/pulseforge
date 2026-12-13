@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 )
 
 func TestPublishPullIndependentGroups(t *testing.T) {

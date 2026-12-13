@@ -1,4 +1,4 @@
-# PulseForge timing and measurement model (normative)
+# Typhon timing and measurement model (normative)
 
 This document defines timestamps, derived measures, overload policies, validity signals, and objective accounting for plan-driven runs. It is referenced by `contracts/plan/v0` thresholds and `contracts/evidence/v0` validity counters.
 

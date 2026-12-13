@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 )
 
 func TestCompute(t *testing.T) {

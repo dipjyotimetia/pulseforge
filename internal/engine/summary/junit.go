@@ -49,12 +49,12 @@ type junitFailure struct {
 func num(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 // JUnit renders s as JUnit XML: one testcase per threshold (classname
-// pulseforge.thresholds), one per validity signal (pulseforge.validity),
-// and a pulseforge.run "verdict" case that fails unless the run passed, so
+// typhon.thresholds), one per validity signal (typhon.validity),
+// and a typhon.run "verdict" case that fails unless the run passed, so
 // failed journeys and tool errors also fail the CI step.
 func JUnit(s *Summary) ([]byte, error) {
 	suite := junitSuite{
-		Name:      "pulseforge " + s.Run,
+		Name:      "typhon " + s.Run,
 		Time:      num(s.DurationS),
 		Timestamp: s.StartedAt,
 		Properties: []junitProperty{
@@ -73,7 +73,7 @@ func JUnit(s *Summary) ([]byte, error) {
 	for _, t := range s.Thresholds {
 		c := junitCase{
 			Name:      fmt.Sprintf("%s %s %s %s", t.MetricKey, t.Statistic, t.Comparison, num(t.Limit)),
-			Classname: "pulseforge.thresholds",
+			Classname: "typhon.thresholds",
 			Time:      "0",
 		}
 		if !t.Passed {
@@ -88,7 +88,7 @@ func JUnit(s *Summary) ([]byte, error) {
 	for _, v := range s.Validity {
 		c := junitCase{
 			Name:      fmt.Sprintf("%s %s %s", v.Signal, v.Comparison, num(v.Limit)),
-			Classname: "pulseforge.validity",
+			Classname: "typhon.validity",
 			Time:      "0",
 		}
 		if !v.Passed {
@@ -99,7 +99,7 @@ func JUnit(s *Summary) ([]byte, error) {
 		}
 		add(c)
 	}
-	verdictCase := junitCase{Name: "verdict", Classname: "pulseforge.run", Time: num(s.DurationS)}
+	verdictCase := junitCase{Name: "verdict", Classname: "typhon.run", Time: num(s.DurationS)}
 	if s.ExitCode != 0 {
 		verdictCase.Failure = &junitFailure{Type: s.Verdict, Message: fmt.Sprintf("run %s: %s (exit %d)", s.Run, s.Verdict, s.ExitCode)}
 		// The reasons say why, failed journeys included, which no
@@ -114,7 +114,7 @@ func JUnit(s *Summary) ([]byte, error) {
 		}
 	}
 	add(verdictCase)
-	doc := junitSuites{Name: "pulseforge", Tests: suite.Tests, Failures: suite.Failures, Time: suite.Time, Suites: []junitSuite{suite}}
+	doc := junitSuites{Name: "typhon", Tests: suite.Tests, Failures: suite.Failures, Time: suite.Time, Suites: []junitSuite{suite}}
 	out, err := xml.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, err

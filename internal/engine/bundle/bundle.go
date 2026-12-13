@@ -20,11 +20,11 @@ import (
 	"strings"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
+	"github.com/dipjyotimetia/typhon/contracts"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/proto"
 )

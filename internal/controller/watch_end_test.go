@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 )
 
 // Watch streams "until the run ends". An aborted or failed run has ended

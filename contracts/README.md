@@ -1,7 +1,10 @@
 # Contracts
 
-PulseForge's public interfaces are protobuf packages, all at **v0**
-(`contracts/VERSION` = 0.1.0):
+Typhon's public interfaces are protobuf packages, all at **v0**
+(`contracts/VERSION` = 0.1.0). They keep the `pulseforge.` package prefix
+from before the project was renamed: the package name is on the wire (RPC
+paths, `Any` type URLs), and v0 is frozen. A v1 set would move to `typhon.`
+([migrating-from-pulseforge.md](../docs/migrating-from-pulseforge.md)).
 
 | Package | File | Between | Transport |
 |---|---|---|---|
@@ -62,7 +65,7 @@ depends on:
 | Rule | Hits | Why it stays off in v0 |
 |---|---|---|
 | `PACKAGE_VERSION_SUFFIX` | 5 | Buf does not accept `v0` as a version suffix. Renaming the packages changes every gRPC path and every `Any`/registry name. |
-| `PACKAGE_DIRECTORY_MATCH` | 5 | Files live under `contracts/<name>/v0/`, not `pulseforge/<name>/v0/`. Moving them changes descriptor file names, which Go's protobuf registry and FILE breaking checks key on. |
+| `PACKAGE_DIRECTORY_MATCH` | 5 | Files live under `contracts/<name>/v0/`, not `typhon/<name>/v0/`. Moving them changes descriptor file names, which Go's protobuf registry and FILE breaking checks key on. |
 | `SERVICE_SUFFIX` | 3 | `WorkerControl` → `WorkerControlService` changes the RPC path `/pulseforge.worker.v0.WorkerControl/...`. |
 | `RPC_REQUEST_STANDARD_NAME`, `RPC_RESPONSE_STANDARD_NAME`, `RPC_REQUEST_RESPONSE_UNIQUE` | 3, 6, 1 | `Describe` returns `AdapterDescriptor`, `Session` and the streaming RPCs reuse frame types, `Watch` streams `RunStatus`. Binary-compatible to rename, but it breaks generated code for every adapter author. |
 | `ENUM_VALUE_PREFIX`, `ENUM_ZERO_VALUE_SUFFIX` | 26, 2 | `Status.OK` and `Opcode.OP` are the zero values and are meaningful. Renaming them changes their JSON names, and adding an `UNSPECIFIED` zero would change what an unset field means. |
@@ -85,7 +88,7 @@ Two other Buf recommendations are not used, on purpose:
 ## A v1, when it comes
 
 All of the above is cheap to fix in a new package and expensive to fix in place.
-A `pulseforge.<name>.v1` set would: put files under `proto/pulseforge/<name>/v1/`,
+A `typhon.<name>.v1` set would: put files under `proto/typhon/<name>/v1/`,
 use `...Service` names and per-RPC `XxxRequest`/`XxxResponse` messages, give every
 enum an `..._UNSPECIFIED = 0` value, turn today's string enums (`RunStatus.phase`,
 `WorkerStatus.lease`, `OperationKind.interaction_shape`, `Scenario.overload_policy`)

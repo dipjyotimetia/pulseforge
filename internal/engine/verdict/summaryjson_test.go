@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
+	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 )
 
 // False and zero fields (passed, threshold_id 0, observed 0) are emitted,

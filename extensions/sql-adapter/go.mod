@@ -1,10 +1,10 @@
-module github.com/dipjyotimetia/pulseforge/extensions/sql-adapter
+module github.com/dipjyotimetia/typhon/extensions/sql-adapter
 
 go 1.27.5
 
 require (
 	cloud.google.com/go/spanner v1.96.2
-	github.com/dipjyotimetia/pulseforge v0.0.0
+	github.com/dipjyotimetia/typhon v0.0.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/googleapis/go-sql-spanner v1.29.0
 	github.com/jackc/pgx/v5 v5.13.0
@@ -65,4 +65,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/dipjyotimetia/pulseforge => ../..
+replace github.com/dipjyotimetia/typhon => ../..

@@ -17,7 +17,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	"github.com/coder/websocket"
-	refserverv0 "github.com/dipjyotimetia/pulseforge/refserver/gen/v0"
+	refserverv0 "github.com/dipjyotimetia/typhon/refserver/gen/v0"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -195,9 +195,9 @@ func TestShopFlowAndStats(t *testing.T) {
 	var prom bytes.Buffer
 	s.Stats().WritePrometheus(&prom)
 	for _, want := range []string{
-		`pulseforge_mock_requests_total{endpoint="http.cart",protocol="http",outcome="error"} 1`,
-		`pulseforge_mock_service_seconds_count{endpoint="http.login",protocol="http"} 1`,
-		`pulseforge_mock_service_seconds_bucket{endpoint="http.login",protocol="http",le="+Inf"} 1`,
+		`typhon_mock_requests_total{endpoint="http.cart",protocol="http",outcome="error"} 1`,
+		`typhon_mock_service_seconds_count{endpoint="http.login",protocol="http"} 1`,
+		`typhon_mock_service_seconds_bucket{endpoint="http.login",protocol="http",le="+Inf"} 1`,
 	} {
 		if !strings.Contains(prom.String(), want) {
 			t.Errorf("/metrics lacks %s", want)

@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/examples/echo-adapter/go/echo"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/examples/echo-adapter/go/echo"
+	"github.com/dipjyotimetia/typhon/internal/engine/host"
+	"github.com/dipjyotimetia/typhon/internal/engine/port"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 	"google.golang.org/grpc"
 )
 

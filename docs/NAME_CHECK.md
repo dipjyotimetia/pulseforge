@@ -1,24 +1,25 @@
 # Name availability check
 
-**Date performed:** 10 December 2026  
-**Candidate name:** PulseForge (project, binary, Go module `github.com/dipjyotimetia/pulseforge`)
+**Date performed:** 13 December 2026
+**Name:** Typhon (project, CLI binary `typhon`, Go module
+`github.com/dipjyotimetia/typhon`, image `ghcr.io/dipjyotimetia/typhon`).
+The project was called PulseForge before this; see
+[migrating-from-pulseforge.md](migrating-from-pulseforge.md).
 
 ## Results
 
 | Surface | Query | Result |
 | --- | --- | --- |
-| GitHub repository | `github.com/dipjyotimetia/pulseforge` | **Available** (HTTP 404) |
-| GitHub (other) | Search `pulseforge` | Other repos exist (audio visualizers, unrelated domains) — no conflict with load/journey engine |
-| npm package | `pulseforge` | **Taken** — unrelated package at version 1.0.0 |
-| npm (scoped) | `@pulseforge/sdk` (proposed) | **Use scoped name** for TypeScript SDK |
-| Go module | `pkg.go.dev/github.com/dipjyotimetia/pulseforge` | **Available** |
-| crates.io | crate name `pulseforge` | **Inconclusive** (HTTP 403 from registry during automated check) — default to crate name `pulseforge-engine` if `pulseforge` is taken when publishing |
-| Trademark | US/EU formal search | **Deferred** — informal web search only; no obvious conflict with load-testing software; schedule formal search before public marketing |
+| Load-testing tools | web search for a load or perf tool called Typhon | **No conflict.** The nearest is Zalando's *Typhoon* (Erlang, double "o", unmaintained since 2019). |
+| Go ecosystem | `github.com/monzo/typhon` | **Name shared, no collision.** Monzo's Typhon is a well-known Go HTTP/RPC library (MIT, v1.1.x). It ships no binary, and Go import paths differ by owner, so nothing clashes; expect search-engine overlap for "go typhon". |
+| Other GitHub projects | search `typhon` | Unrelated: Typhon CI (Nix CI in Rust), UK-MAC/Typhon (C++ mesh comms), several dormant language projects. |
+| Go module proxy | `proxy.golang.org/github.com/dipjyotimetia/typhon` | Unused (404) until the repository is renamed. |
+| Container images | Docker Hub search `typhon` | Unrelated images exist (for example `esolang/typhon`); we publish to `ghcr.io/dipjyotimetia/typhon`, so no clash. |
+| npm | `typhon` | **Taken** (an HTTP client for Ory Hydra). Use a scoped name such as `@typhon-load/sdk` if a JavaScript SDK ships. |
+| crates.io | `typhon` | **Taken** (a 0.0.1 placeholder from 2021). Use `typhon-engine` if a Rust crate ships. |
+| Trademark | formal US/EU search | **Not done.** Run one before public marketing. |
 
 ## Conclusion
 
-Proceed with **pulseforge** for the project name, CLI binary, and Go module path.
-
-Publish JavaScript/TypeScript packages under a **scoped npm name** (e.g. `@pulseforge/sdk`) to avoid collision with the existing unrelated `pulseforge` package on npm.
-
-Revisit crates.io name at Rust prototype publish time (SPEC-07); prefer `pulseforge-engine` if the bare crate is unavailable.
+Use **typhon** for the project, binary, module path and image. Package names
+on npm and crates.io need a qualified name.

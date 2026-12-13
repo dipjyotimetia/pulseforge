@@ -54,8 +54,8 @@ vuln:
 refserver:
 	go build -o bin/refserver ./cmd/refserver
 
-pulseforge:
-	go build -o bin/pulseforge ./cmd/pulseforge
+typhon:
+	go build -o bin/typhon ./cmd/typhon
 
 gate:
 	chmod +x prototypes/gate/run_gate.sh

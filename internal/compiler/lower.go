@@ -10,12 +10,12 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/contracts"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	pfcel "github.com/dipjyotimetia/typhon/internal/cel"
+	"github.com/dipjyotimetia/typhon/internal/engine/data"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 type builder struct {

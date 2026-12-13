@@ -8,9 +8,9 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/humanize"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/reasons"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
 )
 
 // DefaultApdexT is the APDEX satisfied threshold when Options sets none.
@@ -25,7 +25,7 @@ type Options struct {
 	Title string
 	// Now stamps the report; zero uses the current time.
 	Now time.Time
-	// Version is the pulseforge version rendering the report, shown when
+	// Version is the typhon version rendering the report, shown when
 	// the evidence does not record the one that ran.
 	Version string
 }
@@ -283,7 +283,7 @@ func build(ev *Evidence, opts Options) view {
 		Fleet:     ev.Fleet,
 		Generated: now.UTC().Format("2006-01-02 15:04 UTC"),
 		ApdexT:    fmtMs(float64(opts.ApdexT)),
-		Generator: "PulseForge",
+		Generator: "Typhon",
 	}
 	if opts.Version != "" {
 		v.Generator += " " + opts.Version
@@ -295,9 +295,9 @@ func build(ev *Evidence, opts Options) view {
 		v.PlanName = ev.Plan.GetHeader().GetName()
 	}
 	if v.Title == "" {
-		v.Title = "PulseForge report — " + v.RunID
+		v.Title = "Typhon report — " + v.RunID
 		if v.PlanName != "" {
-			v.Title = "PulseForge report — " + v.PlanName + " — " + v.RunID
+			v.Title = "Typhon report — " + v.PlanName + " — " + v.RunID
 		}
 	}
 	rs := reasons.Compute(reasonInput(ev))

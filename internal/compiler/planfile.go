@@ -9,13 +9,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
 	"google.golang.org/protobuf/proto"
 )
 
 // Load returns the plan for paths: a compiled plan (the protobuf that
-// `pulseforge compile` writes) when paths is that one file, otherwise the compiled scenario YAML. Static
+// `typhon compile` writes) when paths is that one file, otherwise the compiled scenario YAML. Static
 // findings in YAML return a nil plan, the diagnostics and a non-nil error,
 // as Compile does.
 func Load(paths []string, opt Options) (*planv0.Plan, []Diagnostic, error) {
@@ -123,14 +123,14 @@ const MaxPlanBytes = 64 << 20
 func LoadPlanProto(data []byte) (*planv0.Plan, error) {
 	plan := &planv0.Plan{}
 	if err := proto.Unmarshal(data, plan); err != nil {
-		return nil, fmt.Errorf("not a pulseforge plan: %w", err)
+		return nil, fmt.Errorf("not a typhon plan: %w", err)
 	}
 	known := &planv0.Plan{}
 	if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, known); err != nil {
-		return nil, fmt.Errorf("not a pulseforge plan: %w", err)
+		return nil, fmt.Errorf("not a typhon plan: %w", err)
 	}
 	if proto.Size(known) != proto.Size(plan) {
-		return nil, errors.New("plan has fields this build does not know; compile it with the same pulseforge version")
+		return nil, errors.New("plan has fields this build does not know; compile it with the same typhon version")
 	}
 	if plan.Header == nil {
 		plan.Header = &planv0.Header{}

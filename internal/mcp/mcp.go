@@ -14,9 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/compiler"
 )
 
 // Server handles initialize, tools/list, and tools/call on stdio.
@@ -152,7 +152,7 @@ func initializeResult() map[string]any {
 			"tools": map[string]any{},
 		},
 		"serverInfo": map[string]any{
-			"name": "pulseforge",
+			"name": "typhon",
 		},
 	}
 }
@@ -270,7 +270,7 @@ func formatFindings(diags []compiler.Diagnostic, err error) string {
 // compiles, in this process or another, from reading each other's input,
 // and a 0700 directory from mkdtemp cannot be pre-planted with a symlink.
 func writeScenario(src string) (string, func(), error) {
-	dir, err := os.MkdirTemp("", "pulseforge-mcp-*")
+	dir, err := os.MkdirTemp("", "typhon-mcp-*")
 	if err != nil {
 		return "", nil, err
 	}

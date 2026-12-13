@@ -24,15 +24,15 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
-	"github.com/dipjyotimetia/pulseforge/contracts/worker/v0/workerv0connect"
-	"github.com/dipjyotimetia/pulseforge/internal/canonical"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/export"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/execid"
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
+	"github.com/dipjyotimetia/typhon/internal/canonical"
+	"github.com/dipjyotimetia/typhon/internal/engine/data"
+	"github.com/dipjyotimetia/typhon/internal/engine/export"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/execid"
+	"github.com/dipjyotimetia/typhon/internal/logging"
 )
 
 // DialFunc opens a connection for RunWorker. Tests use it with a bufconn listener.
@@ -260,7 +260,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		slog.Uint64("max_arrivals", start.GetMaxArrivals()),
 	)
 
-	outDir, err := os.MkdirTemp("", "pulseforge-worker-*")
+	outDir, err := os.MkdirTemp("", "typhon-worker-*")
 	if err != nil {
 		return fmt.Errorf("controller: temp dir: %w", err)
 	}

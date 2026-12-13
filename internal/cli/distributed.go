@@ -16,33 +16,35 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/compiler"
-	"github.com/dipjyotimetia/pulseforge/internal/controller"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/correlator"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
-	"github.com/dipjyotimetia/pulseforge/internal/execid"
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
-	"github.com/dipjyotimetia/pulseforge/internal/mcp"
-	"github.com/dipjyotimetia/pulseforge/internal/provisioner"
+	"github.com/dipjyotimetia/typhon/internal/envvar"
+
+	"github.com/dipjyotimetia/typhon/internal/compiler"
+	"github.com/dipjyotimetia/typhon/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/engine/correlator"
+	"github.com/dipjyotimetia/typhon/internal/engine/data"
+	"github.com/dipjyotimetia/typhon/internal/engine/report"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/execid"
+	"github.com/dipjyotimetia/typhon/internal/logging"
+	"github.com/dipjyotimetia/typhon/internal/mcp"
+	"github.com/dipjyotimetia/typhon/internal/provisioner"
 	"github.com/spf13/cobra"
 )
 
 // secretEnv names the environment variable that may carry the auth secret, so
 // it need not appear in process arguments or pod specs.
-const secretEnv = "PULSEFORGE_SECRET"
+const secretEnv = "TYPHON_SECRET"
 
 // joinNonceEnv carries the per-run join nonce for the controller.
-const joinNonceEnv = "PULSEFORGE_JOIN_NONCE"
+const joinNonceEnv = "TYPHON_JOIN_NONCE"
 
 // executionEnv carries a strict execution id to the controller and workers.
-const executionEnv = "PULSEFORGE_EXECUTION_ID"
+const executionEnv = "TYPHON_EXECUTION_ID"
 
 // resolveExecution returns the --execution-id flag or its environment
 // variable, checked; empty means the legacy (non-strict) profile.
 func resolveExecution(flag string) (string, error) {
-	id := cmp.Or(flag, os.Getenv(executionEnv))
+	id := cmp.Or(flag, envvar.Get(executionEnv))
 	if id == "" {
 		return "", nil
 	}
@@ -72,7 +74,7 @@ var listenTCP = net.Listen
 
 // tokenEnv carries a pre-issued worker token, so a worker can authenticate
 // without holding the secret that mints operator tokens.
-const tokenEnv = "PULSEFORGE_TOKEN"
+const tokenEnv = "TYPHON_TOKEN"
 
 // engineVersion names this build for the controller's fleet check, so
 // workers from different releases cannot share one run, and for the
@@ -88,7 +90,7 @@ func resolveSecret(flag string) string {
 	if flag != "" {
 		return flag
 	}
-	return os.Getenv(secretEnv)
+	return envvar.Get(secretEnv)
 }
 
 func newController() *cobra.Command {
@@ -132,17 +134,17 @@ checked before the run starts.
 A pause skips arrivals, so a paused run is invalid (paused_arrival_rate)
 unless --allow-pause is set.
 
-Join tokens (pulseforge token --role join) carry an expiry and a nonce;
---join-nonce (or PULSEFORGE_JOIN_NONCE) makes the controller accept only
+Join tokens (typhon token --role join) carry an expiry and a nonce;
+--join-nonce (or TYPHON_JOIN_NONCE) makes the controller accept only
 join tokens minted with that nonce, so a token for an earlier run of the
 same name cannot join this one.
 
---execution-id (or PULSEFORGE_EXECUTION_ID) selects the strict profile: the
+--execution-id (or TYPHON_EXECUTION_ID) selects the strict profile: the
 execution id, not the scenario name, is the run id, and the controller claims
 <evidence-dir>/<execution id> once and for all. It refuses an execution that
 was already admitted there, writes a start intent before any worker may
 start, commits each worker slot's first bundle with a receipt, and publishes
-final.json last. ` + "`pulseforge collect`" + ` reads the result back from that
+final.json last. ` + "`typhon collect`" + ` reads the result back from that
 directory even after this process is gone. Workers must run this build and
 the same data files. See docs/strict-execution.md.
 
@@ -173,7 +175,7 @@ keeps what was committed, and the execution is never run again.`,
 				}
 			}
 			if joinNonce == "" {
-				joinNonce = os.Getenv(joinNonceEnv)
+				joinNonce = envvar.Get(joinNonceEnv)
 			}
 			if joinNonce != "" && !validNonce(joinNonce) {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --join-nonce must be 16-128 characters of [A-Za-z0-9._-]")}
@@ -631,19 +633,19 @@ func newWorker() *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if token == "" {
-				token = os.Getenv(tokenEnv)
+				token = envvar.Get(tokenEnv)
 			}
 			if subject == "" {
-				subject = os.Getenv("PULSEFORGE_SUBJECT")
+				subject = envvar.Get("TYPHON_SUBJECT")
 			}
 			joining := strings.HasPrefix(token, controller.RoleJoin+":")
 			if joining && subject == "" {
-				return &ExitError{Code: 3, Err: fmt.Errorf("worker: a join token needs --subject (or PULSEFORGE_SUBJECT) to name this worker")}
+				return &ExitError{Code: 3, Err: fmt.Errorf("worker: a join token needs --subject (or TYPHON_SUBJECT) to name this worker")}
 			}
 			if token == "" {
 				secret = resolveSecret(secret)
 				if secret == "" || subject == "" {
-					return &ExitError{Code: 3, Err: fmt.Errorf("worker: pass --token (or %s), or --secret (or %s) with --subject (or PULSEFORGE_SUBJECT)", tokenEnv, secretEnv)}
+					return &ExitError{Code: 3, Err: fmt.Errorf("worker: pass --token (or %s), or --secret (or %s) with --subject (or TYPHON_SUBJECT)", tokenEnv, secretEnv)}
 				}
 				if err := controller.CheckSecret(secret); err != nil {
 					return &ExitError{Code: 3, Err: fmt.Errorf("worker: %w", err)}
@@ -684,7 +686,7 @@ func newWorker() *cobra.Command {
 			}
 			// Data files resolve next to the first scenario, as in `run`.
 			base := filepath.Dir(args[0])
-			fileAllows := readAllowFile(filepath.Join(base, ".pulseforge", "allow"))
+			fileAllows := readAllowFile(allowFilePath(base))
 			observe, oerr := obsFlags.observe(otelEP)
 			if oerr != nil {
 				return &ExitError{Code: 3, Err: oerr}
@@ -727,14 +729,14 @@ func newWorker() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&addr, "controller", "127.0.0.1:9090", "controller address: host:port or an http(s):// URL")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret (or set "+secretEnv+"); prefer --token so workers never hold the secret")
-	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set PULSEFORGE_SUBJECT)")
-	cmd.Flags().StringVar(&token, "token", "", "pre-issued worker or join token from `pulseforge token` (or set "+tokenEnv+"); a join token also needs --subject")
+	cmd.Flags().StringVar(&subject, "subject", "", "worker identity subject, unique per worker (or set TYPHON_SUBJECT)")
+	cmd.Flags().StringVar(&token, "token", "", "pre-issued worker or join token from `typhon token` (or set "+tokenEnv+"); a join token also needs --subject")
 	cmd.Flags().StringVar(&metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics while the shard runs")
 	obsFlags.register(cmd, 15*time.Second, false)
 	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port) for this worker's spans and metrics")
 	cmd.Flags().BoolVar(&otelInsecure, "otel-insecure", false, "send OTLP without TLS")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
-	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .pulseforge/allow")
+	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .typhon/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
@@ -763,10 +765,10 @@ func newCorrelator() *cobra.Command {
 			eng := correlator.New()
 			eng.SetMaxQueuedBytes(maxQueued)
 			if corrToken == "" {
-				corrToken = os.Getenv("PULSEFORGE_CORRELATOR_TOKEN")
+				corrToken = envvar.Get("TYPHON_CORRELATOR_TOKEN")
 			}
 			if corrToken == "" && !isLoopback(listen) {
-				return &ExitError{Code: 3, Err: fmt.Errorf("correlator: listening on %s without a token; pass --token (or PULSEFORGE_CORRELATOR_TOKEN), or listen on a loopback address", listen)}
+				return &ExitError{Code: 3, Err: fmt.Errorf("correlator: listening on %s without a token; pass --token (or TYPHON_CORRELATOR_TOKEN), or listen on a loopback address", listen)}
 			}
 			role := &correlator.Role{Eng: eng, N: n, ID: id, Token: corrToken}
 			lis, err := net.Listen("tcp", listen)
@@ -792,7 +794,7 @@ func newCorrelator() *cobra.Command {
 	cmd.Flags().IntVar(&n, "partitions", 1, "partition count")
 	cmd.Flags().IntVar(&id, "id", 0, "this role's partition id")
 	cmd.Flags().Int64Var(&maxQueued, "max-queued-bytes", correlator.DefaultMaxQueuedBytes, "payload bytes held for keys nobody awaits yet; deliveries past it are refused")
-	cmd.Flags().StringVar(&corrToken, "token", "", "bearer token every request must carry (or set PULSEFORGE_CORRELATOR_TOKEN); required unless --listen is loopback")
+	cmd.Flags().StringVar(&corrToken, "token", "", "bearer token every request must carry (or set TYPHON_CORRELATOR_TOKEN); required unless --listen is loopback")
 	return cmd
 }
 
@@ -810,15 +812,15 @@ func newProvision() *cobra.Command {
 		Use:   "provision <scenario...>",
 		Short: "Render Kubernetes manifests for a distributed run",
 		Long: `Render Kubernetes manifests for a distributed run: a ConfigMap with the
-scenario files, a controller Service and Job (pulseforge controller --auto),
+scenario files, a controller Service and Job (typhon controller --auto),
 and a worker Job. Only the controller holds the auth secret. Workers hold a
 join token that can only register workers of this run; each worker gets a
 token of its own back. Create both Secrets first, for example:
 
-  export PULSEFORGE_SECRET=$(openssl rand -hex 32)
-  kubectl create secret generic pulseforge-auth --from-literal=secret=$PULSEFORGE_SECRET
-  kubectl create secret generic pulseforge-<run id>-join \
-    --from-literal=token=$(pulseforge token --role join --subject <run id>)
+  export TYPHON_SECRET=$(openssl rand -hex 32)
+  kubectl create secret generic typhon-auth --from-literal=secret=$TYPHON_SECRET
+  kubectl create secret generic typhon-<run id>-join \
+    --from-literal=token=$(typhon token --role join --subject <run id>)
 
 The run id is the scenario's name: field. A join token expires (24h by
 default; a token from --mint-join-token lasts the run's hardEnd plus 2h when
@@ -828,14 +830,14 @@ only this render's token can join; a file written with --out is then
 created readable by its owner only (also when it replaces an existing
 file).
 
-Object names carry the run id (pulseforge-<run id>-controller and so on), so
+Object names carry the run id (typhon-<run id>-controller and so on), so
 runs can share a namespace. By default a throwaway CA and controller
 certificate are generated into a per-run Secret (the manifest then holds a
 private key; --insecure-plaintext opts out). With --tls-secret, the
-certificate must name pulseforge-<run id>-controller.<namespace>.svc.
+certificate must name typhon-<run id>-controller.<namespace>.svc.
 NetworkPolicies admit only the run's workers (and --metrics-namespace /
 --metrics-pod-labels for scraping). Every object carries the
-pulseforge/run-id label; the cleanup command is printed. Pods run as the image's
+typhon/run-id label; the cleanup command is printed. Pods run as the image's
 nonroot user under the "restricted" Pod Security Standard, a
 PodDisruptionBudget holds off node drains during the run, and finished Jobs
 are removed after a day (controller) or an hour (workers).
@@ -849,7 +851,7 @@ opaque execution id (or --execution-id) names and labels every object
 instead of the scenario name, and is printed before anything is submitted.
 The controller claims the execution on a PersistentVolumeClaim of its own
 (--evidence-size is required) and commits its result there; read it back
-with ` + "`pulseforge collect`" + `, not from the Job's status. The image must be
+with ` + "`typhon collect`" + `, not from the Job's status. The image must be
 pinned by digest. Submit with ` + "`kubectl create -f`" + ` (create-only); the printed
 cleanup spares the claim, and the printed purge deletes it after export. A
 join token's subject is the execution id.`,
@@ -896,7 +898,7 @@ join token's subject is the execution id.`,
 					return &ExitError{Code: 3, Err: fmt.Errorf("provision: %w", err)}
 				}
 				// The nonce binds the token to this render: the controller
-				// Job gets it as PULSEFORGE_JOIN_NONCE, so a join token from
+				// Job gets it as TYPHON_JOIN_NONCE, so a join token from
 				// an earlier run of the same name cannot join.
 				n, err := controller.NewJoinNonce()
 				if err != nil {
@@ -962,13 +964,13 @@ join token's subject is the execution id.`,
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Kubernetes namespace")
 	cmd.Flags().StringVar(&out, "out", "-", "manifest path or - for stdout")
 	cmd.Flags().IntVar(&workers, "workers", 1, "worker replicas")
-	cmd.Flags().StringVar(&secretName, "secret-name", "pulseforge-auth", "existing Secret whose key \"secret\" holds the auth secret")
-	cmd.Flags().StringVar(&joinSecretName, "join-secret-name", "", "Secret whose key \"token\" holds the workers' join token (default pulseforge-<run id>-join)")
+	cmd.Flags().StringVar(&secretName, "secret-name", "typhon-auth", "existing Secret whose key \"secret\" holds the auth secret")
+	cmd.Flags().StringVar(&joinSecretName, "join-secret-name", "", "Secret whose key \"token\" holds the workers' join token (default typhon-<run id>-join)")
 	cmd.Flags().BoolVar(&mintJoin, "mint-join-token", false, "mint the join token with the auth secret and render its Secret (the manifest then holds the token)")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret for --mint-join-token (or set "+secretEnv+"); it is never rendered")
 	cmd.Flags().StringVar(&evidenceClaim, "evidence-claim", "", "PersistentVolumeClaim for controller evidence (default emptyDir)")
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Service and Deployment")
-	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "pulseforge-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
+	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "typhon-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
 	cmd.Flags().BoolVar(&strict, "strict", false, "render a strict execution with a fresh execution id (see docs/strict-execution.md)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "render a strict execution with this id instead of a fresh one")
@@ -1018,7 +1020,7 @@ workers of that run: each worker gets its own token back, so a whole fleet can
 share it without holding the secret. A join token always expires (--ttl,
 default 24h) and carries a per-run nonce: pass --nonce, or one is generated
 and printed on stderr. Start the controller with the same --join-nonce (or
-PULSEFORGE_JOIN_NONCE) so a join token minted for another run of the same
+TYPHON_JOIN_NONCE) so a join token minted for another run of the same
 name cannot join this one.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

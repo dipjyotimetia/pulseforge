@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
-	"github.com/dipjyotimetia/pulseforge/internal/logging"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/logging"
 	"google.golang.org/grpc/status"
 )
 

@@ -19,7 +19,7 @@ package workerv0connect
 import (
 	connect "connectrpc.com/connect/v2"
 	context "context"
-	v0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	v0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	sync "sync"
 )
 

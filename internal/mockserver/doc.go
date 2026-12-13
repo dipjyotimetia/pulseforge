@@ -7,6 +7,6 @@
 // Every request's server-side service time is recorded exactly (HDR, three
 // significant digits) and served at /mock/stats (JSON) and /metrics
 // (Prometheus), so what a load test reports can be checked against what
-// the server actually did. `pulseforge mock-server` runs it; the demo stack
+// the server actually did. `typhon mock-server` runs it; the demo stack
 // in deploy/demo runs it as a container.
 package mockserver

@@ -5,8 +5,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/internal/adapters/grpcstream"
-	refserverv0 "github.com/dipjyotimetia/pulseforge/refserver/gen/v0"
+	"github.com/dipjyotimetia/typhon/internal/adapters/grpcstream"
+	refserverv0 "github.com/dipjyotimetia/typhon/refserver/gen/v0"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/reflection"

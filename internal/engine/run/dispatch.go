@@ -5,8 +5,8 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/dipjyotimetia/pulseforge/internal/engine/record"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 )
 
 // startExecutors starts cfg.Executors goroutines that run arrivals from

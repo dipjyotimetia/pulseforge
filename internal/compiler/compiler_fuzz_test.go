@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
-	pfcel "github.com/dipjyotimetia/pulseforge/internal/cel"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	pfcel "github.com/dipjyotimetia/typhon/internal/cel"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/goccy/go-yaml"
 )
 
@@ -79,7 +79,7 @@ func get(t *testing.T, docs []gdoc, kind, name string) gdoc {
 
 func baseInput() RenderInput {
 	return RenderInput{
-		Image: "ghcr.io/x/pulseforge:1", RunID: "r", Namespace: "load", Workers: 4,
+		Image: "ghcr.io/x/typhon:1", RunID: "r", Namespace: "load", Workers: 4,
 		Plan:      &planv0.Plan{Header: &planv0.Header{HardEndUnixNano: int64(time.Minute)}, Scenarios: []*planv0.Scenario{{InFlightCeiling: 8}}},
 		Scenarios: []ScenarioFile{{Name: "s.yaml", Content: []byte("x: 1\n")}},
 	}
@@ -113,15 +113,15 @@ func TestPDBSelectsOnlyControllerAndWorkers(t *testing.T) {
 	in := baseInput()
 	in.Correlator = true
 	_, docs := renderGeneric(t, in)
-	pdb := get(t, docs, "PodDisruptionBudget", "pulseforge-r-pdb")
+	pdb := get(t, docs, "PodDisruptionBudget", "typhon-r-pdb")
 	sel := at(pdb, "spec", "selector").(map[string]any)
-	for name, want := range map[string]bool{"pulseforge-r-controller": true, "pulseforge-r-worker": true, "pulseforge-r-correlator": false} {
+	for name, want := range map[string]bool{"typhon-r-controller": true, "typhon-r-worker": true, "typhon-r-correlator": false} {
 		labels := at(get(t, docs, "Job", name), "spec", "template", "metadata", "labels").(map[string]any)
 		if got := matches(sel, labels); got != want {
 			t.Fatalf("PDB selects %s = %v, want %v", name, got, want)
 		}
 	}
-	corr := get(t, docs, "Job", "pulseforge-r-correlator")
+	corr := get(t, docs, "Job", "typhon-r-correlator")
 	if d, _ := at(corr, "spec", "activeDeadlineSeconds").(uint64); d == 0 {
 		t.Fatalf("correlator needs a bounded lifetime: %v", at(corr, "spec"))
 	}
@@ -133,11 +133,11 @@ func TestEveryObjectCarriesRunLabel(t *testing.T) {
 	in.Correlator, in.ServiceMonitor, in.EvidenceSize, in.JoinToken = true, true, "2Gi", "join:r:x"
 	m, docs := renderGeneric(t, in)
 	for _, d := range docs {
-		if str(d, "metadata", "labels", "pulseforge/run-id") != "r" {
+		if str(d, "metadata", "labels", "typhon/run-id") != "r" {
 			t.Fatalf("%s %s has no run label", d["kind"], str(d, "metadata", "name"))
 		}
 	}
-	want := "kubectl delete -n load job,service,configmap,secret,poddisruptionbudget,networkpolicy,persistentvolumeclaim,servicemonitor -l pulseforge/run-id=r"
+	want := "kubectl delete -n load job,service,configmap,secret,poddisruptionbudget,networkpolicy,persistentvolumeclaim,servicemonitor -l typhon/run-id=r"
 	if m.Cleanup != want {
 		t.Fatalf("cleanup %q", m.Cleanup)
 	}
@@ -147,7 +147,7 @@ func TestEveryObjectCarriesRunLabel(t *testing.T) {
 	if !bytes.Contains(m.YAML, []byte("kubectl apply --server-side")) {
 		t.Fatal("header must name server-side apply")
 	}
-	pvc := get(t, docs, "PersistentVolumeClaim", "pulseforge-r-evidence")
+	pvc := get(t, docs, "PersistentVolumeClaim", "typhon-r-evidence")
 	if str(pvc, "spec", "resources", "requests", "storage") != "2Gi" {
 		t.Fatalf("pvc %v", pvc)
 	}
@@ -163,7 +163,7 @@ func TestNetworkPolicies(t *testing.T) {
 	in.Correlator = true
 	in.CorrelatorAllowNamespaces = []string{"sut"}
 	_, docs := renderGeneric(t, in)
-	ctrl := get(t, docs, "NetworkPolicy", "pulseforge-r-controller-ingress")
+	ctrl := get(t, docs, "NetworkPolicy", "typhon-r-controller-ingress")
 	if str(ctrl, "spec", "podSelector", "matchLabels", "app.kubernetes.io/component") != "controller" {
 		t.Fatalf("controller policy selector %v", at(ctrl, "spec", "podSelector"))
 	}
@@ -172,17 +172,17 @@ func TestNetworkPolicies(t *testing.T) {
 		t.Fatalf("controller rules %v", rules)
 	}
 	peer := at(rules[0], "from", 0, "podSelector", "matchLabels").(map[string]any)
-	if peer["app.kubernetes.io/component"] != "worker" || peer["pulseforge/run-id"] != "r" || at(rules[0], "from", 0, "namespaceSelector") != nil {
+	if peer["app.kubernetes.io/component"] != "worker" || peer["typhon/run-id"] != "r" || at(rules[0], "from", 0, "namespaceSelector") != nil {
 		t.Fatalf("controller peer %v", rules[0])
 	}
 	if p, _ := at(rules[0], "ports", 0, "port").(uint64); p != controllerPort {
 		t.Fatalf("controller port %v", at(rules[0], "ports"))
 	}
-	w := get(t, docs, "NetworkPolicy", "pulseforge-r-worker-ingress")
+	w := get(t, docs, "NetworkPolicy", "typhon-r-worker-ingress")
 	if r, ok := at(w, "spec", "ingress").([]any); !ok || len(r) != 0 {
 		t.Fatalf("workers must deny all ingress without a scraper: %v", at(w, "spec"))
 	}
-	corr := get(t, docs, "NetworkPolicy", "pulseforge-r-correlator-ingress")
+	corr := get(t, docs, "NetworkPolicy", "typhon-r-correlator-ingress")
 	from := at(corr, "spec", "ingress", 0, "from").([]any)
 	if len(from) != 2 || str(from[1], "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "sut" {
 		t.Fatalf("correlator peers %v", from)
@@ -191,12 +191,12 @@ func TestNetworkPolicies(t *testing.T) {
 	in.MetricsNamespace = "monitoring"
 	in.MetricsPodLabels = map[string]string{"app": "prometheus"}
 	_, docs = renderGeneric(t, in)
-	rules = at(get(t, docs, "NetworkPolicy", "pulseforge-r-controller-ingress"), "spec", "ingress").([]any)
+	rules = at(get(t, docs, "NetworkPolicy", "typhon-r-controller-ingress"), "spec", "ingress").([]any)
 	if len(rules) != 2 || str(rules[1], "from", 0, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != "monitoring" ||
 		str(rules[1], "from", 0, "podSelector", "matchLabels", "app") != "prometheus" {
 		t.Fatalf("scrape rule %v", rules)
 	}
-	wr := at(get(t, docs, "NetworkPolicy", "pulseforge-r-worker-ingress"), "spec", "ingress").([]any)
+	wr := at(get(t, docs, "NetworkPolicy", "typhon-r-worker-ingress"), "spec", "ingress").([]any)
 	if len(wr) != 1 || at(wr[0], "ports", 0, "port") != uint64(workerMetricsPort) {
 		t.Fatalf("worker scrape rule %v", wr)
 	}
@@ -208,16 +208,16 @@ func TestResourceLimits(t *testing.T) {
 	in := baseInput()
 	in.Correlator = true
 	_, docs := renderGeneric(t, in)
-	for _, name := range []string{"pulseforge-r-controller", "pulseforge-r-worker", "pulseforge-r-correlator"} {
+	for _, name := range []string{"typhon-r-controller", "typhon-r-worker", "typhon-r-correlator"} {
 		c := at(get(t, docs, "Job", name), "spec", "template", "spec", "containers", 0)
 		if str(c, "resources", "limits", "cpu") == "" || str(c, "resources", "limits", "memory") == "" {
 			t.Fatalf("%s has no limits: %v", name, at(c, "resources"))
 		}
 	}
-	small := str(get(t, docs, "Job", "pulseforge-r-controller"), "spec", "template", "spec", "containers", 0, "resources", "requests", "memory")
+	small := str(get(t, docs, "Job", "typhon-r-controller"), "spec", "template", "spec", "containers", 0, "resources", "requests", "memory")
 	in.Workers = 100
 	_, docs = renderGeneric(t, in)
-	big := str(get(t, docs, "Job", "pulseforge-r-controller"), "spec", "template", "spec", "containers", 0, "resources", "requests", "memory")
+	big := str(get(t, docs, "Job", "typhon-r-controller"), "spec", "template", "spec", "containers", 0, "resources", "requests", "memory")
 	if small != "384Mi" || big != "3456Mi" {
 		t.Fatalf("controller memory %s (4 workers) %s (100 workers)", small, big)
 	}
@@ -227,7 +227,7 @@ func TestResourceLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, docs = renderGeneric(t, in)
-	wr := at(get(t, docs, "Job", "pulseforge-r-worker"), "spec", "template", "spec", "containers", 0, "resources")
+	wr := at(get(t, docs, "Job", "typhon-r-worker"), "spec", "template", "spec", "containers", 0, "resources")
 	if str(wr, "requests", "cpu") != "1500m" || str(wr, "limits", "memory") != "3Gi" || str(wr, "limits", "cpu") == "" {
 		t.Fatalf("worker overrides %v", wr)
 	}
@@ -240,17 +240,17 @@ func TestResourceLimits(t *testing.T) {
 
 func TestControllerProbesAndPorts(t *testing.T) {
 	_, docs := renderGeneric(t, baseInput())
-	c := at(get(t, docs, "Job", "pulseforge-r-controller"), "spec", "template", "spec", "containers", 0)
+	c := at(get(t, docs, "Job", "typhon-r-controller"), "spec", "template", "spec", "containers", 0)
 	for _, p := range []string{"readinessProbe", "livenessProbe"} {
 		if at(c, p, "tcpSocket", "port") != uint64(controllerPort) {
 			t.Fatalf("%s %v", p, at(c, p))
 		}
 	}
-	w := at(get(t, docs, "Job", "pulseforge-r-worker"), "spec", "template")
+	w := at(get(t, docs, "Job", "typhon-r-worker"), "spec", "template")
 	if str(w, "spec", "containers", 0, "ports", 0, "name") != "metrics" || at(w, "spec", "containers", 0, "ports", 0, "containerPort") != uint64(workerMetricsPort) {
 		t.Fatalf("worker metrics port %v", at(w, "spec", "containers", 0, "ports"))
 	}
-	if str(w, "metadata", "labels", "app.kubernetes.io/name") != "pulseforge" {
+	if str(w, "metadata", "labels", "app.kubernetes.io/name") != "typhon" {
 		t.Fatal("worker pods need the app label")
 	}
 }
@@ -259,7 +259,7 @@ func TestControllerProbesAndPorts(t *testing.T) {
 // for the Service's DNS name, and workers verify against it.
 func TestDefaultTLSSecret(t *testing.T) {
 	m, docs := renderGeneric(t, baseInput())
-	sec := get(t, docs, "Secret", "pulseforge-r-tls")
+	sec := get(t, docs, "Secret", "typhon-r-tls")
 	if sec["type"] != "kubernetes.io/tls" || !m.Sensitive {
 		t.Fatalf("tls secret %v sensitive=%v", sec["type"], m.Sensitive)
 	}
@@ -280,14 +280,14 @@ func TestDefaultTLSSecret(t *testing.T) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
-	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "pulseforge-r-controller.load.svc", Roots: pool}); err != nil {
+	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "typhon-r-controller.load.svc", Roots: pool}); err != nil {
 		t.Fatalf("controller cert: %v", err)
 	}
 	if strings.Contains(str(sec, "stringData", "ca.crt"), "PRIVATE") {
 		t.Fatal("the CA key must not be rendered")
 	}
-	cargs := at(get(t, docs, "Job", "pulseforge-r-controller"), "spec", "template", "spec", "containers", 0, "args").([]any)
-	wargs := at(get(t, docs, "Job", "pulseforge-r-worker"), "spec", "template", "spec", "containers", 0, "args").([]any)
+	cargs := at(get(t, docs, "Job", "typhon-r-controller"), "spec", "template", "spec", "containers", 0, "args").([]any)
+	wargs := at(get(t, docs, "Job", "typhon-r-worker"), "spec", "template", "spec", "containers", 0, "args").([]any)
 	join := func(a []any) string {
 		var s []string
 		for _, v := range a {
@@ -295,7 +295,7 @@ func TestDefaultTLSSecret(t *testing.T) {
 		}
 		return strings.Join(s, " ")
 	}
-	if !strings.Contains(join(cargs), "--tls-cert /etc/pulseforge/tls/tls.crt") || !strings.Contains(join(wargs), "--tls-ca /etc/pulseforge/tls/ca.crt --tls-server-name pulseforge-r-controller.load.svc") {
+	if !strings.Contains(join(cargs), "--tls-cert /etc/typhon/tls/tls.crt") || !strings.Contains(join(wargs), "--tls-ca /etc/typhon/tls/ca.crt --tls-server-name typhon-r-controller.load.svc") {
 		t.Fatalf("args %v / %v", cargs, wargs)
 	}
 	for _, w := range m.Warnings {
@@ -331,7 +331,7 @@ func TestWarnings(t *testing.T) {
 		}
 	}
 	in = baseInput()
-	in.Image = "ghcr.io/x/pulseforge@sha256:" + strings.Repeat("a", 64)
+	in.Image = "ghcr.io/x/typhon@sha256:" + strings.Repeat("a", 64)
 	in.Linger = 10 * time.Minute
 	m, err = RenderManifest(in)
 	if err != nil {
@@ -347,10 +347,10 @@ func TestWarnings(t *testing.T) {
 func TestLinger(t *testing.T) {
 	in := baseInput()
 	_, docs := renderGeneric(t, in)
-	base := at(get(t, docs, "Job", "pulseforge-r-controller"), "spec", "activeDeadlineSeconds").(uint64)
+	base := at(get(t, docs, "Job", "typhon-r-controller"), "spec", "activeDeadlineSeconds").(uint64)
 	in.Linger = 15 * time.Minute
 	_, docs = renderGeneric(t, in)
-	ctrl := get(t, docs, "Job", "pulseforge-r-controller")
+	ctrl := get(t, docs, "Job", "typhon-r-controller")
 	if d := at(ctrl, "spec", "activeDeadlineSeconds").(uint64); d != base+900 {
 		t.Fatalf("deadline %d, want %d", d, base+900)
 	}
@@ -376,14 +376,14 @@ func TestSchedulingAndIdentity(t *testing.T) {
 	in.PriorityClass = "load-high"
 	in.ServiceAccount = "pf-irsa"
 	_, docs := renderGeneric(t, in)
-	for _, name := range []string{"pulseforge-r-controller", "pulseforge-r-worker", "pulseforge-r-correlator"} {
+	for _, name := range []string{"typhon-r-controller", "typhon-r-worker", "typhon-r-correlator"} {
 		ps := at(get(t, docs, "Job", name), "spec", "template", "spec")
 		if str(ps, "nodeSelector", "pool") != "load" || str(ps, "priorityClassName") != "load-high" ||
 			str(ps, "tolerations", 0, "key") != "dedicated" || str(ps, "tolerations", 0, "operator") != "Equal" || str(ps, "tolerations", 0, "effect") != "NoSchedule" {
 			t.Fatalf("%s scheduling %v", name, ps)
 		}
 		sa := str(ps, "serviceAccountName")
-		if (name == "pulseforge-r-worker") != (sa == "pf-irsa") {
+		if (name == "typhon-r-worker") != (sa == "pf-irsa") {
 			t.Fatalf("%s service account %q", name, sa)
 		}
 	}
@@ -400,13 +400,13 @@ func TestServiceMonitor(t *testing.T) {
 	in.ServiceMonitor = true
 	in.MetricsNamespace = "monitoring"
 	_, docs := renderGeneric(t, in)
-	sm := get(t, docs, "ServiceMonitor", "pulseforge-r-metrics")
+	sm := get(t, docs, "ServiceMonitor", "typhon-r-metrics")
 	eps := at(sm, "spec", "endpoints").([]any)
 	if len(eps) != 2 || str(eps[0], "port") != "metrics" || str(eps[1], "scheme") != "https" ||
-		str(eps[1], "tlsConfig", "ca", "secret", "name") != "pulseforge-r-tls" {
+		str(eps[1], "tlsConfig", "ca", "secret", "name") != "typhon-r-tls" {
 		t.Fatalf("endpoints %v", eps)
 	}
-	svc := get(t, docs, "Service", "pulseforge-r-worker-metrics")
+	svc := get(t, docs, "Service", "typhon-r-worker-metrics")
 	if str(svc, "spec", "clusterIP") != "None" || str(svc, "spec", "ports", 0, "name") != "metrics" {
 		t.Fatalf("worker metrics service %v", svc)
 	}

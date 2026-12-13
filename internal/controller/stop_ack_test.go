@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
+	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 )
 
 // ackFor is the run state a heartbeat ack would repeat for worker sub.

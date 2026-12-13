@@ -1,4 +1,4 @@
-# PulseForge architecture
+# Typhon architecture
 
 Condensed architecture for the plan-driven load and journey engine. Normative detail lives in [specs](specs/INDEX.md), [ADRs](adr/), and contract protos.
 
@@ -18,7 +18,7 @@ flowchart LR
   Workers --> Evidence[Evidence_bundle]
 ```
 
-**Standalone mode (M1):** one `pulseforge` binary embeds controller, worker, and correlator with strict import boundaries ([ADR-015](adr/ADR-015.md)).
+**Standalone mode (M1):** one `typhon` binary embeds controller, worker, and correlator with strict import boundaries ([ADR-015](adr/ADR-015.md)).
 
 **Distributed mode (M3+):** controller schedules leased worker pods; correlator may run as a separate role ([ADR-017](adr/ADR-017.md)).
 
@@ -40,10 +40,10 @@ flowchart LR
 | Reports | `internal/engine/summary`, `internal/engine/report` | `summary.json`, JUnit, the end-of-run summary and the HTML report ([reporting.md](reporting.md)) |
 | Evidence bundle | `internal/engine/bundle` | Writes the evidence directory ([SPEC-14](specs/SPEC-14.md)) |
 | Verdict engine | `internal/engine/verdict` | Validity gates and objectives from counters and histograms ([SPEC-14](specs/SPEC-14.md)) |
-| CLI | `internal/cli/` | Every `pulseforge` command: `run`, `local`, `controller`, `worker`, `provision`, `report`, `capacity`, `import`, `mock-server` and the rest ([guide.md](guide.md)) |
+| CLI | `internal/cli/` | Every `typhon` command: `run`, `local`, `controller`, `worker`, `provision`, `report`, `capacity`, `import`, `mock-server` and the rest ([guide.md](guide.md)) |
 | Provisioner | `internal/provisioner/` | Kubernetes manifests/jobs for distributed runs (M3) |
-| refserver | `cmd/refserver`, `internal/refserver` (proto in `refserver/gen/v0`) | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)); `pulseforge demo-server` serves it |
-| Mock server | `internal/mockserver/` | Multi-protocol system under test with server-side truth (`pulseforge mock-server`, [deploy/demo](../deploy/demo/README.md)) |
+| refserver | `cmd/refserver`, `internal/refserver` (proto in `refserver/gen/v0`) | Ground-truth latency HTTP/gRPC target ([SPEC-06](specs/SPEC-06.md)); `typhon demo-server` serves it |
+| Mock server | `internal/mockserver/` | Multi-protocol system under test with server-side truth (`typhon mock-server`, [deploy/demo](../deploy/demo/README.md)) |
 | Contracts | `contracts/` | Plan, Adapter, Evidence, Worker v0 protos + TIMING.md; compatibility rules in [contracts/README.md](../contracts/README.md) |
 | Conformance | `conformance/` | Cross-language contract tests |
 | Plan SDK | `pkg/plan` | Go plan authoring with digest parity (a TypeScript SDK is not started) |
@@ -241,7 +241,7 @@ In a distributed run the controller's `Finish` merges every worker upload into `
 
 **Worker slots and failover.** With `--workers N` the controller holds N slots. A worker that registers takes a free slot; when none is free and the run is still validated, running, or paused, it takes over a slot whose worker's lease has lapsed before that worker uploaded. The slot changes hands only once the lease is past its expiry by the worker's lease-check interval, the `--max-clock-skew` bound and a short stop allowance, so the dead worker has stopped its load before the replacement starts; the worker in turn stops early by the uncertainty of its clock-offset estimate. The new lease gets a higher fencing token, so the dead worker's late upload is rejected, and the replacement receives the run's original start and absolute hard end so it runs only the time that is left. A slot whose worker uploaded is never reassigned. Workers retry registration while the controller is unreachable or every slot is held by a live worker.
 
-**Unattended runs.** `pulseforge controller --auto` waits for every slot to register, starts, waits for the hard end and all uploads (finishing partially after `--finish-grace`), and exits with the fleet verdict code. `pulseforge provision` renders a scenario ConfigMap, a controller Service and Job running `--auto`, and a worker Job whose failed pods are replaced (in a strict execution a worker pod is never retried: `backoffLimit: 0`); the ConfigMap also carries the scenarios' includes and data files at their relative paths. Each worker's identity is its pod name. Only the controller holds the secret; workers hold a join token (role `join`, subject the run id) that may only register, and Register answers it with a worker token for that pod.
+**Unattended runs.** `typhon controller --auto` waits for every slot to register, starts, waits for the hard end and all uploads (finishing partially after `--finish-grace`), and exits with the fleet verdict code. `typhon provision` renders a scenario ConfigMap, a controller Service and Job running `--auto`, and a worker Job whose failed pods are replaced (in a strict execution a worker pod is never retried: `backoffLimit: 0`); the ConfigMap also carries the scenarios' includes and data files at their relative paths. Each worker's identity is its pod name. Only the controller holds the secret; workers hold a join token (role `join`, subject the run id) that may only register, and Register answers it with a worker token for that pod.
 
 **Transport.** The controller serves WorkerControl with ConnectRPC handlers on one HTTP port, so the same endpoint answers Connect, gRPC and gRPC-Web clients (workers use the Connect client over HTTP/2; adapters stay on grpc-go over Unix sockets). The same port serves `GET /api/status` (RunStatus as JSON, viewer or operator token), `GET /metrics` (Prometheus fleet gauges) and a live dashboard at `/`. Operators can also stream status with the `Watch` RPC. WorkerControl is plaintext (HTTP/1.1 and h2c) unless the controller gets `--tls-cert/--tls-key`; `--tls-client-ca` also requires worker certificates (mutual TLS). Bearer tokens are always checked. `provision --tls-secret` mounts a cert-manager style Secret (`tls.crt`, `tls.key`, `ca.crt`) into both Jobs. Uploads may be up to 256 MiB and must be a zip with `counters.pb` at the root. A worker's newer Session stream replaces its older one, and frames a failed send took are redelivered.
 
@@ -268,9 +268,9 @@ import. The generated contract packages under `contracts/` are public too, and
 their import paths are frozen with the v0 wire format.
 
 ```text
-pulseforge/
+typhon/
   cmd/
-    pulseforge/            # the pulseforge binary (every role and command)
+    typhon/            # the typhon binary (every role and command)
     kafka-adapter/         # the Kafka adapter as a standalone sidecar
     refserver/             # ground-truth latency target for the accuracy harness
   pkg/                     # public Go APIs
@@ -281,7 +281,7 @@ pulseforge/
   contracts/               # v0 protos, generated Go, TIMING.md, JSON schemas
     {plan,adapter,worker,evidence}/v0/
   internal/
-    cli/                   # every pulseforge command (cobra)
+    cli/                   # every typhon command (cobra)
     compiler/              # YAML -> Plan protobuf, digest, diagnostics
     controller/            # distributed run manager (WorkerControl, leases)
     provisioner/           # Kubernetes manifests and Jobs
@@ -313,6 +313,6 @@ pulseforge/
 | Language gate | `make gate` | SPEC-07 prototypes |
 | Integration (M1+) | `internal/cli/` end-to-end tests | Scenarios run through the real CLI against local targets |
 | Demo accuracy | `deploy/demo` + `.github/workflows/demo-accuracy.yml` | The Docker demo stack: counts and percentiles against the mock server's record, Prometheus totals against `summary.json` |
-| Distributed (M3+) | `internal/controller/` tests + `pulseforge provision` | Leases, failover, TLS, multi-worker |
+| Distributed (M3+) | `internal/controller/` tests + `typhon provision` | Leases, failover, TLS, multi-worker |
 
 CI runs on every PR ([SPEC-01](specs/SPEC-01.md)): Buf lint (STANDARD and COMMENTS), format and FILE-level breaking checks against the base branch, a generated-code freshness check, unit tests under `-race`, conformance, the accuracy harness, `go vet`, gofmt, staticcheck, govulncheck, cross-platform builds and the container image. Changes to the engine, adapters, CLI or Go modules also run the dockerised demo accuracy check (`deploy/demo`). The contract rules are in [contracts/README.md](../contracts/README.md).

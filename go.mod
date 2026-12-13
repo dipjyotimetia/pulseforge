@@ -1,4 +1,4 @@
-module github.com/dipjyotimetia/pulseforge
+module github.com/dipjyotimetia/typhon
 
 go 1.27.5
 

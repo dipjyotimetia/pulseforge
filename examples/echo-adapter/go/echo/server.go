@@ -1,4 +1,4 @@
-// Package echo implements the pulseforge adapter.v0 echo sidecar on the
+// Package echo implements the typhon adapter.v0 echo sidecar on the
 // adapter SDK: the SDK runs the Execute stream (credits, cancels,
 // deadlines, stats and sessions) and Server runs one operation at a time.
 package echo
@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dipjyotimetia/pulseforge/contracts"
-	adapterv0 "github.com/dipjyotimetia/pulseforge/contracts/adapter/v0"
-	"github.com/dipjyotimetia/pulseforge/pkg/adaptersdk"
+	"github.com/dipjyotimetia/typhon/contracts"
+	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
+	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 	"google.golang.org/grpc"
 )
 
@@ -44,7 +44,7 @@ func (s *Server) Register(r grpc.ServiceRegistrar) {
 
 func (s *Server) Describe(context.Context) (*adapterv0.AdapterDescriptor, error) {
 	return &adapterv0.AdapterDescriptor{
-		Name:            "pulseforge-echo",
+		Name:            "typhon-echo",
 		ContractVersion: contracts.Version,
 		SessionModel:    "none",
 		Kinds: []*adapterv0.OperationKind{

@@ -1,6 +1,6 @@
 package compiler
 
-import planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+import planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 
 func (b *builder) checkFlow() {
 	for _, sc := range b.ranges {

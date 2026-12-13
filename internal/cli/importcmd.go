@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/dipjyotimetia/pulseforge/internal/importer"
+	"github.com/dipjyotimetia/typhon/internal/importer"
 	"github.com/spf13/cobra"
 )
 
@@ -43,7 +43,7 @@ func newImport() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import <" + strings.Join(importFormats, "|") + "> <file>",
 		Short: "Convert a Vegeta target list, k6 script, HAR capture, JMeter .jmx, Postman collection or OpenAPI 3 spec into scenario YAML",
-		Long: `Convert another tool's test into a pulseforge scenario, written to stdout.
+		Long: `Convert another tool's test into a typhon scenario, written to stdout.
 Comments at the top list what could not be translated. Review the result,
 in particular recorded credentials, before running it.`,
 		Args: cobra.ExactArgs(2),
