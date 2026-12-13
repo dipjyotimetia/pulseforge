@@ -18,6 +18,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
 	"google.golang.org/grpc"
 )
 
@@ -26,10 +27,17 @@ const (
 	EnvKafkaBrokers = "PULSEFORGE_KAFKA_BROKERS"
 )
 
-// planKinds returns the kinds the plan's op and stream steps use.
+// planKinds returns the kinds the plan's op and stream steps use on the
+// built-in adapters. Ops on a declared (sidecar) adapter are left out: their
+// kind names are the sidecar's own, and a sidecar's "query" or "publish"
+// must not start the Temporal or Pub/Sub backend.
 func planKinds(plan *planv0.Plan) map[string]bool {
 	out := map[string]bool{}
+	caps := plan.GetCapabilities()
 	for _, st := range plan.GetSteps() {
+		if id := int(st.GetAdapterId()); id < len(caps) && extadapter.IsSidecar(caps[id]) {
+			continue
+		}
 		switch st.GetOpcode() {
 		case planv0.Opcode_OP, planv0.Opcode_STREAM_OPEN, planv0.Opcode_STREAM_SEND, planv0.Opcode_STREAM_RECV, planv0.Opcode_STREAM_CLOSE:
 			out[st.GetKind()] = true
@@ -70,6 +78,8 @@ func adapterOptions(ctx context.Context, cfg Config, name string) (config, secre
 		}
 		for k, v := range c.GetOptions() {
 			switch {
+			case strings.HasPrefix(k, extadapter.ReservedPrefix):
+				// The engine's own (a sidecar's launch spec).
 			case strings.HasPrefix(v, "secret://"):
 				val, err := resolveOptionSecret(ctx, cfg, v)
 				if err != nil {

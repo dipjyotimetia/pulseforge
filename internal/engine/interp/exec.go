@@ -394,6 +394,7 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		SessionKey:   s.sessionKey,
 		OpID:         s.opID,
 		Kind:         step.Kind,
+		AdapterID:    step.GetAdapterId(),
 		Payload:      s.capture,
 		DeadlineMono: deadline,
 		Captures:     s.captureRules(step.CaptureIds),

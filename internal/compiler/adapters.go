@@ -106,9 +106,12 @@ func (b *builder) buildAdapters(doc *yNode) {
 	for _, name := range names {
 		field := "adapters." + name
 		node := n.vals[name]
+		if _, declared := b.sidecars[name]; declared {
+			continue // declareSidecars lowered it
+		}
 		specs, known := adapterOptionKeys[name]
 		if !known {
-			b.diagf(node, "PF009", field, "unknown adapter %q (options exist for http, grpc, grpcstream, websocket, kafka)", name)
+			b.diagf(node, "PF009", field, "unknown adapter %q (options exist for http, grpc, grpcstream, websocket, kafka; declare your own with adapters.%s.sidecar)", name, name)
 			continue
 		}
 		if node == nil || node.kind == yNull {

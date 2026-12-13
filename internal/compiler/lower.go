@@ -41,6 +41,9 @@ type builder struct {
 	checkNames map[string]bool
 	// scenarioNames are the scenarios' names, in plan order.
 	scenarioNames []string
+	// sidecars are the adapters the plan declares (adapters.<name>.sidecar),
+	// by name, with the kinds it declared for each (nil: any kind).
+	sidecars map[string][]string
 }
 
 type emitted struct {
@@ -109,6 +112,9 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b.unknownKeys(doc, "document", topLevelKeys)
 	b.buildHeader(doc)
 	b.buildCapabilities(doc)
+	// Declared adapters become capabilities before any step resolves its
+	// op, so `op: <name>` finds them.
+	b.declareSidecars(doc)
 	// Secrets are declared before the steps that reference them.
 	b.buildSecrets(doc)
 	b.buildScenarios(doc)
@@ -852,6 +858,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 		return
 	}
 	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter, FailureClass: b.opFailureClass(n.get("onError"), field)}
+	b.checkSidecarOp(opName, n.get("kind"), n, field)
 	if k := n.get("kind"); k != nil {
 		s, ok := k.str()
 		if !ok {

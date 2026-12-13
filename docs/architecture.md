@@ -48,6 +48,7 @@ flowchart LR
 | Conformance | `conformance/` | Cross-language contract tests |
 | Plan SDK | `pkg/plan` | Go plan authoring with digest parity (a TypeScript SDK is not started) |
 | Adapter SDK | `pkg/adaptersdk`, `pkg/adapterkit` | Write a Go sidecar adapter; check any adapter against contract v0 |
+| Declared adapters | `internal/extadapter`, `pkg/sqladapter` | Sidecars a plan declares (`adapters.<name>.sidecar`), pinned in adapters.lock and routed by adapter id; a database/sql adapter for any SQL database |
 
 ### Dependency rules (enforced in build)
 
@@ -276,6 +277,7 @@ pulseforge/
     adaptersdk/            # write a sidecar adapter in Go (Serve, Handler)
     adapterkit/            # adapter contract conformance kit for any server
     plan/                  # build plans in Go with the same digest as YAML
+    sqladapter/            # adapter for any database/sql driver (serve it from a small main)
   contracts/               # v0 protos, generated Go, TIMING.md, JSON schemas
     {plan,adapter,worker,evidence}/v0/
   internal/
@@ -292,6 +294,7 @@ pulseforge/
   refserver/gen/v0/        # refserver Echo proto (path frozen by buf breaking)
   conformance/{plan,adapter,evidence}/   # contract conformance suites
   examples/echo-adapter/{go,python}/  # reference sidecar adapters
+  extensions/sql-adapter/          # database/sql adapter (Spanner, PostgreSQL, MySQL), own module
   bench/{accuracy,compare,recorder}/     # accuracy harness, black-box comparisons
   deploy/{demo,grafana,prometheus,k8s}/  # demo stack, dashboard, alert rules
   docs/{adr,specs}/

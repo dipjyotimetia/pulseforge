@@ -167,7 +167,14 @@ against that record. CI runs the same check on every engine change.
   the [adapter contract](contracts/adapter/v0/adapter.proto). In Go,
   [`pkg/adaptersdk`](pkg/adaptersdk/doc.go) handles the stream, credits and
   sessions, and [`pkg/adapterkit`](pkg/adapterkit/kit.go) checks conformance.
-  Reference adapters are in [examples/](examples/README.md).
+  Reference adapters are in [examples/](examples/README.md). Declare one in
+  the scenario under `adapters.<name>.sidecar` and pin its binary in
+  `adapters.lock` ([docs/adapters.md](docs/adapters.md)).
+- **Any database:** [`pkg/sqladapter`](pkg/sqladapter/sqladapter.go) load
+  tests anything with a Go `database/sql` driver;
+  [`extensions/sql-adapter`](extensions/sql-adapter/main.go) builds it with
+  Cloud Spanner, PostgreSQL and MySQL drivers (Cloud SQL, AlloyDB, Aurora,
+  Azure, CockroachDB and more).
 - **Plans in Go:** [`pkg/plan`](pkg/plan/fluent.go) builds the same plan as
   the YAML, with the same digest ([guide](docs/guide.md#building-plans-in-go)).
 - **AI assistants:** `pulseforge mcp` serves validate, compile and digest
@@ -177,11 +184,12 @@ against that record. CI runs the same check on every engine change.
 
 ```text
 cmd/            binaries: pulseforge, kafka-adapter, refserver
-pkg/            public Go APIs: adaptersdk, adapterkit, plan
+pkg/            public Go APIs: adaptersdk, adapterkit, plan, sqladapter
 contracts/      v0 protobuf contracts and their generated Go (frozen on the wire)
 internal/       everything else: cli, compiler, engine, controller, adapters, ...
 conformance/    contract conformance suites
 examples/       reference sidecar adapters
+extensions/     adapters with heavy dependencies, each its own Go module (sql-adapter)
 bench/          accuracy harness and black-box comparisons
 deploy/         demo stack, Grafana dashboard, Prometheus rules, Kubernetes extras
 docs/           guide, architecture, ADRs and specs
@@ -196,6 +204,7 @@ Details in [docs/architecture.md](docs/architecture.md#repository-layout).
 | User guide | [docs/guide.md](docs/guide.md) |
 | Reports, dashboards, Grafana | [docs/reporting.md](docs/reporting.md) |
 | Metrics, remote-write, OTLP | [docs/observability.md](docs/observability.md) |
+| Your own adapters (databases, cloud SDKs) | [docs/adapters.md](docs/adapters.md) |
 | What each adapter measures | [docs/observability-adapters.md](docs/observability-adapters.md) |
 | Structured logs | [docs/logging.md](docs/logging.md) |
 | Grafana dashboard | [deploy/grafana](deploy/grafana/README.md) |

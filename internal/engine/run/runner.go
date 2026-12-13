@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strconv"
@@ -49,6 +50,9 @@ type runner struct {
 	schedCtx context.Context
 	// adapterTimeouts holds each capability's defaultTimeout, by adapter id.
 	adapterTimeouts []time.Duration
+	// sidecarEvidence describes the plan's declared adapters for
+	// adapters.json: binary, digest, socket and the kinds they offered.
+	sidecarEvidence map[string]any
 
 	wallStart   time.Time
 	hard        time.Duration
@@ -328,11 +332,13 @@ func (r *runner) startAdapters() error {
 	// Shut the host down before the in-process Kafka server stops, so the
 	// Shutdown RPC reaches it and its broker clients close.
 	var stopKafka func()
+	sidecars := &sidecarSet{cleanup: func() {}}
 	r.onTeardown(func(ctx context.Context) {
 		_ = h.Shutdown(ctx)
 		if stopKafka != nil {
 			stopKafka()
 		}
+		sidecars.cleanup()
 	})
 
 	ports := make(map[string]port.AdapterPort, len(adapterNames)+1)
@@ -346,6 +352,14 @@ func (r *runner) startAdapters() error {
 	if cfg.replacePorts != nil {
 		cfg.replacePorts(ports)
 	}
+	// Adapters the plan declares (adapters.<name>.sidecar), started before
+	// any load so a missing binary or kind stops the run up front.
+	started, err := startSidecars(r.ctx, cfg, h)
+	if err != nil {
+		return err
+	}
+	sidecars = started
+	r.sidecarEvidence = sidecars.evidence
 	prep := map[string]string{
 		"allow_hosts": strings.Join(allowList(r.allow), ","),
 		"lab":         fmt.Sprintf("%t", cfg.Lab),
@@ -367,6 +381,7 @@ func (r *runner) startAdapters() error {
 		extraPrep["kafka"] = kprep
 	}
 	r.adapter = newMarkingPort(cfg.RunID, ports, kafkaPort)
+	r.adapter.byAdapter = sidecars.byID
 	// A journey's per-session state ends with the journey: the HTTP
 	// adapter's cookie jar and any WebSocket connections. Without this the
 	// HTTP adapter kept one cookie jar per journey for the life of the run,
@@ -386,6 +401,7 @@ func (r *runner) startAdapters() error {
 	// Each adapter gets the run's settings plus the plan's adapters.<name>
 	// options (TLS, HTTP/2, timeouts, limits, brokers).
 	ports["kafka"] = kafkaPort
+	maps.Copy(ports, sidecars.ports)
 	return prepareAdapters(r.ctx, cfg, ports, prep, extraPrep)
 }
 

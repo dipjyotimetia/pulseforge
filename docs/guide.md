@@ -301,6 +301,26 @@ until `ws_close` or the end of the journey:
 `rtt`. `ws_send` takes `binary: true` or `message_b64` for binary frames;
 binary messages are captured base64-encoded with `body_encoding: base64`.
 
+### Your own adapters: databases, cloud SDKs, any protocol
+
+Anything not listed above is an adapter you declare in the scenario, a
+sidecar in any language that the run starts and routes ops to:
+
+<!-- fragment -->
+```yaml
+adapters:
+  orders-db:
+    sidecar: {command: [./bin/pulseforge-sql]}   # pinned in adapters.lock
+    kinds: [query, exec, tx]
+    options: {driver: spanner, dsn: 'secret://env/ORDERS_DSN'}
+```
+
+Ops then use `op: orders-db, kind: query, payload: {sql: ..., args: ...}`.
+A ready-made adapter for any `database/sql` driver (Spanner, PostgreSQL,
+MySQL and their managed versions on every cloud) is in
+`extensions/sql-adapter`. See [adapters.md](adapters.md) for declaring,
+pinning and writing adapters.
+
 ### Adapter options and TLS
 
 The `adapters` block sets per-protocol options. Each protocol takes a `tls`

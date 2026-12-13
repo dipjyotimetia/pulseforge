@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
@@ -144,8 +145,16 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files 
 		Objectives:  report.Objectives,
 		Environment: map[string]any{"go": "standalone", "hard_end_unix_nano": r.hardEndUnix},
 		Shards:      map[string]any{"shard": cfg.ShardID, "count": cfg.ShardCount},
-		Adapters:    map[string]any{"http": "builtin", "grpc": "builtin"},
+		Adapters:    r.adapterEvidence(),
 		Samples:     []string{},
 		Ambiguous:   []string{},
 	}
+}
+
+// adapterEvidence is adapters.json: the in-process adapters and every
+// adapter the plan declared, with the binary digest it ran.
+func (r *runner) adapterEvidence() map[string]any {
+	out := map[string]any{"http": "builtin", "grpc": "builtin"}
+	maps.Copy(out, r.sidecarEvidence)
+	return out
 }

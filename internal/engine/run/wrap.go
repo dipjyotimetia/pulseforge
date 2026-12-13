@@ -25,9 +25,13 @@ type markingPort struct {
 	inner  port.AdapterPort
 	grpc   port.AdapterPort
 	byKind map[string]port.AdapterPort
-	runID  string
-	nonce  string
-	seq    atomic.Uint64
+	// byAdapter routes ops on plan-declared (sidecar) adapters by the
+	// step's adapter id, ahead of any kind. Their payloads are passed as
+	// written: no Idempotency-Key header is added.
+	byAdapter map[uint32]port.AdapterPort
+	runID     string
+	nonce     string
+	seq       atomic.Uint64
 	// obs counts in-flight ops and opens request spans (observe.go).
 	obs *observer
 }
@@ -77,6 +81,9 @@ func (m *markingPort) ports() []port.AdapterPort {
 	for _, p := range m.byKind {
 		add(p)
 	}
+	for _, p := range m.byAdapter {
+		add(p)
+	}
 	return out
 }
 
@@ -111,8 +118,12 @@ func (m *markingPort) CloseSession(ctx context.Context, key string) error {
 func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
 	ctx, done := m.obs.request(ctx, req.Kind)
 	req.Trace = pfotel.Inject(req.Trace, ctx)
-	req.Payload = decorate(req.Payload, m.key())
-	out, err := m.pick(req.Kind).Execute(ctx, req)
+	p := m.byAdapter[req.AdapterID]
+	if p == nil {
+		req.Payload = decorate(req.Payload, m.key())
+		p = m.pick(req.Kind)
+	}
+	out, err := p.Execute(ctx, req)
 	done(out, err)
 	return out, err
 }
@@ -120,8 +131,12 @@ func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*ad
 func (m *markingPort) Stream(ctx context.Context, op planv0.Opcode, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
 	ctx, done := m.obs.request(ctx, req.Kind)
 	req.Trace = pfotel.Inject(req.Trace, ctx)
-	req.Payload = decorate(req.Payload, m.key())
-	out, err := m.pick(req.Kind).Stream(ctx, op, req)
+	p := m.byAdapter[req.AdapterID]
+	if p == nil {
+		req.Payload = decorate(req.Payload, m.key())
+		p = m.pick(req.Kind)
+	}
+	out, err := p.Stream(ctx, op, req)
 	done(out, err)
 	return out, err
 }

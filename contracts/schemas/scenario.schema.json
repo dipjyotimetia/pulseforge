@@ -51,8 +51,36 @@
     },
     "adapters": {
       "type": "object",
-      "description": "Per-adapter options (http, grpc, grpcstream, websocket, kafka), each with an optional tls block. See docs/guide.md.",
-      "additionalProperties": { "type": "object" }
+      "description": "Per-adapter options (http, grpc, grpcstream, websocket, kafka), each with an optional tls block, or an adapter of your own declared with a sidecar block. See docs/guide.md and docs/adapters.md.",
+      "additionalProperties": {
+        "type": "object",
+        "if": { "required": ["sidecar"] },
+        "then": {
+          "additionalProperties": false,
+          "properties": {
+            "sidecar": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "command": {
+                  "oneOf": [
+                    { "type": "string" },
+                    { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                  ]
+                },
+                "socket": { "type": "string" }
+              },
+              "oneOf": [{ "required": ["command"] }, { "required": ["socket"] }]
+            },
+            "kinds": { "type": "array", "items": { "type": "string" } },
+            "defaultTimeout": { "type": "string" },
+            "options": {
+              "type": "object",
+              "additionalProperties": { "type": ["string", "number", "boolean"] }
+            }
+          }
+        }
+      }
     }
   },
   "required": ["scenarios"],

@@ -9,9 +9,12 @@ import (
 
 // ExecuteRequest is one adapter operation issued by the interpreter.
 type ExecuteRequest struct {
-	SessionKey   string
-	OpID         uint64
-	Kind         string
+	SessionKey string
+	OpID       uint64
+	Kind       string
+	// AdapterID is the step's adapter_id: the index of its capability.
+	// Ops on a plan-declared (sidecar) adapter are routed by it.
+	AdapterID    uint32
 	Payload      []byte
 	DeadlineMono int64
 	Captures     []*adapterv0.CaptureRule

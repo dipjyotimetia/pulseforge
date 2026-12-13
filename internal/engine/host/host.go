@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -186,6 +187,25 @@ func (h *Host) Port(name string) (port.AdapterPort, error) {
 		return nil, fmt.Errorf("adapter %q %w", name, ErrNotRegistered)
 	}
 	return a, nil
+}
+
+// Kinds returns the op kinds a sidecar adapter's Describe offered. A
+// built-in adapter, or an unknown name, reports false.
+func (h *Host) Kinds(name string) ([]string, bool) {
+	h.mu.Lock()
+	a := h.adapters[name]
+	h.mu.Unlock()
+	if a == nil || a.builtin != nil {
+		return nil, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, 0, len(a.shapes))
+	for k := range a.shapes {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out, true
 }
 
 // Healthy reports whether name is registered and currently usable.
