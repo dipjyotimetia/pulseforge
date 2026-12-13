@@ -353,6 +353,10 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		AllowHighLoad:  start.GetMaxArrivals() > 0,
 		HardEnd:        hard,
 		HardEndUnix:    toLocalClock(start.GetHardEndUnixNano(), offset),
+		// The hard end stops new arrivals; journeys in flight then get the
+		// plan's graceful stop, which the controller waits out before it
+		// expects uploads.
+		GraceAfterHardEnd: true,
 		// A worker that starts late (a replacement after failover) picks
 		// the profile up where the fleet is now, instead of replaying it
 		// from the first stage.

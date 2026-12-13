@@ -34,6 +34,8 @@ type Session struct {
 	secrets    map[string]string
 	// opTimeout bounds op steps that set no timeout (0: none).
 	opTimeout time.Duration
+	// adapterTimeouts is Request.AdapterOpTimeouts.
+	adapterTimeouts []time.Duration
 
 	seed     int64
 	shard    int64
@@ -165,6 +167,7 @@ func (s *Session) detach() {
 	s.sessionKey = ""
 	s.secrets = nil
 	s.opTimeout = 0
+	s.adapterTimeouts = nil
 	s.seed = 0
 	s.shard = 0
 	s.arrival = 0

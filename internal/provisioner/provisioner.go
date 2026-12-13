@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	engine "github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/execid"
 	"github.com/goccy/go-yaml"
 )
@@ -359,7 +360,7 @@ type run struct {
 	cmName     string
 	ctrlName   string
 	workerName string
-	deadline   int64 // activeDeadlineSeconds of every Job
+	deadline   int64 // activeDeadlineSeconds of every Job: hard end, graceful stop, slack
 }
 
 func newRun(in RenderInput) (*run, error) {
@@ -391,7 +392,7 @@ func newRun(in RenderInput) (*run, error) {
 		cmName:     scopedName(id, "scenarios"),
 		ctrlName:   scopedName(id, "controller"),
 		workerName: scopedName(id, "worker"),
-		deadline:   int64((hardEnd(in.Plan) + deadlineSlack + in.Linger) / time.Second),
+		deadline:   int64((hardEnd(in.Plan) + engine.PlanGracefulStop(in.Plan) + deadlineSlack + in.Linger) / time.Second),
 	}, nil
 }
 

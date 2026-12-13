@@ -71,8 +71,28 @@
         "name": { "type": "string" },
         "workload": {
           "type": "string",
-          "pattern": "^(constant:[0-9]+/s|poisson:[0-9]+/s|ramp:[0-9]+-[0-9]+/s|closed:[0-9]+)(,weight=[0-9]+)?$"
+          "description": "constant:N/s, poisson:N/s, ramp:A-B/s, stages:..., vus:N[,think=DUR] or vustages:..., with options such as ,weight=N and ,gracefulStop=DUR. The stages and users keys are the readable forms."
         },
+        "stages": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Open-loop rate stages, e.g. {duration: 30s, target: 100/s}.",
+          "items": { "$ref": "#/$defs/stage" }
+        },
+        "startRate": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?/s$", "description": "Rate the first stage ramps from (default 0/s)." },
+        "users": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Closed-loop users: {count, rampUp, think} or {start, think, stages}.",
+          "properties": {
+            "count": { "type": "integer", "minimum": 1 },
+            "rampUp": { "type": "string" },
+            "think": { "type": "string" },
+            "start": { "type": "integer", "minimum": 0 },
+            "stages": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/stage" } }
+          }
+        },
+        "gracefulStop": { "type": ["string", "integer"], "description": "How long journeys in flight when the schedule ends may finish (default 30s)." },
         "overload": { "enum": ["Drop", "Queue", "Abort"] },
         "slots": { "type": "integer", "minimum": 0 },
         "inFlight": { "type": "integer", "minimum": 0 },
@@ -83,6 +103,15 @@
           "minItems": 1,
           "items": { "$ref": "#/$defs/step" }
         }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration", "target"],
+      "properties": {
+        "duration": { "type": "string" },
+        "target": { "type": ["string", "integer"] }
       }
     },
     "metric": {
@@ -99,10 +128,10 @@
       "additionalProperties": false,
       "required": ["metric"],
       "properties": {
-        "metric": { "type": "integer", "minimum": 0 },
+        "metric": { "type": ["integer", "string"], "description": "Index into metrics, or checks / checks.<name>." },
         "statistic": { "type": "string" },
         "comparison": { "type": "string" },
-        "limit": { "type": "number" },
+        "limit": { "type": ["number", "string"], "description": "A number, a duration (250ms) or a percentage (1%)." },
         "window": { "type": "string" }
       }
     },
@@ -124,6 +153,17 @@
         "teardown": { "type": "array", "items": { "type": "string" } },
         "sessionInit": { "type": "array", "items": { "type": "string" } }
       }
+    },
+    "checkItem": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["expr"],
+          "properties": { "name": { "type": "string" }, "expr": { "type": "string" } }
+        }
+      ]
     },
     "capture": {
       "type": "object",
@@ -150,8 +190,18 @@
             "url": { "type": "string" },
             "payload": { "type": "object", "description": "Extra request fields for the adapter (kafka topic/value, websocket subprotocols/count/match)." },
             "timeout": { "type": ["string", "integer"] },
-            "captures": { "type": "array", "items": { "$ref": "#/$defs/capture" } }
+            "captures": { "type": "array", "items": { "$ref": "#/$defs/capture" } },
+            "method": { "type": "string" },
+            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+            "body": { "type": "string" },
+            "expectStatus": { "type": "array", "items": { "type": "integer" } },
+            "onError": { "enum": ["continue"] },
+            "checks": { "type": "array", "items": { "$ref": "#/$defs/checkItem" } }
           }
+        },
+        {
+          "required": ["check"],
+          "properties": { "check": { "type": "string" } }
         },
         {
           "required": ["set"],

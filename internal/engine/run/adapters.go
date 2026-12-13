@@ -250,3 +250,26 @@ func requireRealBackend(name, env string, used, real, lab bool, warn io.Writer) 
 	}
 	return nil
 }
+
+// adapterOpTimeouts reads each capability's default_timeout option (an
+// adapter's defaultTimeout in YAML), indexed like Step.adapter_id. Op steps
+// of that adapter without a timeout of their own get it instead of the
+// run's default op timeout. A plan that sets none returns nil.
+func adapterOpTimeouts(plan *planv0.Plan) []time.Duration {
+	var out []time.Duration
+	for i, c := range plan.GetCapabilities() {
+		raw := c.GetOptions()["default_timeout"]
+		if raw == "" {
+			continue
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			continue
+		}
+		if out == nil {
+			out = make([]time.Duration, len(plan.GetCapabilities()))
+		}
+		out[i] = d
+	}
+	return out
+}

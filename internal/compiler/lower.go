@@ -129,6 +129,14 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	return b.plan, nil
 }
 
+// scenarioKeys are the keys a scenario mapping may hold.
+var scenarioKeys = map[string]bool{
+	"name": true, "workload": true, "overload": true, "slots": true,
+	"inFlight": true, "phases": true, "entry": true, "steps": true,
+	"stages": true, "startRate": true, "users": true,
+	"gracefulStop": true,
+}
+
 var topLevelKeys = map[string]bool{
 	"name": true, "seed": true, "hardEnd": true, "includes": true,
 	"allowHosts": true, "labelCardinality": true, "capabilities": true,
@@ -295,12 +303,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 		b.diagf(n, "PF009", "scenarios", "scenarios must be a sequence")
 		return
 	}
-	allowed := map[string]bool{
-		"name": true, "workload": true, "overload": true, "slots": true,
-		"inFlight": true, "phases": true, "entry": true, "steps": true,
-		"stages": true, "startRate": true, "users": true,
-		"gracefulStop": true,
-	}
+	allowed := scenarioKeys
 	seen := map[string]bool{}
 	for i, item := range n.items {
 		field := fmt.Sprintf("scenarios[%d]", i)

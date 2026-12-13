@@ -129,6 +129,10 @@ type Request struct {
 	// journey until the run is cut. Zero selects DefaultOpTimeout; a
 	// negative value leaves such ops unbounded. Stream steps are exempt.
 	OpTimeout time.Duration
+	// AdapterOpTimeouts, indexed by Step.adapter_id, overrides OpTimeout
+	// for op steps of that capability without a timeout of their own: an
+	// adapter's defaultTimeout option. Zero entries keep OpTimeout.
+	AdapterOpTimeouts []time.Duration
 }
 
 // DefaultOpTimeout is the per-op timeout for op steps without one.

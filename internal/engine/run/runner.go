@@ -47,6 +47,8 @@ type runner struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	schedCtx context.Context
+	// adapterTimeouts holds each capability's defaultTimeout, by adapter id.
+	adapterTimeouts []time.Duration
 
 	wallStart   time.Time
 	hard        time.Duration
@@ -260,6 +262,7 @@ func (r *runner) setup() error {
 	r.live = newLiveWindow()
 	r.scenNames = scenarioNames(cfg.Plan)
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
+	r.adapterTimeouts = adapterOpTimeouts(cfg.Plan)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil
 }
@@ -434,7 +437,13 @@ func (r *runner) startTelemetry() error {
 		return err
 	}
 	r.pipe = pipe
-	r.onTeardown(func(ctx context.Context) { _ = pipe.Shutdown(ctx) })
+	r.onTeardown(func(ctx context.Context) {
+		// Shutdown flushes the last export interval; a collector that is
+		// down or slow loses it, which the run must say rather than drop.
+		if err := pipe.Shutdown(ctx); err != nil && cfg.Status != nil {
+			fmt.Fprintf(cfg.Status, "warning: OTLP: the final export failed, the last interval of metrics and spans did not reach the collector: %v\n", err)
+		}
+	})
 	r.obs.attach(pipe, r.rec)
 	r.adapter.obs = r.obs
 	return nil

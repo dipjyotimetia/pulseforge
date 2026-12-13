@@ -13,7 +13,6 @@ import (
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/controller"
-	"github.com/dipjyotimetia/pulseforge/internal/engine/report"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 )
 
@@ -53,7 +52,7 @@ func checkLeaseTTL(ttl time.Duration) error {
 // `run`, out must be empty or new, or with force hold an earlier run's
 // evidence, which the copy then replaces whole; callers check that with
 // checkFleetOutDir before the run starts, and it is checked again here.
-func fleetOutputs(errOut io.Writer, mgr *controller.Manager, plan *planv0.Plan, sum run.Summary, out string, force bool, htmlPath, histDir string) error {
+func fleetOutputs(errOut io.Writer, mgr *controller.Manager, plan *planv0.Plan, sum run.Summary, out string, force bool, htmlPath, histDir string, apdexT time.Duration) error {
 	merged := mgr.MergedDir()
 	if out != "" && merged != "" {
 		if err := checkFleetOutDir(out, force); err != nil {
@@ -68,7 +67,7 @@ func fleetOutputs(errOut io.Writer, mgr *controller.Manager, plan *planv0.Plan, 
 		if merged == "" {
 			return errors.New("--html: the run has no merged evidence directory")
 		}
-		if err := writeHTMLReport(merged, htmlPath, report.DefaultApdexT); err != nil {
+		if err := writeHTMLReport(merged, htmlPath, apdexT); err != nil {
 			return err
 		}
 	}

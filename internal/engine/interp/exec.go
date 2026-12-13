@@ -83,6 +83,7 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	} else if s.opTimeout < 0 {
 		s.opTimeout = 0
 	}
+	s.adapterTimeouts = req.AdapterOpTimeouts
 	s.seed = req.Seed
 	s.shard = req.Shard
 	s.arrival = req.ArrivalIndex
@@ -364,8 +365,15 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 	// journey (and its executor) until the run is cut. Stream steps keep
 	// their own semantics: a stream may legitimately stay open.
 	timeout := step.TimeoutNano
-	if timeout <= 0 && !stream && s.opTimeout > 0 {
-		timeout = int64(s.opTimeout)
+	if timeout <= 0 && !stream {
+		// The adapter's defaultTimeout, when the plan sets one, else the
+		// session default. The adapters only apply their own default when
+		// the op has no deadline, which this one always has.
+		if id := int(step.GetAdapterId()); id < len(s.adapterTimeouts) && s.adapterTimeouts[id] > 0 {
+			timeout = int64(s.adapterTimeouts[id])
+		} else if s.opTimeout > 0 {
+			timeout = int64(s.opTimeout)
+		}
 	}
 	var deadline int64
 	if timeout > 0 && s.clock != nil {
@@ -532,6 +540,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.sessionKey = s.sessionKey
 	child.secrets = s.secrets
 	child.opTimeout = s.opTimeout
+	child.adapterTimeouts = s.adapterTimeouts
 	child.seed = s.seed
 	child.shard = s.shard
 	child.arrival = s.arrival

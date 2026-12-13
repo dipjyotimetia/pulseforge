@@ -20,6 +20,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/controller"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/correlator"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/report"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/execid"
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
@@ -97,7 +98,7 @@ func newController() *cobra.Command {
 	var maxVU, maxArrivals uint64
 	var maxSkew time.Duration
 	var allowHigh bool
-	var maxDur, registerTimeout, finishGrace time.Duration
+	var maxDur, registerTimeout, finishGrace, apdexT time.Duration
 	var linger time.Duration
 	var auto bool
 	var leaseTTL time.Duration
@@ -306,7 +307,7 @@ keeps what was committed, and the execution is never run again.`,
 				return &ExitError{Code: 2, Err: fmt.Errorf("controller: run ended in phase %s without a verdict", ph)}
 			}
 			if sum, ok := fleetSummary(mgr, runID); ok {
-				if err := fleetOutputs(cmd.ErrOrStderr(), mgr, plan, sum, outDir, force, htmlPath, ""); err != nil {
+				if err := fleetOutputs(cmd.ErrOrStderr(), mgr, plan, sum, outDir, force, htmlPath, "", apdexT); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "controller: %v\n", err)
 					// As local: a missing --html or --out fails a passing
 					// run; a worse verdict keeps its own exit code.
@@ -335,6 +336,7 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().BoolVar(&allowPause, "allow-pause", false, "let a run that was paused pass (by default skipped paused arrivals make it invalid)")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report of the merged evidence")
+	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")
 	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")
 	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
 	cmd.Flags().DurationVar(&maxSkew, "max-clock-skew", 0, "mark the fleet verdict invalid when a worker's clock offset is uncertain by more than this (0 only records it in fleet.json)")
@@ -619,7 +621,7 @@ func newWorker() *cobra.Command {
 	var shard, count uint32
 	var allows []string
 	var duration time.Duration
-	var allowHigh bool
+	var allowHigh, lab bool
 	var executionID string
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
@@ -709,6 +711,7 @@ func newWorker() *cobra.Command {
 				if allowHigh {
 					c.AllowHighLoad = true
 				}
+				c.Lab = lab
 				if metricsAt != "" || executors > 0 {
 					c.Status = cmd.ErrOrStderr()
 				}
@@ -732,6 +735,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .pulseforge/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")
+	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
 	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")

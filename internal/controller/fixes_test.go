@@ -168,19 +168,43 @@ func TestNoExpectedCountAdmitsOneWorker(t *testing.T) {
 func TestPausedArrivalsInvalidateFleet(t *testing.T) {
 	counters := map[string]uint64{"scheduled": 90, "paused": 10}
 	rep := verdict.Report{}
-	pausedValidity(&rep, counters, false)
+	pausedValidity(&rep, counters, true, false)
 	if !rep.Invalid || rep.ExitCode != 2 || len(rep.Validity) != 1 || rep.Validity[0].Signal != "paused_arrival_rate" || rep.Validity[0].Observed != 0.1 {
 		t.Fatalf("paused run %+v", rep)
 	}
 	rep = verdict.Report{}
-	pausedValidity(&rep, counters, true)
+	pausedValidity(&rep, counters, true, true)
 	if rep.Invalid || rep.ExitCode != 0 || !rep.Validity[0].Passed {
 		t.Fatalf("allowed pause %+v", rep)
 	}
 	rep = verdict.Report{}
-	pausedValidity(&rep, map[string]uint64{"scheduled": 10}, false)
+	pausedValidity(&rep, map[string]uint64{"scheduled": 10}, false, false)
 	if rep.Invalid || !rep.Validity[0].Passed {
 		t.Fatalf("unpaused run %+v", rep)
+	}
+}
+
+// A closed-loop (vus) run skips iterations while paused, never arrivals, so
+// "paused" stays 0. The pause must still invalidate the fleet: from the
+// users' vu_paused_nano, and from the controller's own record of the pause.
+func TestPausedClosedLoopRunInvalidatesFleet(t *testing.T) {
+	for name, tc := range map[string]struct {
+		counters  map[string]uint64
+		wasPaused bool
+	}{
+		"users counted the pause":   {map[string]uint64{"vu_iterations": 300, "vu_paused_nano": uint64(time.Second)}, false},
+		"controller paused the run": {map[string]uint64{"vu_iterations": 300}, true},
+	} {
+		rep := verdict.Report{}
+		pausedValidity(&rep, tc.counters, tc.wasPaused, false)
+		if !rep.Invalid || rep.ExitCode != 2 || rep.Validity[0].Passed {
+			t.Fatalf("%s: paused vus run passed: %+v", name, rep)
+		}
+		rep = verdict.Report{}
+		pausedValidity(&rep, tc.counters, tc.wasPaused, true)
+		if rep.Invalid || !rep.Validity[0].Passed {
+			t.Fatalf("%s: --allow-pause run invalid: %+v", name, rep)
+		}
 	}
 }
 

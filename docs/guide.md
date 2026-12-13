@@ -422,12 +422,17 @@ At `hardEnd` no new arrival or user iteration starts. Journeys in flight
 per scenario with `gracefulStop: 10s` (the run uses the largest) or for the
 run with `run --graceful-stop 10s` (`0s` cancels at once). When it expires,
 journeys still running are counted as `interrupted` and queued arrivals that
-never started as missed (`missed_arrival.hard_end`). In a distributed run the
-controller's hard end is an absolute safety deadline and the graceful stop
-never extends past it.
+never started as missed (`missed_arrival.hard_end`). A distributed run
+(`controller`, `worker`, `local`) behaves the same: workers stop new arrivals
+at the fleet's hard end, journeys in flight get the plan's graceful stop, and
+the controller waits that long after the hard end before it expects uploads.
+Only an absolute plan hard end (a Unix-nanosecond `hardEnd`) leaves no graceful
+stop.
 
-An op step without a `timeout` gets a default of 60s, so a target that
-never answers fails the op as `timeout` instead of holding the journey.
+An op step without a `timeout` gets its adapter's `defaultTimeout` when the
+plan sets one (`adapters.http.defaultTimeout`, and so on), else 60s, so a
+target that never answers fails the op as `timeout` instead of holding the
+journey.
 
 Under `overload: Queue`, an arrival that has to wait for the `inFlight`
 ceiling is sent late and counted in `in_flight_ceiling_hit` (a validity
@@ -631,9 +636,10 @@ within a heartbeat.
 
 A worker's lease lasts `--lease-ttl` after its last heartbeat (default:
 three heartbeats, at least 5s); then its slot fails over and the verdict is
-invalid. `--workers` must be at least 1. Pausing skips arrivals, so a run
-that was paused is invalid (`paused_arrival_rate`) unless the controller
-runs with `--allow-pause`. SIGINT/SIGTERM stops the load, merges the
+invalid. `--workers` must be at least 1. Pausing skips arrivals (and
+closed-loop users' iterations, counted as `vu_paused_nano`), so a run that was
+paused is invalid (`paused_arrival_rate`) unless the controller runs with
+`--allow-pause`. SIGINT/SIGTERM stops the load, merges the
 uploads and exits 2; interactive input that ends while the run is live
 aborts it. `--gate`, `--html` and `--out` apply to the merged evidence;
 `--out` must be empty or new unless `--force` replaces an earlier run's

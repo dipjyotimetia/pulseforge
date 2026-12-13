@@ -286,6 +286,7 @@ type finishInput struct {
 	plan          *planv0.Plan
 	gates         map[string]verdict.Gate
 	allowPause    bool
+	wasPaused     bool
 	interrupted   bool
 	maxSkew       time.Duration
 	runID         string
@@ -346,6 +347,7 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		plan:          m.plan,
 		gates:         m.gates,
 		allowPause:    m.allowPause,
+		wasPaused:     m.wasPaused,
 		interrupted:   m.interrupted,
 		maxSkew:       m.maxSkew,
 		runID:         m.runID,
@@ -415,7 +417,7 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		return nil, err
 	}
 	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers)
-	pausedValidity(&report, merged, in.allowPause)
+	pausedValidity(&report, merged, in.wasPaused, in.allowPause)
 	if in.interrupted {
 		if !hasSignal(report.Validity, "run_interrupted") {
 			report.Validity = append(report.Validity, evidencev0.ValidityRecord{
@@ -662,18 +664,25 @@ func (m *Manager) clockReportLocked(ids []string) (map[string]WorkerClock, time.
 	return out, worst, unmeasured
 }
 
-// pausedValidity judges arrivals skipped while the run was paused. A pause
+// pausedValidity judges load skipped while the run was paused. A pause
 // spends run time without load, so the target saw less than the plan asked
 // for: paused_arrival_rate (paused over paused plus scheduled) must be 0
 // unless allow is set (controller --allow-pause), when it is recorded and
-// passes. Fail closed: a paused run is invalid by default.
-func pausedValidity(report *verdict.Report, counters map[string]uint64, allow bool) {
+// passes. Fail closed: a paused run is invalid by default, even when no
+// arrival was counted as paused. Closed-loop users skip iterations, not
+// arrivals, and count the time as vu_paused_nano; wasPaused is the
+// controller's own record that it paused the run.
+func pausedValidity(report *verdict.Report, counters map[string]uint64, wasPaused, allow bool) {
 	paused := counters["paused"]
 	var observed float64
 	if total := paused + counters["scheduled"]; total > 0 {
 		observed = float64(paused) / float64(total)
 	}
-	limit, passed := 0.0, paused == 0
+	if observed == 0 && (wasPaused || counters["vu_paused_nano"] > 0) {
+		// No arrival to measure the share by: report the pause itself.
+		observed = 1
+	}
+	limit, passed := 0.0, observed == 0
 	if allow {
 		limit, passed = 1, true
 	}

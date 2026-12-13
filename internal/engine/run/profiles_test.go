@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStagesProfileRuns(t *testing.T) {
@@ -106,5 +107,28 @@ func TestVirtualUsersStopWhenDataRunsOut(t *testing.T) {
 	// Ten rows make ten journeys; each of the 3 users then fails once.
 	if sum.Completed != 10 || sum.Failed != 3 {
 		t.Fatalf("completed %d failed %d, want 10 and 3", sum.Completed, sum.Failed)
+	}
+}
+
+// Closed-loop users skip iterations while the run is paused. They used to
+// skip them without a trace, so a paused vus run looked like a full one;
+// the time they spent paused is now counted as vu_paused_nano.
+func TestVirtualUsersCountPausedTime(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    workload: vus:2,think=10ms\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n        timeout: 2s\n"+
+		"      - end: true\n")
+	t0 := time.Now()
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"},
+		Pause:      func() bool { return time.Since(t0) < 500*time.Millisecond },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two users paused for about half a second each.
+	if got := time.Duration(sum.Counters["vu_paused_nano"]); got < 400*time.Millisecond {
+		t.Fatalf("vu_paused_nano %s, want about 1s (2 users x 0.5s)", got)
 	}
 }

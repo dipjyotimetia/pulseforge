@@ -22,6 +22,7 @@ import (
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
@@ -219,7 +220,11 @@ type Manager struct {
 	// receipts are the strict slots' committed uploads, by slot.
 	receipts   map[int]*uploadReceipt
 	allowPause bool
-	gates      map[string]verdict.Gate
+	// wasPaused records that the run was paused at least once. The
+	// verdict judges it even when no worker counted a paused arrival: a
+	// closed-loop (vus) shard skips iterations, not arrivals.
+	wasPaused bool
+	gates     map[string]verdict.Gate
 	// interrupted is set by Interrupt: the fleet verdict is then invalid.
 	interrupted bool
 	// uploads is a semaphore on concurrent evidence uploads.
@@ -237,6 +242,9 @@ type Manager struct {
 	// deadline counts from it, not from Open.
 	startAt time.Time
 	hardEnd time.Duration
+	// grace is the plan's graceful stop: workers stop new arrivals at the
+	// hard end, then journeys in flight may run this much longer.
+	grace time.Duration
 	// servers are the HTTP servers Serve runs. stopped is set, and stopping
 	// closed, by Shutdown or Stop: every Session and Watch then ends.
 	servers  map[*http.Server]struct{}
@@ -495,6 +503,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.openedAt = m.now()
 	m.startAt = time.Time{}
 	m.hardEnd = hard
+	m.grace = run.PlanGracefulStop(cloned)
 	m.bindings = bindings
 	m.slots = nil
 	if m.expected >= 1 {
@@ -562,7 +571,7 @@ func (m *Manager) Pause(id Identity, runID string) error {
 		return withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return pauseFrame()
 		}), deliverState)
-	}, nil)
+	}, func() { m.wasPaused = true })
 	if err == nil {
 		m.event(slog.LevelInfo, evRunPaused, "run paused", slog.Bool("allow_pause", m.allowPause))
 	}
@@ -845,7 +854,8 @@ type Progress struct {
 	// expected count it is the number of uploads.
 	Uploaded  int
 	Failovers int
-	// Deadline is the hard end; zero before Start.
+	// Deadline is the hard end plus the plan's graceful stop, the last
+	// moment a worker may still run journeys; zero before Start.
 	Deadline time.Time
 }
 
@@ -855,7 +865,7 @@ func (m *Manager) Progress(now time.Time) Progress {
 	defer m.unlock()
 	p := Progress{Phase: m.phase, Slots: len(m.slots), Failovers: m.failovers}
 	if !m.startAt.IsZero() {
-		p.Deadline = m.startAt.Add(m.hardEnd)
+		p.Deadline = m.startAt.Add(m.hardEnd + m.grace)
 	}
 	if len(m.slots) == 0 {
 		p.Uploaded = len(m.bundles)
