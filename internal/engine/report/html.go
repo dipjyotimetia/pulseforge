@@ -80,7 +80,7 @@ const pageHTML = `<!DOCTYPE html>
     {{if .Objectives}}<div class="scroll"><table>
       <thead><tr><th class="l">Metric</th><th>Statistic</th><th>Observed</th><th>Limit</th><th>Result</th></tr></thead>
       <tbody>{{range .Objectives}}<tr><td class="l">{{.Name}}</td><td>{{.Detail}}</td><td class="em{{if not .Passed}} bad{{end}}">{{.Observed}}</td><td>{{.Limit}}</td><td>{{if .Passed}}<span class="badge pass">pass</span>{{else}}<span class="badge fail">fail</span>{{end}}</td></tr>
-      {{end}}</tbody></table></div>{{else}}<p class="empty">No thresholds were declared.</p>{{end}}
+      {{end}}</tbody></table></div>{{else}}<p class="empty">{{if .SLOs}}No thresholds besides the SLOs below.{{else}}No thresholds were declared.{{end}}</p>{{end}}
   </section>
   <section class="card">
     <h2 class="h3">Validity</h2>
@@ -91,6 +91,15 @@ const pageHTML = `<!DOCTYPE html>
       {{end}}</tbody></table></div>{{else}}<p class="empty">No validity gates were recorded.</p>{{end}}
   </section>
 </div>
+
+{{if .SLOs}}<section class="card gap-top" id="slos">
+  <h2 class="h3">Service level objectives</h2>
+  <p class="desc">Each SLO's SLI is good events over valid events; the objective leaves an error budget of (1 &minus; objective) &times; valid events. Burn rate is the error rate over the rate the budget allows: 1x spends exactly the budget over the run. Alerts follow the SRE workbook's multi-window rule (a long and a short window both above the factor), with windows scaled to the run. An SLA is an enforced SLO: missing it fails the run (exit 1).</p>
+  <div class="scroll"><table>
+    <thead><tr><th class="l">SLO</th><th class="l">Objective</th><th>Attained</th><th class="l">Error budget</th><th>Burn rate</th><th class="l">Burn over time</th><th class="l">Alerts</th></tr></thead>
+    <tbody>{{range .SLOs}}<tr><td class="l nowrap">{{if .Met}}<span class="badge pass">met</span>{{else}}<span class="badge fail">missed</span>{{end}} <b>{{.Name}}</b> <span class="muted">{{.Kind}}</span></td><td class="l">{{.Description}}</td><td class="em{{if not .Met}} bad{{end}}">{{.Attained}}</td><td class="l"><div class="budget"><div class="budget-fill {{.BudgetClass}}" style="width: {{.BarPct}}%"></div></div><span class="{{if eq .BudgetClass "bad"}}bad{{end}}">{{.Budget}}</span>{{if .ExhaustedAt}}<div class="muted">exhausted at {{.ExhaustedAt}}</div>{{end}}</td><td>{{.Burn}}</td><td class="l">{{.Spark}}</td><td class="l nowrap" title="{{.Alerts}}">{{range .AlertList}}<div class="bad">{{.}}</div>{{else}}<span class="muted">none</span>{{end}}</td></tr>
+    {{end}}</tbody></table></div>
+</section>{{end}}
 
 <h2 id="time">Over time</h2>
 {{if .IntervalNote}}<p class="desc">{{.IntervalNote}}</p>{{end}}

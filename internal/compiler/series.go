@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 	"unicode"
 )
 
@@ -52,7 +53,9 @@ func (b *builder) checkSeriesNames(metricsNode *yNode) {
 	owner := map[string]pair{}
 	reported := map[pair]bool{}
 	for i, m := range b.plan.Metrics {
-		if m.GetMeasure() == checkMeasure {
+		if m.GetMeasure() == checkMeasure || m.GetMeasure() == verdict.JourneyMeasure {
+			// Neither is a step series: checks are keyed by name, an SLO's
+			// journeys by scenario.
 			continue
 		}
 		p := pair{m.GetScenario(), m.GetStep()}

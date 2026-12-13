@@ -245,6 +245,23 @@ time-to-first-byte p95, and `jq '.phases.steps[] | select(.step == "pay")
 phase histograms also appear in `metrics` under their evidence keys
 (`phase_nano:waiting`, …), like every other histogram.
 
+### SLOs in summary.json
+
+A plan with `slos:` (see the guide's "SLOs, error budgets and burn rate")
+adds `slos` to `summary.json`, one entry per SLO: `name`, `sli`
+(`availability` or `latency`), `scope` and `series`, `description`,
+`threshold_ms`, `objective`, `enforced`, `good`, `valid`, `bad`,
+`attained`, `met`, `error_budget` (bad events allowed), `budget_consumed`
+(1 = the whole budget), `budget_remaining` (negative when overspent),
+`burn_rate`, `budget_exhausted_at_s`, `alerts` (`fast` and `slow`, each
+with its windows, `peak_burn_rate`, `fired` and `fired_at_s`) and `burn`,
+the burn rate per interval. It is computed from the objective records and
+the evidence, so a merged fleet directory gets it too. In the plan, an SLO
+is a threshold whose statistic names it (`slo:availability:<name>`,
+`slo:latency:<ns>:<name>`, or `slo-report:` for `enforce: false`) with the
+objective as its limit; the end-of-run summary and the HTML report show
+SLOs in their own section rather than among the thresholds.
+
 ## Controller dashboard
 
 `controller` and `local` serve a dashboard and `/api/status` (viewer token

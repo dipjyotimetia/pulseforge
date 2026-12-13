@@ -12,6 +12,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 )
 
 // Gate is a validity limit on one counter signal.
@@ -119,6 +120,13 @@ func Evaluate(in Input) Report {
 		if _, werr := ParseWindow(th.GetWindow()); werr != nil {
 			known = false
 		}
+		// A report-only SLO is evaluated and recorded, never a gate: its
+		// record passes whatever it observed (the SLO report shows whether
+		// it was met).
+		reportOnly := false
+		if spec, ok := slo.Parse(stat); ok && !spec.Enforced {
+			reportOnly = true
+		}
 		if !known || !KnownComparison(cmp) {
 			toolError = true
 			objectives = append(objectives, evidencev0.ObjectiveRecord{
@@ -128,6 +136,17 @@ func Evaluate(in Input) Report {
 				Limit:       th.GetLimit(),
 				Comparison:  cmp,
 				Passed:      false,
+			})
+			continue
+		}
+		if empty && reportOnly {
+			objectives = append(objectives, evidencev0.ObjectiveRecord{
+				ThresholdId: uint32(i),
+				MetricKey:   series,
+				Statistic:   stat,
+				Limit:       th.GetLimit(),
+				Comparison:  cmp,
+				Passed:      true,
 			})
 			continue
 		}
@@ -144,7 +163,7 @@ func Evaluate(in Input) Report {
 			})
 			continue
 		}
-		passed := compare(cmp, observed, th.GetLimit())
+		passed := compare(cmp, observed, th.GetLimit()) || reportOnly
 		if !passed {
 			objectiveFail = true
 		}
@@ -177,6 +196,11 @@ func Evaluate(in Input) Report {
 	}
 }
 
+// JourneyMeasure is the MetricDef measure of a scenario's journeys, which
+// only SLOs read: the compiler adds such a metric for a slos: entry
+// without a step. The engine records journeys whatever the metrics say.
+const JourneyMeasure = "journeys"
+
 // Statistics lists the threshold statistics Evaluate understands.
 // Percentiles, min, max and mean read the metric's histogram (nanoseconds
 // for time measures). count is operations measured, errors is failed
@@ -185,8 +209,12 @@ func Evaluate(in Input) Report {
 // rate is the pass fraction of soft checks (metric measure "checks").
 var Statistics = []string{"count", "errors", "error_rate", "rate", "min", "max", "mean", "p50", "p75", "p90", "p95", "p99", "p999"}
 
-// KnownStatistic reports whether stat is in Statistics.
+// KnownStatistic reports whether stat is in Statistics, or is an SLO
+// statistic (see package slo) the compiler writes for a slos: entry.
 func KnownStatistic(stat string) bool {
+	if _, ok := slo.Parse(stat); ok {
+		return true
+	}
 	return slices.Contains(Statistics, stat)
 }
 
@@ -252,6 +280,17 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 			return 0, true, true
 		}
 		return float64(in.Counters[series+".pass"]) / float64(total), true, false
+	}
+	if slo.IsStatistic(stat) {
+		spec, ok := slo.Parse(stat)
+		if !ok {
+			return 0, false, false
+		}
+		good, valid := slo.Count(spec, series, slo.Source{Counters: in.Counters, Histograms: in.Histograms})
+		if valid == 0 {
+			return 0, true, true
+		}
+		return float64(good) / float64(valid), true, false
 	}
 	if !KnownStatistic(stat) {
 		return 0, false, false
@@ -418,6 +457,10 @@ func metricKey(plan *planv0.Plan, id uint32) (string, bool) {
 	m := plan.Metrics[id]
 	if m == nil {
 		return "", false
+	}
+	if m.GetMeasure() == JourneyMeasure {
+		// A scenario-scoped SLO: the scenario's journeys.
+		return slo.JourneyPrefix + m.GetScenario(), true
 	}
 	if m.GetMeasure() == "checks" {
 		// Soft checks: "checks" for all of them, "checks.<name>" for one.

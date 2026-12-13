@@ -63,11 +63,7 @@ type JourneyTotals struct {
 }
 
 // Interval is one time-series snapshot: counters and latency over [Start, End).
-type Interval struct {
-	Start, End time.Time
-	Counters   map[string]uint64
-	Histograms map[string]*hdr.Histogram
-}
+type Interval = iev.Interval
 
 // Worker is one fleet worker as fleet.json records it.
 type Worker struct {
@@ -224,44 +220,7 @@ func loadHistogramDir(dir string) (map[string]*hdr.Histogram, error) {
 }
 
 func loadIntervals(dir string) ([]Interval, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out []Interval
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".pb") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return nil, err
-		}
-		var snap evidencev0.IntervalSnapshot
-		if err := proto.Unmarshal(raw, &snap); err != nil {
-			return nil, fmt.Errorf("intervals/%s: %w", e.Name(), err)
-		}
-		iv := Interval{
-			Start:      time.Unix(0, snap.GetStartUnixNano()),
-			End:        time.Unix(0, snap.GetEndUnixNano()),
-			Counters:   map[string]uint64{},
-			Histograms: map[string]*hdr.Histogram{},
-		}
-		maps.Copy(iv.Counters, snap.GetCounters().GetValues())
-		for _, hm := range snap.GetHistograms() {
-			h, err := iev.Decompress(hm.GetHdrCompressed())
-			if err != nil {
-				return nil, fmt.Errorf("intervals/%s: %w", e.Name(), err)
-			}
-			iv.Histograms[hm.GetSeriesKey()] = h
-		}
-		out = append(out, iv)
-	}
-	slices.SortStableFunc(out, func(a, b Interval) int { return a.Start.Compare(b.Start) })
-	return out, nil
+	return iev.ReadIntervals(dir)
 }
 
 func loadRunInfo(dir string, ev *Evidence) {

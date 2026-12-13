@@ -10,6 +10,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/report/humanize"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 )
 
 // DefaultApdexT is the APDEX satisfied threshold when Options sets none.
@@ -40,6 +41,7 @@ type view struct {
 	KPIs                         []kpi
 	TileCols                     int
 	Objectives, Validity         []checkRow
+	SLOs                         []sloView
 	IntervalNote                 string
 	Charts                       []chartCard
 	Stack                        []chartCard
@@ -313,6 +315,7 @@ func build(ev *Evidence, opts Options) view {
 	v.TileCols = tileColumns(len(v.KPIs))
 	v.Objectives = objectiveRows(ev)
 	v.Validity = validityRows(ev)
+	v.SLOs = sloViews(ev)
 	if tl.len() > 0 {
 		v.IntervalNote = "Each point is " + fmtDur(tl.step) + " of the run. Hover a chart to read every series at that moment; the crosshair follows on every chart."
 	}
@@ -455,6 +458,10 @@ func objectiveRows(ev *Evidence) []checkRow {
 	var out []checkRow
 	for i := range ev.Report.Objectives {
 		o := &ev.Report.Objectives[i]
+		if slo.IsStatistic(o.GetStatistic()) {
+			// SLOs have a section of their own.
+			continue
+		}
 		u := statisticUnitOf(o.GetStatistic())
 		name := humanSeries(o.GetMetricKey())
 		if name == "" {

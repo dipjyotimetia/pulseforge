@@ -514,6 +514,54 @@ requests per second and p95 over the last window, errors so far, journeys
 in flight and missed arrivals. It refreshes in place on a terminal and
 prints every 5 seconds otherwise; `--quiet` turns it off.
 
+### SLOs, error budgets and burn rate
+
+Thresholds judge one statistic. `slos:` states service level objectives
+the SRE way: an SLI (good events over valid events), an objective, and
+the error budget the objective leaves.
+
+<!-- fragment -->
+```yaml
+slos:
+  - name: pay-availability
+    scenario: checkout
+    step: pay              # omit to judge the scenario's journeys
+    sli: availability      # good: the op (or journey) succeeded
+    objective: 99.9%
+  - name: pay-latency
+    scenario: checkout
+    step: pay
+    sli: latency           # good: succeeded within threshold
+    threshold: 300ms
+    objective: 99%
+    window: "30s.."        # optional, step SLOs only (skip the warm-up)
+  - name: checkout-journeys
+    scenario: checkout
+    sli: availability
+    objective: 99.5%
+    enforce: false         # report only
+```
+
+Each SLO is an **SLA** by default: missing its objective fails the run
+(exit 1) in a standalone and a distributed run alike. `enforce: false`
+keeps it as a reported SLO that never fails the run. The objective must be
+above 0% and below 100% (100% leaves no budget). Valid events are a step's
+operations, or a scenario's completed and failed journeys (interrupted
+journeys are left out). A failed event is never good, and a latency SLI
+counts conservatively: samples in the histogram bucket that straddles the
+threshold, and failures that may have been fast, count as bad.
+
+The end-of-run summary, the HTML report and `summary.json` (`slos`) show
+for each SLO the attained SLI, the **error budget** ((1 - objective) x
+valid events), how much of it the run consumed and when it ran out, the
+**burn rate** (the error rate over the rate the budget allows: 1x spends
+exactly the budget over the run) over time, and two **multi-window
+burn-rate alerts** after the Google SRE workbook: fast (14.4x over 1/12 of
+the run and over 1/12 of that window) and slow (6x over half the run and
+1/12 of that). The workbook sizes its windows against a 30-day budget; a
+test run is its own budget period, so the windows here are fractions of
+the run, and a window needs at least 10 valid events to be judged.
+
 ### Failures and checks in the summary
 
 The summary splits failed journeys by reason and step, for example:

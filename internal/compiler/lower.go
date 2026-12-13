@@ -39,6 +39,8 @@ type builder struct {
 	cardinality uint32
 	// checkNames are the soft checks declared so far (checks.go).
 	checkNames map[string]bool
+	// scenarioNames are the scenarios' names, in plan order.
+	scenarioNames []string
 }
 
 type emitted struct {
@@ -120,6 +122,7 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d label combinations exceed label cardinality %d", n, b.cardinality)
 	}
 	b.measureEveryOp()
+	b.buildSLOs(doc)
 	b.checkSeriesNames(doc.get("metrics"))
 	b.finishSteps()
 	b.checkFlow()
@@ -142,7 +145,7 @@ var topLevelKeys = map[string]bool{
 	"allowHosts": true, "labelCardinality": true, "capabilities": true,
 	"scenarios": true, "metrics": true, "thresholds": true,
 	"dataSources": true, "secrets": true, "hooks": true,
-	"adapters": true,
+	"adapters": true, "slos": true,
 }
 
 func (b *builder) unknownKeys(n *yNode, field string, allowed map[string]bool) {
@@ -332,6 +335,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 			seen[name] = true
 		}
 		b.curScenario = name
+		b.scenarioNames = append(b.scenarioNames, name)
 		b.buildScenario(item, field)
 	}
 }

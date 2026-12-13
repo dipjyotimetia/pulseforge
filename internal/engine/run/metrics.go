@@ -85,8 +85,9 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 	metrics := plan.GetMetrics()
 	series := make([]*metricSeries, len(metrics))
 	for i, m := range metrics {
-		if m == nil || m.GetMeasure() == CheckMeasure {
-			// Check metrics are fed by recordChecks, not by ops.
+		if m == nil || m.GetMeasure() == CheckMeasure || m.GetMeasure() == verdict.JourneyMeasure {
+			// Check metrics are fed by recordChecks, journey metrics by
+			// the journey counters, not by ops.
 			continue
 		}
 		series[i] = &metricSeries{key: metricKey(m), keys: countKeysFor(metricKey(m)), measure: m.GetMeasure()}

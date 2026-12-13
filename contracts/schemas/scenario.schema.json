@@ -44,6 +44,11 @@
       "items": { "type": "string", "pattern": "^secret://" }
     },
     "hooks": { "$ref": "#/$defs/hooks" },
+    "slos": {
+      "type": "array",
+      "description": "Service level objectives: each is judged like a threshold (an SLA gate unless enforce is false) and reported with its error budget and burn rate. See docs/reporting.md.",
+      "items": { "$ref": "#/$defs/slo" }
+    },
     "adapters": {
       "type": "object",
       "description": "Per-adapter options (http, grpc, grpcstream, websocket, kafka), each with an optional tls block. See docs/guide.md.",
@@ -112,6 +117,21 @@
       "properties": {
         "duration": { "type": "string" },
         "target": { "type": ["string", "integer"] }
+      }
+    },
+    "slo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "scenario", "sli", "objective"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+        "scenario": { "type": "string" },
+        "step": { "type": "string", "description": "An op step; omit to judge the scenario's journeys." },
+        "sli": { "enum": ["availability", "latency"] },
+        "objective": { "type": ["string", "number"], "description": "Target fraction of good events: 99.9% or 0.999, below 100%." },
+        "threshold": { "type": "string", "description": "Latency SLI bound, a duration such as 300ms." },
+        "window": { "type": "string", "description": "Part of the run, as for thresholds (\"30s..\"); step SLOs only." },
+        "enforce": { "type": "boolean", "description": "Default true: a missed SLO fails the run (exit 1). false reports it only." }
       }
     },
     "metric": {
