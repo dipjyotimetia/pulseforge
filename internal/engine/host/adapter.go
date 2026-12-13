@@ -82,6 +82,8 @@ type adapter struct {
 	stopLife context.CancelFunc
 	// supervisors tracks the goroutines that wait on sidecar processes.
 	supervisors sync.WaitGroup
+	// env is a spawned sidecar's environment (nil: inherited).
+	env []string
 }
 
 type prepareCall struct {
@@ -668,6 +670,7 @@ func (a *adapter) restart() error {
 	}
 	binary := a.binary
 	args := append([]string{}, a.args...)
+	env := a.env
 	socket := a.socket
 	old := a.conn
 	a.conn = nil
@@ -679,6 +682,7 @@ func (a *adapter) restart() error {
 	_ = removeSocket(socket)
 
 	cmd := exec.Command(binary, args...)
+	cmd.Env = env
 	cmd.Stdout = io.Discard
 	cmd.Stderr = a.stderrWriter()
 	cmd.WaitDelay = pipeWaitDelay

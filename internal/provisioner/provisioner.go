@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,7 +24,9 @@ import (
 	"unicode/utf8"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	engine "github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/execid"
+	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
 	"github.com/goccy/go-yaml"
 )
 
@@ -359,7 +362,7 @@ type run struct {
 	cmName     string
 	ctrlName   string
 	workerName string
-	deadline   int64 // activeDeadlineSeconds of every Job
+	deadline   int64 // activeDeadlineSeconds of every Job: hard end, graceful stop, slack
 }
 
 func newRun(in RenderInput) (*run, error) {
@@ -391,7 +394,7 @@ func newRun(in RenderInput) (*run, error) {
 		cmName:     scopedName(id, "scenarios"),
 		ctrlName:   scopedName(id, "controller"),
 		workerName: scopedName(id, "worker"),
-		deadline:   int64((hardEnd(in.Plan) + deadlineSlack + in.Linger) / time.Second),
+		deadline:   jobDeadlineSeconds(hardEnd(in.Plan), engine.PlanGracefulStop(in.Plan), deadlineSlack, in.Linger),
 	}, nil
 }
 
@@ -618,21 +621,30 @@ func (r *run) controllerJob(w wiring) object {
 }
 
 func (r *run) workerJob(w wiring) object {
+	// A pod lost to a node drain or preemption is replaced without using up
+	// the backoff budget meant for crashes.
+	backoff := r.res.Replicas
+	failurePolicy := &podFailurePolicy{Rules: []podFailureRule{{
+		Action:          "Ignore",
+		OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}},
+	}}}
+	if r.in.ExecutionID != "" {
+		// A strict execution never replaces a worker: the controller
+		// refuses a started slot to a newcomer and stops the run when a
+		// worker is lost, so a retried pod would only be refused.
+		backoff = 0
+		failurePolicy = nil
+	}
 	return object{
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.workerName, r.ns, r.id, "worker"),
 		Spec: jobSpec{
 			Parallelism:             new(r.res.Replicas),
 			Completions:             new(r.res.Replicas),
-			BackoffLimit:            new(r.res.Replicas),
+			BackoffLimit:            new(backoff),
 			ActiveDeadlineSeconds:   r.deadline,
 			TTLSecondsAfterFinished: new(workerTTL),
-			// A pod lost to a node drain or preemption is replaced
-			// without using up the backoff budget meant for crashes.
-			PodFailurePolicy: &podFailurePolicy{Rules: []podFailureRule{{
-				Action:          "Ignore",
-				OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}},
-			}}},
+			PodFailurePolicy:        failurePolicy,
 			Template: podTemplate{
 				Metadata: podMeta{Labels: selectorLabels(r.id, "worker"), Annotations: podAnnotations()},
 				Spec: r.scheduling().apply(podSpec{
@@ -1269,6 +1281,16 @@ func SupportFiles(scenarios, visited []string, plan *planv0.Plan) ([]ScenarioFil
 			return nil, err
 		}
 	}
+	// A plan that starts sidecar adapters needs their pins beside it on
+	// every worker: without adapters.lock a worker refuses to start them.
+	if sc, _ := extadapter.FromPlan(plan); len(sc) > 0 {
+		lock := filepath.Join(filepath.Dir(scenarios[0]), extadapter.LockFile)
+		if _, err := os.Stat(lock); err == nil {
+			if err := add(lock); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return readFiles(names)
 }
 
@@ -1304,4 +1326,21 @@ func readFiles(names []string) ([]ScenarioFile, error) {
 		files = append(files, ScenarioFile{Name: p, Content: body})
 	}
 	return files, nil
+}
+
+// jobDeadlineSeconds adds the Job's time parts in seconds, saturating
+// instead of wrapping: an absurd graceful stop must not turn into a
+// negative activeDeadlineSeconds.
+func jobDeadlineSeconds(parts ...time.Duration) int64 {
+	var total time.Duration
+	for _, p := range parts {
+		if p <= 0 {
+			continue
+		}
+		if total > math.MaxInt64-p {
+			return int64(math.MaxInt64 / time.Second)
+		}
+		total += p
+	}
+	return int64(total / time.Second)
 }

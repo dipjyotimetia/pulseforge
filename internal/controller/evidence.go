@@ -18,6 +18,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 	runsummary "github.com/dipjyotimetia/pulseforge/internal/engine/summary"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
@@ -286,6 +287,8 @@ type finishInput struct {
 	plan          *planv0.Plan
 	gates         map[string]verdict.Gate
 	allowPause    bool
+	wasPaused     bool
+	workerLost    bool
 	interrupted   bool
 	maxSkew       time.Duration
 	runID         string
@@ -346,6 +349,8 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		plan:          m.plan,
 		gates:         m.gates,
 		allowPause:    m.allowPause,
+		wasPaused:     m.wasPaused,
+		workerLost:    m.workerLost,
 		interrupted:   m.interrupted,
 		maxSkew:       m.maxSkew,
 		runID:         m.runID,
@@ -415,13 +420,23 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		return nil, err
 	}
 	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers)
-	pausedValidity(&report, merged, in.allowPause)
+	pausedValidity(&report, merged, in.wasPaused, in.allowPause)
 	if in.interrupted {
 		if !hasSignal(report.Validity, "run_interrupted") {
 			report.Validity = append(report.Validity, evidencev0.ValidityRecord{
 				Signal: "run_interrupted", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
 			})
 		}
+		report.Invalid = true
+		report.ExitCode = 2
+		report.ObjectiveFail = false
+	}
+	if in.workerLost {
+		// A strict run stopped when a worker that was sending load was
+		// lost: the fleet sent less than the plan, whatever the rest shows.
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal: "worker_lost", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
+		})
 		report.Invalid = true
 		report.ExitCode = 2
 		report.ObjectiveFail = false
@@ -612,7 +627,7 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 	switch {
 	case report.Invalid:
 		report.ExitCode = 2
-	case report.ExitCode == 0 && journeys.GetJourneysFailed() > 0:
+	case report.ExitCode == 0 && slo.UncoveredFailures(plan, counters, journeys.GetJourneysFailed()) > 0:
 		report.ExitCode = 1
 		report.ObjectiveFail = true
 	}
@@ -662,18 +677,25 @@ func (m *Manager) clockReportLocked(ids []string) (map[string]WorkerClock, time.
 	return out, worst, unmeasured
 }
 
-// pausedValidity judges arrivals skipped while the run was paused. A pause
+// pausedValidity judges load skipped while the run was paused. A pause
 // spends run time without load, so the target saw less than the plan asked
 // for: paused_arrival_rate (paused over paused plus scheduled) must be 0
 // unless allow is set (controller --allow-pause), when it is recorded and
-// passes. Fail closed: a paused run is invalid by default.
-func pausedValidity(report *verdict.Report, counters map[string]uint64, allow bool) {
+// passes. Fail closed: a paused run is invalid by default, even when no
+// arrival was counted as paused. Closed-loop users skip iterations, not
+// arrivals, and count the time as vu_paused_nano; wasPaused is the
+// controller's own record that it paused the run.
+func pausedValidity(report *verdict.Report, counters map[string]uint64, wasPaused, allow bool) {
 	paused := counters["paused"]
 	var observed float64
 	if total := paused + counters["scheduled"]; total > 0 {
 		observed = float64(paused) / float64(total)
 	}
-	limit, passed := 0.0, paused == 0
+	if observed == 0 && (wasPaused || counters["vu_paused_nano"] > 0) {
+		// No arrival to measure the share by: report the pause itself.
+		observed = 1
+	}
+	limit, passed := 0.0, observed == 0
 	if allow {
 		limit, passed = 1, true
 	}

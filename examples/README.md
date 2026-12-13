@@ -24,6 +24,12 @@ cancellation, deadlines and stream framing, so a handler only runs one
 operation. Check any adapter, in any language, against
 the contract with [`pkg/adapterkit`](../pkg/adapterkit/kit.go).
 
+To use an adapter in a run, declare it in the scenario under
+`adapters.<name>.sidecar` and pin its binary in `adapters.lock`
+([docs/adapters.md](../docs/adapters.md)). A production-ready adapter for
+SQL databases (Spanner, PostgreSQL, MySQL and their managed versions) is in
+[`extensions/sql-adapter`](../extensions/sql-adapter/README.md).
+
 ## Scenarios
 
 `pulseforge init` writes a starter scenario. The demo stack's mixed-protocol

@@ -5,6 +5,7 @@ import (
 	"io"
 	"time"
 
+	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
 )
 
@@ -167,19 +168,29 @@ func runDeadline(cfg Config, hard time.Duration, wallStart time.Time) (time.Dura
 	return hard, hardEndUnix
 }
 
-// absoluteEnd reports whether the run ends at a wall-clock deadline, which
-// the graceful stop window may not pass.
-func absoluteEnd(cfg Config) bool {
-	return cfg.HardEndUnix > 0 || cfg.Plan.GetHeader().GetHardEndUnixNano() >= unixDeadlineFloor
-}
-
 // graceFor is the graceful stop after the schedule ends: none when the run
-// has an absolute deadline.
+// has an absolute deadline, unless the deadline is a distributed worker's
+// hard end and its controller waits out the graceful stop after it.
 func graceFor(cfg Config) time.Duration {
-	if absoluteEnd(cfg) {
+	if cfg.Plan.GetHeader().GetHardEndUnixNano() >= unixDeadlineFloor {
+		return 0
+	}
+	if cfg.HardEndUnix > 0 && !cfg.GraceAfterHardEnd {
 		return 0
 	}
 	return gracefulStop(cfg)
+}
+
+// PlanGracefulStop is the graceful stop a run of plan gets with no config
+// override: the largest gracefulStop any scenario sets, else
+// DefaultGracefulStop. It is zero for a plan with an absolute hard end.
+// The controller allows this long after the fleet's hard end for journeys
+// in flight to finish.
+func PlanGracefulStop(plan *planv0.Plan) time.Duration {
+	if plan.GetHeader().GetHardEndUnixNano() >= unixDeadlineFloor {
+		return 0
+	}
+	return gracefulStop(Config{Plan: plan})
 }
 
 // warnAll writes each warning on its own line to w, if w is set.

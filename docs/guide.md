@@ -301,6 +301,26 @@ until `ws_close` or the end of the journey:
 `rtt`. `ws_send` takes `binary: true` or `message_b64` for binary frames;
 binary messages are captured base64-encoded with `body_encoding: base64`.
 
+### Your own adapters: databases, cloud SDKs, any protocol
+
+Anything not listed above is an adapter you declare in the scenario, a
+sidecar in any language that the run starts and routes ops to:
+
+<!-- fragment -->
+```yaml
+adapters:
+  orders-db:
+    sidecar: {command: [./bin/pulseforge-sql]}   # pinned in adapters.lock
+    kinds: [query, exec, tx]
+    options: {driver: spanner, dsn: 'secret://env/ORDERS_DSN'}
+```
+
+Ops then use `op: orders-db, kind: query, payload: {sql: ..., args: ...}`.
+A ready-made adapter for any `database/sql` driver (Spanner, PostgreSQL,
+MySQL and their managed versions on every cloud) is in
+`extensions/sql-adapter`. See [adapters.md](adapters.md) for declaring,
+pinning and writing adapters.
+
 ### Adapter options and TLS
 
 The `adapters` block sets per-protocol options. Each protocol takes a `tls`
@@ -422,12 +442,17 @@ At `hardEnd` no new arrival or user iteration starts. Journeys in flight
 per scenario with `gracefulStop: 10s` (the run uses the largest) or for the
 run with `run --graceful-stop 10s` (`0s` cancels at once). When it expires,
 journeys still running are counted as `interrupted` and queued arrivals that
-never started as missed (`missed_arrival.hard_end`). In a distributed run the
-controller's hard end is an absolute safety deadline and the graceful stop
-never extends past it.
+never started as missed (`missed_arrival.hard_end`). A distributed run
+(`controller`, `worker`, `local`) behaves the same: workers stop new arrivals
+at the fleet's hard end, journeys in flight get the plan's graceful stop, and
+the controller waits that long after the hard end before it expects uploads.
+Only an absolute plan hard end (a Unix-nanosecond `hardEnd`) leaves no graceful
+stop.
 
-An op step without a `timeout` gets a default of 60s, so a target that
-never answers fails the op as `timeout` instead of holding the journey.
+An op step without a `timeout` gets its adapter's `defaultTimeout` when the
+plan sets one (`adapters.http.defaultTimeout`, and so on), else 60s, so a
+target that never answers fails the op as `timeout` instead of holding the
+journey.
 
 Under `overload: Queue`, an arrival that has to wait for the `inFlight`
 ceiling is sent late and counted in `in_flight_ceiling_hit` (a validity
@@ -509,6 +534,86 @@ requests per second and p95 over the last window, errors so far, journeys
 in flight and missed arrivals. It refreshes in place on a terminal and
 prints every 5 seconds otherwise; `--quiet` turns it off.
 
+### SLOs, error budgets and burn rate
+
+Thresholds judge one statistic. `slos:` states service level objectives
+the SRE way: an SLI (good events over valid events), an objective, and
+the error budget the objective leaves.
+
+<!-- fragment -->
+```yaml
+slos:
+  - name: pay-availability
+    scenario: checkout
+    step: pay              # omit to judge the scenario's journeys
+    sli: availability      # good: the op (or journey) succeeded
+    objective: 99.9%
+  - name: pay-latency
+    scenario: checkout
+    step: pay
+    sli: latency           # good: succeeded within threshold
+    threshold: 300ms
+    objective: 99%
+    window: "30s.."        # optional, step SLOs only (skip the warm-up)
+  - name: checkout-journeys
+    scenario: checkout
+    sli: availability
+    objective: 99.5%
+    enforce: false         # report only
+```
+
+Each SLO is an **SLA** by default: missing its objective fails the run
+(exit 1) in a standalone and a distributed run alike. `enforce: false`
+keeps it as a reported SLO that never fails the run.
+
+Rules the compiler checks:
+
+- `name` is 1 to 64 letters, digits, `_`, `.` or `-`, unique in the plan.
+- `scenario` names a scenario; `step`, when set, names one of its op steps.
+  Without `step` the SLO judges the scenario's journeys.
+- `objective` is above 0% and below 100% (100% leaves no budget), as a
+  percentage or a fraction (`0.999`).
+- `threshold` is required for `sli: latency` and refused for
+  `sli: availability`.
+- `window` (such as `30s..` to skip the warm-up) is for step SLOs only.
+
+What counts:
+
+- Valid events are a step's operations, or a scenario's completed and
+  failed journeys (interrupted journeys are left out).
+- A failed event is never good. For a latency SLI the run counts the
+  operations that succeeded within the threshold exactly, in the counter
+  `<scenario>.<step>.latency_nano.slo_good.<threshold ns>`.
+- An enforced SLO with no valid events fails the run (nothing showed the
+  objective was met); a report-only one shows "no data" and passes.
+
+**The error budget replaces "any failure fails the run".** Without SLOs a
+single failed journey fails a passing run (exit 1). A scenario that has an
+SLO (on itself or on one of its steps, enforced or not) is judged by it
+instead: failures within the budget pass. Failed journeys of a scenario
+without an SLO still fail the run.
+
+The end-of-run summary, the HTML report and `summary.json` (`slos`) show
+for each SLO the attained SLI, the **error budget** ((1 - objective) x
+valid events), how much of it the run consumed and when it ran out, and
+the **burn rate** (the error rate over the rate the budget allows: 1x spends
+exactly the budget over the run) over time.
+
+Two **multi-window burn-rate alerts** follow the Google SRE workbook. An
+alert fires when the burn rate over a long window and over a short window
+(1/12 of the long one) are both at least its factor:
+
+| Alert | Factor | Long window | Means |
+| --- | --- | --- | --- |
+| fast | 14.4x | 1/36 of the run | in production this rate pages: it spends a 30-day budget in about 2 days |
+| slow | 6x | 1/12 of the run | in production this rate opens a ticket: a 30-day budget in 5 days |
+
+The factors are the workbook's; the windows are fractions of the run (the
+workbook's are hours of a 30-day period). So an alert can fire on a run
+whose SLO is met: a fast alert that fires has spent at least 40% of the
+run's budget in its window, a slow one at least 50%. A window needs at
+least 10 valid events to be judged. Alerts are reported, never gates.
+
 ### Failures and checks in the summary
 
 The summary splits failed journeys by reason and step, for example:
@@ -582,6 +687,12 @@ pulseforge worker --controller 10.0.0.5:9090 --token '<join token>' --subject <u
 The printed line is shell-quoted (the join token contains `|`), so paste it
 as is and replace only `<unique name>`.
 
+`worker` takes `--lab` like `run`: in-memory stand-ins for Kafka, Pub/Sub
+and Temporal when no real service is configured. `local --lab` passes it to
+every worker process. A plan with a sidecar adapter (see
+[adapters.md](adapters.md)) needs the adapter binary and `adapters.lock` on
+every worker machine too.
+
 Remote machines need the same scenario and data files and the same
 PulseForge build; the controller refuses a worker whose build or data
 digest differs from the rest of the fleet. A worker process that dies after
@@ -593,8 +704,8 @@ reachable from the network: pass `--tls-cert`/`--tls-key` (and
 warning. The printed join token expires after `--join-ttl` (24h). `local`
 also prints a viewer token to paste into the dashboard.
 
-`local` takes `run`'s `--duration`, `--gate`, `--allow`, `--html`,
-`--history`, `--executors`, `--allow-high-load`, `--out` (a copy of the
+`local` takes `run`'s `--duration`, `--gate`, `--allow`, `--lab`, `--html`,
+`--apdex-t`, `--history`, `--executors`, `--allow-high-load`, `--out` (a copy of the
 merged evidence) and `--force`: as with `run`, a non-empty `--out` is
 refused before the run starts unless `--force` replaces an earlier run's
 evidence there; `--max-arrivals 0` schedules what the profile needs, as in
@@ -631,11 +742,12 @@ within a heartbeat.
 
 A worker's lease lasts `--lease-ttl` after its last heartbeat (default:
 three heartbeats, at least 5s); then its slot fails over and the verdict is
-invalid. `--workers` must be at least 1. Pausing skips arrivals, so a run
-that was paused is invalid (`paused_arrival_rate`) unless the controller
-runs with `--allow-pause`. SIGINT/SIGTERM stops the load, merges the
+invalid. `--workers` must be at least 1. Pausing skips arrivals (and
+closed-loop users' iterations, counted as `vu_paused_nano`), so a run that was
+paused is invalid (`paused_arrival_rate`) unless the controller runs with
+`--allow-pause`. SIGINT/SIGTERM stops the load, merges the
 uploads and exits 2; interactive input that ends while the run is live
-aborts it. `--gate`, `--html` and `--out` apply to the merged evidence;
+aborts it. `--gate`, `--html`, `--apdex-t` and `--out` apply to the merged evidence;
 `--out` must be empty or new unless `--force` replaces an earlier run's
 evidence there, as in `run`, and is checked before the run starts. The
 auth secret must be at least 32 bytes. Controller state is in memory only:

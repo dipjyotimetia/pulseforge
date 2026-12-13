@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strconv"
@@ -47,6 +48,11 @@ type runner struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	schedCtx context.Context
+	// adapterTimeouts holds each capability's defaultTimeout, by adapter id.
+	adapterTimeouts []time.Duration
+	// sidecarEvidence describes the plan's declared adapters for
+	// adapters.json: binary, digest, socket and the kinds they offered.
+	sidecarEvidence map[string]any
 
 	wallStart   time.Time
 	hard        time.Duration
@@ -260,6 +266,7 @@ func (r *runner) setup() error {
 	r.live = newLiveWindow()
 	r.scenNames = scenarioNames(cfg.Plan)
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
+	r.adapterTimeouts = adapterOpTimeouts(cfg.Plan)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil
 }
@@ -301,6 +308,7 @@ func (r *runner) startAdapters() error {
 		// Each executor can have an op in flight per adapter, and forks add
 		// more: the credit window must not be the run's concurrency limit.
 		CreditWindow:   max(256, 4*cfg.Executors),
+		ChildEnv:       sidecarEnv(),
 		Clock:          r.clock,
 		OnCreditResume: func() { r.pressure.change(-1, r.clock.Mono) },
 		OnCreditStarve: func() { r.pressure.change(1, r.clock.Mono); rec.NoteCreditStarvation() },
@@ -325,11 +333,13 @@ func (r *runner) startAdapters() error {
 	// Shut the host down before the in-process Kafka server stops, so the
 	// Shutdown RPC reaches it and its broker clients close.
 	var stopKafka func()
+	sidecars := &sidecarSet{cleanup: func() {}}
 	r.onTeardown(func(ctx context.Context) {
 		_ = h.Shutdown(ctx)
 		if stopKafka != nil {
 			stopKafka()
 		}
+		sidecars.cleanup()
 	})
 
 	ports := make(map[string]port.AdapterPort, len(adapterNames)+1)
@@ -343,6 +353,14 @@ func (r *runner) startAdapters() error {
 	if cfg.replacePorts != nil {
 		cfg.replacePorts(ports)
 	}
+	// Adapters the plan declares (adapters.<name>.sidecar), started before
+	// any load so a missing binary or kind stops the run up front.
+	started, err := startSidecars(r.ctx, cfg, h)
+	if err != nil {
+		return err
+	}
+	sidecars = started
+	r.sidecarEvidence = sidecars.evidence
 	prep := map[string]string{
 		"allow_hosts": strings.Join(allowList(r.allow), ","),
 		"lab":         fmt.Sprintf("%t", cfg.Lab),
@@ -364,6 +382,7 @@ func (r *runner) startAdapters() error {
 		extraPrep["kafka"] = kprep
 	}
 	r.adapter = newMarkingPort(cfg.RunID, ports, kafkaPort)
+	r.adapter.byAdapter = sidecars.byID
 	// A journey's per-session state ends with the journey: the HTTP
 	// adapter's cookie jar and any WebSocket connections. Without this the
 	// HTTP adapter kept one cookie jar per journey for the life of the run,
@@ -383,6 +402,7 @@ func (r *runner) startAdapters() error {
 	// Each adapter gets the run's settings plus the plan's adapters.<name>
 	// options (TLS, HTTP/2, timeouts, limits, brokers).
 	ports["kafka"] = kafkaPort
+	maps.Copy(ports, sidecars.ports)
 	return prepareAdapters(r.ctx, cfg, ports, prep, extraPrep)
 }
 
@@ -434,7 +454,13 @@ func (r *runner) startTelemetry() error {
 		return err
 	}
 	r.pipe = pipe
-	r.onTeardown(func(ctx context.Context) { _ = pipe.Shutdown(ctx) })
+	r.onTeardown(func(ctx context.Context) {
+		// Shutdown flushes the last export interval; a collector that is
+		// down or slow loses it, which the run must say rather than drop.
+		if err := pipe.Shutdown(ctx); err != nil && cfg.Status != nil {
+			fmt.Fprintf(cfg.Status, "warning: OTLP: the final export failed, the last interval of metrics and spans did not reach the collector: %v\n", err)
+		}
+	})
 	r.obs.attach(pipe, r.rec)
 	r.adapter.obs = r.obs
 	return nil

@@ -842,7 +842,11 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 			break
 		}
 	}
-	if pick < 0 && m.phase != PhaseFinalizing && m.phase != PhaseCompleted {
+	// A strict run never hands a started slot to a replacement: the new
+	// worker would replay a share of the load another already sent part
+	// of. stopOnWorkerLossLocked stops the run instead.
+	strictStarted := m.execID != "" && m.startedLocked()
+	if pick < 0 && !strictStarted && m.phase != PhaseFinalizing && m.phase != PhaseCompleted {
 		for i, sl := range m.slots {
 			if sl.uploaded || sl.holder == workerID || !m.leaseFencedLocked(sl.holder, now) {
 				continue

@@ -128,6 +128,11 @@ td.em { font-weight: 620; }
 .badge.fail { color: var(--bad-ink); background: var(--bad-bg); }
 .badge.pass::before { content: "✓"; }
 .badge.fail::before { content: "✗"; }
+.nowrap { white-space: nowrap; }
+.muted { color: var(--ink-2); font-size: 12px; font-weight: 400; }
+.budget { width: 120px; height: 6px; border-radius: 3px; background: var(--bad-bg); margin: 2px 0 3px; overflow: hidden; }
+.budget-fill { height: 100%; border-radius: 3px; background: var(--good); }
+.budget-fill.warn { background: var(--warning); } .budget-fill.bad { background: var(--critical); }
 .apdex.good { color: var(--good-ink); } .apdex.warn { color: var(--warn-ink); } .apdex.bad { color: var(--bad-ink); }
 .state.ok { color: var(--good-ink); } .state.bad { color: var(--bad-ink); font-weight: 600; }
 

@@ -114,7 +114,13 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 	// in flight then has the graceful stop to finish.
 	for iter := uint64(0); schedCtx.Err() == nil; {
 		if cfg.Pause != nil && cfg.Pause() {
-			if clock.Sleep(schedCtx, 10*time.Millisecond) != nil {
+			// A paused user runs no iterations: count the time, so a
+			// closed-loop run shows (and the controller can judge) the
+			// load it did not send, as open-loop runs count "paused".
+			t0 := clock.Mono()
+			err := clock.Sleep(schedCtx, 10*time.Millisecond)
+			rec.Add("vu_paused_nano", uint64(max(clock.Mono()-t0, 0)))
+			if err != nil {
 				return
 			}
 			continue

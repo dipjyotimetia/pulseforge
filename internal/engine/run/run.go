@@ -122,6 +122,13 @@ type Config struct {
 	Pause func() bool
 	// HardEndUnix is the absolute wall deadline. Zero derives it from HardEnd.
 	HardEndUnix int64
+	// GraceAfterHardEnd makes HardEndUnix the end of the schedule rather
+	// than a safety bound: journeys in flight then still get the graceful
+	// stop. Distributed workers set it, because their controller allows for
+	// the plan's graceful stop after the fleet's hard end before it expects
+	// uploads. Without it a worker cut every journey in flight at the hard
+	// end, so the slowest ops of a run were dropped from its latency.
+	GraceAfterHardEnd bool
 	// GracefulStop is how long journeys still in flight when the schedule
 	// ends (HardEnd) may run on before they are cancelled and counted as
 	// interrupted. Zero takes the largest gracefulStop the active

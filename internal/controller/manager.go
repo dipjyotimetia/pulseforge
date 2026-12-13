@@ -22,6 +22,7 @@ import (
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/pulseforge/contracts/worker/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/canonical"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/scheduler"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
@@ -219,9 +220,17 @@ type Manager struct {
 	// receipts are the strict slots' committed uploads, by slot.
 	receipts   map[int]*uploadReceipt
 	allowPause bool
-	gates      map[string]verdict.Gate
+	// wasPaused records that the run was paused at least once. The
+	// verdict judges it even when no worker counted a paused arrival: a
+	// closed-loop (vus) shard skips iterations, not arrivals.
+	wasPaused bool
+	gates     map[string]verdict.Gate
 	// interrupted is set by Interrupt: the fleet verdict is then invalid.
 	interrupted bool
+	// workerLost is set when a strict run stopped because a worker that
+	// was sending load lost its lease: the fleet verdict is then invalid
+	// (worker_lost).
+	workerLost bool
 	// uploads is a semaphore on concurrent evidence uploads.
 	uploads chan struct{}
 	// stateVersion counts phase changes. Command frames and heartbeat acks
@@ -237,6 +246,9 @@ type Manager struct {
 	// deadline counts from it, not from Open.
 	startAt time.Time
 	hardEnd time.Duration
+	// grace is the plan's graceful stop: workers stop new arrivals at the
+	// hard end, then journeys in flight may run this much longer.
+	grace time.Duration
 	// servers are the HTTP servers Serve runs. stopped is set, and stopping
 	// closed, by Shutdown or Stop: every Session and Watch then ends.
 	servers  map[*http.Server]struct{}
@@ -276,6 +288,13 @@ type Manager struct {
 type slotState struct {
 	holder   string
 	uploaded bool
+	// lost marks a strict run's slot whose holder's lease ran out after
+	// Start, before it uploaded. Its evidence will not come.
+	lost bool
+	// committing is set while the slot's upload is being written to disk,
+	// with the lock released. The lease may run out meanwhile; the
+	// evidence is arriving, so that is not a loss.
+	committing bool
 }
 
 type workerState struct {
@@ -495,6 +514,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.openedAt = m.now()
 	m.startAt = time.Time{}
 	m.hardEnd = hard
+	m.grace = run.PlanGracefulStop(cloned)
 	m.bindings = bindings
 	m.slots = nil
 	if m.expected >= 1 {
@@ -562,7 +582,7 @@ func (m *Manager) Pause(id Identity, runID string) error {
 		return withMode(m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
 			return pauseFrame()
 		}), deliverState)
-	}, nil)
+	}, func() { m.wasPaused = true })
 	if err == nil {
 		m.event(slog.LevelInfo, evRunPaused, "run paused", slog.Bool("allow_pause", m.allowPause))
 	}
@@ -631,9 +651,21 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 		return transitionError(m.phase, PhaseFinalizing)
 	}
 	m.interrupted = true
+	n, err := m.stopLoadLocked("interrupted")
+	if err != nil {
+		return err
+	}
+	m.eventLocked(slog.LevelWarn, evRunInterrupted, "run interrupted; stopping load and collecting evidence", slog.Int("workers", n))
+	return nil
+}
+
+// stopLoadLocked moves a running or paused run to finalizing and sends
+// every worker that is not evicted an urgent AbortScenario: each stops its
+// load and uploads what it has. It returns how many workers were told.
+func (m *Manager) stopLoadLocked(reason string) (int, error) {
 	if m.phase != PhaseFinalizing {
 		if err := m.transitionLocked(PhaseFinalizing); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	var frames []delivery
@@ -644,16 +676,58 @@ func (m *Manager) Interrupt(id Identity, runID string) error {
 		f := scenarioFrame(&workerv0.ScenarioCommand{
 			StateVersion: m.stateVersion,
 			Command: &workerv0.ScenarioCommand_Abort{
-				Abort: &workerv0.AbortScenario{Reason: "interrupted"},
+				Abort: &workerv0.AbortScenario{Reason: reason},
 			},
 		})
 		frames = append(frames, delivery{inbox: w.inbox, id: w.id, mode: deliverUrgent, frame: f})
 	}
 	if err := pushAll(frames); err != nil {
-		return err
+		return 0, err
 	}
-	m.eventLocked(slog.LevelWarn, evRunInterrupted, "run interrupted; stopping load and collecting evidence", slog.Int("workers", len(frames)))
-	return nil
+	return len(frames), nil
+}
+
+// stopOnWorkerLossLocked is the strict profile's worker-loss policy: once
+// the run has started, a slot whose holder's lease runs out before it
+// uploaded is lost for good (strict runs never hand a started slot to a
+// replacement), so the fleet can no longer deliver the planned load. The
+// run stops at once: every other worker is aborted and uploads, and the
+// verdict is invalid (worker_lost). The legacy profile keeps failing a lost
+// slot over to a replacement.
+func (m *Manager) stopOnWorkerLossLocked(now time.Time) {
+	if m.execID == "" || m.startAt.IsZero() {
+		return
+	}
+	if m.phase != PhaseRunning && m.phase != PhasePaused {
+		// After the hard end a missing upload follows the finish-grace
+		// rule, and an uploaded worker shutting down is not a loss.
+		return
+	}
+	if now.After(m.startAt.Add(m.hardEnd)) {
+		// The hard end has passed but Tick has not moved the run to
+		// finalizing yet: a lease that runs out in the graceful stop is a
+		// missing upload, not a loss that aborts the rest of the fleet.
+		return
+	}
+	var lost []int
+	for i := range m.slots {
+		sl := &m.slots[i]
+		if sl.holder == "" || sl.uploaded || sl.committing || sl.lost || !m.leaseDeadLocked(sl.holder, now) {
+			continue
+		}
+		sl.lost = true
+		lost = append(lost, i)
+	}
+	if len(lost) == 0 {
+		return
+	}
+	m.workerLost = true
+	n, err := m.stopLoadLocked("worker_lost")
+	attrs := []slog.Attr{slog.Any("lost_slots", lost), slog.Int("workers", n)}
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+	}
+	m.eventLocked(slog.LevelError, evRunWorkerLost, "strict run: a worker was lost after start; stopping the load, the verdict is invalid", attrs...)
 }
 
 func withMode(ds []delivery, mode deliveryMode) []delivery {
@@ -845,7 +919,11 @@ type Progress struct {
 	// expected count it is the number of uploads.
 	Uploaded  int
 	Failovers int
-	// Deadline is the hard end; zero before Start.
+	// Lost counts a strict run's slots whose worker was lost after Start:
+	// their uploads will not come, so waiting for them is pointless.
+	Lost int
+	// Deadline is the hard end plus the plan's graceful stop, the last
+	// moment a worker may still run journeys; zero before Start.
 	Deadline time.Time
 }
 
@@ -855,7 +933,7 @@ func (m *Manager) Progress(now time.Time) Progress {
 	defer m.unlock()
 	p := Progress{Phase: m.phase, Slots: len(m.slots), Failovers: m.failovers}
 	if !m.startAt.IsZero() {
-		p.Deadline = m.startAt.Add(m.hardEnd)
+		p.Deadline = m.startAt.Add(m.hardEnd + m.grace)
 	}
 	if len(m.slots) == 0 {
 		p.Uploaded = len(m.bundles)
@@ -866,6 +944,8 @@ func (m *Manager) Progress(now time.Time) Progress {
 		case sl.uploaded:
 			p.Uploaded++
 			p.Registered++
+		case sl.lost:
+			p.Lost++
 		case sl.holder != "" && !m.leaseDeadLocked(sl.holder, now):
 			p.Registered++
 		}
@@ -879,6 +959,7 @@ func (m *Manager) Tick(now time.Time) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.expireDueLocked(now)
+	m.stopOnWorkerLossLocked(now)
 	if m.phase != PhaseRunning && m.phase != PhasePaused {
 		return nil
 	}
@@ -972,9 +1053,9 @@ func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []deli
 // effect within one heartbeat.
 func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck) {
 	ack.StateVersion = m.stateVersion
-	if m.interrupted {
-		// Interrupt sent AbortScenario; repeat it as Stop so a worker
-		// that lost the frame stops its load too.
+	if m.interrupted || m.workerLost {
+		// Interrupt (or a strict worker loss) sent AbortScenario; repeat
+		// it as Stop so a worker that lost the frame stops its load too.
 		ack.Stop = true
 		return
 	}

@@ -29,6 +29,9 @@ in place; otherwise it prints every 5 seconds. `--quiet` turns it off.
     ✓  browse / home  p95  36.5 ms  ≤ 50 ms
     ✓  browse / home  p99  63.7 ms  ≤ 200 ms
 
+  SLOs  2 of 2 met · budget left · burn rate
+    ✓  read-fast         SLA  100%  ≥ 99%    100% left  0.00x
+
   VALIDITY  5 of 5 passed
   TRAFFIC      requests, errors by class, status codes, data (and per scenario
                when there are several), concurrency, APDEX
@@ -88,6 +91,11 @@ It holds:
   error rate, p50/p95/p99, journeys, data received and sent, peak in-flight
   journeys and VUs, checks pass rate, APDEX.
 - **Objectives and validity** with observed value, limit and pass or fail.
+- **Service level objectives** (when the plan has `slos:`): for each SLO,
+  met or missed (or "no data" for a report-only SLO without events), SLA or
+  SLO, the attained SLI against its objective, an error-budget bar with
+  what is left and when it ran out, the burn rate, a burn-rate sparkline
+  over the run and the burn alerts that fired.
 - **Over time**, on one shared time axis: throughput and errors/s; latency
   p50/p90/p95/p99 with a p50–p99 band and max; errors/s by class and error
   responses by status code (stacked); journeys/s by outcome; bytes/s; a
@@ -188,7 +196,7 @@ each worker's clock offset.
 
 | Output | Flag | Contents |
 | --- | --- | --- |
-| `summary.json` | always, in the evidence dir | `summary/v1`: verdict, exit code, per-metric percentiles in ms, counters, status codes, error classes, thresholds, validity, and (added fields) `reasons` for the verdict, `scenarios` (journeys and journey duration percentiles), `checks`, `data` (bytes sent and received, and per scenario) and `phases` (request timing phases, run-wide and per step). Single runs and fleet `merged/` dirs use the same schema. |
+| `summary.json` | always, in the evidence dir | `summary/v1`: verdict, exit code, per-metric percentiles in ms, counters, status codes, error classes, thresholds, validity, and (added fields) `reasons` for the verdict, `scenarios` (journeys and journey duration percentiles), `checks`, `data` (bytes sent and received, and per scenario), `phases` (request timing phases, run-wide and per step) and `slos` (below). Single runs and fleet `merged/` dirs use the same schema. |
 | JUnit XML | `--junit FILE` | One testcase per threshold and validity signal, and a verdict testcase whose failure message gives the reasons |
 | Per-request rows | `--out-requests FILE.csv\|.jsonl`, `--sample-rate` | ts, scenario, step, vu, status, error class, latency, bytes, worker, and one `<phase>_ms` column per canonical phase |
 | History | `--history DIR`, `history list DIR` | Per-metric p50/p95/p99, rate and errors per run |
@@ -244,6 +252,37 @@ time-to-first-byte p95, and `jq '.phases.steps[] | select(.step == "pay")
 | .phases.connect.avg_ms' summary.json` one step's mean connect time. The
 phase histograms also appear in `metrics` under their evidence keys
 (`phase_nano:waiting`, …), like every other histogram.
+
+### SLOs in summary.json
+
+A plan with `slos:` (see the guide's [SLOs, error budgets and burn
+rate](guide.md#slos-error-budgets-and-burn-rate)) adds `slos` to
+`summary.json`, one entry per SLO:
+
+| Field | Meaning |
+| --- | --- |
+| `name`, `sli`, `scope`, `series`, `description` | The SLO: `availability` or `latency`, what it covers ("checkout / pay", "checkout journeys") and the evidence series it reads |
+| `threshold_ms` | Latency SLIs only |
+| `objective`, `enforced` | The target fraction, and whether it gates the run (an SLA) |
+| `no_data` | No valid events: an enforced SLO fails, a report-only one is not judged |
+| `good`, `valid`, `bad`, `attained` | Event counts and the SLI (good / valid) |
+| `met` | `attained >= objective` |
+| `error_budget` | Bad events allowed: (1 - objective) x valid |
+| `budget_consumed`, `budget_remaining` | 1 = the whole budget; remaining is negative when overspent |
+| `burn_rate` | Over the whole run; 1 spends exactly the budget |
+| `budget_exhausted_at_s` | Seconds from the start when the budget ran out, if it did |
+| `alerts` | `fast` and `slow`, each with `name`, `factor`, `long_window_s`, `short_window_s`, `peak_burn_rate`, `fired` and `fired_at_s` |
+| `burn` | The burn rate per interval: `offset_s`, `burn_rate`, `valid` |
+
+It is computed from the objective records and the evidence, so a merged
+fleet directory gets it too. In the plan, an SLO is a threshold whose
+statistic names it (`slo:availability:<name>`, `slo:latency:<ns>:<name>`,
+or `slo-report:` for `enforce: false`) with the objective as its limit. So
+SLOs also appear in `summary.json` `thresholds` and as JUnit testcases
+under that statistic; the end-of-run summary and the HTML report show them
+in their own section rather than among the thresholds. A latency SLO's
+good events are the counter `<series>.slo_good.<threshold ns>` (operations
+that succeeded within the threshold).
 
 ## Controller dashboard
 

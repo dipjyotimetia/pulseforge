@@ -41,21 +41,22 @@ func (r *runner) runJourney(rec *record.Recorder, scenario uint32, index uint64,
 		defer r.closeJourney(key)
 	}
 	res, err := interp.Execute(sctx, interp.Request{
-		Plan:         cfg.Plan,
-		Scenario:     scenario,
-		Seed:         int64(cfg.Plan.GetHeader().GetSeed()),
-		Shard:        int64(cfg.ShardID),
-		ArrivalIndex: int64(index),
-		SessionKey:   key,
-		Clock:        r.clock,
-		Adapter:      r.adapter,
-		Correlator:   r.correlator,
-		Debug:        cfg.Debug,
-		InitialSlots: slots,
-		IntendedMono: intended,
-		Pool:         r.pool,
-		Secrets:      r.secrets,
-		OpTimeout:    cfg.OpTimeout,
+		Plan:              cfg.Plan,
+		Scenario:          scenario,
+		Seed:              int64(cfg.Plan.GetHeader().GetSeed()),
+		Shard:             int64(cfg.ShardID),
+		ArrivalIndex:      int64(index),
+		SessionKey:        key,
+		Clock:             r.clock,
+		Adapter:           r.adapter,
+		Correlator:        r.correlator,
+		Debug:             cfg.Debug,
+		InitialSlots:      slots,
+		IntendedMono:      intended,
+		Pool:              r.pool,
+		Secrets:           r.secrets,
+		OpTimeout:         cfg.OpTimeout,
+		AdapterOpTimeouts: r.adapterTimeouts,
 	})
 	r.started.Add(1)
 	ok, interrupted := classifyJourney(res, err, ctx.Err() != nil, r.cutAt)
@@ -190,9 +191,11 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 				continue
 			}
 			m.observe(tx, m.key, v)
+			countGood(tx, m.keys, v, op.OK)
 			for _, w := range m.windows {
 				if w.win.Contains(time.Duration(op.Intended - r.start)) {
 					m.observe(tx, w.series, v)
+					countGood(tx, w.keys, v, op.OK)
 				}
 			}
 		}

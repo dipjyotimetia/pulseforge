@@ -24,6 +24,7 @@ import (
 
 	"github.com/dipjyotimetia/pulseforge/internal/compiler"
 	"github.com/dipjyotimetia/pulseforge/internal/controller"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/report"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/run"
 	"github.com/dipjyotimetia/pulseforge/internal/logging"
 )
@@ -36,8 +37,8 @@ func newLocal() *cobra.Command {
 	var processes, remote, executors int
 	var listen, evidenceDir, advertise string
 	var maxArrivals uint64
-	var allowHigh, quiet, force bool
-	var registerTimeout, finishGrace time.Duration
+	var allowHigh, quiet, force, lab bool
+	var registerTimeout, finishGrace, apdexT time.Duration
 	var leaseTTL, joinTTL, duration time.Duration
 	var tlsCert, tlsKey, tlsClientCA string
 	var gates, allows []string
@@ -237,7 +238,7 @@ printed at the start.`,
 				// join token holds '|'). The <...> placeholders stay bare
 				// for the user to replace.
 				var extra []string
-				for _, a := range workerPassThrough(duration, allows, allowHigh, executors) {
+				for _, a := range workerPassThrough(duration, allows, allowHigh, lab, executors) {
 					extra = append(extra, shellQuote(a))
 				}
 				if tlsCfg != nil {
@@ -267,7 +268,7 @@ printed at the start.`,
 			for i := 0; i < processes; i++ {
 				name := fmt.Sprintf("local-%d", i+1)
 				wargs := []string{"worker", "--controller", local}
-				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, executors)...)
+				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, lab, executors)...)
 				wargs = append(wargs, workerLogArgs(cmd)...)
 				wargs = append(wargs, otel.workerArgs()...)
 				if metricsBase != "" {
@@ -358,7 +359,7 @@ printed at the start.`,
 				printRunSummary(cmd.OutOrStdout(), mgr.MergedDir(), sum, 0)
 			}
 			fmt.Fprintf(errOut, "merged evidence: %s\n", mgr.MergedDir())
-			if err := fleetOutputs(errOut, mgr, plan, sum, outDir, force, htmlPath, histDir); err != nil {
+			if err := fleetOutputs(errOut, mgr, plan, sum, outDir, force, htmlPath, histDir, apdexT); err != nil {
 				fmt.Fprintf(errOut, "local: %v\n", err)
 				if sum.ExitCode == 0 {
 					return &ExitError{Code: 3, Err: err}
@@ -380,10 +381,12 @@ printed at the start.`,
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys each worker may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals (or --max-arrivals above it)")
+	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .pulseforge/allow next to the scenario is read too")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
+	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")
 	cmd.Flags().StringVar(&metricsBase, "metrics-listen-base", "", "serve Prometheus /metrics from each worker process: worker i listens on this host:port plus i (e.g. 127.0.0.1:9465)")
 	cmd.Flags().StringVar(&histDir, "history", "", "append this run's summary to DIR/history.jsonl")
 	otel.register(cmd)
@@ -476,8 +479,11 @@ func (o *localOTel) workerArgs() []string {
 // workerPassThrough is the worker flags that must match `local`'s own:
 // the hard end is part of the plan digest, and the allowlist and load cap
 // are checked on each worker.
-func workerPassThrough(duration time.Duration, allows []string, allowHigh bool, executors int) []string {
+func workerPassThrough(duration time.Duration, allows []string, allowHigh, lab bool, executors int) []string {
 	var out []string
+	if lab {
+		out = append(out, "--lab")
+	}
 	if duration > 0 {
 		out = append(out, "--duration", duration.String())
 	}

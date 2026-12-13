@@ -1,6 +1,8 @@
 package provisioner
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,4 +89,55 @@ func hasArgs(args []string, flag, value string) bool {
 		}
 	}
 	return false
+}
+
+// Issue #31 slice 2: a strict worker Job never retries a pod, not even one
+// lost to a node drain. The controller refuses a started slot to a newcomer
+// and stops the run on a worker loss, so a retried pod would only be
+// refused. The legacy Job keeps its retries and the disruption exception.
+func TestRenderStrictWorkersNeverRetry(t *testing.T) {
+	strict := findDoc(t, renderDocs(t, strictInput("xabc")), "Job", "pulseforge-xabc-worker").Spec
+	if strict.BackoffLimit == nil || *strict.BackoffLimit != 0 || strict.PodFailurePolicy != nil {
+		t.Fatalf("strict worker Job backoffLimit %v, podFailurePolicy %+v; want 0 and none", strict.BackoffLimit, strict.PodFailurePolicy)
+	}
+	legacyIn := strictInput("")
+	legacyIn.Image = "pulseforge:dev"
+	legacyIn.EvidenceSize = ""
+	legacy := findDoc(t, renderDocs(t, legacyIn), "Job", "pulseforge-demo-worker").Spec
+	if legacy.BackoffLimit == nil || *legacy.BackoffLimit != 2 || legacy.PodFailurePolicy == nil {
+		t.Fatalf("legacy worker Job backoffLimit %v, podFailurePolicy %+v; want 2 and the disruption rule", legacy.BackoffLimit, legacy.PodFailurePolicy)
+	}
+}
+
+// A plan that starts a sidecar ships adapters.lock with it, so workers can
+// check the binary's pin.
+func TestSupportFilesShipAdapterLock(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "plan.yaml")
+	lock := filepath.Join(dir, "adapters.lock")
+	for _, f := range []string{base, lock} {
+		if err := os.WriteFile(f, []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := &planv0.Plan{Capabilities: []*planv0.Capability{{Adapter: "http"}, {Adapter: "db", Options: map[string]string{"pf.sidecar.command": `["/opt/pf/sql"]`}}}}
+	files, err := SupportFiles([]string{base}, nil, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name != lock {
+		t.Fatalf("support files %v, want the lock", files)
+	}
+	if files, _ := SupportFiles([]string{base}, nil, &planv0.Plan{}); len(files) != 0 {
+		t.Fatalf("a plan without sidecars shipped %v", files)
+	}
+}
+
+func TestJobDeadlineSaturates(t *testing.T) {
+	if got := jobDeadlineSeconds(time.Minute, 30*time.Second); got != 90 {
+		t.Fatalf("deadline %d, want 90", got)
+	}
+	if got := jobDeadlineSeconds(time.Duration(1<<62), time.Duration(1<<62), time.Minute); got <= 0 {
+		t.Fatalf("deadline %d wrapped negative", got)
+	}
 }

@@ -29,6 +29,7 @@ import (
 	evidencev0 "github.com/dipjyotimetia/pulseforge/contracts/evidence/v0"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/report/phases"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/report/reasons"
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/verdict"
 	iev "github.com/dipjyotimetia/pulseforge/internal/evidence"
 	"google.golang.org/protobuf/proto"
@@ -72,6 +73,11 @@ type Summary struct {
 	// sending, waiting, receiving, and protocol extras), run-wide and per
 	// step, when the adapters report phases.
 	Phases *Phases `json:"phases,omitempty"`
+	// SLOs are the plan's service level objectives: each SLI, whether the
+	// objective was met, the error budget it left and how much of it the
+	// run consumed, the burn rate over time and the multi-window burn
+	// alerts.
+	SLOs []slo.Result `json:"slos,omitempty"`
 }
 
 // Phases are request timing phases. Times are milliseconds; a value under
@@ -194,6 +200,8 @@ type Input struct {
 	// Failovers and MissingWorkers describe a fleet run.
 	Failovers      int
 	MissingWorkers []string
+	// Intervals are the run's time series, for SLO burn rates over time.
+	Intervals []iev.Interval
 }
 
 // Build computes a summary from in-memory run results.
@@ -262,6 +270,7 @@ func Build(in Input) *Summary {
 	s.Checks = checks(in.Counters)
 	s.Data = data(in.Counters, secs)
 	s.Phases = phaseDigest(in.Histograms, scenarioNames(s))
+	s.SLOs = slo.Evaluate(in.Objectives, slo.Source{Counters: in.Counters, Histograms: in.Histograms}, in.Intervals)
 	return s
 }
 
@@ -557,6 +566,15 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		}
 	}
 
+	// The time series is only read for SLO burn rates.
+	if hasSLO(in.Objectives) {
+		ivs, err := iev.ReadIntervals(filepath.Join(dir, "intervals"))
+		if err != nil {
+			return nil, err
+		}
+		in.Intervals = ivs
+	}
+
 	// Merged layout: the run id is the directory above merged/, and the
 	// fleet window comes from fleet.json when it carries one.
 	if in.Run == "" {
@@ -820,4 +838,14 @@ func latencyJSON(path string) (map[string]Metric, error) {
 		out[k] = Metric{Count: d.Count, MinMs: ms(d.Min), MeanMs: ms(d.Mean), P50Ms: ms(d.P50), P90Ms: ms(d.P90), P95Ms: ms(d.P95), P99Ms: ms(d.P99), P999Ms: ms(d.P999), MaxMs: ms(d.Max)}
 	}
 	return out, nil
+}
+
+// hasSLO reports whether any objective record is an SLO.
+func hasSLO(recs []evidencev0.ObjectiveRecord) bool {
+	for i := range recs {
+		if slo.IsStatistic(recs[i].GetStatistic()) {
+			return true
+		}
+	}
+	return false
 }

@@ -1,0 +1,113 @@
+package run
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/dipjyotimetia/pulseforge/internal/engine/summary"
+)
+
+// SLOs declared in the scenario are judged as the run's SLA and reported
+// with their error budget and burn rate in summary.json.
+func TestSLOsJudgedAndReported(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: slo\nseed: 1\nhardEnd: 2s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: shop\n    workload: constant:20/s\n    overload: Drop\n    slots: 1\n    steps:\n"+
+		"      - name: browse\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n"+
+		"      - name: pay\n        op: http\n        kind: get\n        url: "+srv.URL+"/slow\n      - end: true\n"+
+		"slos:\n"+
+		"  - {name: pay-available, scenario: shop, step: pay, sli: availability, objective: 99%}\n"+
+		"  - {name: pay-fast, scenario: shop, step: pay, sli: latency, threshold: 20ms, objective: 99%}\n"+
+		"  - {name: pay-fast-report, scenario: shop, step: pay, sli: latency, threshold: 20ms, objective: 99%, enforce: false}\n"+
+		"  - {name: shop-journeys, scenario: shop, sli: availability, objective: 99%}\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every pay request takes 60ms: the 20ms SLO (an SLA) fails the run.
+	if sum.ExitCode != 1 {
+		t.Fatalf("exit %d, want 1 (pay-fast missed); objectives %+v", sum.ExitCode, sum.Report.Objectives)
+	}
+	s, err := summary.FromEvidenceDir(sum.BundleDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]int{}
+	for i, r := range s.SLOs {
+		byName[r.Name] = i
+	}
+	if len(s.SLOs) != 4 {
+		t.Fatalf("summary slos %+v", s.SLOs)
+	}
+	avail := s.SLOs[byName["pay-available"]]
+	if !avail.Met || avail.Valid == 0 || avail.Bad != 0 || avail.BudgetRemaining != 1 || !avail.Enforced {
+		t.Fatalf("pay-available %+v", avail)
+	}
+	fast := s.SLOs[byName["pay-fast"]]
+	if fast.Met || fast.Good != 0 || fast.BudgetConsumed < 50 || fast.BudgetExhaustedAtS == nil || len(fast.Burn) == 0 {
+		t.Fatalf("pay-fast %+v", fast)
+	}
+	fired := false
+	for _, a := range fast.Alerts {
+		fired = fired || (a.Name == "fast" && a.Fired)
+	}
+	if !fired {
+		t.Fatalf("pay-fast burned its whole budget but the fast-burn alert did not fire: %+v", fast.Alerts)
+	}
+	if r := s.SLOs[byName["pay-fast-report"]]; r.Met || r.Enforced {
+		t.Fatalf("report-only slo %+v", r)
+	}
+	if j := s.SLOs[byName["shop-journeys"]]; !j.Met || j.Valid == 0 || j.Scope != "shop journeys" {
+		t.Fatalf("shop-journeys %+v", j)
+	}
+	// The run counts ops that succeeded within each latency SLO's
+	// threshold: pay never did (60ms against 20ms).
+	if n, ok := sum.Counters["shop.pay.latency_nano.slo_good.20000000"]; !ok || n != 0 {
+		t.Fatalf("slo_good counter %d present %v, want 0 and present", n, ok)
+	}
+	// The report-only SLO missed too, but its record passes.
+	for i := range sum.Report.Objectives {
+		o := &sum.Report.Objectives[i]
+		if o.Statistic == "slo-report:latency:20000000:pay-fast-report" && !o.Passed {
+			t.Fatalf("report-only objective failed the gate: observed %v", o.Observed)
+		}
+	}
+}
+
+// An SLO is the scenario's error budget: failures within it do not fail
+// the run, while the same failures without an SLO do (exit 1).
+func TestSLOErrorBudgetToleratesFailures(t *testing.T) {
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if n.Add(1)%10 == 0 {
+			w.WriteHeader(http.StatusInternalServerError) // 10% fail
+		}
+	}))
+	t.Cleanup(srv.Close)
+	src := "name: budget\nseed: 1\nhardEnd: 2s\nallowHosts: [127.0.0.1]\nscenarios:\n" +
+		"  - name: shop\n    workload: constant:20/s\n    overload: Drop\n    slots: 1\n    steps:\n" +
+		"      - {name: pay, op: http, kind: get, url: '" + srv.URL + "/pay', expectStatus: [200]}\n      - end: true\n"
+	run := func(src string) Summary {
+		t.Helper()
+		sum, err := Execute(context.Background(), Config{Plan: compileYAML(t, src), OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	if sum := run(src); sum.ExitCode != 1 || sum.Failed == 0 {
+		t.Fatalf("no SLO: exit %d failed %d, want 1 with failures", sum.ExitCode, sum.Failed)
+	}
+	sum := run(src + "slos:\n  - {name: pay-ok, scenario: shop, step: pay, sli: availability, objective: 80%}\n")
+	if sum.Failed == 0 || sum.ExitCode != 0 {
+		t.Fatalf("within budget: exit %d failed %d, want 0 with failures (the SLO judges them)", sum.ExitCode, sum.Failed)
+	}
+	sum = run(src + "slos:\n  - {name: pay-ok, scenario: shop, step: pay, sli: availability, objective: 99%}\n")
+	if sum.ExitCode != 1 {
+		t.Fatalf("budget overspent: exit %d, want 1", sum.ExitCode)
+	}
+}

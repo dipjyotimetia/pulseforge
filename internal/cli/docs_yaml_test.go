@@ -71,7 +71,7 @@ func scenarioBlocks(t *testing.T, path string) []docBlock {
 func TestDocScenariosCompile(t *testing.T) {
 	root := filepath.Join("..", "..")
 	total := 0
-	for _, doc := range []string{"README.md", filepath.Join("docs", "guide.md")} {
+	for _, doc := range []string{"README.md", filepath.Join("docs", "guide.md"), filepath.Join("docs", "adapters.md")} {
 		for _, b := range scenarioBlocks(t, filepath.Join(root, doc)) {
 			total++
 			dir := t.TempDir()

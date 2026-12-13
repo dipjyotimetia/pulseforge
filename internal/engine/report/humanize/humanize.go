@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dipjyotimetia/pulseforge/internal/engine/slo"
 )
 
 // Human formatting. Every number a report shows goes through these: no raw
@@ -210,6 +212,10 @@ func FormatUnit(u Unit, v float64) string {
 
 // StatisticUnit is the unit of a threshold statistic.
 func StatisticUnit(stat string) Unit {
+	if slo.IsStatistic(stat) {
+		// An SLO's observed value is its SLI, a fraction of good events.
+		return UnitFraction
+	}
 	switch stat {
 	case "count", "errors":
 		return UnitCount
@@ -274,6 +280,16 @@ var statLabels = map[string]string{
 func StatLabel(s string) string {
 	if l, ok := statLabels[s]; ok {
 		return l
+	}
+	if spec, ok := slo.Parse(s); ok {
+		kind := "SLA"
+		if !spec.Enforced {
+			kind = "SLO"
+		}
+		if spec.SLI == slo.Latency {
+			return kind + " " + spec.Name + " (good within " + spec.Threshold.String() + ")"
+		}
+		return kind + " " + spec.Name + " (availability)"
 	}
 	return s
 }

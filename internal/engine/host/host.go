@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,9 @@ type Options struct {
 	// line prefixed with the adapter name. Nil keeps only the tail, for
 	// errors.
 	AdapterLog io.Writer
+	// ChildEnv is the environment of spawned sidecars; nil inherits this
+	// process's.
+	ChildEnv []string
 }
 
 // Host registers built-in adapters and supervises sidecar processes.
@@ -125,6 +129,7 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 	}
 	a := newAdapter(name, h.opt)
 	cmd := exec.Command(binary, args...)
+	cmd.Env = h.opt.ChildEnv
 	cmd.Stderr = a.stderrWriter()
 	cmd.WaitDelay = pipeWaitDelay
 	if err := cmd.Start(); err != nil {
@@ -142,6 +147,7 @@ func (h *Host) Spawn(ctx context.Context, name, socketPath, binary string, args 
 		return err
 	}
 	a.managed = true
+	a.env = h.opt.ChildEnv
 	a.binary = binary
 	a.args = args
 	a.socket = socketPath
@@ -186,6 +192,25 @@ func (h *Host) Port(name string) (port.AdapterPort, error) {
 		return nil, fmt.Errorf("adapter %q %w", name, ErrNotRegistered)
 	}
 	return a, nil
+}
+
+// Kinds returns the op kinds a sidecar adapter's Describe offered. A
+// built-in adapter, or an unknown name, reports false.
+func (h *Host) Kinds(name string) ([]string, bool) {
+	h.mu.Lock()
+	a := h.adapters[name]
+	h.mu.Unlock()
+	if a == nil || a.builtin != nil {
+		return nil, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, 0, len(a.shapes))
+	for k := range a.shapes {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out, true
 }
 
 // Healthy reports whether name is registered and currently usable.

@@ -18,6 +18,7 @@ import (
 	"github.com/dipjyotimetia/pulseforge/internal/engine/data"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/host"
 	"github.com/dipjyotimetia/pulseforge/internal/engine/port"
+	"github.com/dipjyotimetia/pulseforge/internal/extadapter"
 	"google.golang.org/grpc"
 )
 
@@ -26,10 +27,17 @@ const (
 	EnvKafkaBrokers = "PULSEFORGE_KAFKA_BROKERS"
 )
 
-// planKinds returns the kinds the plan's op and stream steps use.
+// planKinds returns the kinds the plan's op and stream steps use on the
+// built-in adapters. Ops on a declared (sidecar) adapter are left out: their
+// kind names are the sidecar's own, and a sidecar's "query" or "publish"
+// must not start the Temporal or Pub/Sub backend.
 func planKinds(plan *planv0.Plan) map[string]bool {
 	out := map[string]bool{}
+	caps := plan.GetCapabilities()
 	for _, st := range plan.GetSteps() {
+		if id := int(st.GetAdapterId()); id < len(caps) && extadapter.IsSidecar(caps[id]) {
+			continue
+		}
 		switch st.GetOpcode() {
 		case planv0.Opcode_OP, planv0.Opcode_STREAM_OPEN, planv0.Opcode_STREAM_SEND, planv0.Opcode_STREAM_RECV, planv0.Opcode_STREAM_CLOSE:
 			out[st.GetKind()] = true
@@ -70,6 +78,8 @@ func adapterOptions(ctx context.Context, cfg Config, name string) (config, secre
 		}
 		for k, v := range c.GetOptions() {
 			switch {
+			case strings.HasPrefix(k, extadapter.ReservedPrefix):
+				// The engine's own (a sidecar's launch spec).
 			case strings.HasPrefix(v, "secret://"):
 				val, err := resolveOptionSecret(ctx, cfg, v)
 				if err != nil {
@@ -249,4 +259,27 @@ func requireRealBackend(name, env string, used, real, lab bool, warn io.Writer) 
 		fmt.Fprintf(warn, "warning: %s uses its in-memory stand-in (lab mode): set %s to reach the real service\n", name, env)
 	}
 	return nil
+}
+
+// adapterOpTimeouts reads each capability's default_timeout option (an
+// adapter's defaultTimeout in YAML), indexed like Step.adapter_id. Op steps
+// of that adapter without a timeout of their own get it instead of the
+// run's default op timeout. A plan that sets none returns nil.
+func adapterOpTimeouts(plan *planv0.Plan) []time.Duration {
+	var out []time.Duration
+	for i, c := range plan.GetCapabilities() {
+		raw := c.GetOptions()["default_timeout"]
+		if raw == "" {
+			continue
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			continue
+		}
+		if out == nil {
+			out = make([]time.Duration, len(plan.GetCapabilities()))
+		}
+		out[i] = d
+	}
+	return out
 }

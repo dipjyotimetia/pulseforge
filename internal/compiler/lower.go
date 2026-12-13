@@ -39,6 +39,11 @@ type builder struct {
 	cardinality uint32
 	// checkNames are the soft checks declared so far (checks.go).
 	checkNames map[string]bool
+	// scenarioNames are the scenarios' names, in plan order.
+	scenarioNames []string
+	// sidecars are the adapters the plan declares (adapters.<name>.sidecar),
+	// by name, with the kinds it declared for each (nil: any kind).
+	sidecars map[string][]string
 }
 
 type emitted struct {
@@ -107,6 +112,9 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b.unknownKeys(doc, "document", topLevelKeys)
 	b.buildHeader(doc)
 	b.buildCapabilities(doc)
+	// Declared adapters become capabilities before any step resolves its
+	// op, so `op: <name>` finds them.
+	b.declareSidecars(doc)
 	// Secrets are declared before the steps that reference them.
 	b.buildSecrets(doc)
 	b.buildScenarios(doc)
@@ -120,6 +128,7 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 		b.diagf(doc.get("metrics"), "PF007", "metrics", "%d label combinations exceed label cardinality %d", n, b.cardinality)
 	}
 	b.measureEveryOp()
+	b.buildSLOs(doc)
 	b.checkSeriesNames(doc.get("metrics"))
 	b.finishSteps()
 	b.checkFlow()
@@ -129,12 +138,20 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	return b.plan, nil
 }
 
+// scenarioKeys are the keys a scenario mapping may hold.
+var scenarioKeys = map[string]bool{
+	"name": true, "workload": true, "overload": true, "slots": true,
+	"inFlight": true, "phases": true, "entry": true, "steps": true,
+	"stages": true, "startRate": true, "users": true,
+	"gracefulStop": true,
+}
+
 var topLevelKeys = map[string]bool{
 	"name": true, "seed": true, "hardEnd": true, "includes": true,
 	"allowHosts": true, "labelCardinality": true, "capabilities": true,
 	"scenarios": true, "metrics": true, "thresholds": true,
 	"dataSources": true, "secrets": true, "hooks": true,
-	"adapters": true,
+	"adapters": true, "slos": true,
 }
 
 func (b *builder) unknownKeys(n *yNode, field string, allowed map[string]bool) {
@@ -295,12 +312,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 		b.diagf(n, "PF009", "scenarios", "scenarios must be a sequence")
 		return
 	}
-	allowed := map[string]bool{
-		"name": true, "workload": true, "overload": true, "slots": true,
-		"inFlight": true, "phases": true, "entry": true, "steps": true,
-		"stages": true, "startRate": true, "users": true,
-		"gracefulStop": true,
-	}
+	allowed := scenarioKeys
 	seen := map[string]bool{}
 	for i, item := range n.items {
 		field := fmt.Sprintf("scenarios[%d]", i)
@@ -329,6 +341,7 @@ func (b *builder) buildScenarios(doc *yNode) {
 			seen[name] = true
 		}
 		b.curScenario = name
+		b.scenarioNames = append(b.scenarioNames, name)
 		b.buildScenario(item, field)
 	}
 }
@@ -845,6 +858,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 		return
 	}
 	st := &planv0.Step{Opcode: planv0.Opcode_OP, AdapterId: adapter, FailureClass: b.opFailureClass(n.get("onError"), field)}
+	b.checkSidecarOp(opName, n.get("kind"), n, field)
 	if k := n.get("kind"); k != nil {
 		s, ok := k.str()
 		if !ok {

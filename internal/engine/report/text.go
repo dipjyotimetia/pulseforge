@@ -94,6 +94,27 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		}
 		p.table(rows, []bool{false, false, false, true, false}, 4)
 	}
+	if slos := sloRows(ev); len(slos) > 0 {
+		met := 0
+		var rows [][]string
+		for _, r := range slos {
+			if r.Met {
+				met++
+			}
+			mark := p.check(r.Met)
+			if r.Unjudged {
+				mark = p.dim("–")
+			}
+			rows = append(rows, []string{mark, r.Name, r.Kind, r.Attained, r.Objective, r.Budget, r.Burn, r.Alerts})
+		}
+		p.section("SLOs  " + p.dim(strconv.Itoa(met)+" of "+strconv.Itoa(len(slos))+" met · budget left · burn rate"))
+		p.table(rows, []bool{false, false, false, true, false, true, true, false}, 4)
+		for _, r := range slos {
+			if r.Exhausted != "" {
+				p.line("      " + p.dim(r.Name+": "+r.Exhausted))
+			}
+		}
+	}
 	if val := validityRows(ev); len(val) > 0 {
 		passed := 0
 		var rows [][]string
