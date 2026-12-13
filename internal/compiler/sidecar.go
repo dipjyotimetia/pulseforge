@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -79,9 +80,7 @@ func (b *builder) declareSidecars(doc *yNode) {
 		if c.Options == nil {
 			c.Options = map[string]string{}
 		}
-		for k, v := range opts {
-			c.Options[k] = v
-		}
+		maps.Copy(c.Options, opts)
 	}
 }
 

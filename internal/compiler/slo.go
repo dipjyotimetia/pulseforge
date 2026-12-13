@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	planv0 "github.com/dipjyotimetia/pulseforge/contracts/plan/v0"
@@ -170,12 +171,7 @@ func (b *builder) scenarioDeclared(name string) bool {
 	if name == "" {
 		return false
 	}
-	for _, sc := range b.scenarioNames {
-		if sc == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(b.scenarioNames, name)
 }
 
 // journeyMetric returns the index of scen's journeys metric, adding it.

@@ -198,18 +198,18 @@ func TestDeclaredSidecarCommandMustBePinned(t *testing.T) {
 	src := strings.Replace(sidecarYAML("{command: [./bin/echo-adapter]}", "echo"), "payload: {sql: \"SELECT 1\", args: [42]}", "payload: {msg: hi}", 1)
 	src = strings.Replace(src, ", token: 'secret://env/PF_SC_TEST_TOKEN'", "", 1)
 	plan := compileIn(t, dir, src)
-	run := func(lab bool) (Summary, error, string) {
+	run := func(lab bool) (Summary, string, error) {
 		var status strings.Builder
 		sum, err := Execute(context.Background(), Config{Plan: plan, BaseDir: dir, Lab: lab, Status: &status, NoProgress: true,
 			OutDir: filepath.Join(t.TempDir(), "out"), AllowHosts: []string{"127.0.0.1"}})
-		return sum, err, status.String()
+		return sum, status.String(), err
 	}
-	if _, err, _ := run(false); err == nil || !strings.Contains(err.Error(), "is not pinned") {
+	if _, _, err := run(false); err == nil || !strings.Contains(err.Error(), "is not pinned") {
 		t.Fatalf("unpinned: err = %v", err)
 	}
 	// Ops ran and none failed. The exit code is not checked: on a loaded
 	// machine a validity gate (scheduler lag) may fail a 1s run.
-	sum, err, status := run(true)
+	sum, status, err := run(true)
 	if err != nil || !strings.Contains(status, "does not pin") || sum.Counters["s.find.latency_nano.total"] == 0 || sum.Counters["s.find.latency_nano.errors"] != 0 {
 		t.Fatalf("lab unpinned: err %v status %q counters %v", err, status, sum.Counters)
 	}
@@ -218,12 +218,12 @@ func TestDeclaredSidecarCommandMustBePinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLockFile(t, dir, "orders-db", digest)
-	sum, err, _ = run(false)
+	sum, _, err = run(false)
 	if err != nil || sum.Counters["s.find.latency_nano.total"] == 0 || sum.Counters["s.find.latency_nano.errors"] != 0 {
 		t.Fatalf("pinned: err %v counters %v", err, sum.Counters)
 	}
 	writeLockFile(t, dir, "orders-db", strings.Repeat("0", 64))
-	if _, err, _ := run(true); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+	if _, _, err := run(true); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatalf("changed binary: err = %v (a mismatch fails even in --lab)", err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -134,9 +135,7 @@ func newPrepared(t *testing.T, config map[string]string) (*Adapter, *fakeDB) {
 		return sql.OpenDB(connector{db}), nil
 	}})
 	cfg := map[string]string{"driver": "fake"}
-	for k, v := range config {
-		cfg[k] = v
-	}
+	maps.Copy(cfg, config)
 	resp, err := a.Prepare(t.Context(), &adapterv0.PrepareRequest{Config: cfg, Secrets: map[string]string{"dsn": "user:pw@fake"}})
 	if err != nil || !resp.GetReady() {
 		t.Fatalf("prepare: %v %s", err, resp.GetErrorMessage())
