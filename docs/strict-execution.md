@@ -12,8 +12,9 @@ It is opt-in. Without `--strict` / `--execution-id`, `provision`,
 
 Status (issue #31): slices 1 and 2 are in: immutable executions with
 recoverable evidence, and stopping the fleet when a worker is lost after
-start. A prepared-start barrier (slice 3) is not in yet. Kind and GKE
-acceptance runs are still to do.
+start. The controller now requires a complete, live roster at the intent
+check and again before committing Start. This does not prove adapters are
+prepared; slice 3 and kind/GKE qualification remain open.
 
 ## Quick start
 
@@ -28,7 +29,13 @@ IMAGE=ghcr.io/you/typhon@sha256:... NAMESPACE=load \
 [`run-and-collect.sh`](../deploy/k8s/strict/run-and-collect.sh) renders the
 execution, prints its id, submits it create-only and then runs
 [`collect.sh`](../deploy/k8s/strict/collect.sh), which you can also run
-again on its own later with `EXECUTION_ID=...` if the CI job died.
+again on its own later with `EXECUTION_ID=...` if the CI job died. Collection
+pins its Kubernetes context and refuses to overwrite an existing `OUT`.
+The default output is `typhon-evidence/<execution id>`. If a previous copy
+exists, keep it and choose a fresh `OUT`. The collector treats a denied or
+unreachable Kubernetes API as unknown, never as proof that a controller has
+stopped. The source claim is purged only after a matching local copy has
+been installed, re-verified and flushed; set `KEEP_CLAIM=1` to retain it.
 
 By hand:
 
@@ -106,9 +113,9 @@ the code the committed evidence supports:
 
 | Exit | When |
 | --- | --- |
-| 0 pass, 1 objective fail | only a verified `final.json` with complete coverage: every merged file, receipt and bundle matches its checksum and every slot has a receipt |
+| 0 pass, 1 objective fail | only a verified `final.json` with complete coverage: every required merged record is listed and hashed, the result agrees with the merged summary, and every slot has a distinct verified receipt and bundle |
 | 2 invalid | a committed invalid result, or an execution with a start intent and no verified commit: no `final.json` (the controller died during load or mid-merge), a checksum that does not match, a missing or corrupt record |
-| 3 setup failure | proven pre-start: the claim has no admission record, or there is no start intent, so no worker was told to start |
+| 3 setup failure | a claim without admission or start, or admitted without start, and no later execution evidence. Missing earlier records in an otherwise populated copy are invalid, not a setup failure |
 | 4 collection error | the directory could not be read or exported. Not a verdict, and never a reason to rerun the execution or purge its claim: collect again later |
 
 Never read the verdict from the controller Job's status: exits 1 and 2 both
@@ -133,7 +140,21 @@ without durable evidence.
 
 ## Not in this slice
 
-- A readiness barrier before the common start.
-- The provider-neutral execution contract and the serverless profiles
-  (Cloud Run Jobs, AWS Batch on Fargate, Azure Container Apps Jobs).
-- Kind and GKE acceptance runs.
+- **Prepared-start barrier.** Workers still initialize the engine, data and
+  adapters after receiving Start. Require an acknowledgment bound to each
+  slot's plan, lease and fence only after bounded preparation and clock
+  sampling. Test that a slow dependency, missing acknowledgment or replaced
+  worker sends no load before a new common start is committed. A complete
+  roster is necessary, not sufficient.
+- **Provider-neutral execution and evidence.** A strict PVC and an in-memory
+  single controller do not make a resumable cloud run. Reuse the controller
+  and the fixed-slot verdict. Design a private, bounded worker/coordinator
+  connection and conditional create-once evidence in native object storage
+  before treating Cloud Run Jobs + Cloud Storage, AWS Batch/Fargate + S3, or
+  Azure Container Apps Jobs + Blob as supported. Never replay load on
+  coordinator loss; retry collection only. Do not introduce a second
+  controller, queue, or workflow engine just for job launch.
+- **Qualification.** Run kind and GKE against a synthetic target first.
+  Verify cold-worker prep, controller loss after start and after commit,
+  duplicate delivery, and evidence export independent of the launch job.
+  Repeat the same cases on each provider before claiming serverless support.

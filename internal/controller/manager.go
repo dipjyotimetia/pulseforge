@@ -542,8 +542,9 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 // so a worker that registers meanwhile gets the frame exactly once. A full
 // inbox returns an error, queues nothing and leaves the phase validated.
 //
-// A strict execution publishes its start intent first: if that fails,
-// Start fails and no worker is told to start.
+// Strict executions require all fixed slots to hold a live lease at the
+// intent check and again at commit. The intent is durable before any Start
+// can become visible. This is a roster check, not adapter readiness.
 func (m *Manager) Start(id Identity, runID string) error {
 	if err := Authorize(id, ActionStart); err != nil {
 		return err
@@ -559,9 +560,20 @@ func (m *Manager) Start(id Identity, runID string) error {
 	var workers int
 	err := m.mutateLife(runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = m.now().Add(m.lead)
-		ds := m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-			return startFrame(w.scenario, at, m.hardEnd, m.budget)
-		})
+		var ds []delivery
+		if m.execID != "" {
+			// mutateLife just checked each holder under mu. Use the checked
+			// roster directly instead of sampling lease time a second time.
+			ds = make([]delivery, 0, len(m.slots))
+			for _, slot := range m.slots {
+				w := m.workers[slot.holder]
+				ds = append(ds, delivery{inbox: w.inbox, id: w.id, frame: startFrame(w.scenario, at, m.hardEnd, m.budget)})
+			}
+		} else {
+			ds = m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
+				return startFrame(w.scenario, at, m.hardEnd, m.budget)
+			})
+		}
 		workers = len(ds)
 		return ds
 	}, func() { m.startAt = at })
@@ -1026,6 +1038,13 @@ func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []deli
 	if !canTransition(m.phase, to) {
 		return transitionError(m.phase, to)
 	}
+	if m.execID != "" && from == PhaseValidated && to == PhaseRunning {
+		// A lease can expire while the start intent is synced. Never queue a
+		// partial Start. The already-written intent remains conservative.
+		if err := m.checkStartRosterLocked(m.now()); err != nil {
+			return err
+		}
+	}
 	var frames []delivery
 	if collect != nil {
 		frames = collect()
@@ -1044,6 +1063,18 @@ func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []deli
 	}
 	if commit != nil {
 		commit()
+	}
+	return nil
+}
+
+// checkStartRosterLocked requires every strict slot to be held by a bound,
+// current worker. It never depends on the CLI's earlier Progress snapshot.
+func (m *Manager) checkStartRosterLocked(now time.Time) error {
+	for i, slot := range m.slots {
+		w := m.workers[slot.holder]
+		if w == nil || w.evicted || !w.bound || w.slot != i || m.leaseDeadLocked(w.id, now) {
+			return fmt.Errorf("controller: strict start needs a live worker in slot %d", i)
+		}
 	}
 	return nil
 }

@@ -18,21 +18,25 @@ set -euo pipefail
 : "${IMAGE:?set IMAGE to an image pinned by digest}"
 NAMESPACE=${NAMESPACE:-typhon}
 EVIDENCE_SIZE=${EVIDENCE_SIZE:-1Gi}
-OUT=${OUT:-typhon-evidence}
+KUBE_CONTEXT=${KUBE_CONTEXT:-$(kubectl config current-context)}
+[ -n "$KUBE_CONTEXT" ] || { echo "no Kubernetes context" >&2; exit 4; }
 here=$(cd "$(dirname "$0")" && pwd)
 
-manifest=$(mktemp)
-trap 'rm -f "$manifest"' EXIT
+scratch=$(mktemp -d)
+manifest="$scratch/run.yaml"
+trap 'rm -rf "$scratch"' EXIT
 # The execution id is printed before anything is submitted; keep it so the
 # result can be collected even if this job dies.
 typhon provision "$@" --strict --image "$IMAGE" --namespace "$NAMESPACE" \
-  --evidence-size "$EVIDENCE_SIZE" --mint-join-token --out "$manifest" 2> >(tee provision.log >&2)
-EXECUTION_ID=$(sed -n 's/^execution id: //p' provision.log)
+  --evidence-size "$EVIDENCE_SIZE" --mint-join-token --out "$manifest" 2> "$scratch/provision.log" || { cat "$scratch/provision.log" >&2; exit 3; }
+cat "$scratch/provision.log" >&2
+EXECUTION_ID=$(sed -n 's/^execution id: //p' "$scratch/provision.log")
+[ -n "$EXECUTION_ID" ] || { echo "provision did not return an execution ID" >&2; exit 3; }
 echo "execution id: $EXECUTION_ID"
 echo "EXECUTION_ID=$EXECUTION_ID" >> "${GITHUB_ENV:-/dev/null}"
 
 # Create-only: an object that already exists fails the submit instead of
 # being replaced.
-kubectl create -f "$manifest"
+kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" create -f "$manifest" || { echo "submit did not complete; reconcile evidence for $EXECUTION_ID before any rerun" >&2; exit 4; }
 
-EXECUTION_ID=$EXECUTION_ID NAMESPACE=$NAMESPACE IMAGE=$IMAGE OUT=$OUT "$here/collect.sh"
+EXECUTION_ID=$EXECUTION_ID NAMESPACE=$NAMESPACE IMAGE=$IMAGE KUBE_CONTEXT=$KUBE_CONTEXT OUT=${OUT:-typhon-evidence/$EXECUTION_ID} "$here/collect.sh"

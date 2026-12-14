@@ -565,3 +565,137 @@ func TestStrictMergeFailureIsNotAPass(t *testing.T) {
 		t.Fatalf("after a second finish: %+v %v", res, err)
 	}
 }
+
+func TestStrictStartRefusesMissingAndExpiredSlotsBeforeIntent(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xroster", 2)
+	r.register("a")
+	refuse := func() {
+		t.Helper()
+		if err := r.m.Start(operator(), r.id); err == nil {
+			t.Fatal("strict start accepted an incomplete live roster")
+		}
+		if _, err := os.Stat(r.path(startIntentFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("strict preflight wrote an intent: %v", err)
+		}
+	}
+	refuse()
+	r.register("b")
+	lapse(r.m, "b")
+	refuse()
+}
+
+func TestStrictStartChecksRosterAgainWhenLeaseExpiresDuringIntentSync(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xexpired", 1)
+	r.register("a")
+	orig := linkFile
+	t.Cleanup(func() { linkFile = orig })
+	linkFile = func(old, new string) error {
+		if filepath.Base(new) == startIntentFile {
+			lapse(r.m, "a")
+		}
+		return orig(old, new)
+	}
+	if err := r.m.Start(operator(), r.id); err == nil {
+		t.Fatal("start crossed a lease expiry")
+	}
+	if ph := phaseOf(t, r.m, r.id); ph != PhaseValidated {
+		t.Fatalf("phase = %s", ph)
+	}
+	if res, err := VerifyExecution(r.path()); err != nil || res.ExitCode != 2 || res.Committed {
+		t.Fatalf("durable intent without verified result must be invalid: %+v %v", res, err)
+	}
+}
+
+func TestStrictVerifierRejectsConflictingOrIncompleteRecords(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xfacts", 1)
+	r.register("a")
+	if err := r.m.Start(operator(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	if up, err := r.upload("a", r.bundle(3)); err != nil || !up.GetAccepted() {
+		t.Fatalf("upload: %+v %v", up, err)
+	}
+	if err := r.m.Tick(time.Now().Add(2 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.Finish(operator(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(r.path(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	write := func(name string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(r.path(name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustReject := func(t *testing.T) {
+		t.Helper()
+		if got, err := VerifyExecution(r.path()); err != nil || got.ExitCode != 2 || got.Committed {
+			t.Fatalf("bad evidence was not rejected: %+v %v", got, err)
+		}
+	}
+	orig := read(finalManifestFile)
+	for name, mutate := range map[string]func(*finalManifest){
+		"omitted summary": func(man *finalManifest) {
+			var files []finalFile
+			for _, f := range man.Files {
+				if f.Path != "merged/summary.json" {
+					files = append(files, f)
+				}
+			}
+			man.Files = files
+		},
+		"duplicate path": func(man *finalManifest) { man.Files = append(man.Files, man.Files[0]) },
+		"path alias": func(man *finalManifest) {
+			f := man.Files[0]
+			f.Path = "merged/../" + f.Path
+			man.Files = append(man.Files, f)
+		},
+		"summary and final disagree": func(man *finalManifest) {
+			if man.ExitCode == 0 {
+				man.ExitCode, man.Verdict = 1, "FAIL"
+			} else {
+				man.ExitCode, man.Verdict = 0, "PASS"
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var man finalManifest
+			if err := json.Unmarshal(orig, &man); err != nil {
+				t.Fatal(err)
+			}
+			mutate(&man)
+			raw, err := json.Marshal(man)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(finalManifestFile, raw)
+			mustReject(t)
+		})
+	}
+	t.Run("invalid field must not silently become zero", func(t *testing.T) {
+		var obj map[string]any
+		if err := json.Unmarshal(orig, &obj); err != nil {
+			t.Fatal(err)
+		}
+		obj["exit_code"] = "unknown"
+		raw, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(finalManifestFile, raw)
+		mustReject(t)
+	})
+	write(finalManifestFile, orig)
+	if err := os.Remove(r.path(admissionFile)); err != nil {
+		t.Fatal(err)
+	}
+	mustReject(t)
+}

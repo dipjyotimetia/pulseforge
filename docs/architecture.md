@@ -20,7 +20,7 @@ flowchart LR
 
 **Standalone mode (M1):** one `typhon` binary embeds controller, worker, and correlator with strict import boundaries ([ADR-015](adr/ADR-015.md)).
 
-**Distributed mode (M3+):** controller schedules leased worker pods; correlator may run as a separate role ([ADR-017](adr/ADR-017.md)).
+**Distributed mode (M3+):** one controller coordinates leased worker slots. The optional strict Kubernetes profile keeps evidence after compute exits but does not restore the controller’s live state. See [strict execution](strict-execution.md) for the roster, evidence and remaining provider boundaries.
 
 ## Components
 
