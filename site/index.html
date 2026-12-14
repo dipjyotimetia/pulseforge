@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Run a local Typhon performance test and learn when to trust a load-test verdict.">
+  <title>Typhon · Load and journey testing</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="container nav__inner">
+  <a class="wordmark" href="index.html">Typhon</a>
+  <nav aria-label="Main">
+    <a href="#quickstart">Quickstart</a>
+    <a href="#verdicts">Verdicts</a>
+    <a href="#distributed">Distributed</a>
+    <a href="reference/index.html">Docs</a>
+    <a href="https://github.com/dipjyotimetia/typhon">GitHub</a>
+  </nav>
+</div></header>
+<main class="container" id="main" tabindex="-1">
+  <header class="hero">
+    <p class="kicker">Open-source load and journey testing</p>
+    <h1>Know whether your load test was valid.</h1>
+    <p class="lede">Typhon runs YAML scenarios against HTTP, gRPC and other protocols. Its verdict separates a missed service objective from a run that did not deliver the planned load.</p>
+    <p class="actions"><a class="button" href="#quickstart">Run the localhost lab</a><a href="#verdicts">Compare two real reports</a></p>
+  </header>
+  <section id="quickstart">
+    <p class="kicker">01 / First run</p>
+    <h2>Run a test without cloud infrastructure</h2>
+    <p>Use Git, <strong>Go @GO_VERSION@</strong> (see the checked-out <code>go.mod</code>), and a shell. Build from the same source revision as this site. No container registry, credentials, or remote target are needed.</p>
+    <pre tabindex="0" aria-label="Build commands"><code>git clone https://github.com/dipjyotimetia/typhon.git
+cd typhon
+git checkout --detach @REVISION@
+go build -o ./typhon ./cmd/typhon
+./typhon version</code></pre>
+    <p>In terminal 1, leave the loopback demo server running:</p>
+    <pre tabindex="0" aria-label="Demo server command"><code>./typhon demo-server</code></pre>
+    <p>In terminal 2, from the same repository:</p>
+    <pre tabindex="0" aria-label="Run commands"><code>./typhon init demo
+cd demo
+../typhon run scenario.yaml --html report.html</code></pre>
+    <p>Open <code>demo/report.html</code>. On a healthy machine, expect a pass (exit 0); if Typhon reports invalid, read the validity reasons before using its latency numbers. Stop the demo server with Ctrl+C when done. For multiple local processes, see the <a href="reference/docs/guide.html#distributed-runs">distributed guide</a>.</p>
+  </section>
+  <section id="verdicts">
+    <p class="kicker">02 / Read the evidence</p>
+    <h2>Same target. Two different decisions.</h2>
+    <p>Both reports are generated with this revision’s Typhon binary against a synthetic loopback target. They demonstrate verdict semantics, not production performance or distributed recovery.</p>
+    <div class="cards">
+      <article><p class="kicker">Exit 1 · valid test</p><h3>Objective failed</h3><p>The target used scripted latency. The generator met its validity checks, but fewer than 99% of requests finished within the 20 ms objective.</p><a href="reports/objective-failed.html">Open objective failure report</a></article>
+      <article><p class="kicker">Exit 2 · invalid test</p><h3>Load was incomplete</h3><p>An open-loop test of the same endpoint deliberately used one in-flight slot at 20 arrivals per second. Typhon recorded that the generator hit its ceiling. The report is not a decision about whether the target met its objective.</p><a href="reports/invalid.html">Open invalid-run report</a></article>
+    </div>
+    <p><a href="reference/docs/guide.html#verdicts-and-exit-codes">All verdicts and exit codes</a> · <a href="reference/docs/reporting.html#html-report">How to read the HTML report</a></p>
+  </section>
+  <section id="distributed">
+    <p class="kicker">03 / Scale out deliberately</p>
+    <h2>Where the evidence stops</h2>
+    <dl>
+      <dt>Local</dt><dd>Start with one process; use the <a href="reference/docs/guide.html#distributed-runs">controller and worker guide</a> for local processes or machines.</dd>
+      <dt>Strict Kubernetes execution</dt><dd>The implementation includes prepared workers, fixed slots and verified receipts on a retained PVC. <a href="reference/docs/strict-execution.html#prepared-start-and-time-limits">Read the start contract</a>. The real kind and GKE drills remain qualification gates.</dd>
+      <dt>Serverless jobs</dt><dd>AWS, Azure and Google Cloud are planned targets, not verified deployment paths. Follow the <a href="https://github.com/dipjyotimetia/typhon/issues/31">provider qualification work</a>.</dd>
+    </dl>
+    <p><a href="reference/docs/architecture.html">Architecture</a> · <a href="reference/deploy/demo/README.html">Cross-protocol Docker demo</a> · <a href="reference/index.html">All Markdown docs</a></p>
+  </section>
+</main>
+</body>
+</html>
