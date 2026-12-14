@@ -6,12 +6,17 @@ model, reading the verdict, and running distributed. For internals see
 
 ## Install
 
-- **Binary:** download an archive for your platform from the GitHub release
-  page, or `go install github.com/dipjyotimetia/typhon/cmd/typhon@latest`.
-- **Container:** `docker run --rm ghcr.io/dipjyotimetia/typhon:latest version`.
-  The image is distroless, runs as nonroot, and its entrypoint is `typhon`.
+Build from a checked-out revision with the version declared in [go.mod](../go.mod):
 
-`typhon version` prints the build.
+```bash
+git clone https://github.com/dipjyotimetia/typhon.git
+cd typhon
+go build -o ./typhon ./cmd/typhon
+./typhon version
+```
+
+The local lab needs no registry image or release archive. Put the compiled
+binary on your PATH (or use its full path) for the `typhon` commands below.
 
 ## Try it locally
 

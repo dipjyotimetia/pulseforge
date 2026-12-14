@@ -11,10 +11,13 @@ environment variables still work; everything else is listed in
 [Migrating from PulseForge](docs/migrating-from-pulseforge.md).
 
 ```bash
-go install github.com/dipjyotimetia/typhon/cmd/typhon@latest
-typhon demo-server &                 # a local target on 127.0.0.1:8088
-typhon init demo && cd demo          # a starter scenario aimed at it
-typhon run scenario.yaml --html report.html
+git clone https://github.com/dipjyotimetia/typhon.git
+cd typhon
+go build -o ./typhon ./cmd/typhon
+./typhon demo-server                 # leave running in terminal 1
+# In terminal 2, from the repository:
+./typhon init demo && cd demo
+../typhon run scenario.yaml --html report.html
 ```
 
 ## Why Typhon
@@ -70,10 +73,9 @@ writes a scenario and lists anything it could not map
 
 ## Install
 
-- **Go:** `go install github.com/dipjyotimetia/typhon/cmd/typhon@latest`
-- **Container:** `docker run --rm ghcr.io/dipjyotimetia/typhon:latest version`
-  (distroless, nonroot, entrypoint `typhon`)
-- **Binaries:** archives for Linux, macOS and Windows on the GitHub release page
+Build from a checked-out revision using the Go version in [go.mod](go.mod).
+The walkthrough above needs no registry image or release archive. Put the
+compiled binary on your PATH for the `typhon` commands below.
 
 ## A first scenario
 
