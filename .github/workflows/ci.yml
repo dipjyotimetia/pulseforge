@@ -46,6 +46,8 @@ jobs:
           go-version: "1.27.5"
       - name: make test-race
         run: make test-race
+      - name: Strict collection failure paths
+        run: bash deploy/k8s/strict/collect-test.sh
 
   # The release ships Windows and macOS binaries: keep them building.
   cross-build:

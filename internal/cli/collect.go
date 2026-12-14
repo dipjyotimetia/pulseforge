@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/typhon/internal/controller"
+	"github.com/dipjyotimetia/typhon/internal/execid"
 	"github.com/spf13/cobra"
 )
 
@@ -25,7 +26,7 @@ import (
 const collectErrorCode = 4
 
 func newCollect() *cobra.Command {
-	var out string
+	var out, expectID string
 	var asTar, asJSON bool
 	var hold time.Duration
 	cmd := &cobra.Command{
@@ -66,10 +67,20 @@ docs/strict-execution.md.`,
 					return err
 				}
 			}
+			if expectID != "" {
+				if err := execid.Check(expectID); err != nil {
+					return &ExitError{Code: collectErrorCode, Err: err}
+				}
+			}
 			dir := args[0]
 			res, err := controller.VerifyExecution(dir)
 			if err != nil {
 				return &ExitError{Code: collectErrorCode, Err: err}
+			}
+			// A half-admitted volume has no stored identity. The caller must
+			// still collect the exact named claim, never another run's result.
+			if expectID != "" && (res.ExecutionID != "" || res.ExitCode != 3) && res.ExecutionID != expectID {
+				return &ExitError{Code: collectErrorCode, Err: fmt.Errorf("collect: expected execution %q, evidence names %q", expectID, res.ExecutionID)}
 			}
 			report := cmd.OutOrStdout()
 			if asTar {
@@ -100,6 +111,7 @@ docs/strict-execution.md.`,
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&expectID, "expect-execution-id", "", "refuse evidence for any other execution")
 	cmd.Flags().StringVar(&out, "out", "", "copy the execution directory here (must be new or empty)")
 	cmd.Flags().BoolVar(&asTar, "tar", false, "write the execution directory to stdout as a tar stream")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")

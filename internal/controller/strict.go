@@ -215,6 +215,9 @@ func (m *Manager) writeStartIntent(runID string) error {
 		err = transitionError(m.phase, PhaseRunning)
 	}
 	now := m.now()
+	if err == nil {
+		err = m.checkStartRosterLocked(now)
+	}
 	m.unlock()
 	if err != nil {
 		return err
