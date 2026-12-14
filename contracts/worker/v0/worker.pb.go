@@ -111,7 +111,9 @@ type RunStatus struct {
 	// 2 invalid, 3 tool error). Meaningful only when verdict_ready is set.
 	ExitCode int32 `protobuf:"varint,10,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
 	// Live load across the workers' latest heartbeats.
-	Fleet         *FleetProgress `protobuf:"bytes,11,opt,name=fleet,proto3" json:"fleet,omitempty"`
+	Fleet *FleetProgress `protobuf:"bytes,11,opt,name=fleet,proto3" json:"fleet,omitempty"`
+	// Strict slots whose current live lease has acknowledged engine setup.
+	SlotsPrepared uint32 `protobuf:"varint,12,opt,name=slots_prepared,json=slotsPrepared,proto3" json:"slots_prepared,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -221,6 +223,13 @@ func (x *RunStatus) GetFleet() *FleetProgress {
 		return x.Fleet
 	}
 	return nil
+}
+
+func (x *RunStatus) GetSlotsPrepared() uint32 {
+	if x != nil {
+		return x.SlotsPrepared
+	}
+	return 0
 }
 
 // FleetProgress sums the workers' latest ProgressUpdate. p95 cannot be
@@ -394,7 +403,9 @@ type WorkerStatus struct {
 	// count when it runs none.
 	VuShardId uint32 `protobuf:"varint,17,opt,name=vu_shard_id,json=vuShardId,proto3" json:"vu_shard_id,omitempty"`
 	// The number of closed-loop shards (see RunBinding.vu_shard_count).
-	VuShardCount  uint32 `protobuf:"varint,18,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
+	VuShardCount uint32 `protobuf:"varint,18,opt,name=vu_shard_count,json=vuShardCount,proto3" json:"vu_shard_count,omitempty"`
+	// The worker acknowledged setup for its current, still-live grant.
+	Prepared      bool `protobuf:"varint,19,opt,name=prepared,proto3" json:"prepared,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -553,6 +564,13 @@ func (x *WorkerStatus) GetVuShardCount() uint32 {
 		return x.VuShardCount
 	}
 	return 0
+}
+
+func (x *WorkerStatus) GetPrepared() bool {
+	if x != nil {
+		return x.Prepared
+	}
+	return false
 }
 
 // RegisterRequest asks to join the run.
@@ -743,9 +761,15 @@ type RegisterResponse struct {
 	// session_token is set when the caller registered with a join token: a
 	// worker token for worker_id that the worker uses for Session and
 	// UploadEvidence. It is empty for callers that already hold one.
-	SessionToken  string `protobuf:"bytes,5,opt,name=session_token,json=sessionToken,proto3" json:"session_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	SessionToken string `protobuf:"bytes,5,opt,name=session_token,json=sessionToken,proto3" json:"session_token,omitempty"`
+	// Strict execution: prepare the engine before waiting for StartScenario.
+	PrepareBeforeStart bool `protobuf:"varint,6,opt,name=prepare_before_start,json=prepareBeforeStart,proto3" json:"prepare_before_start,omitempty"`
+	// The same arrival cap StartScenario must carry, available before setup.
+	PreparationMaxArrivals uint64 `protobuf:"varint,7,opt,name=preparation_max_arrivals,json=preparationMaxArrivals,proto3" json:"preparation_max_arrivals,omitempty"`
+	// Controller's full scheduled window, used for pre-start budget checks.
+	PreparationDurationNano int64 `protobuf:"varint,8,opt,name=preparation_duration_nano,json=preparationDurationNano,proto3" json:"preparation_duration_nano,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *RegisterResponse) Reset() {
@@ -811,6 +835,27 @@ func (x *RegisterResponse) GetSessionToken() string {
 		return x.SessionToken
 	}
 	return ""
+}
+
+func (x *RegisterResponse) GetPrepareBeforeStart() bool {
+	if x != nil {
+		return x.PrepareBeforeStart
+	}
+	return false
+}
+
+func (x *RegisterResponse) GetPreparationMaxArrivals() uint64 {
+	if x != nil {
+		return x.PreparationMaxArrivals
+	}
+	return 0
+}
+
+func (x *RegisterResponse) GetPreparationDurationNano() int64 {
+	if x != nil {
+		return x.PreparationDurationNano
+	}
+	return 0
 }
 
 // RunBinding is the worker's share of the run.
@@ -1171,9 +1216,12 @@ type WorkerHeartbeat struct {
 	// True once clock_offset_nano holds a measurement.
 	ClockMeasured bool `protobuf:"varint,7,opt,name=clock_measured,json=clockMeasured,proto3" json:"clock_measured,omitempty"`
 	// Live load while the worker runs; absent before its run starts.
-	Progress      *ProgressUpdate `protobuf:"bytes,8,opt,name=progress,proto3" json:"progress,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Progress *ProgressUpdate `protobuf:"bytes,8,opt,name=progress,proto3" json:"progress,omitempty"`
+	// Zero while unprepared. After setup, the fence of this exact grant.
+	// Registration binds the grant to the run, plan, data and slot.
+	PreparedFencingToken uint64 `protobuf:"varint,9,opt,name=prepared_fencing_token,json=preparedFencingToken,proto3" json:"prepared_fencing_token,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *WorkerHeartbeat) Reset() {
@@ -1260,6 +1308,13 @@ func (x *WorkerHeartbeat) GetProgress() *ProgressUpdate {
 		return x.Progress
 	}
 	return nil
+}
+
+func (x *WorkerHeartbeat) GetPreparedFencingToken() uint64 {
+	if x != nil {
+		return x.PreparedFencingToken
+	}
+	return 0
 }
 
 // HeartbeatAck answers one heartbeat.
@@ -2217,7 +2272,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\n" +
 	" contracts/worker/v0/worker.proto\x12\x14pulseforge.worker.v0\"3\n" +
 	"\fWatchRequest\x12#\n" +
-	"\rinterval_nano\x18\x01 \x01(\x03R\fintervalNano\"\xa3\x03\n" +
+	"\rinterval_nano\x18\x01 \x01(\x03R\fintervalNano\"\xca\x03\n" +
 	"\tRunStatus\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12&\n" +
@@ -2230,7 +2285,8 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\rverdict_ready\x18\t \x01(\bR\fverdictReady\x12\x1b\n" +
 	"\texit_code\x18\n" +
 	" \x01(\x05R\bexitCode\x129\n" +
-	"\x05fleet\x18\v \x01(\v2#.pulseforge.worker.v0.FleetProgressR\x05fleet\"\xe1\x02\n" +
+	"\x05fleet\x18\v \x01(\v2#.pulseforge.worker.v0.FleetProgressR\x05fleet\x12%\n" +
+	"\x0eslots_prepared\x18\f \x01(\rR\rslotsPrepared\"\xe1\x02\n" +
 	"\rFleetProgress\x12\x1a\n" +
 	"\brequests\x18\x01 \x01(\x04R\brequests\x12\x16\n" +
 	"\x06errors\x18\x02 \x01(\x04R\x06errors\x12.\n" +
@@ -2243,7 +2299,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x06missed\x18\b \x01(\x04R\x06missed\x12+\n" +
 	"\x11reporting_workers\x18\t \x01(\rR\x10reportingWorkers\x12*\n" +
 	"\x11updated_unix_nano\x18\n" +
-	" \x01(\x03R\x0fupdatedUnixNano\"\xaa\x05\n" +
+	" \x01(\x03R\x0fupdatedUnixNano\"\xc6\x05\n" +
 	"\fWorkerStatus\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x12\n" +
 	"\x04slot\x18\x02 \x01(\x05R\x04slot\x12%\n" +
@@ -2264,7 +2320,8 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0eclock_measured\x18\x0f \x01(\bR\rclockMeasured\x12@\n" +
 	"\bprogress\x18\x10 \x01(\v2$.pulseforge.worker.v0.ProgressUpdateR\bprogress\x12\x1e\n" +
 	"\vvu_shard_id\x18\x11 \x01(\rR\tvuShardId\x12$\n" +
-	"\x0evu_shard_count\x18\x12 \x01(\rR\fvuShardCount\"\xba\x02\n" +
+	"\x0evu_shard_count\x18\x12 \x01(\rR\fvuShardCount\x12\x1a\n" +
+	"\bprepared\x18\x13 \x01(\bR\bprepared\"\xba\x02\n" +
 	"\x0fRegisterRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12,\n" +
 	"\x12worker_instance_id\x18\x02 \x01(\tR\x10workerInstanceId\x12.\n" +
@@ -2277,13 +2334,16 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0fWorkerResources\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12*\n" +
-	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\xea\x01\n" +
+	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\x92\x03\n" +
 	"\x10RegisterResponse\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x12:\n" +
 	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\x12#\n" +
-	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\"\xd7\x03\n" +
+	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\x120\n" +
+	"\x14prepare_before_start\x18\x06 \x01(\bR\x12prepareBeforeStart\x128\n" +
+	"\x18preparation_max_arrivals\x18\a \x01(\x04R\x16preparationMaxArrivals\x12:\n" +
+	"\x19preparation_duration_nano\x18\b \x01(\x03R\x17preparationDurationNano\"\xd7\x03\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
@@ -2308,7 +2368,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x04stop\x18\x05 \x01(\v2 .pulseforge.worker.v0.StopWorkerH\x00R\x04stop\x12?\n" +
 	"\astopped\x18\x06 \x01(\v2#.pulseforge.worker.v0.WorkerStoppedH\x00R\astopped\x12B\n" +
 	"\bprogress\x18\a \x01(\v2$.pulseforge.worker.v0.ProgressUpdateH\x00R\bprogressB\a\n" +
-	"\x05frame\"\xd9\x02\n" +
+	"\x05frame\"\x8f\x03\n" +
 	"\x0fWorkerHeartbeat\x12\x1b\n" +
 	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\x12\"\n" +
 	"\rin_flight_ops\x18\x02 \x01(\rR\vinFlightOps\x12'\n" +
@@ -2317,7 +2377,8 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x11clock_offset_nano\x18\x05 \x01(\x03R\x0fclockOffsetNano\x12$\n" +
 	"\x0eclock_rtt_nano\x18\x06 \x01(\x03R\fclockRttNano\x12%\n" +
 	"\x0eclock_measured\x18\a \x01(\bR\rclockMeasured\x12@\n" +
-	"\bprogress\x18\b \x01(\v2$.pulseforge.worker.v0.ProgressUpdateR\bprogress\"\x9e\x02\n" +
+	"\bprogress\x18\b \x01(\v2$.pulseforge.worker.v0.ProgressUpdateR\bprogress\x124\n" +
+	"\x16prepared_fencing_token\x18\t \x01(\x04R\x14preparedFencingToken\"\x9e\x02\n" +
 	"\fHeartbeatAck\x12\x1b\n" +
 	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x02 \x01(\x03R\x13leaseExpiryUnixNano\x120\n" +

@@ -80,7 +80,7 @@ func newStrictRun(t *testing.T, dir, id string, workers int) *strictRun {
 	return &strictRun{t: t, m: m, dir: dir, id: id, plan: plan, sum: sum[:], fence: map[string]uint64{}}
 }
 
-func (r *strictRun) register(sub string) {
+func (r *strictRun) register(sub string, unprepared ...bool) {
 	r.t.Helper()
 	resp, err := r.m.Register(incomingAuth(IssueToken(testSecret, RoleWorker, sub)), &workerv0.RegisterRequest{
 		RunId: r.id, WorkerInstanceId: sub, PlanContentDigest: r.sum,
@@ -89,6 +89,15 @@ func (r *strictRun) register(sub string) {
 		r.t.Fatalf("register %s: %v", sub, err)
 	}
 	r.fence[sub] = resp.GetFencingToken()
+	if len(unprepared) == 0 || !unprepared[0] {
+		// This in-memory fixture stands in for a prepared worker session.
+		r.m.mu.Lock()
+		w := r.m.workers[sub]
+		r.m.notePreparedLocked(w, w.sessGen, r.fence[sub], &workerv0.WorkerHeartbeat{
+			ClockMeasured: true, PreparedFencingToken: r.fence[sub],
+		})
+		r.m.mu.Unlock()
+	}
 }
 
 func (r *strictRun) upload(sub string, body []byte) (*workerv0.UploadEvidenceResponse, error) {

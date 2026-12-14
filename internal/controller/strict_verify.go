@@ -101,7 +101,7 @@ func verifyExecution(root *os.Root) (ExecutionResult, error) {
 	if !finished {
 		return identity, invalidf("the execution may have sent load but has no committed result")
 	}
-	if err := checkFinal(root, &adm, &man); err != nil {
+	if err := checkFinal(root, &adm, &intent, &man); err != nil {
 		return identity, err
 	}
 	return result(man.ExitCode, id, "verified committed result", true), nil
@@ -150,7 +150,7 @@ func validDigest(s string) bool {
 	return err == nil && len(decoded) == sha256.Size && s == strings.ToLower(s)
 }
 
-func checkFinal(root *os.Root, adm *admissionRecord, man *finalManifest) error {
+func checkFinal(root *os.Root, adm *admissionRecord, intent *startIntent, man *finalManifest) error {
 	switch {
 	case man.Schema != finalSchema || man.ExecutionID != adm.ExecutionID || man.PlanDigest != adm.PlanDigest:
 		return invalidf("final.json does not match the admission")
@@ -161,11 +161,29 @@ func checkFinal(root *os.Root, adm *admissionRecord, man *finalManifest) error {
 	case man.ExitCode < 2 && (man.Partial || man.MissingSlots > 0 || man.Failovers != 0):
 		return invalidf("final.json claims a pass or fail without complete coverage")
 	}
+	// Older v1 evidence did not store a prepared roster. New evidence
+	// binds receipts to exactly the workers and fences that could start.
+	roster := intent.PreparedRoster
+	if roster != nil {
+		if len(roster) != adm.Slots {
+			return invalidf("start intent does not have a complete prepared roster")
+		}
+		seen := map[string]bool{}
+		for i, slot := range roster {
+			if slot.Slot != i || slot.WorkerID == "" || slot.Fence == 0 || seen[slot.WorkerID] {
+				return invalidf("start intent has an invalid prepared roster")
+			}
+			seen[slot.WorkerID] = true
+		}
+	}
 	slots, workers := map[int]bool{}, map[string]bool{}
 	for _, rec := range man.Receipts {
 		if rec.Slot < 0 || rec.Slot >= man.Slots || slots[rec.Slot] || rec.Schema != receiptSchema ||
 			rec.ExecutionID != adm.ExecutionID || rec.WorkerID == "" || workers[rec.WorkerID] || rec.Fence == 0 {
 			return invalidf("final.json contains an invalid or duplicate slot receipt")
+		}
+		if roster != nil && roster[rec.Slot] != (startSlot{Slot: rec.Slot, WorkerID: rec.WorkerID, Fence: rec.Fence}) {
+			return invalidf("receipt of slot %d disagrees with the prepared roster", rec.Slot)
 		}
 		slots[rec.Slot], workers[rec.WorkerID] = true, true
 		var disk uploadReceipt

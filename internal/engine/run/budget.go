@@ -172,7 +172,7 @@ func runDeadline(cfg Config, hard time.Duration, wallStart time.Time) (time.Dura
 // has an absolute deadline, unless the deadline is a distributed worker's
 // hard end and its controller waits out the graceful stop after it.
 func graceFor(cfg Config) time.Duration {
-	if cfg.Plan.GetHeader().GetHardEndUnixNano() >= unixDeadlineFloor {
+	if PlanHasAbsoluteHardEnd(cfg.Plan) {
 		return 0
 	}
 	if cfg.HardEndUnix > 0 && !cfg.GraceAfterHardEnd {
@@ -181,13 +181,19 @@ func graceFor(cfg Config) time.Duration {
 	return gracefulStop(cfg)
 }
 
+// PlanHasAbsoluteHardEnd reports whether the plan uses a fixed wall-clock
+// deadline instead of a duration from the start.
+func PlanHasAbsoluteHardEnd(plan *planv0.Plan) bool {
+	return plan.GetHeader().GetHardEndUnixNano() >= unixDeadlineFloor
+}
+
 // PlanGracefulStop is the graceful stop a run of plan gets with no config
 // override: the largest gracefulStop any scenario sets, else
 // DefaultGracefulStop. It is zero for a plan with an absolute hard end.
 // The controller allows this long after the fleet's hard end for journeys
 // in flight to finish.
 func PlanGracefulStop(plan *planv0.Plan) time.Duration {
-	if plan.GetHeader().GetHardEndUnixNano() >= unixDeadlineFloor {
+	if PlanHasAbsoluteHardEnd(plan) {
 		return 0
 	}
 	return gracefulStop(Config{Plan: plan})

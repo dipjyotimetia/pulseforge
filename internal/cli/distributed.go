@@ -346,7 +346,7 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
 	cmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require worker certificates signed by this PEM CA (mutual TLS)")
 	cmd.Flags().BoolVar(&auto, "auto", false, "run the lifecycle unattended and exit with the verdict code")
-	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for every worker slot to register")
+	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for registration and strict worker preparation")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads")
 	cmd.Flags().DurationVar(&linger, "linger", 0, "stay up this long after the verdict (evidence can be copied; SIGTERM ends it early)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
@@ -557,11 +557,19 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 		return &ExitError{Code: 3, Err: err}
 	}
 
-	p, ok, err := poll(time.Now().Add(registerTimeout), func(p controller.Progress) bool { return p.Registered >= p.Slots })
+	p, ok, err := poll(time.Now().Add(registerTimeout), func(p controller.Progress) bool {
+		if p.RequiresPrepare {
+			return p.Prepared >= p.Slots
+		}
+		return p.Registered >= p.Slots
+	})
 	if err != nil {
 		return abort(err)
 	}
 	if !ok {
+		if p.RequiresPrepare {
+			return abort(fmt.Errorf("controller: %d of %d workers prepared within %s (%d registered)", p.Prepared, p.Slots, registerTimeout, p.Registered))
+		}
 		return abort(fmt.Errorf("controller: %d of %d workers registered within %s", p.Registered, p.Slots, registerTimeout))
 	}
 	if err := mgr.Start(op, runID); err != nil {

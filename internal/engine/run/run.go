@@ -75,6 +75,10 @@ type Config struct {
 	// distributed run. A worker that begins more than a second after it
 	// (a failover replacement) continues the profile from that point.
 	StartUnixNano int64
+	// AwaitStart runs after setup but before any journey or scheduler starts.
+	// Strict workers use it to acknowledge setup and wait for the controller.
+	// The caller supplies a bounded context for preparation and the wait.
+	AwaitStart func(context.Context) (StartWindow, error)
 	// Interval is how often a counter and latency snapshot is cut for the
 	// bundle's time series. Zero means 10s.
 	Interval time.Duration
@@ -197,6 +201,12 @@ type Summary struct {
 	MetricsDone <-chan struct{}
 }
 
+// StartWindow is the controller-authorized run window in the local clock.
+type StartWindow struct {
+	StartUnixNano   int64
+	HardEndUnixNano int64
+}
+
 // Execute runs the plan to a hard end and writes an evidence bundle.
 //
 // The run goes in phases: size the arrival budget, resolve the allow-list,
@@ -229,9 +239,30 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 
 	r := newRunner(ctx, cfg, budget, allow)
 	defer r.close()
-	r.startClock()
+	if cfg.AwaitStart == nil {
+		r.startClock()
+	} else {
+		// Resources opened during preparation use the worker lifetime;
+		// do not cancel them when the schedule clock starts.
+		r.ctx = ctx
+		r.grace = graceFor(cfg)
+	}
 	if err := r.setup(); err != nil {
 		return Summary{ExitCode: 3}, err
+	}
+	if cfg.AwaitStart != nil {
+		window, err := cfg.AwaitStart(ctx)
+		if err != nil {
+			return Summary{ExitCode: 3}, fmt.Errorf("run: prepared start: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return Summary{ExitCode: 3}, fmt.Errorf("run: cancelled before prepared start: %w", err)
+		}
+		if window.StartUnixNano <= 0 || window.HardEndUnixNano <= window.StartUnixNano || window.HardEndUnixNano <= time.Now().UnixNano() {
+			return Summary{ExitCode: 3}, fmt.Errorf("run: invalid prepared start window")
+		}
+		r.cfg.StartUnixNano, r.cfg.HardEndUnix = window.StartUnixNano, window.HardEndUnixNano
+		r.startClock()
 	}
 	r.startTimeline()
 

@@ -12,9 +12,9 @@ It is opt-in. Without `--strict` / `--execution-id`, `provision`,
 
 Status (issue #31): slices 1 and 2 are in: immutable executions with
 recoverable evidence, and stopping the fleet when a worker is lost after
-start. The controller now requires a complete, live roster at the intent
-check and again before committing Start. This does not prove adapters are
-prepared; slice 3 and kind/GKE qualification remain open.
+start. The strict controller now waits for prepared workers before it commits
+Start (slice 3). Kind, GKE and serverless qualification still require real
+provider runs.
 
 ## Quick start
 
@@ -61,6 +61,7 @@ kubectl create -f run.yaml                # create-only, never apply
 | Uploaded bundles | the latest upload of a worker replaces the earlier one | the first accepted bundle of a slot is committed with a receipt and never replaced |
 | Result | the controller's exit code and `merged/summary.json` | `final.json`, verified by `typhon collect` |
 | Correlator Deployment | `--correlator` | refused for now: workers use a local correlator, so external callbacks cannot reach them |
+| Common start | registration is sufficient; engine setup follows Start | all slots acknowledge setup for their current lease, then receive one future start |
 | Worker lost after start | its slot fails over to a replacement; the verdict is invalid (`worker_failover`) | no replacement: the controller stops every other worker at once, stops waiting for the lost slot and commits an invalid verdict (`worker_lost`) |
 | Worker Job retries | a retry per replica, and pods lost to a node drain are replaced | none (`backoffLimit: 0`, no disruption exception) |
 
@@ -138,14 +139,36 @@ relying on it; SMB-backed volumes, for example, may not support hard links,
 and the controller then refuses to admit the execution instead of running
 without durable evidence.
 
+## Prepared start and time limits
+
+Strict workers validate the allow-list and arrival budget, run setup, load
+inputs and secrets, prepare adapters, initialize the engine and sample the
+controller clock. Setup can open connections to a dependency. No scenario
+journey or scheduled operation starts during this phase. Each worker echoes
+its current lease's fence after setup. The controller records the prepared
+roster in start intent and requires the same roster at commit. A mismatch
+leaves an invalid execution: collect its evidence, do not reuse the intent.
+The verifier checks new slot receipts against that recorded roster.
+
+- With `controller --auto`, `--register-timeout` bounds the combined time to
+  register and prepare. A worker also stops waiting after five minutes, even
+  when started by a manual controller. A failed setup before intent leaves a
+  setup failure, not an objective failure.
+- An expired, replaced or unfenced worker cannot reuse a previous readiness
+  acknowledgment. Reconnection after Start uses the existing session/grant,
+  not a fresh registration. Strict workers that receive Start after the
+  barrier don't catch up or replay a shard. The fleet remains invalid if a
+  partition or lost worker after commit prevents coverage.
+- `/api/status` reports `slots_prepared` and per-worker `prepared`; the
+  controller metric is `typhon_controller_slots_prepared`.
+- Use the same build for the strict controller and workers. Older peers can
+  still use legacy mode, but cannot silently negotiate away the strict
+  barrier. Distributed controllers reject an absolute Unix deadline in the
+  plan: use a relative duration, or run the plan standalone. Standalone
+  keeps its existing wall-deadline behavior.
+
 ## Not in this slice
 
-- **Prepared-start barrier.** Workers still initialize the engine, data and
-  adapters after receiving Start. Require an acknowledgment bound to each
-  slot's plan, lease and fence only after bounded preparation and clock
-  sampling. Test that a slow dependency, missing acknowledgment or replaced
-  worker sends no load before a new common start is committed. A complete
-  roster is necessary, not sufficient.
 - **Provider-neutral execution and evidence.** A strict PVC and an in-memory
   single controller do not make a resumable cloud run. Reuse the controller
   and the fixed-slot verdict. Design a private, bounded worker/coordinator
