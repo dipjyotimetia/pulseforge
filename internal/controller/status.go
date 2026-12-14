@@ -76,6 +76,10 @@ func (m *Manager) Status(now time.Time) *workerv0.RunStatus {
 			}
 			ws.LeaseExpiryUnixNano = l.expiry.UnixNano()
 		}
+		if !w.evicted && ws.Lease == leaseActive && readyForStart(w) {
+			ws.Prepared = true
+			st.SlotsPrepared++
+		}
 		if _, ok := m.bundles[id]; ok {
 			ws.Uploaded = true
 		}
@@ -212,6 +216,7 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	gauge("typhon_controller_slots", "Expected worker slots.", float64(st.GetSlots()), "")
+	gauge("typhon_controller_slots_prepared", "Strict worker slots that acknowledged engine setup.", float64(st.GetSlotsPrepared()), "")
 	gauge("typhon_controller_slots_uploaded", "Slots whose holder uploaded evidence.", float64(st.GetSlotsUploaded()), "")
 	gauge("typhon_controller_workers_active", "Workers holding a live lease.", float64(active), "")
 	gauge("typhon_controller_failovers", "Slots handed to a replacement worker.", float64(st.GetFailovers()), "")

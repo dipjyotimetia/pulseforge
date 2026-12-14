@@ -207,6 +207,11 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// empty bundle that would count as its slot's evidence.
 		return nil, status.Error(codes.FailedPrecondition, "run is "+string(m.phase))
 	}
+	if m.execID != "" && m.startedLocked() {
+		// A worker resumes transport with Session, never a fresh grant
+		// after the prepared fleet has been committed.
+		return nil, status.Error(codes.FailedPrecondition, "strict execution already started; reconnect the existing session")
+	}
 	var sessionToken string
 	if join {
 		// A join token names no worker, so whoever holds it chooses the
@@ -258,6 +263,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 	}
 	token, exp := m.grantLocked(m.runID, workerID, w.scenario, w.shard, w.count, m.leaseTTL, now)
 	w.token = token
+	w.preparedFence = 0
 	w.expiry = exp
 	late := (m.phase == PhaseRunning || m.phase == PhasePaused) && !m.startAt.IsZero()
 	m.eventLocked(slog.LevelInfo, evWorkerRegistered, "worker registered",
@@ -289,10 +295,13 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		}
 	}
 	return &workerv0.RegisterResponse{
-		WorkerId:            workerID,
-		SessionToken:        sessionToken,
-		FencingToken:        token,
-		LeaseExpiryUnixNano: exp.UnixNano(),
+		WorkerId:                workerID,
+		SessionToken:            sessionToken,
+		FencingToken:            token,
+		LeaseExpiryUnixNano:     exp.UnixNano(),
+		PrepareBeforeStart:      m.execID != "",
+		PreparationMaxArrivals:  m.budget,
+		PreparationDurationNano: int64(m.hardEnd),
 		Binding: &workerv0.RunBinding{
 			RunId:                 m.runID,
 			PlanContentDigest:     append([]byte(nil), m.digest...),
@@ -308,6 +317,16 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
 		},
 	}, nil
+}
+
+// notePreparedLocked only accepts an acknowledgment from the current
+// session for the current grant, after the lease has been renewed.
+func (m *Manager) notePreparedLocked(w *workerState, gen, token uint64, hb *workerv0.WorkerHeartbeat) {
+	if m.execID == "" || m.phase != PhaseValidated || w.sessGen != gen || !w.bound || w.evicted ||
+		token == 0 || w.token != token || hb.GetPreparedFencingToken() != token || !hb.GetClockMeasured() {
+		return
+	}
+	w.preparedFence = token
 }
 
 // checkFleetIdentityLocked holds every worker to the engine build and data
@@ -552,6 +571,7 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			leaseTimer.Reset(exp.Sub(m.now()))
 			ack := ackFrame(hb.GetMonoNano(), exp.UnixNano(), now.UnixNano())
 			m.mu.Lock()
+			m.notePreparedLocked(w, gen, token, hb.WorkerHeartbeat)
 			m.desiredStateLocked(w, ack.GetHeartbeatAck())
 			m.unlock()
 			if err := stream.Send(ack); err != nil {

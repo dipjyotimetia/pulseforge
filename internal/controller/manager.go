@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,7 +129,8 @@ type Options struct {
 	Gates map[string]verdict.Gate
 	// StartLead delays the scheduled start sent with StartScenario. Zero uses
 	// 2s when more than one worker is expected and no delay otherwise. A
-	// negative value disables the delay.
+	// negative value disables the delay outside strict mode. Strict runs
+	// always keep at least the default lead for the prepared barrier.
 	StartLead time.Duration
 	// MaxArrivals is the per-scenario arrival budget for the fleet, sent to
 	// every worker with StartScenario. Zero lets each worker schedule what the profile needs.
@@ -337,6 +339,8 @@ type workerState struct {
 	clockOffset   time.Duration
 	clockRTT      time.Duration
 	clockMeasured bool
+	// preparedFence belongs to one grant, never inherited by a replacement.
+	preparedFence uint64
 }
 
 type delivery struct {
@@ -383,6 +387,10 @@ func New(opts Options) *Manager {
 		lead = 0
 	case lead == 0 && opts.ExpectedWorkers > 1:
 		lead = defaultStartLead
+	}
+	if opts.ExecutionID != "" {
+		// The prepared fleet needs a future barrier even with one slot.
+		lead = max(lead, defaultStartLead)
 	}
 	now := opts.Now
 	if now == nil {
@@ -448,6 +456,11 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	}
 	if plan == nil {
 		return fmt.Errorf("controller: nil plan")
+	}
+	if run.PlanHasAbsoluteHardEnd(plan) {
+		// Distributed sharding and the sealed admission record bind a
+		// duration. Do not reinterpret a Unix timestamp as that duration.
+		return errors.New("controller: distributed plans need a relative hard-end duration; use standalone run for an absolute deadline")
 	}
 	if err := CheckSecret(m.secret); err != nil {
 		return fmt.Errorf("controller: %w", err)
@@ -544,16 +557,29 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 //
 // Strict executions require all fixed slots to hold a live lease at the
 // intent check and again at commit. The intent is durable before any Start
-// can become visible. This is a roster check, not adapter readiness.
+// can become visible. Each live holder must also have acknowledged setup
+// for the fence of its current slot grant.
 func (m *Manager) Start(id Identity, runID string) error {
 	if err := Authorize(id, ActionStart); err != nil {
 		return err
 	}
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
+	var check func() error
 	if m.execID != "" {
-		if err := m.writeStartIntent(runID); err != nil {
+		roster, err := m.writeStartIntent(runID)
+		if err != nil {
 			return err
+		}
+		check = func() error {
+			current, err := m.preparedRosterLocked(m.now())
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(current, roster) {
+				return errors.New("controller: prepared roster changed after start intent; collect this execution without restarting it")
+			}
+			return nil
 		}
 	}
 	var at time.Time
@@ -576,7 +602,7 @@ func (m *Manager) Start(id Identity, runID string) error {
 		}
 		workers = len(ds)
 		return ds
-	}, func() { m.startAt = at })
+	}, func() { m.startAt = at }, check)
 	if err == nil {
 		m.event(slog.LevelInfo, evRunStarted, "run started",
 			slog.Int("workers", workers),
@@ -927,6 +953,9 @@ type Progress struct {
 	Slots int
 	// Registered counts slots that have a live holder or an upload.
 	Registered int
+	// Prepared counts live strict slots that acknowledged engine setup.
+	Prepared        int
+	RequiresPrepare bool
 	// Uploaded counts slots whose holder has uploaded evidence. With no
 	// expected count it is the number of uploads.
 	Uploaded  int
@@ -943,7 +972,7 @@ type Progress struct {
 func (m *Manager) Progress(now time.Time) Progress {
 	m.mu.Lock()
 	defer m.unlock()
-	p := Progress{Phase: m.phase, Slots: len(m.slots), Failovers: m.failovers}
+	p := Progress{Phase: m.phase, Slots: len(m.slots), Failovers: m.failovers, RequiresPrepare: m.execID != ""}
 	if !m.startAt.IsZero() {
 		p.Deadline = m.startAt.Add(m.hardEnd + m.grace)
 	}
@@ -960,6 +989,9 @@ func (m *Manager) Progress(now time.Time) Progress {
 			p.Lost++
 		case sl.holder != "" && !m.leaseDeadLocked(sl.holder, now):
 			p.Registered++
+			if readyForStart(m.workers[sl.holder]) {
+				p.Prepared++
+			}
 		}
 	}
 	return p
@@ -1022,11 +1054,11 @@ func (m *Manager) mutate(id Identity, action, runID string, from, to Phase, coll
 	}
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
-	return m.mutateLife(runID, from, to, collect, commit)
+	return m.mutateLife(runID, from, to, collect, commit, nil)
 }
 
 // mutateLife is mutate for a caller that holds lifeMu and has authorized.
-func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []delivery, commit func()) error {
+func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []delivery, commit func(), check func() error) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.gateLocked(runID); err != nil {
@@ -1038,10 +1070,10 @@ func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []deli
 	if !canTransition(m.phase, to) {
 		return transitionError(m.phase, to)
 	}
-	if m.execID != "" && from == PhaseValidated && to == PhaseRunning {
-		// A lease can expire while the start intent is synced. Never queue a
-		// partial Start. The already-written intent remains conservative.
-		if err := m.checkStartRosterLocked(m.now()); err != nil {
+	if check != nil {
+		// The roster can change while the intent is synced. Never queue a
+		// different fleet. The already-written intent remains conservative.
+		if err := check(); err != nil {
 			return err
 		}
 	}
@@ -1067,16 +1099,25 @@ func (m *Manager) mutateLife(runID string, from, to Phase, collect func() []deli
 	return nil
 }
 
-// checkStartRosterLocked requires every strict slot to be held by a bound,
-// current worker. It never depends on the CLI's earlier Progress snapshot.
-func (m *Manager) checkStartRosterLocked(now time.Time) error {
+// preparedRosterLocked snapshots the live prepared holders of all fixed slots.
+// It never depends on the CLI's earlier Progress snapshot.
+func (m *Manager) preparedRosterLocked(now time.Time) ([]startSlot, error) {
+	roster := make([]startSlot, 0, len(m.slots))
 	for i, slot := range m.slots {
 		w := m.workers[slot.holder]
 		if w == nil || w.evicted || !w.bound || w.slot != i || m.leaseDeadLocked(w.id, now) {
-			return fmt.Errorf("controller: strict start needs a live worker in slot %d", i)
+			return nil, fmt.Errorf("controller: strict start needs a live worker in slot %d", i)
 		}
+		if !readyForStart(w) {
+			return nil, fmt.Errorf("controller: strict start needs a prepared worker in slot %d", i)
+		}
+		roster = append(roster, startSlot{Slot: i, WorkerID: w.id, Fence: w.token})
 	}
-	return nil
+	return roster, nil
+}
+
+func readyForStart(w *workerState) bool {
+	return w != nil && w.token != 0 && w.preparedFence == w.token
 }
 
 // desiredStateLocked is the run state every heartbeat ack repeats for

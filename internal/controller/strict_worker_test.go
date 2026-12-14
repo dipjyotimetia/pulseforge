@@ -36,7 +36,7 @@ func TestStrictWorkerEndToEnd(t *testing.T) {
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			if _, _, _, ok := m.WorkerAssignment("w"); ok {
+			if m.Progress(time.Now()).Prepared == 1 {
 				_ = m.Start(op, id)
 				return
 			}
@@ -46,6 +46,9 @@ func TestStrictWorkerEndToEnd(t *testing.T) {
 	var saw run.Config
 	exec := func(ctx context.Context, cfg run.Config) (run.Summary, error) {
 		saw = cfg
+		if _, err := cfg.AwaitStart(ctx); err != nil {
+			return run.Summary{}, err
+		}
 		out := t.TempDir()
 		write := func(name string, b []byte) {
 			if err := os.WriteFile(filepath.Join(out, name), b, 0o644); err != nil {

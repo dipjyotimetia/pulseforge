@@ -244,21 +244,19 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		<-sess.done
 	}()
 
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-sess.done:
-		return fmt.Errorf("controller: session: %w", sess.err)
-	case <-ctl.stopped:
-		return fmt.Errorf("controller: worker stopped before start")
-	case <-ctl.started:
+	strict := cfg.ExecutionID != ""
+	if reg.GetPrepareBeforeStart() != strict {
+		return errors.New("controller: worker and controller disagree on prepared start; use the same pinned build")
 	}
-	start := ctl.startCommand()
-	logging.Event(log, slog.LevelInfo, evWorkerStart, "start received",
-		slog.Time("scheduled_start", time.Unix(0, start.GetScheduledStartUnixNano())),
-		slog.Time("hard_end", time.Unix(0, start.GetHardEndUnixNano())),
-		slog.Uint64("max_arrivals", start.GetMaxArrivals()),
-	)
+	maxArrivals := reg.GetPreparationMaxArrivals()
+	var start *workerv0.StartScenario
+	if !strict {
+		start, err = sess.awaitStart(ctx)
+		if err != nil {
+			return err
+		}
+		maxArrivals = start.GetMaxArrivals()
+	}
 
 	outDir, err := os.MkdirTemp("", "typhon-worker-*")
 	if err != nil {
@@ -310,32 +308,20 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			}
 		}
 	}()
-	// The controller's instants are on its own clock. Shifting them by the
-	// measured offset lines the shards up even when host clocks disagree.
-	// The first acknowledgement carries the first sample; wait briefly for
-	// it rather than start on an unmeasured clock.
-	sess.waitClock(ctx, 3*interval)
-	offset := sess.clock.offset()
-	scheduled := toLocalClock(start.GetScheduledStartUnixNano(), offset)
-	// Every worker of a run gets the same scheduled start. Waiting for it lines
-	// up the shards' arrival processes, so the fleet-wide rate ramps together.
-	wait := startDelay(scheduled, time.Now())
-	logging.Event(log, slog.LevelInfo, evWorkerShardStart, "shard starting",
-		logging.Millis("start_wait_ms", wait),
-		logging.Millis("clock_offset_ms", offset),
-		slog.Uint64("shard", uint64(shardID)),
-		slog.Uint64("shard_count", uint64(shardCount)),
-	)
-	if wait > 0 {
-		timer := time.NewTimer(wait)
-		select {
-		case <-timer.C:
-		case <-ctl.stopped:
-			timer.Stop()
-			return fmt.Errorf("controller: worker stopped before start")
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
+	// In strict mode, preparation and the barrier run under the lease
+	// watcher. A silent controller cannot leave prepared adapters open
+	// forever, even if the connection still renews its lease.
+	var window run.StartWindow
+	if strict {
+		hard = time.Duration(reg.GetPreparationDurationNano())
+		if hard <= 0 {
+			return errors.New("controller: missing preparation duration")
+		}
+	} else {
+		sess.waitClock(ctx, 3*interval)
+		window, err = sess.waitWindow(execCtx, start, false)
+		if err != nil {
+			return err
 		}
 	}
 	dataID, dataCount := dataShard(binding)
@@ -349,10 +335,10 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		DataShardCount: dataCount,
 		Scenarios:      scenarios,
 		OutDir:         outDir,
-		MaxArrivals:    start.GetMaxArrivals(),
-		AllowHighLoad:  start.GetMaxArrivals() > 0,
+		MaxArrivals:    maxArrivals,
+		AllowHighLoad:  maxArrivals > 0,
 		HardEnd:        hard,
-		HardEndUnix:    toLocalClock(start.GetHardEndUnixNano(), offset),
+		HardEndUnix:    window.HardEndUnixNano,
 		// The hard end stops new arrivals; journeys in flight then get the
 		// plan's graceful stop, which the controller waits out before it
 		// expects uploads.
@@ -360,7 +346,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		// A worker that starts late (a replacement after failover) picks
 		// the profile up where the fleet is now, instead of replaying it
 		// from the first stage.
-		StartUnixNano: scheduled,
+		StartUnixNano: window.StartUnixNano,
 		Pause:         ctl.paused.Load,
 		RunID:         runID,
 	}
@@ -373,6 +359,44 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	if tune != nil {
 		tune(&rc)
 	}
+	var activated bool
+	if strict {
+		// The clock for setup is independent of the measured load window.
+		// An operator running without --auto gets the same upper bound.
+		preparation := time.AfterFunc(defaultPreparationTimeout, func() {
+			execCancel(errors.New("prepared start timed out"))
+		})
+		defer preparation.Stop()
+		rc.AwaitStart = func(ctx context.Context) (run.StartWindow, error) {
+			// Re-read input identity after setup, before announcing readiness.
+			// The deployment still owns keeping input mounts immutable.
+			got, err := data.Digest(plan, rc.BaseDir)
+			if err != nil || !bytes.Equal(got, dataSum) {
+				return run.StartWindow{}, errors.New("controller: input files changed during preparation or could not be rechecked")
+			}
+			sess.waitClock(ctx, 3*interval)
+			if _, _, ok := sess.clock.best(); !ok {
+				return run.StartWindow{}, errors.New("controller: cannot prepare a worker without a clock sample")
+			}
+			if err := ctx.Err(); err != nil {
+				return run.StartWindow{}, err
+			}
+			sess.preparedFence.Store(reg.GetFencingToken())
+			start, err := sess.awaitStart(ctx)
+			if err != nil {
+				return run.StartWindow{}, err
+			}
+			if start.GetMaxArrivals() != maxArrivals || time.Duration(start.GetHardEndUnixNano()-start.GetScheduledStartUnixNano()) != hard {
+				return run.StartWindow{}, errors.New("controller: Start differs from the prepared budget or duration")
+			}
+			window, err := sess.waitWindow(ctx, start, true)
+			if err == nil {
+				preparation.Stop()
+				activated = true
+			}
+			return window, err
+		}
+	}
 	execStart := time.Now()
 	summary, err := exec(execCtx, rc)
 	if lost, ok := errors.AsType[*leaseLostError](context.Cause(execCtx)); ok {
@@ -382,6 +406,9 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	}
 	if err != nil {
 		return fmt.Errorf("controller: execute: %w", err)
+	}
+	if strict && !activated {
+		return errors.New("controller: executor returned without a prepared start")
 	}
 	logging.Event(log, slog.LevelInfo, evWorkerShardDone, "shard finished",
 		sinceMs("duration_ms", execStart),
@@ -447,6 +474,61 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 // dataShard is the shard the worker's engine partitions the plan's data
 // rows by: the binding's fleet-wide data shard, or shard_id and
 // shard_count from a controller that does not send one.
+// A prepared worker will give up if no matching Start arrives. A
+// controller running --auto generally sends Abort before this bound.
+const defaultPreparationTimeout = 5 * time.Minute
+
+func (s *workerSession) awaitStart(ctx context.Context) (*workerv0.StartScenario, error) {
+	select {
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	case <-s.done:
+		if s.err != nil {
+			return nil, fmt.Errorf("controller: session: %w", s.err)
+		}
+		return nil, errors.New("controller: session ended before start")
+	case <-s.ctl.stopped:
+		return nil, errors.New("controller: worker stopped before start")
+	case <-s.ctl.started:
+		return s.ctl.startCommand(), nil
+	}
+}
+
+func (s *workerSession) waitWindow(ctx context.Context, start *workerv0.StartScenario, prepared bool) (run.StartWindow, error) {
+	if err := ctx.Err(); err != nil {
+		return run.StartWindow{}, context.Cause(ctx)
+	}
+	offset := s.clock.offset()
+	window := run.StartWindow{
+		StartUnixNano:   toLocalClock(start.GetScheduledStartUnixNano(), offset),
+		HardEndUnixNano: toLocalClock(start.GetHardEndUnixNano(), offset),
+	}
+	if prepared && window.StartUnixNano <= time.Now().UnixNano() {
+		return run.StartWindow{}, errors.New("controller: strict Start arrived after the scheduled barrier")
+	}
+	wait := startDelay(window.StartUnixNano, time.Now())
+	logging.Event(s.logger(), slog.LevelInfo, evWorkerStart, "start received",
+		logging.Millis("start_wait_ms", wait),
+		slog.Time("scheduled_start", time.Unix(0, start.GetScheduledStartUnixNano())),
+		slog.Time("hard_end", time.Unix(0, start.GetHardEndUnixNano())),
+		slog.Uint64("max_arrivals", start.GetMaxArrivals()),
+	)
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-s.ctl.stopped:
+			return run.StartWindow{}, errors.New("controller: worker stopped before start")
+		case <-ctx.Done():
+			return run.StartWindow{}, context.Cause(ctx)
+		}
+	}
+	logging.Event(s.logger(), slog.LevelInfo, evWorkerShardStart, "shard starting",
+		logging.Millis("start_wait_ms", wait), logging.Millis("clock_offset_ms", offset))
+	return window, nil
+}
+
 func dataShard(b *workerv0.RunBinding) (id, count uint32) {
 	if b.GetDataShardCount() > 0 {
 		return b.GetDataShardId(), b.GetDataShardCount()
@@ -585,6 +667,8 @@ type workerSession struct {
 	// clockReady closes on the first clock sample.
 	clockOnce  sync.Once
 	clockReady chan struct{}
+	// A nonzero fence means the engine finished prepared setup.
+	preparedFence atomic.Uint64
 	// live is the run's metric registry (in-flight ops for heartbeats);
 	// cpu measures process CPU between heartbeats.
 	live *export.Registry
@@ -864,6 +948,7 @@ func (s *workerSession) heartbeat() *workerv0.SessionFrame {
 		hb.ClockMeasured = true
 	}
 	hb.Progress = s.progress.Load()
+	hb.PreparedFencingToken = s.preparedFence.Load()
 	return &workerv0.SessionFrame{Frame: &workerv0.SessionFrame_Heartbeat{Heartbeat: hb}}
 }
 

@@ -94,9 +94,16 @@ type admissionRecord struct {
 // startIntent is start-intent.json. Once it exists the execution may have
 // sent load, so it can no longer be retried or called a setup failure.
 type startIntent struct {
-	Schema          string `json:"schema"`
-	ExecutionID     string `json:"execution_id"`
-	WrittenUnixNano int64  `json:"written_unix_nano"`
+	Schema          string      `json:"schema"`
+	ExecutionID     string      `json:"execution_id"`
+	WrittenUnixNano int64       `json:"written_unix_nano"`
+	PreparedRoster  []startSlot `json:"prepared_roster,omitempty"`
+}
+
+type startSlot struct {
+	Slot     int    `json:"slot"`
+	WorkerID string `json:"worker_id"`
+	Fence    uint64 `json:"fence"`
 }
 
 // uploadReceipt is workers/slot-NNN.receipt.json: the committed bundle of
@@ -208,28 +215,34 @@ func (m *Manager) admit(plan *planv0.Plan, sum [32]byte, hard time.Duration) err
 // caller holds lifeMu, so the phase cannot move meanwhile except by Tick,
 // which never leaves validated. An intent left by an earlier Start that
 // failed afterwards is kept: that run was potentially started.
-func (m *Manager) writeStartIntent(runID string) error {
+func (m *Manager) writeStartIntent(runID string) ([]startSlot, error) {
 	m.mu.Lock()
 	err := m.gateLocked(runID)
 	if err == nil && m.phase != PhaseValidated {
 		err = transitionError(m.phase, PhaseRunning)
 	}
 	now := m.now()
+	var roster []startSlot
 	if err == nil {
-		err = m.checkStartRosterLocked(now)
+		roster, err = m.preparedRosterLocked(now)
 	}
 	m.unlock()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	raw, err := json.MarshalIndent(startIntent{Schema: intentSchema, ExecutionID: m.execID, WrittenUnixNano: now.UnixNano()}, "", "  ")
+	raw, err := json.MarshalIndent(startIntent{
+		Schema: intentSchema, ExecutionID: m.execID, WrittenUnixNano: now.UnixNano(), PreparedRoster: roster,
+	}, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := publishFile(m.execDir(), startIntentFile, raw); err != nil && !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("controller: start intent for execution %s: %w", m.execID, err)
+	if err := publishFile(m.execDir(), startIntentFile, raw); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("controller: execution %s already has a start intent; collect it instead of starting it again", m.execID)
+		}
+		return nil, fmt.Errorf("controller: start intent for execution %s: %w", m.execID, err)
 	}
-	return nil
+	return roster, nil
 }
 
 // checkStrictIdentityLocked holds a strict fleet to the controller's own

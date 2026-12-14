@@ -80,6 +80,8 @@ message RunStatus {
   int32 exit_code = 10;
   // Live load across the workers' latest heartbeats.
   FleetProgress fleet = 11;
+  // Strict slots whose current live lease has acknowledged engine setup.
+  uint32 slots_prepared = 12;
 }
 
 // FleetProgress sums the workers' latest ProgressUpdate. p95 cannot be
@@ -150,6 +152,8 @@ message WorkerStatus {
   uint32 vu_shard_id = 17;
   // The number of closed-loop shards (see RunBinding.vu_shard_count).
   uint32 vu_shard_count = 18;
+  // The worker acknowledged setup for its current, still-live grant.
+  bool prepared = 19;
 }
 
 // RegisterRequest asks to join the run.
@@ -204,6 +208,12 @@ message RegisterResponse {
   // worker token for worker_id that the worker uses for Session and
   // UploadEvidence. It is empty for callers that already hold one.
   string session_token = 5;
+  // Strict execution: prepare the engine before waiting for StartScenario.
+  bool prepare_before_start = 6;
+  // The same arrival cap StartScenario must carry, available before setup.
+  uint64 preparation_max_arrivals = 7;
+  // Controller's full scheduled window, used for pre-start budget checks.
+  int64 preparation_duration_nano = 8;
 }
 
 // RunBinding is the worker's share of the run.
@@ -296,6 +306,9 @@ message WorkerHeartbeat {
   bool clock_measured = 7;
   // Live load while the worker runs; absent before its run starts.
   ProgressUpdate progress = 8;
+  // Zero while unprepared. After setup, the fence of this exact grant.
+  // Registration binds the grant to the run, plan, data and slot.
+  uint64 prepared_fencing_token = 9;
 }
 
 // HeartbeatAck answers one heartbeat.
