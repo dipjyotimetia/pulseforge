@@ -125,6 +125,101 @@ type requestPayload struct {
 	Headers      map[string]string `json:"headers"`
 	Body         string            `json:"body"`
 	ExpectStatus []string          `json:"expect_status"`
+	// Query holds parameters appended to the URL's query string, and Form
+	// fields sent as an application/x-www-form-urlencoded body. Their
+	// values are URL-encoded here, after substitution, so a slot value
+	// holding "&", "=", "+" or a space stays one value.
+	Query paramMap `json:"query"`
+	Form  paramMap `json:"form"`
+	// JSON is a structured body sent as application/json. The compiler
+	// escapes substituted values inside its strings, so a slot holding a
+	// quote cannot break the document, which a templated body can.
+	JSON json.RawMessage `json:"json"`
+}
+
+// paramMap is a query or form mapping: each name takes one string or a
+// list of strings (a repeated parameter).
+type paramMap map[string][]string
+
+// UnmarshalJSON reads {"name": "v"} and {"name": ["v1", "v2"]}.
+func (p *paramMap) UnmarshalJSON(b []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	out := make(paramMap, len(raw))
+	for k, v := range raw {
+		var one string
+		if err := json.Unmarshal(v, &one); err == nil {
+			out[k] = []string{one}
+			continue
+		}
+		var many []string
+		if err := json.Unmarshal(v, &many); err != nil {
+			return fmt.Errorf("parameter %q: want a string or a list of strings", k)
+		}
+		out[k] = many
+	}
+	*p = out
+	return nil
+}
+
+// encode is p in URL query form, names sorted.
+func (p paramMap) encode() string { return url.Values(p).Encode() }
+
+// withQuery appends q to u's query string, keeping what the URL already
+// had (and its order) in front.
+func withQuery(u *url.URL, q paramMap) {
+	if len(q) == 0 {
+		return
+	}
+	enc := q.encode()
+	if u.RawQuery == "" {
+		u.RawQuery = enc
+	} else {
+		u.RawQuery += "&" + enc
+	}
+}
+
+// buildBody turns a form or json field into the body, with a Content-Type
+// unless the step set one. Only one of body, form and json may be set.
+func (p *requestPayload) buildBody() error {
+	hasJSON := len(p.JSON) > 0 && string(p.JSON) != "null"
+	n := 0
+	for _, set := range []bool{p.Body != "", len(p.Form) > 0, hasJSON} {
+		if set {
+			n++
+		}
+	}
+	if n > 1 {
+		return &policyError{msg: "body, form and json are exclusive"}
+	}
+	ctype := ""
+	switch {
+	case len(p.Form) > 0:
+		p.Body, ctype = p.Form.encode(), "application/x-www-form-urlencoded"
+	case hasJSON:
+		p.Body, ctype = string(p.JSON), "application/json"
+	default:
+		return nil
+	}
+	if !hasHeaderFold(p.Headers, "Content-Type") {
+		if p.Headers == nil {
+			p.Headers = map[string]string{}
+		}
+		p.Headers["Content-Type"] = ctype
+	}
+	return nil
+}
+
+// hasHeaderFold reports whether h names header k in any case.
+func hasHeaderFold(h map[string]string, k string) bool {
+	for name := range h {
+		if strings.EqualFold(name, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // statusExpected reports whether code is an expected response status. With
@@ -374,6 +469,10 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	u, err := url.Parse(payload.URL)
 	if err != nil || u.Scheme == "" {
 		return a.finish(ctx, op, nil, &policyError{msg: "invalid url"}, nil, dispatched, nil), nil
+	}
+	withQuery(u, payload.Query)
+	if err := payload.buildBody(); err != nil {
+		return a.finish(ctx, op, nil, err, nil, dispatched, nil), nil
 	}
 	pol := a.policy()
 	if _, has := ctx.Deadline(); !has && pol.timeout > 0 {

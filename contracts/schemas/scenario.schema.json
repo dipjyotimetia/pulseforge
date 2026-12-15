@@ -224,6 +224,21 @@
         "slot": { "type": "integer", "minimum": 0 }
       }
     },
+    "httpParams": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string" },
+          { "type": "array", "items": { "type": "string" } }
+        ]
+      }
+    },
+    "statusSpec": {
+      "oneOf": [
+        { "type": "integer", "minimum": 100, "maximum": 599 },
+        { "type": "string", "pattern": "^([1-5][0-9][0-9]|[1-5][xX][xX])$" }
+      ]
+    },
     "step": {
       "type": "object",
       "properties": {
@@ -243,8 +258,16 @@
             "method": { "type": "string" },
             "headers": { "type": "object", "additionalProperties": { "type": "string" } },
             "body": { "type": "string" },
-            "expectStatus": { "type": "array", "items": { "type": "integer" } },
-            "onError": { "enum": ["continue"] },
+            "query": { "$ref": "#/$defs/httpParams", "description": "HTTP query parameters, URL-encoded after substitution and appended to the URL." },
+            "form": { "$ref": "#/$defs/httpParams", "description": "HTTP form fields, sent URL-encoded as an application/x-www-form-urlencoded body. Not with body or json." },
+            "json": { "type": ["object", "array"], "description": "HTTP JSON body; substituted values are escaped inside its strings. Not with body or form." },
+            "expectStatus": {
+              "oneOf": [
+                { "$ref": "#/$defs/statusSpec" },
+                { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/statusSpec" } }
+              ]
+            },
+            "onError": { "enum": ["fail", "continue"] },
             "checks": { "type": "array", "items": { "$ref": "#/$defs/checkItem" } }
           }
         },

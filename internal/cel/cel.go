@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	"net/url"
 	"strings"
 	"time"
 
@@ -96,6 +97,10 @@ func NewEnv() (*Env, error) {
 			cel.Overload("hex_encode_string", str, cel.StringType, cel.UnaryBinding(hexEncodeFn))),
 		cel.Function("hex_decode",
 			cel.Overload("hex_decode_string", str, cel.StringType, cel.UnaryBinding(hexDecodeFn))),
+		cel.Function("url_encode",
+			cel.Overload("url_encode_string", str, cel.StringType, cel.UnaryBinding(urlEncodeFn))),
+		cel.Function("url_path_escape",
+			cel.Overload("url_path_escape_string", str, cel.StringType, cel.UnaryBinding(urlPathEscapeFn))),
 		cel.Function("format_time_unix_nano",
 			cel.Overload("format_time_unix_nano_int_string", []*cel.Type{cel.IntType, cel.StringType}, cel.StringType,
 				cel.BinaryBinding(formatTimeUnixNanoFn))),
@@ -154,6 +159,32 @@ func base64DecodeFn(v ref.Val) ref.Val {
 		return types.NewErr("base64_decode: %v", err)
 	}
 	return types.String(string(b))
+}
+
+// urlEncodeFn escapes a string for a URL query value or form field
+// (url.QueryEscape: a space becomes "+").
+func urlEncodeFn(v ref.Val) ref.Val {
+	s, ok := v.(types.String)
+	if !ok {
+		return types.ValOrErr(v, "url_encode: string required")
+	}
+	if len(s) > MaxBuiltinOutputBytes/3 {
+		return outputTooLarge("url_encode")
+	}
+	return types.String(url.QueryEscape(string(s)))
+}
+
+// urlPathEscapeFn escapes a string for one URL path segment
+// (url.PathEscape: "/" and a space become %2F and %20).
+func urlPathEscapeFn(v ref.Val) ref.Val {
+	s, ok := v.(types.String)
+	if !ok {
+		return types.ValOrErr(v, "url_path_escape: string required")
+	}
+	if len(s) > MaxBuiltinOutputBytes/3 {
+		return outputTooLarge("url_path_escape")
+	}
+	return types.String(url.PathEscape(string(s)))
 }
 
 func hexEncodeFn(v ref.Val) ref.Val {
@@ -384,6 +415,8 @@ func outSize(overload string, in uint64) (uint64, bool) {
 		return 0, true
 	case "hex_encode_string":
 		return clamp(mul(in, 2)), true
+	case "url_encode_string", "url_path_escape_string":
+		return clamp(mul(in, 3)), true
 	case "hex_decode_string":
 		return in / 2, true
 	case "base64_encode_string":
@@ -427,6 +460,10 @@ func (sizeCost) EstimateCallCost(_, overload string, _ *checker.AstNode, args []
 		switch overload {
 		case "hex_decode_string", "base64_decode_string", "format_time_unix_nano_int_string":
 			lo = 0
+		case "url_encode_string", "url_path_escape_string":
+			// Escaping grows a string by up to 3x, but text with nothing
+			// to escape comes back as it went in.
+			lo = min(in.Min, outMin)
 		}
 		est.ResultSize = &checker.SizeEstimate{Min: lo, Max: outMax}
 	}

@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -176,6 +177,8 @@ type Request struct {
 	s            *Scenario
 	method, url  string
 	headers      [][2]string
+	query, form  [][2]string
+	json         string
 	body         string
 	hasBody      bool
 	timeout      time.Duration
@@ -228,6 +231,39 @@ func (s *Scenario) Set(name string, slot uint32, expr string) *Scenario {
 // Header sets a request header.
 func (r *Request) Header(name, value string) *Request {
 	r.headers = append(r.headers, [2]string{name, value})
+	return r
+}
+
+// Query adds a query parameter. The value may hold substitutions; it is
+// URL-encoded after substitution, so a value with "&" or a space stays one
+// parameter. Adding a name twice sends it twice.
+func (r *Request) Query(name, value string) *Request {
+	r.query = append(r.query, [2]string{name, value})
+	return r
+}
+
+// Form adds a field to an application/x-www-form-urlencoded body, encoded
+// like Query. A request has a form or a Body, not both.
+func (r *Request) Form(name, value string) *Request {
+	r.form = append(r.form, [2]string{name, value})
+	return r
+}
+
+// JSON sets a JSON body from v (marshalled with encoding/json) and
+// Content-Type application/json unless a header sets another. Strings in v
+// may hold substitutions; their values are escaped, so a slot holding a
+// quote cannot break the document. A request has one of JSON, Form, Body.
+func (r *Request) JSON(v any) *Request {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		r.s.plan.fail("json body: %v", err)
+		return r
+	}
+	if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') {
+		r.s.plan.fail("json body must be an object or an array")
+		return r
+	}
+	r.json = string(raw)
 	return r
 }
 
@@ -382,6 +418,36 @@ func (p *Plan) writeObjectives(b *strings.Builder) {
 
 var simpleMethods = map[string]bool{"GET": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true}
 
+// writeParams writes a query or form mapping; a name added more than once
+// becomes a list, in the order added.
+func writeParams(b *strings.Builder, key string, params [][2]string) {
+	if len(params) == 0 {
+		return
+	}
+	byName := map[string][]string{}
+	var names []string
+	for _, p := range params {
+		if _, seen := byName[p[0]]; !seen {
+			names = append(names, p[0])
+		}
+		byName[p[0]] = append(byName[p[0]], p[1])
+	}
+	slices.Sort(names)
+	fmt.Fprintf(b, "        %s:\n", key)
+	for _, n := range names {
+		vs := byName[n]
+		if len(vs) == 1 {
+			fmt.Fprintf(b, "          %s: %s\n", q(n), q(vs[0]))
+			continue
+		}
+		parts := make([]string, len(vs))
+		for i, v := range vs {
+			parts[i] = q(v)
+		}
+		fmt.Fprintf(b, "          %s: [%s]\n", q(n), strings.Join(parts, ", "))
+	}
+}
+
 func writeRequest(b *strings.Builder, r *Request) {
 	b.WriteString("op: http\n")
 	if simpleMethods[r.method] {
@@ -397,6 +463,12 @@ func writeRequest(b *strings.Builder, r *Request) {
 		for _, h := range hs {
 			fmt.Fprintf(b, "          %s: %s\n", q(h[0]), q(h[1]))
 		}
+	}
+	writeParams(b, "query", r.query)
+	writeParams(b, "form", r.form)
+	if r.json != "" {
+		// JSON is YAML flow syntax.
+		fmt.Fprintf(b, "        json: %s\n", r.json)
 	}
 	if r.hasBody {
 		fmt.Fprintf(b, "        body: %s\n", q(r.body))
