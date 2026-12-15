@@ -731,6 +731,7 @@ var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
 	"method": true, "headers": true, "body": true, "expectStatus": true,
 	"onError": true, "checks": true, "payload": true,
+	"query": true, "form": true, "json": true,
 }
 
 // failClassOp is the failure class an op step records when its operation
@@ -884,7 +885,9 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	if opName == "http" {
 		b.checkHTTPMethod(n.get("method"), st.Kind, field)
 	}
-	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil || n.get("payload") != nil {
+	b.checkParamFields(n, opName, field)
+	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil || n.get("payload") != nil ||
+		n.get("query") != nil || n.get("form") != nil || n.get("json") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
 	} else {
 		// A bare URL keeps its original one-template form, so plans that
@@ -920,6 +923,63 @@ func (b *builder) opFailureClass(oe *yNode, field string) uint32 {
 		b.diagf(oe, "PF009", field+".onError", "onError must be fail or continue")
 	}
 	return failClassOp
+}
+
+// checkParamFields checks an op's query and form mappings: http only,
+// each value a string or a list of strings, form not alongside body, and
+// neither repeated under payload. Numbers and booleans are refused rather
+// than stringified so a YAML 010 or yes is never sent as something else.
+func (b *builder) checkParamFields(n *yNode, opName, field string) {
+	for _, key := range []string{"query", "form"} {
+		pn := n.get(key)
+		if pn == nil {
+			continue
+		}
+		f := field + "." + key
+		if opName != "http" {
+			b.diagf(pn, "PF009", f, "%s is for http ops; use payload for other adapters", key)
+			continue
+		}
+		if pn.kind != yMap {
+			b.diagf(pn, "PF009", f, "%s must be a mapping of name to value", key)
+			continue
+		}
+		for _, k := range pn.keys {
+			v := pn.vals[k]
+			ok := v != nil && v.kind == yString
+			if v != nil && v.kind == ySeq {
+				ok = true
+				for _, it := range v.items {
+					if it == nil || it.kind != yString {
+						ok = false
+					}
+				}
+			}
+			if !ok {
+				b.diagf(v, "PF009", f+"."+k, "%s values are strings or lists of strings (quote numbers)", key)
+			}
+		}
+		if pl := n.get("payload"); pl != nil && pl.kind == yMap && pl.get(key) != nil {
+			b.diagf(pl.get(key), "PF009", field+".payload."+key, "payload.%s repeats the step's own %s field", key, key)
+		}
+	}
+	if fn, bn := n.get("form"), n.get("body"); fn != nil && bn != nil {
+		b.diagf(fn, "PF009", field+".form", "form and body are exclusive: form builds the body")
+	}
+	if jn := n.get("json"); jn != nil {
+		f := field + ".json"
+		switch {
+		case opName != "http":
+			b.diagf(jn, "PF009", f, "json is for http ops; use payload for other adapters")
+		case jn.kind != yMap && jn.kind != ySeq:
+			b.diagf(jn, "PF009", f, "json must be a mapping or a sequence (use body for other bodies)")
+		case n.get("body") != nil || n.get("form") != nil:
+			b.diagf(jn, "PF009", f, "json, form and body are exclusive: each builds the body")
+		}
+		if pl := n.get("payload"); pl != nil && pl.kind == yMap && pl.get("json") != nil && opName == "http" {
+			b.diagf(pl.get("json"), "PF009", field+".payload.json", "payload.json repeats the step's own json field")
+		}
+	}
 }
 
 // checkHTTPMethod reports an http op whose method disagrees with its kind.
@@ -2082,6 +2142,16 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 		if len(codes) > 0 {
 			add(`,"expect_status":["` + strings.Join(codes, `","`) + `"]`)
 		}
+	}
+	for _, key := range []string{"query", "form"} {
+		if pn := n.get(key); pn != nil && pn.kind == yMap {
+			add(`,"` + key + `":`)
+			segs = append(segs, b.payloadValue(pn, slots, field+"."+key, 0)...)
+		}
+	}
+	if jn := n.get("json"); jn != nil && (jn.kind == yMap || jn.kind == ySeq) {
+		add(`,"json":`)
+		segs = append(segs, b.payloadValue(jn, slots, field+".json", 0)...)
 	}
 	segs = append(segs, b.payloadSegments(n.get("payload"), slots, field+".payload")...)
 	add("}")

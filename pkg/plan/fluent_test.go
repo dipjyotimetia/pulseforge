@@ -126,3 +126,34 @@ func TestFluentErrors(t *testing.T) {
 		t.Fatal("negative hard end accepted")
 	}
 }
+
+// Query, Form and JSON render as the step fields of the same names; a
+// name added twice becomes a list in the order added.
+func TestFluentQueryFormJSON(t *testing.T) {
+	p := plan.NewPlan("x")
+	s := p.Scenario("s").Workload("constant:1/s").Slots(1)
+	s.HTTP("q", "GET", "http://h/").Query("tag", "a").Query("v", "{{0}}").Query("tag", "b")
+	s.HTTP("f", "POST", "http://h/").Form("name", "{{0}}")
+	s.HTTP("j", "POST", "http://h/").JSON(map[string]any{"msg": "{{0}}", "n": 1})
+	doc, err := p.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"query:\n          \"tag\": [\"a\", \"b\"]\n          \"v\": \"{{0}}\"\n",
+		"form:\n          \"name\": \"{{0}}\"\n",
+		`json: {"msg":"{{0}}","n":1}`,
+	} {
+		if !strings.Contains(doc, want) {
+			t.Fatalf("missing %q in:\n%s", want, doc)
+		}
+	}
+	if _, err := p.Build(); err != nil {
+		t.Fatal(err)
+	}
+	bad := plan.NewPlan("x")
+	bad.Scenario("s").HTTP("j", "POST", "http://h/").JSON("text")
+	if _, err := bad.Build(); err == nil || !strings.Contains(err.Error(), "object or an array") {
+		t.Fatalf("scalar json: %v", err)
+	}
+}

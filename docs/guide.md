@@ -120,6 +120,35 @@ passing on nothing.
 sources). Every request also carries an `Idempotency-Key` header unique to
 the run and operation.
 
+Values that come from slots or data are often not safe to paste into a
+URL or a JSON body: a search term with `&` splits a query parameter, and a
+name with a quote breaks `body: '{"name": "{{0}}"}'`. Three fields encode
+the substituted value for where it goes:
+
+<!-- fragment -->
+```yaml
+      - name: search
+        op: http
+        kind: get
+        url: https://api.example.test/search?page=1
+        query: {q: "{{0}}", tag: [new, "{{1}}"]}   # appended, URL-encoded; a list repeats the name
+      - name: login
+        op: http
+        kind: post
+        url: https://api.example.test/login
+        form: {user: "{{0}}", password: "{{secret.PASSWORD}}"}   # application/x-www-form-urlencoded
+      - name: order
+        op: http
+        kind: post
+        url: https://api.example.test/orders
+        json: {sku: "{{1}}", qty: 2, gift: false}   # application/json, strings escaped
+```
+
+`form` and `json` set `Content-Type` unless `headers` does, and a step has
+at most one of `body`, `form` and `json`. In `json`, numbers and booleans
+written in the YAML stay numbers and booleans; a substituted value is
+always a string.
+
 A status of 400 or above fails the operation (and the journey) unless the
 step lists it, as in `expectStatus: [200, 404]`. `onError: continue` keeps
 the journey going after a failed operation.
@@ -217,6 +246,15 @@ thresholds:
 | `fork` / `join` | Start a branch at the named `entry` step (it runs to its own `end`); `join: true` waits for the branches (`policy: abort` cancels them instead). |
 | `pause` | Wait a duration (`500ms`) or a uniformly drawn time in a range (`1s-3s`). |
 | `end` | Finish the journey. |
+
+Expressions can use CEL's standard operators and string functions plus
+`sha256`, `hmac_sha256(key, msg)`, `base64_encode`/`base64_decode`,
+`hex_encode`/`hex_decode`, `url_encode` (a query value or form field),
+`url_path_escape` (one path segment, as in
+`set: {slot: 2, expr: 'url_path_escape(slot0)'}` before `url: .../users/{{2}}`),
+`format_time_unix_nano(ns, layout)`, `uuid_from_seed(a, b, c)` and
+`seeded_random(a, b, c)`, and the variables `seed`, `shard` and
+`arrival_index`.
 
 **Captures** copy part of a response into a slot: `json_pointer` (`/token`),
 `header` (`X-Request-Id`), `regex` (first group) or `body`. A capture that
