@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dipjyotimetia/typhon/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // SLOs declared in the scenario are judged as the run's SLA and reported
@@ -24,7 +25,7 @@ func TestSLOsJudgedAndReported(t *testing.T) {
 		"  - {name: pay-fast, scenario: shop, step: pay, sli: latency, threshold: 20ms, objective: 99%}\n"+
 		"  - {name: pay-fast-report, scenario: shop, step: pay, sli: latency, threshold: 20ms, objective: 99%, enforce: false}\n"+
 		"  - {name: shop-journeys, scenario: shop, sli: availability, objective: 99%}\n")
-	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}})
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}, Gates: sloTestGates()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestSLOErrorBudgetToleratesFailures(t *testing.T) {
 		"      - {name: pay, op: http, kind: get, url: '" + srv.URL + "/pay', expectStatus: [200]}\n      - end: true\n"
 	run := func(src string) Summary {
 		t.Helper()
-		sum, err := Execute(context.Background(), Config{Plan: compileYAML(t, src), OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}})
+		sum, err := Execute(context.Background(), Config{Plan: compileYAML(t, src), OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}, Gates: sloTestGates()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,4 +111,15 @@ func TestSLOErrorBudgetToleratesFailures(t *testing.T) {
 	if sum.ExitCode != 1 {
 		t.Fatalf("budget overspent: exit %d, want 1", sum.ExitCode)
 	}
+}
+
+// sloTestGates are the default validity gates without the scheduler-lag
+// gate. These tests judge exit codes 0 and 1; on a busy or virtualised
+// machine a Go timer can wake 10 ms late with the process idle, so a
+// 40-arrival run's lag p99 made them exit 2 about one run in five.
+// The lag gate has tests of its own.
+func sloTestGates() map[string]verdict.Gate {
+	g := verdict.DefaultGates()
+	delete(g, "p99_scheduler_lag")
+	return g
 }
