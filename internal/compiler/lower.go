@@ -717,18 +717,27 @@ func labelCombinations(metrics []*planv0.MetricDef) int {
 	return len(seen)
 }
 
+// implicitAdapters are the in-process adapters an op may name without a
+// capabilities entry: the first op on one adds its capability.
+var implicitAdapters = map[string]bool{"http": true, "grpc": true, "grpcstream": true, "websocket": true, "kafka": true}
+
 func (b *builder) adapterID(name string, at *yNode, field string) (uint32, bool) {
-	if len(b.plan.Capabilities) == 0 {
-		if name == "http" {
-			return 0, true
-		}
-		b.diagf(at, "PF009", field, "unknown adapter %q%s", name, movedHint(name))
-		return 0, false
+	if len(b.plan.Capabilities) == 0 && name == "http" {
+		return 0, true
 	}
 	for i, c := range b.plan.Capabilities {
 		if c.GetAdapter() == name {
 			return uint32(i), true
 		}
+	}
+	if implicitAdapters[name] {
+		if len(b.plan.Capabilities) == 0 {
+			// With no capabilities, op: http resolves to adapter 0; keep
+			// that true once capabilities exist.
+			b.plan.Capabilities = append(b.plan.Capabilities, &planv0.Capability{Adapter: "http"})
+		}
+		b.plan.Capabilities = append(b.plan.Capabilities, &planv0.Capability{Adapter: name})
+		return uint32(len(b.plan.Capabilities) - 1), true
 	}
 	b.diagf(at, "PF009", field, "unknown adapter %q%s", name, movedHint(name))
 	return 0, false

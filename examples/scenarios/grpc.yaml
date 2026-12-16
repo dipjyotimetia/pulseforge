@@ -1,0 +1,16 @@
+# gRPC unary calls. The mock server's Echo service has reflection on, so a
+# json request needs no protoset.
+name: grpc
+hardEnd: 30s
+allowHosts: ["127.0.0.1"]
+scenarios:
+  - name: rpc
+    workload: constant:20/s
+    steps:
+      - name: echo
+        op: grpc
+        kind: unary
+        url: '{"target":"127.0.0.1:50051","method":"/typhon.refserver.v0.Echo/Echo","body":"ping"}'
+        timeout: 2s
+thresholds:
+  - {step: rpc/echo, p99: "<100ms"}

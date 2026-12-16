@@ -1,0 +1,15 @@
+# A WebSocket session: connect, join, send a message and wait for its
+# acknowledgement, then close. The connection lasts the journey.
+name: websocket
+hardEnd: 30s
+allowHosts: ["127.0.0.1"]
+scenarios:
+  - name: chat
+    workload: constant:5/s
+    steps:
+      - {name: connect, op: websocket, kind: ws_connect, url: "ws://127.0.0.1:8080/ws/chat", timeout: 2s}
+      - {name: say, op: websocket, kind: ws_send, body: hello}
+      - {name: ack, op: websocket, kind: ws_receive, payload: {match: ack}, timeout: 2s}
+      - {name: bye, op: websocket, kind: ws_close}
+thresholds:
+  - {step: chat/ack, p99: "<200ms"}

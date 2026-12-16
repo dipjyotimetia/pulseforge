@@ -1,0 +1,26 @@
+# Produce orders to Kafka and read each one back. Set the brokers below (or
+# TYPHON_KAFKA_BROKERS) and allowlist them; --lab runs against an in-memory
+# broker instead.
+name: kafka
+hardEnd: 1m
+allowHosts: ["localhost"]
+adapters:
+  kafka:
+    brokers: ["localhost:9092"]
+dataSources:
+  - {location: "range:1-1000000", format: generator, selection: sequential}
+scenarios:
+  - name: orders
+    workload: constant:50/s
+    steps:
+      - name: produce
+        op: kafka
+        kind: produce
+        payload: {topic: orders, key: "order-{{n}}", value: '{"order":{{n}}}'}
+      - name: consume
+        op: kafka
+        kind: consume
+        payload: {topic: orders, group: checker, count: 1, match: '"order":{{n}}'}
+        timeout: 5s
+thresholds:
+  - {step: orders/consume, p99: "<2s"}

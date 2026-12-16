@@ -1,0 +1,20 @@
+# A multipart/form-data upload: text fields and a file read from beside
+# this scenario (at most 1 MiB, embedded in the plan). Point it at your
+# own upload endpoint.
+name: upload
+hardEnd: 30s
+allowHosts: ["api.example.com"]
+scenarios:
+  - name: docs
+    workload: constant:2/s
+    steps:
+      - name: upload
+        op: http
+        kind: post
+        url: https://api.example.com/v1/documents
+        multipart:
+          title: quarterly report
+          file: {file: upload.txt, contentType: text/plain}
+        expectStatus: 2xx
+thresholds:
+  - {step: docs/upload, p95: "<1s"}

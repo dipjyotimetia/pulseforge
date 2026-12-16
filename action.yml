@@ -1,0 +1,88 @@
+# Run a Typhon scenario in GitHub Actions and fail the job on its verdict.
+#
+#   - uses: dipjyotimetia/typhon@v0.1.0
+#     with:
+#       scenario: load/checkout.yaml
+#
+# The step's exit code is Typhon's: 0 pass, 1 an objective failed, 2 the
+# run was invalid (the load generator could not offer the load), 3 a tool
+# error. JUnit XML and the HTML report are written for upload-artifact or a
+# test reporter.
+name: Typhon load test
+description: Run a Typhon load or journey test and fail the job when an objective or validity gate fails.
+author: Dipjyoti Metia
+branding:
+  icon: activity
+  color: purple
+
+inputs:
+  scenario:
+    description: Path to the scenario YAML.
+    required: true
+  version:
+    description: Typhon version to install (a release tag such as v0.1.0, or latest).
+    default: latest
+  gate:
+    description: Validity gate profile or override (passed as --gate). "ci" loosens the timing gates for shared runners.
+    default: ci
+  args:
+    description: Extra arguments for typhon run, such as --duration 2m or --lab.
+    default: ""
+  out:
+    description: Evidence directory.
+    default: typhon-evidence
+  junit:
+    description: JUnit XML file to write.
+    default: typhon-junit.xml
+  html:
+    description: HTML report to write.
+    default: typhon-report.html
+  go-version:
+    description: Go version used to install Typhon.
+    default: "1.27.5"
+
+outputs:
+  exit-code:
+    description: Typhon's exit code (0 pass, 1 objective failed, 2 invalid run, 3 tool error).
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+    - name: Install Typhon
+      shell: bash
+      env:
+        TYPHON_VERSION: ${{ inputs.version }}
+      run: go install "github.com/dipjyotimetia/typhon/cmd/typhon@${TYPHON_VERSION}"
+    - name: Run the scenario
+      id: run
+      shell: bash
+      env:
+        SCENARIO: ${{ inputs.scenario }}
+        GATE: ${{ inputs.gate }}
+        ARGS: ${{ inputs.args }}
+        OUT: ${{ inputs.out }}
+        JUNIT: ${{ inputs.junit }}
+        HTML: ${{ inputs.html }}
+      run: |
+        set +e
+        gate=()
+        if [ -n "$GATE" ]; then gate=(--gate "$GATE"); fi
+        # ARGS is split on spaces on purpose, like a command line.
+        # shellcheck disable=SC2086
+        "$(go env GOPATH)/bin/typhon" run "$SCENARIO" --out "$OUT" --force \
+          --junit "$JUNIT" --html "$HTML" "${gate[@]}" $ARGS
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -f "$OUT/summary.json" ]; then
+          {
+            echo "### Typhon: $(basename "$SCENARIO")"
+            echo
+            echo "Exit code $code (0 pass, 1 objective failed, 2 invalid run, 3 tool error)."
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit $code

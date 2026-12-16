@@ -1,0 +1,34 @@
+# Test data from a CSV file: each journey takes the next row, and the
+# columns are variables by their header names. A branch picks a step by
+# the row's plan.
+name: csv-data
+hardEnd: 30s
+allowHosts: ["127.0.0.1"]
+dataSources:
+  - {location: users.csv, format: csv}
+scenarios:
+  - name: login
+    workload: constant:4/s
+    steps:
+      - name: login
+        op: http
+        kind: post
+        url: http://127.0.0.1:8080/api/login
+        json: {user: "{{user}}"}
+        captures:
+          - {type: json_pointer, rule: /token, as: token}
+      - if: 'plan == "gold"'
+        then:
+          - name: cart
+            op: http
+            kind: post
+            url: http://127.0.0.1:8080/api/cart
+            headers: {Authorization: "Bearer {{token}}"}
+            json: {sku: gold-box, qty: 1}
+        else:
+          - name: browse
+            op: http
+            kind: get
+            url: http://127.0.0.1:8080/api/products
+thresholds:
+  - {step: login/login, p95: "<300ms"}
