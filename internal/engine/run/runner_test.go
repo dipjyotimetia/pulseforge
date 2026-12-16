@@ -323,7 +323,7 @@ func TestNewMarkingPortRoutes(t *testing.T) {
 	m := newMarkingPort("r", ports, kafka)
 	for kind, want := range map[string]string{
 		"get": "http", "unary": "grpc", "bidi": "grpcstream", "ws_send": "websocket",
-		"publish": "pubsub", "signal": "temporal", "step": "driver", "produce": "kafka",
+		"step": "driver", "produce": "kafka",
 	} {
 		if got := m.pick(kind).(*namedPort).name; got != want {
 			t.Errorf("%s routed to %s, want %s", kind, got, want)

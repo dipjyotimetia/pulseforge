@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/dipjyotimetia/typhon/internal/envvar"
 )
 
 // HTTPClient talks to a real Temporal cluster through the frontend's HTTP
@@ -35,34 +33,32 @@ type HTTPClient struct {
 	HTTP     *http.Client
 }
 
-// Environment variables read by FromEnv.
-const (
-	EnvHTTP      = "TYPHON_TEMPORAL_HTTP"
-	EnvNamespace = "TYPHON_TEMPORAL_NAMESPACE"
-	EnvTaskQueue = "TYPHON_TEMPORAL_TASK_QUEUE"
-	EnvAPIKey    = "TYPHON_TEMPORAL_API_KEY"
-)
-
-// FromEnv returns an HTTPClient when TYPHON_TEMPORAL_HTTP is set, and nil
-// otherwise (the adapter then uses MemClient).
-func FromEnv() (*HTTPClient, error) {
-	base := strings.TrimSpace(envvar.Get(EnvHTTP))
+// FromConfig returns an HTTPClient for the adapter options, and nil when
+// http is not set (the adapter then uses MemClient). Options: http (the
+// frontend HTTP API root), namespace (default "default"), task_queue, and
+// api_key (usually a secret:// reference; sent as a bearer token).
+func FromConfig(config, secrets map[string]string) (*HTTPClient, error) {
+	base := strings.TrimSpace(config["http"])
 	if base == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(base)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("temporal: %s must be an http(s) URL", EnvHTTP)
+		return nil, errors.New("temporal: http must be an http(s) URL")
 	}
-	ns := strings.TrimSpace(envvar.Get(EnvNamespace))
+	ns := strings.TrimSpace(config["namespace"])
 	if ns == "" {
 		ns = "default"
+	}
+	key := secrets["api_key"]
+	if key == "" {
+		key = config["api_key"]
 	}
 	return &HTTPClient{
 		BaseURL:   strings.TrimRight(base, "/"),
 		Namespace: ns,
-		TaskQueue: strings.TrimSpace(envvar.Get(EnvTaskQueue)),
-		APIKey:    envvar.Get(EnvAPIKey),
+		TaskQueue: strings.TrimSpace(config["task_queue"]),
+		APIKey:    key,
 		Identity:  "typhon",
 		HTTP:      &http.Client{Timeout: 30 * time.Second},
 	}, nil
@@ -106,7 +102,7 @@ func jsonPayloads(input string) *apiPayloads {
 // gets a random one.
 func (c *HTTPClient) StartWorkflow(ctx context.Context, workflow, id, input string) (string, error) {
 	if c.TaskQueue == "" {
-		return "", fmt.Errorf("temporal: %s is required to start workflows", EnvTaskQueue)
+		return "", errors.New("temporal: the task_queue option is required to start workflows")
 	}
 	if id == "" {
 		id = "typhon-" + randomHex(8)

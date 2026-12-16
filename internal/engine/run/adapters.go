@@ -2,7 +2,6 @@ package run
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -31,8 +30,8 @@ const (
 
 // planKinds returns the kinds the plan's op and stream steps use on the
 // built-in adapters. Ops on a declared (sidecar) adapter are left out: their
-// kind names are the sidecar's own, and a sidecar's "query" or "publish"
-// must not start the Temporal or Pub/Sub backend.
+// kind names are the sidecar's own, and a sidecar's "produce" or "query"
+// must not start Kafka or be refused as a moved kind.
 func planKinds(plan *planv0.Plan) map[string]bool {
 	out := map[string]bool{}
 	caps := plan.GetCapabilities()
@@ -242,25 +241,6 @@ func startKafka(ctx context.Context, cfg Config, h *host.Host, allow map[string]
 		return nil, nil, nil, err
 	}
 	return p, prep, stop, nil
-}
-
-// errInMemory is returned when a plan uses a backend that only has an
-// in-memory stand-in configured outside lab mode.
-var errInMemory = errors.New("in-memory backend outside lab mode")
-
-// requireRealBackend fails a non-lab run whose plan uses a backend with
-// no real service configured, and warns in lab mode.
-func requireRealBackend(name, env string, used, real, lab bool, warn io.Writer) error {
-	if !used || real {
-		return nil
-	}
-	if !lab {
-		return fmt.Errorf("run: the plan uses %s but %s is not set: %w (use --lab to run against the in-memory stand-in)", name, env, errInMemory)
-	}
-	if warn != nil {
-		fmt.Fprintf(warn, "warning: %s uses its in-memory stand-in (lab mode): set %s to reach the real service\n", name, env)
-	}
-	return nil
 }
 
 // adapterOpTimeouts reads each capability's default_timeout option (an

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/dipjyotimetia/typhon/internal/adapters/driver"
 	grpcadapter "github.com/dipjyotimetia/typhon/internal/adapters/grpc"
 	grpcstream "github.com/dipjyotimetia/typhon/internal/adapters/grpcstream"
@@ -91,7 +92,9 @@ type runner struct {
 	timeline
 	tally
 
-	live      *liveWindow
+	live *liveWindow
+	// abortOn holds the plan's abortOnFail thresholds, nil without any.
+	abortOn   *planv0.Plan
 	scenNames []string
 	// active counts journeys in progress per scenario.
 	active []atomic.Int64
@@ -136,6 +139,9 @@ type tally struct {
 	interrupted atomic.Uint64
 	missed      atomic.Uint64
 	aborted     atomic.Bool
+	// thresholdAbort is why an abortOnFail threshold stopped the run, or
+	// empty while none has (abort.go).
+	thresholdAbort atomic.Pointer[string]
 	// misses counts scheduler misses; only the timing thread writes it.
 	misses int
 
@@ -229,6 +235,12 @@ func (r *runner) setup() error {
 	}
 
 	r.rec = record.New()
+	// abortOnFail is judged by a single-process run. A fleet worker sees
+	// only its shard, so a distributed run judges those thresholds at the
+	// end, like any other.
+	if r.cfg.AwaitStart == nil {
+		r.abortOn = abortPlan(r.cfg.Plan)
+	}
 	r.sched = r.rec.Lane()
 	r.lanes = r.rec.Lanes(recorderLanes())
 	if r.budget.truncated > 0 {
@@ -296,7 +308,7 @@ func (r *runner) lane(i int) *record.Recorder {
 
 // adapterNames are the in-process adapters every run registers, in the
 // order their ports are looked up.
-var adapterNames = []string{"http", "grpc", "grpcstream", "websocket", "pubsub", "temporal", "driver"}
+var adapterNames = []string{"http", "grpc", "grpcstream", "websocket", "driver"}
 
 // startAdapters registers the adapters on an in-process host, starts Kafka
 // when the plan produces or consumes, prepares every adapter with the
@@ -321,12 +333,9 @@ func (r *runner) startAdapters() error {
 	h.Register("grpcstream", grpcstream.New())
 	h.Register("websocket", ws.New())
 	kinds := planKinds(cfg.Plan)
-	ps, tc, err := realBackends(r.allow, kinds, cfg.Lab, cfg.Status)
-	if err != nil {
+	if err := refuseMovedKinds(kinds); err != nil {
 		return err
 	}
-	h.Register("pubsub", ps)
-	h.Register("temporal", tc)
 	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
 		return "", errors.New("driver: no step handler configured")
 	}))
@@ -410,25 +419,19 @@ func (r *runner) startAdapters() error {
 // default, the rest by kind. kafka may be nil when the plan uses none.
 func newMarkingPort(runID string, ports map[string]port.AdapterPort, kafka port.AdapterPort) *markingPort {
 	stream, wsPort := ports["grpcstream"], ports["websocket"]
-	pubsubPort, temporalPort := ports["pubsub"], ports["temporal"]
 	m := &markingPort{
 		inner: ports["http"],
 		grpc:  ports["grpc"],
 		runID: runID,
 		nonce: newNonce(),
 		byKind: map[string]port.AdapterPort{
-			"bidi":           stream,
-			"websocket":      wsPort,
-			"ws_connect":     wsPort,
-			"ws_send":        wsPort,
-			"ws_receive":     wsPort,
-			"ws_close":       wsPort,
-			"publish":        pubsubPort,
-			"pull":           pubsubPort,
-			"start_workflow": temporalPort,
-			"signal":         temporalPort,
-			"query":          temporalPort,
-			"step":           ports["driver"],
+			"bidi":       stream,
+			"websocket":  wsPort,
+			"ws_connect": wsPort,
+			"ws_send":    wsPort,
+			"ws_receive": wsPort,
+			"ws_close":   wsPort,
+			"step":       ports["driver"],
 		},
 	}
 	if kafka != nil {

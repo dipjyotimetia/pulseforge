@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,8 +20,6 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
-	"github.com/dipjyotimetia/typhon/internal/adapters/pubsub"
-	"github.com/dipjyotimetia/typhon/internal/adapters/temporal"
 	"github.com/dipjyotimetia/typhon/internal/engine/correlator"
 	"github.com/dipjyotimetia/typhon/internal/engine/data"
 	"github.com/dipjyotimetia/typhon/internal/engine/interp"
@@ -64,7 +63,7 @@ func scenarioSelected(only []uint32, i uint32) bool {
 // high-load opt-in.
 const SafetyCap = safetyCap
 
-const safetyCap = 10_000
+const safetyCap = 1_000_000
 
 // Config is one standalone run.
 type Config struct {
@@ -562,40 +561,22 @@ func LoadSummary(dir string) (verdict.Report, error) {
 	return rep, nil
 }
 
-// realBackends picks the Pub/Sub and Temporal backends. With
-// TYPHON_PUBSUB_PROJECT or TYPHON_TEMPORAL_HTTP set the adapters talk
-// to the real service, whose host must be allowlisted like any target. A
-// plan that uses one without it set fails, unless the run is a lab run,
-// which uses the in-memory stand-in and says so.
-func realBackends(allow map[string]struct{}, kinds map[string]bool, lab bool, warn io.Writer) (*pubsub.Adapter, *temporal.Adapter, error) {
-	ps := pubsub.New()
-	gcp, err := pubsub.FromEnv()
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := requireRealBackend("pubsub", pubsub.EnvProject, usesAny(kinds, "publish", "pull"), gcp != nil, lab, warn); err != nil {
-		return nil, nil, err
-	}
-	if gcp != nil {
-		if _, ok := allow[strings.ToLower(gcp.Host())]; !ok {
-			return nil, nil, fmt.Errorf("run: Pub/Sub host %s is not allowlisted", gcp.Host())
+// movedKinds are the kinds of the Pub/Sub and Temporal adapters, which
+// moved out of the engine into sidecars (extensions/pubsub,
+// extensions/temporal). An op of one of these kinds on no declared adapter
+// would otherwise fall through to the HTTP adapter.
+var movedKinds = map[string]string{
+	"publish": "pubsub", "pull": "pubsub",
+	"start_workflow": "temporal", "signal": "temporal", "query": "temporal",
+}
+
+func refuseMovedKinds(kinds map[string]bool) error {
+	for _, k := range slices.Sorted(maps.Keys(kinds)) {
+		if name, ok := movedKinds[k]; ok {
+			return fmt.Errorf("run: kind %s belongs to the %s adapter, which is now a sidecar: declare adapters.%s.sidecar with typhon-%s (see docs/adapters.md)", k, name, name, name)
 		}
-		ps.SetBackend(gcp)
 	}
-	tc, err := temporal.FromEnv()
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := requireRealBackend("temporal", temporal.EnvHTTP, usesAny(kinds, "start_workflow", "signal", "query"), tc != nil, lab, warn); err != nil {
-		return nil, nil, err
-	}
-	if tc == nil {
-		return ps, temporal.New(nil), nil
-	}
-	if _, ok := allow[strings.ToLower(tc.Host())]; !ok {
-		return nil, nil, fmt.Errorf("run: Temporal host %s is not allowlisted", tc.Host())
-	}
-	return ps, temporal.New(tc), nil
+	return nil
 }
 
 // resolveSecrets reads every secret the plan's templates reference, once,

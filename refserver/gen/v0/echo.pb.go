@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: echo.proto
 
-// Package pulseforge.refserver.v0 is the reference server's echo service,
+// Package typhon.refserver.v0 is the reference server's echo service,
 // a gRPC target for the accuracy harness and adapter tests.
 
 package refserverv0
@@ -121,13 +121,13 @@ var File_echo_proto protoreflect.FileDescriptor
 const file_echo_proto_rawDesc = "" +
 	"\n" +
 	"\n" +
-	"echo.proto\x12\x17pulseforge.refserver.v0\"!\n" +
+	"echo.proto\x12\x13typhon.refserver.v0\"!\n" +
 	"\vEchoRequest\x12\x12\n" +
 	"\x04body\x18\x01 \x01(\fR\x04body\"\"\n" +
 	"\fEchoResponse\x12\x12\n" +
-	"\x04body\x18\x01 \x01(\fR\x04body2[\n" +
-	"\x04Echo\x12S\n" +
-	"\x04Echo\x12$.pulseforge.refserver.v0.EchoRequest\x1a%.pulseforge.refserver.v0.EchoResponseB>Z<github.com/dipjyotimetia/typhon/refserver/gen/v0;refserverv0b\x06proto3"
+	"\x04body\x18\x01 \x01(\fR\x04body2S\n" +
+	"\x04Echo\x12K\n" +
+	"\x04Echo\x12 .typhon.refserver.v0.EchoRequest\x1a!.typhon.refserver.v0.EchoResponseB>Z<github.com/dipjyotimetia/typhon/refserver/gen/v0;refserverv0b\x06proto3"
 
 var (
 	file_echo_proto_rawDescOnce sync.Once
@@ -143,12 +143,12 @@ func file_echo_proto_rawDescGZIP() []byte {
 
 var file_echo_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_echo_proto_goTypes = []any{
-	(*EchoRequest)(nil),  // 0: pulseforge.refserver.v0.EchoRequest
-	(*EchoResponse)(nil), // 1: pulseforge.refserver.v0.EchoResponse
+	(*EchoRequest)(nil),  // 0: typhon.refserver.v0.EchoRequest
+	(*EchoResponse)(nil), // 1: typhon.refserver.v0.EchoResponse
 }
 var file_echo_proto_depIdxs = []int32{
-	0, // 0: pulseforge.refserver.v0.Echo.Echo:input_type -> pulseforge.refserver.v0.EchoRequest
-	1, // 1: pulseforge.refserver.v0.Echo.Echo:output_type -> pulseforge.refserver.v0.EchoResponse
+	0, // 0: typhon.refserver.v0.Echo.Echo:input_type -> typhon.refserver.v0.EchoRequest
+	1, // 1: typhon.refserver.v0.Echo.Echo:output_type -> typhon.refserver.v0.EchoResponse
 	1, // [1:2] is the sub-list for method output_type
 	0, // [0:1] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name

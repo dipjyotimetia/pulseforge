@@ -1,5 +1,5 @@
 {
-  "bundle_digest": "65133a9dc06ff6a55e580aec532b8acbc4e573145552f43bf02b4eb2a9c47b75",
+  "bundle_digest": "eb80ad20fed20549aad812df33f1d50d91c314f7ba8ea2695a8e7cfd8f210e29",
   "collection_end_unix_nano": 1700000002000000000,
   "collection_start_unix_nano": 1700000000000000000,
   "contract_version": "0.1.0",
@@ -7,8 +7,8 @@
     {
       "path": "plan.pb",
       "media_type": "application/octet-stream",
-      "content_digest": "bf8bc6864cfb67f203a970188a337de1f3cb67aaa1ad5fd3efd83498e790ffc4",
-      "size_bytes": 25
+      "content_digest": "d10d2b7cb85dfc8c72f6760432b984503c7b1e1d3c6fbe6d783ea536d91c8869",
+      "size_bytes": 21
     },
     {
       "path": "environment.json",
@@ -25,8 +25,8 @@
     {
       "path": "adapters.json",
       "media_type": "application/octet-stream",
-      "content_digest": "86d3808a2c98c8618f5d2d597caadbd117ba1df8c372a3a0f3b6c5ebb59ceba7",
-      "size_bytes": 62
+      "content_digest": "9e6b5cc52802434f53cf3ded0e45e377fc4632a00196b07955f993d70bb422e9",
+      "size_bytes": 58
     },
     {
       "path": "ambiguous.jsonl",
@@ -55,8 +55,8 @@
     {
       "path": "histograms/op.latency_nano.pb",
       "media_type": "application/octet-stream",
-      "content_digest": "0a5b6e76933e346c41863e0ff712baefae1ab620663077f1894b29ac99b60b00",
-      "size_bytes": 109
+      "content_digest": "0d96e3483ba018f7b7d47c887ade3a5d88ea92a055ef08490f416c4b29195538",
+      "size_bytes": 117
     },
     {
       "path": "intervals/000.pb",
@@ -83,7 +83,7 @@
       "size_bytes": 360
     }
   ],
-  "plan_content_digest": "bf8bc6864cfb67f203a970188a337de1f3cb67aaa1ad5fd3efd83498e790ffc4",
+  "plan_content_digest": "d10d2b7cb85dfc8c72f6760432b984503c7b1e1d3c6fbe6d783ea536d91c8869",
   "run_id": "sample-run-0001",
   "worker_ids": [
     "worker-a"

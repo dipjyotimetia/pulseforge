@@ -13,7 +13,6 @@ import (
 
 	"github.com/coder/websocket"
 	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
-	"github.com/dipjyotimetia/typhon/internal/adapters/pubsub"
 	"github.com/dipjyotimetia/typhon/internal/tlsconf/tlstest"
 )
 
@@ -80,23 +79,16 @@ func TestKafkaWithoutBrokersFailsOutsideLab(t *testing.T) {
 	}
 }
 
-// Regression (A8): a pubsub plan with no Pub/Sub project fails outside lab
-// mode instead of silently using the in-memory stand-in.
-func TestPubSubInMemoryOnlyInLab(t *testing.T) {
-	t.Setenv(pubsub.EnvProject, "")
+// Pub/Sub and Temporal moved out of the engine into sidecars. A plan that
+// still sends their kinds to no declared adapter is refused up front,
+// rather than falling through to the HTTP adapter.
+func TestMovedKindsAreRefused(t *testing.T) {
 	plan := compileYAML(t, "name: p\nseed: 1\nhardEnd: 2s\nallowHosts: [127.0.0.1]\ncapabilities:\n  - adapter: pubsub\n"+
 		"scenarios:\n  - name: s\n    workload: closed:1\n    slots: 1\n    steps:\n"+
 		"      - {name: pub, op: pubsub, kind: publish, url: '{\"topic\":\"t\",\"data\":\"x\"}', timeout: 1s}\n      - end: true\n")
-	_, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"), AllowHosts: []string{"127.0.0.1"}})
-	if err == nil || !strings.Contains(err.Error(), pubsub.EnvProject) {
+	_, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"), AllowHosts: []string{"127.0.0.1"}, Lab: true})
+	if err == nil || !strings.Contains(err.Error(), "adapters.pubsub.sidecar") {
 		t.Fatalf("err %v", err)
-	}
-	var status bytes.Buffer
-	if _, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out2"), AllowHosts: []string{"127.0.0.1"}, Lab: true, Status: &status}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(status.String(), "in-memory stand-in") {
-		t.Fatalf("no warning: %q", status.String())
 	}
 }
 

@@ -2,7 +2,7 @@
 //
 // Source: contracts/worker/v0/worker.proto
 
-// Package pulseforge.worker.v0 is the control plane between a distributed
+// Package typhon.worker.v0 is the control plane between a distributed
 // run's controller and its load workers.
 //
 // Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
@@ -25,7 +25,7 @@ import (
 
 const (
 	// WorkerControlName is the fully-qualified name of the WorkerControl service.
-	WorkerControlName = "pulseforge.worker.v0.WorkerControl"
+	WorkerControlName = "typhon.worker.v0.WorkerControl"
 )
 
 // These constants are the procedure names of the RPCs defined in this package. They're exposed at
@@ -37,14 +37,14 @@ const (
 // period.
 const (
 	// WorkerControlRegisterProcedure is the procedure name of the WorkerControl's Register RPC.
-	WorkerControlRegisterProcedure = "/pulseforge.worker.v0.WorkerControl/Register"
+	WorkerControlRegisterProcedure = "/typhon.worker.v0.WorkerControl/Register"
 	// WorkerControlSessionProcedure is the procedure name of the WorkerControl's Session RPC.
-	WorkerControlSessionProcedure = "/pulseforge.worker.v0.WorkerControl/Session"
+	WorkerControlSessionProcedure = "/typhon.worker.v0.WorkerControl/Session"
 	// WorkerControlUploadEvidenceProcedure is the procedure name of the WorkerControl's UploadEvidence
 	// RPC.
-	WorkerControlUploadEvidenceProcedure = "/pulseforge.worker.v0.WorkerControl/UploadEvidence"
+	WorkerControlUploadEvidenceProcedure = "/typhon.worker.v0.WorkerControl/UploadEvidence"
 	// WorkerControlWatchProcedure is the procedure name of the WorkerControl's Watch RPC.
-	WorkerControlWatchProcedure = "/pulseforge.worker.v0.WorkerControl/Watch"
+	WorkerControlWatchProcedure = "/typhon.worker.v0.WorkerControl/Watch"
 )
 
 var (
@@ -78,7 +78,7 @@ var (
 	})
 )
 
-// WorkerControlClient is a client for the pulseforge.worker.v0.WorkerControl service.
+// WorkerControlClient is a client for the typhon.worker.v0.WorkerControl service.
 type WorkerControlClient interface {
 	// Register binds a worker to the run and grants it a lease. The worker
 	// calls it once at start and again after any lost session; a worker that
@@ -102,7 +102,7 @@ type WorkerControlClient interface {
 	Watch(context.Context, *v0.WatchRequest) (WorkerControlWatchClientStream, error)
 }
 
-// NewWorkerControlClient constructs a client for the pulseforge.worker.v0.WorkerControl service.
+// NewWorkerControlClient constructs a client for the typhon.worker.v0.WorkerControl service.
 // Multiple service clients may share a single connect.Client.
 func NewWorkerControlClient(client *connect.Client) WorkerControlClient {
 	return &workerControlClient{client: client}
@@ -164,7 +164,7 @@ func (s WorkerControlWatchClientStream) Close() error {
 	return s.stream.Close()
 }
 
-// WorkerControlHandler is an implementation of the pulseforge.worker.v0.WorkerControl service.
+// WorkerControlHandler is an implementation of the typhon.worker.v0.WorkerControl service.
 type WorkerControlHandler interface {
 	// Register binds a worker to the run and grants it a lease. The worker
 	// calls it once at start and again after any lost session; a worker that
@@ -188,8 +188,8 @@ type WorkerControlHandler interface {
 	Watch(context.Context, *v0.WatchRequest, WorkerControlWatchServerStream) error
 }
 
-// RegisterWorkerControlHandler registers svc as the pulseforge.worker.v0.WorkerControl
-// implementation on server.
+// RegisterWorkerControlHandler registers svc as the typhon.worker.v0.WorkerControl implementation
+// on server.
 func RegisterWorkerControlHandler(server *connect.Server, svc WorkerControlHandler) {
 	adapter := workerControlHandler{svc: svc}
 	server.Register(
@@ -243,19 +243,19 @@ func (s WorkerControlWatchServerStream) Send(res *v0.RunStatus) error {
 type UnimplementedWorkerControlHandler struct{}
 
 func (UnimplementedWorkerControlHandler) Register(context.Context, *v0.RegisterRequest) (*v0.RegisterResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "pulseforge.worker.v0.WorkerControl.Register is not implemented")
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.Register is not implemented")
 }
 
 func (UnimplementedWorkerControlHandler) Session(context.Context, WorkerControlSessionServerStream) error {
-	return connect.NewError(connect.CodeUnimplemented, "pulseforge.worker.v0.WorkerControl.Session is not implemented")
+	return connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.Session is not implemented")
 }
 
 func (UnimplementedWorkerControlHandler) UploadEvidence(context.Context, *v0.UploadEvidenceRequest) (*v0.UploadEvidenceResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "pulseforge.worker.v0.WorkerControl.UploadEvidence is not implemented")
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.UploadEvidence is not implemented")
 }
 
 func (UnimplementedWorkerControlHandler) Watch(context.Context, *v0.WatchRequest, WorkerControlWatchServerStream) error {
-	return connect.NewError(connect.CodeUnimplemented, "pulseforge.worker.v0.WorkerControl.Watch is not implemented")
+	return connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.Watch is not implemented")
 }
 
 type workerControlClient struct {

@@ -49,6 +49,7 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	// budget, not counted against the run on their own.
 	failed := slo.UncoveredFailures(cfg.Plan, rec.Counters(), r.failed.Load())
 	report = judgeRun(report, r.aborted.Load(), failed, r.parent.Err() != nil)
+	report = judgeAbort(report, r.abortReason())
 
 	endUnix := clampEnd(time.Now().UnixNano(), r.hardEndUnix, r.lastSnap)
 	r.intervals = append(r.intervals, rec.SnapshotWith(r.lastSnap, endUnix, r.sampleGauges()))
@@ -134,7 +135,7 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files 
 			"journeys_completed":   r.done.Load(),
 			"journeys_failed":      r.failed.Load(),
 			"journeys_interrupted": r.interrupted.Load(),
-			"pulseforge_version":   cfg.Observe.Version,
+			"typhon_version":       cfg.Observe.Version,
 		},
 		WorkerIDs:  []string{"local"},
 		Counters:   rec.Counters(),

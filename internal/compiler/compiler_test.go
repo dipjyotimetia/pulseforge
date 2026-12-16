@@ -170,7 +170,6 @@ func TestBrowse(t *testing.T) {
 		{Location: "data/users.csv", Format: "csv", SelectionMode: "sequential", PartitionRule: "shard"},
 		{Location: "setup:echo setup", Format: "hook", SelectionMode: "setup"},
 		{Location: "teardown:echo teardown", Format: "hook", SelectionMode: "teardown"},
-		{Location: "session_init:echo init", Format: "hook", SelectionMode: "session_init"},
 		{Location: "example.test", Format: "allow"},
 	}
 	if len(p1.DataSources) != len(wantDS) {
@@ -362,7 +361,7 @@ func TestMissingFile(t *testing.T) {
 func TestUnknownAdapterRejected(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scenario.yaml")
-	body := []byte("name: t\nseed: 1\ncapabilities:\n  - adapter: http\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - op: kafka\n        kind: produce\n        url: https://example.test/\n      - end: true\n")
+	body := []byte("name: t\nseed: 1\ncapabilities:\n  - adapter: http\nscenarios:\n  - name: s\n    workload: closed:1\n    overload: Drop\n    steps:\n      - op: orders-db\n        kind: query\n        url: https://example.test/\n      - end: true\n")
 	if err := os.WriteFile(path, body, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -514,5 +513,27 @@ func TestVisitReportsEveryFileRead(t *testing.T) {
 	}
 	if len(seen) != 2 || seen[0] != base || seen[1] != inc {
 		t.Fatalf("visited %v", seen)
+	}
+}
+
+// The engine's own adapters need no capabilities entry: the first op on
+// one adds it, after an implicit http at index 0.
+func TestBuiltinAdaptersAreImplicit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scenario.yaml")
+	body := []byte("name: t\nseed: 1\nhardEnd: 5s\nscenarios:\n  - name: s\n    workload: closed:1\n    steps:\n      - {name: p, op: kafka, kind: produce, payload: {topic: t}}\n      - {name: g, op: http, kind: get, url: 'https://example.test/'}\n")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan, diags, err := Compile([]string{path}, Options{})
+	if err != nil {
+		t.Fatal(err, diags)
+	}
+	var got []string
+	for _, c := range plan.GetCapabilities() {
+		got = append(got, c.GetAdapter())
+	}
+	if strings.Join(got, ",") != "http,kafka" || plan.GetSteps()[0].GetAdapterId() != 1 || plan.GetSteps()[1].GetAdapterId() != 0 {
+		t.Fatalf("capabilities %v, adapter ids %d %d", got, plan.GetSteps()[0].GetAdapterId(), plan.GetSteps()[1].GetAdapterId())
 	}
 }

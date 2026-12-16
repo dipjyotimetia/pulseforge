@@ -89,18 +89,14 @@ func TestFirstPayloadTextShorthand(t *testing.T) {
 	}
 }
 
-func TestFromEnv(t *testing.T) {
-	t.Setenv(EnvHTTP, "")
-	if c, err := FromEnv(); c != nil || err != nil {
+func TestFromConfig(t *testing.T) {
+	if c, err := FromConfig(nil, nil); c != nil || err != nil {
 		t.Fatalf("unset: %v %v", c, err)
 	}
-	t.Setenv(EnvHTTP, "temporal:7233")
-	if _, err := FromEnv(); err == nil {
+	if _, err := FromConfig(map[string]string{"http": "temporal:7233"}, nil); err == nil {
 		t.Fatal("non-URL accepted")
 	}
-	t.Setenv(EnvHTTP, "http://temporal:7243/")
-	t.Setenv(EnvTaskQueue, "q")
-	c, err := FromEnv()
+	c, err := FromConfig(map[string]string{"http": "http://temporal:7243/", "task_queue": "q"}, nil)
 	if err != nil || c.BaseURL != "http://temporal:7243" || c.Namespace != "default" || c.Host() != "temporal" {
 		t.Fatalf("%+v %v", c, err)
 	}

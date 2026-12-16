@@ -22,7 +22,7 @@ hardEnd: 2m
 allowHosts: ["127.0.0.1"]
 scenarios:
   - name: ping
-    workload: constant:100/s
+    workload: constant:10000/s
     overload: Drop
     slots: 1
     inFlight: 4
@@ -127,7 +127,7 @@ func TestProvisionedHighLoadPlanCanRun(t *testing.T) {
 			total, run.SafetyCap, code, errOut.String())
 	}
 	errOut.Reset()
-	code = execute(context.Background(), []string{"provision", "--image", "typhon:dev", "--max-arrivals", "20000", scenario}, &out, &errOut)
+	code = execute(context.Background(), []string{"provision", "--image", "typhon:dev", "--max-arrivals", "2000000", scenario}, &out, &errOut)
 	if code != 3 || !strings.Contains(errOut.String(), "--allow-high-load") {
 		t.Fatalf("--max-arrivals above the cap without --allow-high-load: exit %d (%s), want 3", code, errOut.String())
 	}

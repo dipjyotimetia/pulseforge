@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to Typhon are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[semantic versioning](https://semver.org/) as described in
+[STABILITY.md](STABILITY.md).
+
+## Unreleased
+
+First public release candidate.
+
+### Added
+
+- Named variables in scenarios: data columns by header, `vars:`, captures
+  with `as:` and `set: {var: ...}`, used as `{{name}}` in templates and
+  `name` in expressions. They compile to the same plan as numbered slots.
+- `if:` / `then:` / `else:` steps, and an implicit `end` after a scenario's
+  last step.
+- Thresholds by step (`{step: shop/login, p99: "<250ms"}`), with
+  `abortOnFail` and `abortGrace` to stop a run as soon as a threshold fails.
+- `multipart:` HTTP bodies with file parts.
+- `typhon run` and `typhon local` run `hooks.setup` and `hooks.teardown`.
+- `--gate ci`, a validity profile for shared CI runners.
+- Ops on `grpc`, `grpcstream`, `websocket` and `kafka` no longer need a
+  `capabilities:` entry.
+- `make adapters` builds the Pub/Sub and Temporal sidecars; the demo image
+  (`docker build --target demo`) carries them.
+- A GitHub Action (`action.yml`), runnable examples under
+  [examples/scenarios](examples/scenarios), SECURITY.md, STABILITY.md and a
+  code of conduct.
+
+### Changed
+
+- Protobuf packages are `typhon.*.v0` (were `pulseforge.*.v0`).
+- `typhon init` writes a shopper journey against `typhon mock-server`.
+- The local arrival safety cap is 1,000,000 arrivals (was 10,000).
+- APDEX counts every failed request as frustrated, however fast it failed.
+- The Temporal and Pub/Sub adapters are sidecar extensions under
+  [extensions/](extensions/), no longer built into the `typhon` binary.
+  They are configured with adapter options (`project`, `emulator`, `token`;
+  `http`, `namespace`, `task_queue`, `api_key`) instead of environment
+  variables.
+- `typhon --help` groups commands; internal ones are hidden and some are
+  marked experimental.
+
+### Removed
+
+- `PULSEFORGE_*` environment variables and `.pulseforge/allow`.
+- `TYPHON_PUBSUB_*`, `PUBSUB_EMULATOR_HOST` and `TYPHON_TEMPORAL_*`: use
+  the sidecars' adapter options.
+- `hooks.sessionInit` (per-journey setup belongs in steps).

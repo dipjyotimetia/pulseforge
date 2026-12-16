@@ -194,6 +194,7 @@ keeps what was committed, and the execution is never run again.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
+			warnHooks(cmd.ErrOrStderr(), plan, "typhon controller")
 			executionID, err = resolveExecution(executionID)
 			if err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
@@ -332,11 +333,11 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().Uint64Var(&maxVU, "max-vu", 0, "cap on summed in-flight ceilings")
 	cmd.Flags().DurationVar(&maxDur, "max-duration", 0, "cap on hard-end duration")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
-	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 10000")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 1,000,000")
 	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat before its slot fails over (0 is 3 heartbeats, at least 5s)")
 	cmd.Flags().StringVar(&joinNonce, "join-nonce", "", "accept only join tokens minted with this nonce (or set "+joinNonceEnv+")")
 	cmd.Flags().BoolVar(&allowPause, "allow-pause", false, "let a run that was paused pass (by default skipped paused arrivals make it invalid)")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off; --gate ci loosens the timing gates for shared CI runners")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report of the merged evidence")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")
 	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")
@@ -746,8 +747,8 @@ func newWorker() *cobra.Command {
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .typhon/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
-	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")
-	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")
+	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
 	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")
@@ -980,7 +981,7 @@ join token's subject is the execution id.`,
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Service and Deployment")
 	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "typhon-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
-	cmd.Flags().BoolVar(&strict, "strict", false, "render a strict execution with a fresh execution id (see docs/strict-execution.md)")
+	cmd.Flags().BoolVar(&strict, "strict", false, "experimental: render a strict execution with a fresh execution id (see docs/strict-execution.md)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "render a strict execution with this id instead of a fresh one")
 	hard.register(cmd)
 	return cmd

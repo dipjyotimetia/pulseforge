@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/dipjyotimetia/typhon/discussions
+    about: Ask how to model a test, or share an idea before it becomes an issue.
+  - name: Security report
+    url: https://github.com/dipjyotimetia/typhon/security/advisories/new
+    about: Report a vulnerability privately.

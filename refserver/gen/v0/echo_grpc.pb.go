@@ -4,7 +4,7 @@
 // - protoc             (unknown)
 // source: echo.proto
 
-// Package pulseforge.refserver.v0 is the reference server's echo service,
+// Package typhon.refserver.v0 is the reference server's echo service,
 // a gRPC target for the accuracy harness and adapter tests.
 
 package refserverv0
@@ -22,7 +22,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Echo_Echo_FullMethodName = "/pulseforge.refserver.v0.Echo/Echo"
+	Echo_Echo_FullMethodName = "/typhon.refserver.v0.Echo/Echo"
 )
 
 // EchoClient is the client API for Echo service.
@@ -117,7 +117,7 @@ func _Echo_Echo_Handler(srv interface{}, ctx context.Context, dec func(interface
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var Echo_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "pulseforge.refserver.v0.Echo",
+	ServiceName: "typhon.refserver.v0.Echo",
 	HandlerType: (*EchoServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{

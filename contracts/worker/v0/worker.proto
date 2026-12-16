@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// Package pulseforge.worker.v0 is the control plane between a distributed
+// Package typhon.worker.v0 is the control plane between a distributed
 // run's controller and its load workers.
 //
 // Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
@@ -12,7 +12,7 @@ syntax = "proto3";
 // Units: *_unix_nano is wall-clock time in nanoseconds since the Unix epoch,
 // *_nano without "unix" is a duration in nanoseconds, and *_digest is a raw
 // SHA-256 (32 bytes) unless a field says otherwise.
-package pulseforge.worker.v0;
+package typhon.worker.v0;
 
 option go_package = "github.com/dipjyotimetia/typhon/contracts/worker/v0;workerv0";
 

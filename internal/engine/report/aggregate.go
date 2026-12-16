@@ -1,6 +1,7 @@
 package report
 
 import (
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
 	"math"
 	"slices"
 	"strconv"
@@ -66,6 +67,9 @@ func stepKeys(ev *Evidence) []stepSeries {
 	}
 	keys := make([]string, 0, len(ev.Histograms))
 	for k := range ev.Histograms {
+		if strings.HasPrefix(k, record.OKPrefix) {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	// Steps whose every op failed before a response have a .total counter
@@ -91,13 +95,14 @@ func stepKeys(ev *Evidence) []stepSeries {
 type stepStat struct {
 	stepSeries
 	h           *hdr.Histogram
+	ok          *hdr.Histogram
 	count, errs uint64
 }
 
 func stepStats(ev *Evidence, steps []stepSeries) []stepStat {
 	out := make([]stepStat, 0, len(steps))
 	for _, s := range steps {
-		st := stepStat{stepSeries: s, h: ev.Histograms[s.key], count: ev.Counters[s.key+".total"], errs: ev.Counters[s.key+".errors"]}
+		st := stepStat{stepSeries: s, h: ev.Histograms[s.key], ok: ev.Histograms[record.OKPrefix+s.key], count: ev.Counters[s.key+".total"], errs: ev.Counters[s.key+".errors"]}
 		if st.h != nil && st.h.TotalCount() == 0 {
 			st.h = nil
 		}
@@ -331,12 +336,32 @@ func reasonInput(ev *Evidence) reasons.Input {
 // frustrated: satisfied and tolerating are scaled by the success share.
 // A bucket is classified by its lowest equivalent value, so the bucket
 // holding T (or 4T) counts as at or under it, as with Prometheus le.
-func apdex(h *hdr.Histogram, t time.Duration, errs, total uint64) float64 {
+//
+// With ok, the success-only copy of the series (record.OKPrefix), the score
+// is exact: satisfied and tolerating come from successes alone, over every
+// request. Without it (evidence from older builds) failures are assumed
+// to sit in h, so a fast failure counts as satisfied before the scaling.
+func apdex(h, ok *hdr.Histogram, t time.Duration, errs, total uint64) float64 {
 	n := h.TotalCount()
 	if n == 0 {
 		return 0
 	}
-	var sat, tol int64
+	if ok != nil {
+		sat, tol := apdexCounts(ok, t)
+		den := float64(max(total, uint64(n)))
+		return (float64(sat) + float64(tol)/2) / den
+	}
+	sat, tol := apdexCounts(h, t)
+	score := (float64(sat) + float64(tol)/2) / float64(n)
+	if total > 0 && errs > 0 {
+		score *= 1 - math.Min(1, float64(errs)/float64(total))
+	}
+	return score
+}
+
+// apdexCounts splits h into satisfied (at or under t) and tolerating (at
+// or under 4t) samples.
+func apdexCounts(h *hdr.Histogram, t time.Duration) (sat, tol int64) {
 	for _, bar := range h.Distribution() {
 		if bar.Count == 0 {
 			continue
@@ -348,11 +373,30 @@ func apdex(h *hdr.Histogram, t time.Duration, errs, total uint64) float64 {
 			tol += bar.Count
 		}
 	}
-	score := (float64(sat) + float64(tol)/2) / float64(n)
-	if total > 0 && errs > 0 {
-		score *= 1 - math.Min(1, float64(errs)/float64(total))
+	return sat, tol
+}
+
+// okSteps merges the success-only copies of the steps' latency series, or
+// nil when the evidence has none (an older build).
+func okSteps(hists map[string]*hdr.Histogram, steps []stepSeries) *hdr.Histogram {
+	var out *hdr.Histogram
+	for _, s := range steps {
+		if s.measure != "latency_nano" {
+			continue
+		}
+		h := hists[record.OKPrefix+s.key]
+		if h == nil {
+			if hists[s.key] != nil && hists[s.key].TotalCount() > 0 {
+				return nil
+			}
+			continue
+		}
+		if out == nil {
+			out = iev.NewLatencyHistogram()
+		}
+		out.Merge(h)
 	}
-	return score
+	return out
 }
 
 func apdexWord(s float64) (string, string) {

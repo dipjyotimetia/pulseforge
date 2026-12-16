@@ -26,7 +26,6 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/controller"
 	"github.com/dipjyotimetia/typhon/internal/engine/report"
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
-	"github.com/dipjyotimetia/typhon/internal/envvar"
 	"github.com/dipjyotimetia/typhon/internal/logging"
 )
 
@@ -253,6 +252,18 @@ printed at the start.`,
 					joinTTL, shellQuote(target), shellQuote(join), strings.Join(append(extra, files...), " "))
 			}
 
+			// Setup hooks run once, here, before any worker starts;
+			// teardown hooks run once after the fleet ends.
+			hookDir := filepath.Dir(args[0])
+			if err := runHooks(cmd.Context(), plan, "setup", hookDir, errOut, runID); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
+			}
+			defer func() {
+				if err := runHooks(context.WithoutCancel(cmd.Context()), plan, "teardown", hookDir, errOut, runID); err != nil {
+					fmt.Fprintf(errOut, "warning: %v\n", err)
+				}
+			}()
+
 			// Workers are this binary in worker mode, each with its own
 			// worker token; none sees the secret.
 			exe, err := workerExecutable()
@@ -381,11 +392,11 @@ printed at the start.`,
 	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys each worker may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
-	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals (or --max-arrivals above it)")
-	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals (or --max-arrivals above it)")
+	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")
 	cmd.Flags().StringVar(&metricsBase, "metrics-listen-base", "", "serve Prometheus /metrics from each worker process: worker i listens on this host:port plus i (e.g. 127.0.0.1:9465)")
@@ -519,8 +530,7 @@ func scrubEnv(env []string) []string {
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case secretEnv, tokenEnv, "TYPHON_SUBJECT",
-			legacyEnv(secretEnv), legacyEnv(tokenEnv), "PULSEFORGE_SUBJECT":
+		case secretEnv, tokenEnv, "TYPHON_SUBJECT":
 			continue
 		}
 		out = append(out, kv)
@@ -621,9 +631,4 @@ func stopProcs(procs []*workerProc) {
 			return
 		}
 	}
-}
-
-// legacyEnv is name's spelling from before the rename to Typhon.
-func legacyEnv(name string) string {
-	return envvar.LegacyPrefix + strings.TrimPrefix(name, envvar.Prefix)
 }

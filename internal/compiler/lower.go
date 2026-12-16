@@ -44,6 +44,10 @@ type builder struct {
 	// sidecars are the adapters the plan declares (adapters.<name>.sidecar),
 	// by name, with the kinds it declared for each (nil: any kind).
 	sidecars map[string][]string
+	// dataCols are the data sources' column names in slot order, and vars
+	// the scenario being built's variable table (names.go).
+	dataCols []string
+	vars     *varTable
 }
 
 type emitted struct {
@@ -57,6 +61,9 @@ type emitted struct {
 	targetField string
 	targetNode  *yNode
 	unresolved  bool
+	// implicit marks the END the compiler appends to a scenario whose
+	// steps do not end themselves; it is never reported as unreachable.
+	implicit bool
 }
 
 type scenRange struct {
@@ -117,6 +124,7 @@ func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
 	b.declareSidecars(doc)
 	// Secrets are declared before the steps that reference them.
 	b.buildSecrets(doc)
+	b.dataCols = b.dataColumns(doc)
 	b.buildScenarios(doc)
 	b.buildMetrics(doc)
 	b.buildThresholds(doc)
@@ -143,7 +151,7 @@ var scenarioKeys = map[string]bool{
 	"name": true, "workload": true, "overload": true, "slots": true,
 	"inFlight": true, "phases": true, "entry": true, "steps": true,
 	"stages": true, "startRate": true, "users": true,
-	"gracefulStop": true,
+	"gracefulStop": true, "vars": true,
 }
 
 var topLevelKeys = map[string]bool{
@@ -351,10 +359,17 @@ func (b *builder) buildScenario(item *yNode, field string) {
 	b.scenarioWorkload(scen, item, field)
 	b.scenarioOverload(scen, item, field)
 	slots := b.scenarioLimits(scen, item, field)
+	b.vars, slots = b.scenarioVars(item, field, slots)
+	scen.VariableSlotCount = slots
 
 	begin := len(b.emitted)
 	b.names = map[string]int{}
 	b.emitScenarioSteps(item, field, slots)
+	if implicitEnd(item.get("steps")) && len(b.emitted) > begin {
+		idx := b.addStep(&planv0.Step{Opcode: planv0.Opcode_END}, item.get("steps").items[len(item.get("steps").items)-1], field+".steps", "")
+		b.emitted[idx].implicit = true
+	}
+	b.vars = nil
 	end := len(b.emitted)
 	b.resolveJumpTargets(begin, end)
 	entry := b.scenarioEntry(item, field, begin)
@@ -702,21 +717,40 @@ func labelCombinations(metrics []*planv0.MetricDef) int {
 	return len(seen)
 }
 
+// implicitAdapters are the in-process adapters an op may name without a
+// capabilities entry: the first op on one adds its capability.
+var implicitAdapters = map[string]bool{"http": true, "grpc": true, "grpcstream": true, "websocket": true, "kafka": true}
+
 func (b *builder) adapterID(name string, at *yNode, field string) (uint32, bool) {
-	if len(b.plan.Capabilities) == 0 {
-		if name == "http" {
-			return 0, true
-		}
-		b.diagf(at, "PF009", field, "unknown adapter %q", name)
-		return 0, false
+	if len(b.plan.Capabilities) == 0 && name == "http" {
+		return 0, true
 	}
 	for i, c := range b.plan.Capabilities {
 		if c.GetAdapter() == name {
 			return uint32(i), true
 		}
 	}
-	b.diagf(at, "PF009", field, "unknown adapter %q", name)
+	if implicitAdapters[name] {
+		if len(b.plan.Capabilities) == 0 {
+			// With no capabilities, op: http resolves to adapter 0; keep
+			// that true once capabilities exist.
+			b.plan.Capabilities = append(b.plan.Capabilities, &planv0.Capability{Adapter: "http"})
+		}
+		b.plan.Capabilities = append(b.plan.Capabilities, &planv0.Capability{Adapter: name})
+		return uint32(len(b.plan.Capabilities) - 1), true
+	}
+	b.diagf(at, "PF009", field, "unknown adapter %q%s", name, movedHint(name))
 	return 0, false
+}
+
+// movedHint points a plan written for the adapters that left the engine at
+// their sidecars.
+func movedHint(name string) string {
+	switch name {
+	case "pubsub", "temporal":
+		return fmt.Sprintf(" (%s is now a sidecar: declare adapters.%s.sidecar with the typhon-%s command from extensions/%s)", name, name, name, name)
+	}
+	return ""
 }
 
 var stepVerbs = map[string]bool{
@@ -724,14 +758,14 @@ var stepVerbs = map[string]bool{
 	"jumpIf": true, "loop": true, "awaitReg": true, "await": true, "bind": true,
 	"fork": true, "join": true, "txnBegin": true, "txnEnd": true,
 	"streamOpen": true, "streamSend": true, "streamRecv": true, "streamClose": true,
-	"end": true, "check": true,
+	"end": true, "check": true, "if": true,
 }
 
 var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
 	"method": true, "headers": true, "body": true, "expectStatus": true,
 	"onError": true, "checks": true, "payload": true,
-	"query": true, "form": true, "json": true,
+	"query": true, "form": true, "json": true, "multipart": true,
 }
 
 // failClassOp is the failure class an op step records when its operation
@@ -788,6 +822,8 @@ func (b *builder) emitStep(n *yNode, field string, slots uint32) {
 		b.emitStream(val, vfield, name, planv0.Opcode_STREAM_CLOSE, false)
 	case "end":
 		b.emitFlag(val, vfield, name, planv0.Opcode_END, "end")
+	case "if":
+		b.emitIf(n, field, name, slots)
 	default:
 		b.diagf(n, "PF009", field, "unknown step shape")
 	}
@@ -819,6 +855,9 @@ func (b *builder) stepShape(n *yNode, field string) (verb, name string, ok bool)
 	verb = verbs[0]
 	for _, k := range unknown {
 		if verb == "op" && opExtra[k] {
+			continue
+		}
+		if verb == "if" && (k == "then" || k == "else") {
 			continue
 		}
 		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
@@ -887,7 +926,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	}
 	b.checkParamFields(n, opName, field)
 	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil || n.get("payload") != nil ||
-		n.get("query") != nil || n.get("form") != nil || n.get("json") != nil {
+		n.get("query") != nil || n.get("form") != nil || n.get("json") != nil || n.get("multipart") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
 	} else {
 		// A bare URL keeps its original one-template form, so plans that
@@ -966,6 +1005,17 @@ func (b *builder) checkParamFields(n *yNode, opName, field string) {
 	if fn, bn := n.get("form"), n.get("body"); fn != nil && bn != nil {
 		b.diagf(fn, "PF009", field+".form", "form and body are exclusive: form builds the body")
 	}
+	if mn := n.get("multipart"); mn != nil {
+		f := field + ".multipart"
+		switch {
+		case opName != "http":
+			b.diagf(mn, "PF009", f, "multipart is for http ops")
+		case mn.kind != yMap || len(mn.keys) == 0:
+			b.diagf(mn, "PF009", f, "multipart must be a mapping of field name to a string or {file: PATH}")
+		case n.get("body") != nil || n.get("form") != nil || n.get("json") != nil:
+			b.diagf(mn, "PF009", f, "multipart, json, form and body are exclusive: each builds the body")
+		}
+	}
 	if jn := n.get("json"); jn != nil {
 		f := field + ".json"
 		switch {
@@ -1013,20 +1063,30 @@ func (b *builder) opCaptures(c *yNode, field string, slots uint32) []uint32 {
 			b.diagf(item, "PF009", cf, "capture must be a mapping")
 			continue
 		}
-		if k := firstUnknown(item, "type", "rule", "slot"); k != "" {
+		if k := firstUnknown(item, "type", "rule", "slot", "as"); k != "" {
 			b.diagf(item.vals[k], "PF009", cf+"."+k, "unknown field %q", k)
 			continue
 		}
 		tn, rn, sn := item.get("type"), item.get("rule"), item.get("slot")
-		if tn == nil || rn == nil || sn == nil {
-			b.diagf(item, "PF009", cf, "capture requires type, rule, and slot")
+		an := item.get("as")
+		if tn == nil || rn == nil || (sn == nil) == (an == nil) {
+			b.diagf(item, "PF009", cf, "capture requires type, rule, and one of as (a variable name) or slot")
 			continue
 		}
 		ts, ok1 := tn.str()
 		rs, ok2 := rn.str()
-		slot, ok3 := sn.uint32()
+		var slot uint32
+		ok3 := false
+		if an != nil {
+			if name, isStr := an.str(); isStr {
+				slot, ok3 = b.vars.lookup(name)
+			}
+			sn = an
+		} else {
+			slot, ok3 = sn.uint32()
+		}
 		if !ok1 || !ok2 || !ok3 {
-			b.diagf(item, "PF009", cf, "capture type and rule must be strings and slot an integer")
+			b.diagf(item, "PF009", cf, "capture type and rule must be strings, as a variable name and slot an integer")
 			continue
 		}
 		b.checkSlot(slot, slots, sn, cf+".slot")
@@ -1049,7 +1109,7 @@ func (b *builder) emitSet(n *yNode, field, name string, slots uint32) {
 		b.diagf(n, "PF009", field, "set must be a mapping")
 		return
 	}
-	if k := firstUnknown(n, "slot", "value", "expr"); k != "" {
+	if k := firstUnknown(n, "slot", "var", "value", "expr"); k != "" {
 		b.diagf(n.vals[k], "PF009", field+"."+k, "unknown field %q", k)
 		return
 	}
@@ -1059,14 +1119,30 @@ func (b *builder) emitSet(n *yNode, field, name string, slots uint32) {
 		return
 	}
 	sn := n.get("slot")
-	if sn == nil {
-		b.diagf(n, "PF009", field+".slot", "set requires slot")
-		return
-	}
-	slot, ok := sn.uint32()
-	if !ok {
-		b.diagf(sn, "PF009", field+".slot", "slot must be an integer")
-		return
+	var slot uint32
+	if vr := n.get("var"); vr != nil {
+		if sn != nil {
+			b.diagf(vr, "PF009", field+".var", "set takes var or slot, not both")
+			return
+		}
+		name, _ := vr.str()
+		s, ok := b.vars.lookup(name)
+		if !ok {
+			b.diagf(vr, "PF009", field+".var", "var must be a variable name")
+			return
+		}
+		slot, sn = s, vr
+	} else {
+		if sn == nil {
+			b.diagf(n, "PF009", field+".var", "set requires var (a variable name) or slot")
+			return
+		}
+		s, ok := sn.uint32()
+		if !ok {
+			b.diagf(sn, "PF009", field+".slot", "slot must be an integer")
+			return
+		}
+		slot = s
 	}
 	b.checkSlot(slot, slots, sn, field+".slot")
 	st := &planv0.Step{Opcode: planv0.Opcode_SET, HandleSlot: slot}
@@ -1540,6 +1616,11 @@ func (b *builder) buildThresholds(doc *yNode) {
 	}
 	allowed := map[string]bool{
 		"metric": true, "statistic": true, "comparison": true, "limit": true, "window": true,
+		"scenario": true, "step": true, "measure": true,
+		"abortOnFail": true, "abortGrace": true,
+	}
+	for _, st := range verdict.Statistics {
+		allowed[st] = true
 	}
 	// Check metrics a threshold adds are appended after the declared
 	// ones; an integer metric must name a declared one.
@@ -1551,6 +1632,10 @@ func (b *builder) buildThresholds(doc *yNode) {
 			continue
 		}
 		b.unknownKeys(item, field, allowed)
+		item = b.expandThresholdShorthand(item, field)
+		if item == nil {
+			continue
+		}
 		if th, ok := b.lowerThreshold(item, field, nMetrics); ok {
 			b.plan.Thresholds = append(b.plan.Thresholds, th)
 		}
@@ -1591,6 +1676,26 @@ func (b *builder) lowerThreshold(item *yNode, field string, nMetrics uint64) (*p
 		return nil, false
 	}
 	th.Limit = limit
+	if an := item.get("abortOnFail"); an != nil {
+		if an.kind != yBool {
+			b.diagf(an, "PF009", field+".abortOnFail", "abortOnFail must be true or false")
+			return nil, false
+		}
+		th.AbortOnFail = an.boolV
+	}
+	if gn := item.get("abortGrace"); gn != nil {
+		if !th.AbortOnFail {
+			b.diagf(gn, "PF009", field+".abortGrace", "abortGrace needs abortOnFail: true")
+			return nil, false
+		}
+		gs, _ := literalText(gn)
+		d, err := time.ParseDuration(gs)
+		if err != nil || d < 0 {
+			b.diagf(gn, "PF009", field+".abortGrace", "abortGrace must be a duration such as 30s")
+			return nil, false
+		}
+		th.AbortGraceNano = d.Nanoseconds()
+	}
 	return th, true
 }
 
@@ -1598,8 +1703,15 @@ func (b *builder) lowerThreshold(item *yNode, field string, nMetrics uint64) (*p
 // first nMetrics metrics, "checks" or "checks.<name>".
 func (b *builder) thresholdMetric(item *yNode, field string, nMetrics uint64) (uint32, bool) {
 	mn := item.get("metric")
+	if item.get("step") != nil {
+		if mn != nil {
+			b.diagf(mn, "PF009", field+".metric", "a threshold takes metric or step, not both")
+			return 0, false
+		}
+		return b.thresholdStepMetric(item, field)
+	}
 	if mn == nil {
-		b.diagf(item, "PF009", field+".metric", "threshold requires metric")
+		b.diagf(item, "PF009", field+".metric", "threshold requires step (scenario/step) or metric")
 		return 0, false
 	}
 	if mn.kind == yInt {
@@ -1856,7 +1968,11 @@ func (b *builder) buildHooks(doc *yNode) {
 	b.unknownKeys(n, "hooks", allowed)
 	b.appendHook(n, "setup", "setup")
 	b.appendHook(n, "teardown", "teardown")
-	b.appendHook(n, "sessionInit", "session_init")
+	if si := n.get("sessionInit"); si != nil {
+		// A shell command per journey would dominate the timing it is meant
+		// to prepare; per-journey setup belongs in steps.
+		b.diagf(si, "PF009", "hooks.sessionInit", "sessionInit hooks are not supported: put per-journey setup in the scenario's steps")
+	}
 }
 
 func (b *builder) appendHook(hooks *yNode, key, mode string) {
@@ -2148,6 +2264,10 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 			add(`,"` + key + `":`)
 			segs = append(segs, b.payloadValue(pn, slots, field+"."+key, 0)...)
 		}
+	}
+	if mn := n.get("multipart"); mn != nil && mn.kind == yMap && len(mn.keys) > 0 {
+		add(`,"multipart":`)
+		segs = append(segs, b.multipartTemplate(mn, slots, field+".multipart")...)
 	}
 	if jn := n.get("json"); jn != nil && (jn.kind == yMap || jn.kind == ySeq) {
 		add(`,"json":`)

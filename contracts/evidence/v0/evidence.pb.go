@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: contracts/evidence/v0/evidence.proto
 
-// Package pulseforge.evidence.v0 holds the protobuf members of a run's
+// Package typhon.evidence.v0 holds the protobuf members of a run's
 // evidence bundle. spec.md next to this file gives the bundle layout and
 // digest rules.
 //
@@ -741,34 +741,34 @@ var File_contracts_evidence_v0_evidence_proto protoreflect.FileDescriptor
 
 const file_contracts_evidence_v0_evidence_proto_rawDesc = "" +
 	"\n" +
-	"$contracts/evidence/v0/evidence.proto\x12\x16pulseforge.evidence.v0\"\x8b\x01\n" +
-	"\bCounters\x12D\n" +
-	"\x06values\x18\x01 \x03(\v2,.pulseforge.evidence.v0.Counters.ValuesEntryR\x06values\x1a9\n" +
+	"$contracts/evidence/v0/evidence.proto\x12\x12typhon.evidence.v0\"\x87\x01\n" +
+	"\bCounters\x12@\n" +
+	"\x06values\x18\x01 \x03(\v2(.typhon.evidence.v0.Counters.ValuesEntryR\x06values\x1a9\n" +
 	"\vValuesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xac\x01\n" +
 	"\x0fHistogramConfig\x122\n" +
 	"\x15lowest_trackable_nano\x18\x01 \x01(\x03R\x13lowestTrackableNano\x124\n" +
 	"\x16highest_trackable_nano\x18\x02 \x01(\x03R\x14highestTrackableNano\x12/\n" +
-	"\x13significant_figures\x18\x03 \x01(\x05R\x12significantFigures\"\x92\x01\n" +
-	"\tHistogram\x12?\n" +
-	"\x06config\x18\x01 \x01(\v2'.pulseforge.evidence.v0.HistogramConfigR\x06config\x12%\n" +
+	"\x13significant_figures\x18\x03 \x01(\x05R\x12significantFigures\"\x8e\x01\n" +
+	"\tHistogram\x12;\n" +
+	"\x06config\x18\x01 \x01(\v2#.typhon.evidence.v0.HistogramConfigR\x06config\x12%\n" +
 	"\x0ehdr_compressed\x18\x02 \x01(\fR\rhdrCompressed\x12\x1d\n" +
 	"\n" +
-	"series_key\x18\x03 \x01(\tR\tseriesKey\"\xdf\x01\n" +
+	"series_key\x18\x03 \x01(\tR\tseriesKey\"\xd7\x01\n" +
 	"\x10IntervalSnapshot\x12&\n" +
 	"\x0fstart_unix_nano\x18\x01 \x01(\x03R\rstartUnixNano\x12\"\n" +
-	"\rend_unix_nano\x18\x02 \x01(\x03R\vendUnixNano\x12<\n" +
-	"\bcounters\x18\x03 \x01(\v2 .pulseforge.evidence.v0.CountersR\bcounters\x12A\n" +
+	"\rend_unix_nano\x18\x02 \x01(\x03R\vendUnixNano\x128\n" +
+	"\bcounters\x18\x03 \x01(\v2\x1c.typhon.evidence.v0.CountersR\bcounters\x12=\n" +
 	"\n" +
-	"histograms\x18\x04 \x03(\v2!.pulseforge.evidence.v0.HistogramR\n" +
-	"histograms\"\xac\x03\n" +
+	"histograms\x18\x04 \x03(\v2\x1d.typhon.evidence.v0.HistogramR\n" +
+	"histograms\"\xa8\x03\n" +
 	"\x0fJourneyOutcomes\x12)\n" +
 	"\x10journeys_started\x18\x01 \x01(\x04R\x0fjourneysStarted\x12-\n" +
 	"\x12journeys_completed\x18\x02 \x01(\x04R\x11journeysCompleted\x12'\n" +
 	"\x0fjourneys_failed\x18\x03 \x01(\x04R\x0ejourneysFailed\x12)\n" +
-	"\x10journeys_aborted\x18\x04 \x01(\x04R\x0fjourneysAborted\x12q\n" +
-	"\x14failure_class_counts\x18\x05 \x03(\v2?.pulseforge.evidence.v0.JourneyOutcomes.FailureClassCountsEntryR\x12failureClassCounts\x121\n" +
+	"\x10journeys_aborted\x18\x04 \x01(\x04R\x0fjourneysAborted\x12m\n" +
+	"\x14failure_class_counts\x18\x05 \x03(\v2;.typhon.evidence.v0.JourneyOutcomes.FailureClassCountsEntryR\x12failureClassCounts\x121\n" +
 	"\x14journeys_interrupted\x18\x06 \x01(\x04R\x13journeysInterrupted\x1aE\n" +
 	"\x17FailureClassCountsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -791,7 +791,7 @@ const file_contracts_evidence_v0_evidence_proto_rawDesc = "" +
 	"\n" +
 	"comparison\x18\x06 \x01(\tR\n" +
 	"comparison\x12\x16\n" +
-	"\x06passed\x18\a \x01(\bR\x06passed\"\xf0\x02\n" +
+	"\x06passed\x18\a \x01(\bR\x06passed\"\xec\x02\n" +
 	"\bManifest\x12)\n" +
 	"\x10contract_version\x18\x01 \x01(\tR\x0fcontractVersion\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12.\n" +
@@ -799,8 +799,8 @@ const file_contracts_evidence_v0_evidence_proto_rawDesc = "" +
 	"\x1acollection_start_unix_nano\x18\x04 \x01(\x03R\x17collectionStartUnixNano\x127\n" +
 	"\x18collection_end_unix_nano\x18\x05 \x01(\x03R\x15collectionEndUnixNano\x12\x1d\n" +
 	"\n" +
-	"worker_ids\x18\x06 \x03(\tR\tworkerIds\x128\n" +
-	"\x05files\x18\a \x03(\v2\".pulseforge.evidence.v0.BundleFileR\x05files\x12#\n" +
+	"worker_ids\x18\x06 \x03(\tR\tworkerIds\x124\n" +
+	"\x05files\x18\a \x03(\v2\x1e.typhon.evidence.v0.BundleFileR\x05files\x12#\n" +
 	"\rbundle_digest\x18\b \x01(\fR\fbundleDigest\"\x85\x01\n" +
 	"\n" +
 	"BundleFile\x12\x12\n" +
@@ -825,25 +825,25 @@ func file_contracts_evidence_v0_evidence_proto_rawDescGZIP() []byte {
 
 var file_contracts_evidence_v0_evidence_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_contracts_evidence_v0_evidence_proto_goTypes = []any{
-	(*Counters)(nil),         // 0: pulseforge.evidence.v0.Counters
-	(*HistogramConfig)(nil),  // 1: pulseforge.evidence.v0.HistogramConfig
-	(*Histogram)(nil),        // 2: pulseforge.evidence.v0.Histogram
-	(*IntervalSnapshot)(nil), // 3: pulseforge.evidence.v0.IntervalSnapshot
-	(*JourneyOutcomes)(nil),  // 4: pulseforge.evidence.v0.JourneyOutcomes
-	(*ValidityRecord)(nil),   // 5: pulseforge.evidence.v0.ValidityRecord
-	(*ObjectiveRecord)(nil),  // 6: pulseforge.evidence.v0.ObjectiveRecord
-	(*Manifest)(nil),         // 7: pulseforge.evidence.v0.Manifest
-	(*BundleFile)(nil),       // 8: pulseforge.evidence.v0.BundleFile
-	nil,                      // 9: pulseforge.evidence.v0.Counters.ValuesEntry
-	nil,                      // 10: pulseforge.evidence.v0.JourneyOutcomes.FailureClassCountsEntry
+	(*Counters)(nil),         // 0: typhon.evidence.v0.Counters
+	(*HistogramConfig)(nil),  // 1: typhon.evidence.v0.HistogramConfig
+	(*Histogram)(nil),        // 2: typhon.evidence.v0.Histogram
+	(*IntervalSnapshot)(nil), // 3: typhon.evidence.v0.IntervalSnapshot
+	(*JourneyOutcomes)(nil),  // 4: typhon.evidence.v0.JourneyOutcomes
+	(*ValidityRecord)(nil),   // 5: typhon.evidence.v0.ValidityRecord
+	(*ObjectiveRecord)(nil),  // 6: typhon.evidence.v0.ObjectiveRecord
+	(*Manifest)(nil),         // 7: typhon.evidence.v0.Manifest
+	(*BundleFile)(nil),       // 8: typhon.evidence.v0.BundleFile
+	nil,                      // 9: typhon.evidence.v0.Counters.ValuesEntry
+	nil,                      // 10: typhon.evidence.v0.JourneyOutcomes.FailureClassCountsEntry
 }
 var file_contracts_evidence_v0_evidence_proto_depIdxs = []int32{
-	9,  // 0: pulseforge.evidence.v0.Counters.values:type_name -> pulseforge.evidence.v0.Counters.ValuesEntry
-	1,  // 1: pulseforge.evidence.v0.Histogram.config:type_name -> pulseforge.evidence.v0.HistogramConfig
-	0,  // 2: pulseforge.evidence.v0.IntervalSnapshot.counters:type_name -> pulseforge.evidence.v0.Counters
-	2,  // 3: pulseforge.evidence.v0.IntervalSnapshot.histograms:type_name -> pulseforge.evidence.v0.Histogram
-	10, // 4: pulseforge.evidence.v0.JourneyOutcomes.failure_class_counts:type_name -> pulseforge.evidence.v0.JourneyOutcomes.FailureClassCountsEntry
-	8,  // 5: pulseforge.evidence.v0.Manifest.files:type_name -> pulseforge.evidence.v0.BundleFile
+	9,  // 0: typhon.evidence.v0.Counters.values:type_name -> typhon.evidence.v0.Counters.ValuesEntry
+	1,  // 1: typhon.evidence.v0.Histogram.config:type_name -> typhon.evidence.v0.HistogramConfig
+	0,  // 2: typhon.evidence.v0.IntervalSnapshot.counters:type_name -> typhon.evidence.v0.Counters
+	2,  // 3: typhon.evidence.v0.IntervalSnapshot.histograms:type_name -> typhon.evidence.v0.Histogram
+	10, // 4: typhon.evidence.v0.JourneyOutcomes.failure_class_counts:type_name -> typhon.evidence.v0.JourneyOutcomes.FailureClassCountsEntry
+	8,  // 5: typhon.evidence.v0.Manifest.files:type_name -> typhon.evidence.v0.BundleFile
 	6,  // [6:6] is the sub-list for method output_type
 	6,  // [6:6] is the sub-list for method input_type
 	6,  // [6:6] is the sub-list for extension type_name

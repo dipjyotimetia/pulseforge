@@ -1,13 +1,13 @@
 syntax = "proto3";
 
-// Package pulseforge.evidence.v0 holds the protobuf members of a run's
+// Package typhon.evidence.v0 holds the protobuf members of a run's
 // evidence bundle. spec.md next to this file gives the bundle layout and
 // digest rules.
 //
 // Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
 // numbers, names and types never change; bundles written by older builds
 // must still load.
-package pulseforge.evidence.v0;
+package typhon.evidence.v0;
 
 option go_package = "github.com/dipjyotimetia/typhon/contracts/evidence/v0;evidencev0";
 

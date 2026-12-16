@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
 	"iter"
 	"maps"
 	"math"
@@ -234,7 +235,7 @@ func Build(in Input) *Summary {
 	secs := in.Duration.Seconds()
 	maps.Copy(s.Metrics, in.Digests)
 	for k, h := range in.Histograms {
-		if h == nil {
+		if h == nil || strings.HasPrefix(k, record.OKPrefix) {
 			continue
 		}
 		s.Metrics[k] = digest(h)

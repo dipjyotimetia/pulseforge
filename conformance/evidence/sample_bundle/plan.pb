@@ -1,1 +1,1 @@
-pulseforge-sample-plan-v0
+typhon-sample-plan-v0

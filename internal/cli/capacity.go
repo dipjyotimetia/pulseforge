@@ -118,7 +118,7 @@ nothing about the target), 3 on a tool or configuration error.`,
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate for every probe, as in run --gate")
-	cmd.Flags().BoolVar(&highLoad, "allow-high-load", false, "allow probes that schedule more than 10000 arrivals")
+	cmd.Flags().BoolVar(&highLoad, "allow-high-load", false, "allow probes that schedule more than 1,000,000 arrivals")
 	return cmd
 }
 
@@ -139,8 +139,8 @@ func checkCapacityRange(low, high float64, window time.Duration, highLoad bool) 
 // checkProbeLoad refuses a probe of n arrivals in all (every scenario
 // together) above the high-load guard unless allowed.
 func checkProbeLoad(n uint64, highLoad bool) error {
-	if n > 10000 && !highLoad {
-		return fmt.Errorf("capacity: a probe near --high schedules up to %d arrivals; pass --allow-high-load to permit more than 10000", n)
+	if n > run.SafetyCap && !highLoad {
+		return fmt.Errorf("capacity: a probe near --high schedules up to %d arrivals; pass --allow-high-load to permit more than %d", n, run.SafetyCap)
 	}
 	return nil
 }

@@ -13,10 +13,12 @@ import (
 func newDemoServer() *cobra.Command {
 	var listen, grpcListen, truth string
 	cmd := &cobra.Command{
-		Use:   "demo-server",
-		Short: "Serve a local target for trying Typhon (the reference server)",
-		Long: `Serve the reference target the starter scenario from ` + "`typhon init`" + ` points
-at, until interrupted:
+		Use:    "demo-server",
+		Hidden: true,
+		Short:  "Serve the reference echo target used by the accuracy harness",
+		Long: `Serve the reference echo target used by the accuracy harness and the
+documentation samples, until interrupted. To try Typhon, use
+` + "`typhon mock-server`" + `, which ` + "`typhon init`" + `'s starter scenario targets.
 
   GET  /control/health   {"status":"ok"}
   GET  /http/echo        echoes the request, after a scripted service time
@@ -45,7 +47,7 @@ bound address is printed.`,
 			return srv.Close()
 		},
 	}
-	cmd.Flags().StringVar(&listen, "listen", defaultDemoListen, "HTTP listen address")
+	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8088", "HTTP listen address")
 	cmd.Flags().StringVar(&grpcListen, "grpc", "", "also serve the gRPC echo service at this address")
 	cmd.Flags().StringVar(&truth, "truth-log", "", "append server-side service times to this JSONL file")
 	return cmd

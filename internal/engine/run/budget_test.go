@@ -19,9 +19,9 @@ func budgetPlan(t *testing.T, url, workload, hardEnd string) string {
 // A profile above the safety cap is refused up front with the count, never
 // cut short silently.
 func TestBudgetAboveSafetyCapIsRefused(t *testing.T) {
-	plan := compileYAML(t, budgetPlan(t, "http://127.0.0.1:1", "constant:1000/s", "30s"))
+	plan := compileYAML(t, budgetPlan(t, "http://127.0.0.1:1", "constant:40000/s", "30s"))
 	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}})
-	if err == nil || sum.ExitCode != 3 || !strings.Contains(err.Error(), "30001 arrivals") {
+	if err == nil || sum.ExitCode != 3 || !strings.Contains(err.Error(), "1200001 arrivals") {
 		t.Fatalf("exit %d err %v", sum.ExitCode, err)
 	}
 }

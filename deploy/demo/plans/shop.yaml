@@ -15,8 +15,6 @@ capabilities:
   - adapter: grpc
   - adapter: grpcstream
   - adapter: kafka
-  - adapter: pubsub
-  - adapter: temporal
 dataSources:
   # One number per journey (wrapping after 100000): user names,
   # product ids and workflow ids come from it.
@@ -24,6 +22,16 @@ dataSources:
 adapters:
   kafka:
     brokers: ["kafka:9092"]
+  # Pub/Sub and Temporal are sidecars (extensions/), not part of the core
+  # binary. The demo image carries them and pins them in adapters.lock.
+  pubsub:
+    sidecar: {command: [/usr/local/lib/typhon/typhon-pubsub]}
+    kinds: [publish, pull]
+    options: {project: demo, emulator: "mocks:8085"}
+  temporal:
+    sidecar: {command: [/usr/local/lib/typhon/typhon-temporal]}
+    kinds: [start_workflow, signal, query]
+    options: {http: "http://mocks:7243", task_queue: fulfilment}
 scenarios:
   # Browse, add to cart and check out, as returning shoppers do.
   - name: shopper
@@ -114,7 +122,7 @@ scenarios:
       - name: echo
         op: grpc
         kind: unary
-        url: '{"target":"mocks:50051","method":"/pulseforge.refserver.v0.Echo/Echo","json":{"body":"cGluZw=="}}'
+        url: '{"target":"mocks:50051","method":"/typhon.refserver.v0.Echo/Echo","json":{"body":"cGluZw=="}}'
         timeout: 2s
       - name: talk
         op: grpcstream

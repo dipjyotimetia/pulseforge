@@ -51,6 +51,16 @@ func DefaultGates() map[string]Gate {
 	}
 }
 
+// CIGates are DefaultGates loosened for shared CI runners and laptops,
+// where timer jitter of a few milliseconds is normal: scheduler lag p99 up
+// to 10 ms and up to 1% missed arrivals. The other gates are unchanged.
+func CIGates() map[string]Gate {
+	g := DefaultGates()
+	g["p99_scheduler_lag"] = Gate{Comparison: "lte", Limit: 10_000_000}
+	g["missed_arrival_rate"] = Gate{Comparison: "lte", Limit: 0.01}
+	return g
+}
+
 // Evaluate judges validity gates first, then objective thresholds.
 // A failed validity gate forces exit code 2 even when an objective also fails.
 // An unknown objective statistic forces exit code 3 when validity passed.

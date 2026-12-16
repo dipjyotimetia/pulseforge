@@ -21,10 +21,11 @@ name: typhon-demo
 # Hub's anonymous pull rate limit.
 
 x-typhon-image: &typhon
-  image: typhon:local
+  image: typhon-demo:local
   build:
     context: ../..
     dockerfile: Dockerfile
+    target: demo
 
 services:
   # The system under test: HTTP shop API, WebSocket chat, gRPC unary and
@@ -86,11 +87,6 @@ services:
       mocks: {condition: service_started}
       jaeger: {condition: service_started}
       kafka-init: {condition: service_completed_successfully}
-    environment:
-      TYPHON_PUBSUB_PROJECT: demo
-      PUBSUB_EMULATOR_HOST: mocks:8085
-      TYPHON_TEMPORAL_HTTP: http://mocks:7243
-      TYPHON_TEMPORAL_TASK_QUEUE: fulfilment
     command:
       - run
       - /plans/shop.yaml
@@ -102,14 +98,10 @@ services:
       - --out=/home/nonroot/evidence
       - --force
       - --html=/home/nonroot/report.html
-      # 10 minutes at ~100 journeys/s is about 60,000 arrivals, over the
-      # 10,000 that `run` allows without asking.
-      - --allow-high-load
     # Prometheus scrapes loadgen:9464 inside the network. The port is not
     # published: Prometheus also scrapes host.docker.internal:9464 for runs
     # on the host, and scraping one run twice would double every sum.
     volumes:
-      - ./plans:/plans:ro
       - ./truth-map.yaml:/etc/typhon/truth-map.yaml:ro
       - loadgen-home:/home/nonroot
     restart: "no"

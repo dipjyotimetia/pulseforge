@@ -1,0 +1,48 @@
+# A REST journey: log in, browse, add to cart, check out, with the token
+# carried between steps by name. Runs against `typhon mock-server`.
+#
+#   typhon mock-server &
+#   typhon run examples/scenarios/rest-journey.yaml --html report.html
+name: rest-journey
+hardEnd: 1m
+allowHosts: ["127.0.0.1"]
+dataSources:
+  - {location: "range:1-100000", format: generator, selection: sequential}
+scenarios:
+  - name: shop
+    workload: constant:10/s
+    vars: [cart]
+    steps:
+      - name: login
+        op: http
+        kind: post
+        url: http://127.0.0.1:8080/api/login
+        json: {user: "u{{n}}"}
+        captures:
+          - {type: json_pointer, rule: /token, as: token}
+      - name: product
+        op: http
+        kind: get
+        url: http://127.0.0.1:8080/api/products/{{n}}
+        headers: {Authorization: "Bearer {{token}}"}
+      - pause: 200ms-800ms
+      - name: add
+        op: http
+        kind: post
+        url: http://127.0.0.1:8080/api/cart
+        headers: {Authorization: "Bearer {{token}}"}
+        json: {sku: "sku-{{n}}", qty: 1}
+        captures:
+          - {type: json_pointer, rule: /cart_id, as: cart}
+      - name: checkout
+        op: http
+        kind: post
+        url: http://127.0.0.1:8080/api/checkout
+        headers: {Authorization: "Bearer {{token}}"}
+        json: {cart_id: "{{cart}}"}
+        # The mock fails some checkouts on purpose; keep the journey going.
+        onError: continue
+thresholds:
+  - {step: shop/login, p99: "<500ms"}
+  - {step: shop/product, p95: "<300ms"}
+  - {step: shop/checkout, error_rate: "<5%"}

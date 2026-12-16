@@ -1,0 +1,31 @@
+# A soak with closed-loop users: 30 users, started over a minute, each
+# repeating the journey with 1 to 3 seconds of think time, for an hour.
+# Shorten it with --duration 2m to try it.
+name: soak-users
+hardEnd: 1h
+allowHosts: ["127.0.0.1"]
+dataSources:
+  - {location: "range:1-100000", format: generator, selection: sequential}
+scenarios:
+  - name: shoppers
+    users: {count: 30, rampUp: 1m, think: 1s-3s}
+    steps:
+      - name: login
+        op: http
+        kind: post
+        url: http://127.0.0.1:8080/api/login
+        json: {user: "u{{n}}"}
+        captures:
+          - {type: json_pointer, rule: /token, as: token}
+      - name: products
+        op: http
+        kind: get
+        url: http://127.0.0.1:8080/api/products
+        headers: {Authorization: "Bearer {{token}}"}
+slos:
+  - name: browse-availability
+    scenario: shoppers
+    sli: availability
+    objective: 99.5%
+thresholds:
+  - {step: shoppers/products, p99: "<400ms"}

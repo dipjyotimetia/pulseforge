@@ -37,7 +37,7 @@ const LockFile = "adapters.lock"
 
 // Builtin are the adapters the engine runs in process. A plan cannot
 // declare a sidecar under one of these names.
-var Builtin = []string{"http", "grpc", "grpcstream", "websocket", "kafka", "pubsub", "temporal", "driver"}
+var Builtin = []string{"http", "grpc", "grpcstream", "websocket", "kafka", "driver"}
 
 // IsBuiltin reports whether name is an in-process adapter.
 func IsBuiltin(name string) bool { return slices.Contains(Builtin, name) }

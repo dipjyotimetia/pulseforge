@@ -186,7 +186,7 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		kv = append(kv, line)
 	}
 	if all != nil {
-		score := apdex(all, opts.ApdexT, failed, total)
+		score := apdex(all, okSteps(ev.Histograms, seriesOf(steps)), opts.ApdexT, failed, total)
 		word, _ := apdexWord(score)
 		kv = append(kv, []string{"apdex", strconv.FormatFloat(score, 'f', 2, 64), word + " (T " + fmtMs(float64(opts.ApdexT)) + ")"})
 	}

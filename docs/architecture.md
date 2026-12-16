@@ -33,7 +33,7 @@ flowchart LR
 | Interpreter | `internal/engine/interp` | Opcode VM over the Plan's step table, FORK/JOIN, captures |
 | Correlator | `internal/engine/correlator` | Match async events to open `AWAIT` handles via capture keys |
 | Adapter host | `internal/engine/host` | Sessions, credits, Execute/Subscribe framing |
-| Built-in adapters | `internal/adapters/http`, `internal/adapters/grpc`, `internal/adapters/grpcstream`, `internal/adapters/ws`, `internal/adapters/pubsub`, `internal/adapters/temporal`, `internal/adapters/driver` | In-process shims implementing the Adapter contract |
+| Built-in adapters | `internal/adapters/http`, `internal/adapters/grpc`, `internal/adapters/grpcstream`, `internal/adapters/ws`, `internal/adapters/driver` | In-process shims implementing the Adapter contract. Pub/Sub and Temporal are sidecars in `extensions/` |
 | Sidecar adapters | `internal/adapters/kafka`, user binaries | gRPC over a Unix socket ([ADR-003](adr/ADR-003.md)). `run` serves the Kafka adapter in-process on a private socket; `cmd/kafka-adapter` is the same adapter as a separate binary |
 | Recorder | `internal/engine/record` | Timestamps, HDR histograms, validity counters |
 | Live metrics | `internal/engine/export`, `internal/engine/otel` | Prometheus `/metrics` and remote-write, OTLP metrics and traces ([observability.md](observability.md)) |
@@ -245,7 +245,7 @@ In a distributed run the controller's `Finish` merges every worker upload into `
 
 **Transport.** The controller serves WorkerControl with ConnectRPC handlers on one HTTP port, so the same endpoint answers Connect, gRPC and gRPC-Web clients (workers use the Connect client over HTTP/2; adapters stay on grpc-go over Unix sockets). The same port serves `GET /api/status` (RunStatus as JSON, viewer or operator token), `GET /metrics` (Prometheus fleet gauges) and a live dashboard at `/`. Operators can also stream status with the `Watch` RPC. WorkerControl is plaintext (HTTP/1.1 and h2c) unless the controller gets `--tls-cert/--tls-key`; `--tls-client-ca` also requires worker certificates (mutual TLS). Bearer tokens are always checked. `provision --tls-secret` mounts a cert-manager style Secret (`tls.crt`, `tls.key`, `ca.crt`) into both Jobs. Uploads may be up to 256 MiB and must be a zip with `counters.pb` at the root. A worker's newer Session stream replaces its older one, and frames a failed send took are redelivered.
 
-**Arrival budget.** Each worker refuses a run whose scenarios schedule more than 10,000 arrivals in all (counted at the fleet rate, not the shard share) unless the cap is lifted: `controller --max-arrivals N` (with `--allow-high-load` when N is above 10,000) sends a fleet-wide budget with `StartScenario` that lifts it, and `worker --allow-high-load` lifts it for one worker.
+**Arrival budget.** Each worker refuses a run whose scenarios schedule more than 1,000,000 arrivals in all (counted at the fleet rate, not the shard share) unless the cap is lifted: `controller --max-arrivals N` (with `--allow-high-load` when N is above 1,000,000) sends a fleet-wide budget with `StartScenario` that lifts it, and `worker --allow-high-load` lifts it for one worker.
 
 ## Lease state machine (worker, M3)
 
@@ -288,7 +288,7 @@ typhon/
     extadapter/            # sidecar adapters a plan declares, adapters.lock
     engine/{run,scheduler,interp,host,record,bundle,verdict,correlator,data,slo,
             export,otel,opmeta,port,report,summary}/
-    adapters/{http,grpc,grpcstream,ws,kafka,pubsub,temporal,driver,
+    adapters/{http,grpc,grpcstream,ws,kafka,driver,
               httpobs,grpcobs}/
     capacity/ history/ importer/ mcp/ mockserver/ refserver/
     canonical/ cel/ evidence/ logging/ netguard/ tlsconf/
@@ -296,6 +296,8 @@ typhon/
   conformance/{plan,adapter,evidence}/   # contract conformance suites
   examples/echo-adapter/{go,python}/  # reference sidecar adapters
   extensions/sql-adapter/          # database/sql adapter (Spanner, PostgreSQL, MySQL), own module
+  extensions/{pubsub,temporal}/    # Pub/Sub and Temporal sidecars (typhon-pubsub, typhon-temporal)
+  extensions/sidecar/              # serves an in-process style adapter as a sidecar
   bench/{accuracy,compare,recorder}/     # accuracy harness, black-box comparisons
   deploy/{demo,grafana,prometheus,k8s}/  # demo stack, dashboard, alert rules
   docs/{adr,specs}/

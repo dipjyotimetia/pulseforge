@@ -1,20 +1,16 @@
 # Typhon
 
-Typhon is a load and journey testing tool for HTTP, gRPC, WebSocket,
-Kafka, Google Cloud Pub/Sub and Temporal. You describe a test in YAML, run it
-from one binary on a laptop, across processes, across machines or on
+Typhon is a load and journey testing tool for HTTP, gRPC, WebSocket and
+Kafka, with Google Cloud Pub/Sub, Temporal and SQL databases as sidecar
+adapters. You describe a test in YAML, run it from one binary on a laptop, across processes, across machines or on
 Kubernetes, and get one verdict you can trust in CI: did the service meet its
 objectives, and did the load generator actually offer the load it claims.
-
-Typhon was called PulseForge before its first release. Old `PULSEFORGE_*`
-environment variables still work; everything else is listed in
-[Migrating from PulseForge](docs/migrating-from-pulseforge.md).
 
 ```bash
 git clone https://github.com/dipjyotimetia/typhon.git
 cd typhon
 go build -o ./typhon ./cmd/typhon
-./typhon demo-server                 # leave running in terminal 1
+./typhon mock-server                 # a local shop API; leave it running in terminal 1
 # In terminal 2, from the repository:
 ./typhon init demo && cd demo
 ../typhon run scenario.yaml --html report.html
@@ -63,7 +59,7 @@ you whether that number can be believed, and keeps the evidence.
 | | Typhon | k6 | JMeter | Locust |
 | --- | --- | --- | --- | --- |
 | Test definition | YAML compiled to a plan with a digest; Go builder | JavaScript | XML, usually edited in a GUI | Python |
-| Built-in protocols | HTTP/1.1 and 2, gRPC unary and streaming, WebSocket, Kafka, Pub/Sub, Temporal; anything else as a sidecar in any language | HTTP, WebSocket, gRPC; more through extensions | Many, through samplers and plugins | HTTP; others by writing Python clients |
+| Built-in protocols | HTTP/1.1 and 2, gRPC unary and streaming, WebSocket, Kafka; Pub/Sub, Temporal and SQL as bundled sidecars; anything else as a sidecar in any language | HTTP, WebSocket, gRPC; more through extensions | Many, through samplers and plugins | HTTP; others by writing Python clients |
 | Distributed | Built in: `local --processes`, controller and workers, rendered Kubernetes Jobs | Through a Kubernetes operator or a hosted service | Controller and remote engines | Master and workers |
 | Run result | Pass, fail or **invalid**, with the reasons, SLO error budgets and burn rate, and a sealed evidence bundle | Thresholds pass or fail | Assertions and listeners | Statistics and CSV |
 
@@ -73,40 +69,52 @@ writes a scenario and lists anything it could not map
 
 ## Install
 
-Build from a checked-out revision using the Go version in [go.mod](go.mod).
-The walkthrough above needs no registry image or release archive. Put the
-compiled binary on your PATH for the `typhon` commands below.
+| How | Command |
+| --- | --- |
+| Go | `go install github.com/dipjyotimetia/typhon/cmd/typhon@latest` |
+| Release archive | Download from [Releases](https://github.com/dipjyotimetia/typhon/releases) (signed checksums, SBOMs) |
+| Container | `docker run --rm ghcr.io/dipjyotimetia/typhon --help` |
+| GitHub Actions | `uses: dipjyotimetia/typhon@v0.1.0` with `scenario: load/checkout.yaml` ([action.yml](action.yml)) |
+| From source | `go build -o typhon ./cmd/typhon` with the Go version in [go.mod](go.mod) |
+
+Releases and images are published from version tags. Until the first tag
+exists, use `go install` or build from source.
 
 ## A first scenario
 
 ```yaml
 name: checkout
-seed: 1
 hardEnd: 60s
 allowHosts: [api.example.test]
 scenarios:
   - name: browse
-    workload: constant:50/s
-    overload: Drop
-    inFlight: 64
-    slots: 2
+    workload: constant:50/s          # 50 new journeys a second, whatever the latency
     steps:
+      - name: login
+        op: http
+        kind: post
+        url: https://api.example.test/login
+        json: {user: demo}
+        captures:
+          - {type: json_pointer, rule: /token, as: token}
       - name: list
         op: http
         kind: get
         url: https://api.example.test/items
+        headers: {Authorization: "Bearer {{token}}"}
         timeout: 2s
-      - end: true
-metrics:
-  - {scenario: browse, step: list, measure: latency_nano}
 thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 250ms, window: "10s.."}
+  - {step: browse/list, p99: "<250ms", window: "10s.."}
+  - {step: browse/list, error_rate: "<1%", abortOnFail: true}
 ```
 
 ```bash
 typhon validate checkout.yaml
 typhon run checkout.yaml --html report.html
 ```
+
+More in [examples/scenarios](examples/scenarios/README.md): ramps, spikes,
+soak with users, CSV data, gRPC, WebSocket, uploads and Kafka.
 
 Only hosts in `allowHosts` (or `--allow`) are reachable, every run stops at
 `hardEnd`, and secrets are referenced (`{{secret.API_TOKEN}}`), never stored
@@ -164,7 +172,7 @@ More in [docs/reporting.md](docs/reporting.md) and
 
 [deploy/demo](deploy/demo/README.md) starts a multi-protocol system under
 test (an HTTP shop API, WebSocket, gRPC, Pub/Sub and Temporal mocks, and a
-real Kafka broker), a ten-minute mixed-protocol load test against it,
+real Kafka broker, with the Pub/Sub and Temporal sidecars built in), a ten-minute mixed-protocol load test against it,
 Prometheus, Grafana and Jaeger:
 
 ```bash
@@ -185,6 +193,8 @@ against that record. CI runs the same check on every engine change.
   Reference adapters are in [examples/](examples/README.md). Declare one in
   the scenario under `adapters.<name>.sidecar` and pin its binary in
   `adapters.lock` ([docs/adapters.md](docs/adapters.md)).
+- **Pub/Sub and Temporal:** sidecars in [`extensions/`](docs/adapters.md#adapters-in-this-repository);
+  `make adapters` builds them.
 - **Any database:** [`pkg/sqladapter`](pkg/sqladapter/sqladapter.go) load
   tests anything with a Go `database/sql` driver;
   [`extensions/sql-adapter`](extensions/sql-adapter/main.go) builds it with
@@ -192,8 +202,25 @@ against that record. CI runs the same check on every engine change.
   Azure, CockroachDB and more).
 - **Plans in Go:** [`pkg/plan`](pkg/plan/fluent.go) builds the same plan as
   the YAML, with the same digest ([guide](docs/guide.md#building-plans-in-go)).
-- **AI assistants:** `typhon mcp` serves validate, compile and digest
-  tools over MCP.
+- **AI assistants:** `typhon mcp` (experimental) serves validate, compile
+  and digest tools over MCP.
+
+## Not yet
+
+Typhon is pre-1.0. [STABILITY.md](STABILITY.md) says what may still
+change. Known gaps, so you can decide before you invest:
+
+- **No scripting language.** Journeys are YAML with CEL expressions, `if`
+  branches and loops, or Go through `pkg/plan`. There is no JavaScript or
+  Python step logic.
+- **No browser testing.** Typhon drives protocols, not a browser.
+- **Experimental:** the JMeter, k6 and Vegeta importers, `typhon
+  capacity`, `typhon collect`, `typhon mcp` and the strict Kubernetes
+  profile (`provision --strict`). They are labelled in `typhon --help`.
+- **Hooks are shell commands** run by `typhon run` and `typhon local`
+  before and after the load; distributed controllers only warn about them.
+- **The local arrival cap** is 1,000,000 arrivals per run without
+  `--allow-high-load`, so a mistyped rate cannot flood a service.
 
 ## Repository layout
 
@@ -203,8 +230,8 @@ pkg/            public Go APIs: adaptersdk, adapterkit, plan, sqladapter
 contracts/      v0 protobuf contracts and their generated Go (frozen on the wire)
 internal/       everything else: cli, compiler, engine, controller, adapters, ...
 conformance/    contract conformance suites
-examples/       reference sidecar adapters
-extensions/     adapters with heavy dependencies, each its own Go module (sql-adapter)
+examples/       example scenarios and reference sidecar adapters
+extensions/     sidecar adapters outside the core binary: pubsub, temporal, sql-adapter (own module)
 bench/          accuracy harness and black-box comparisons
 deploy/         demo stack, Grafana dashboard, Prometheus rules, Kubernetes extras
 docs/           guide, architecture, ADRs and specs
@@ -225,10 +252,13 @@ Details in [docs/architecture.md](docs/architecture.md#repository-layout).
 | Grafana dashboard | [deploy/grafana](deploy/grafana/README.md) |
 | Demo stack | [deploy/demo](deploy/demo/README.md) |
 | Contracts and compatibility rules | [contracts/README.md](contracts/README.md) |
-| Migrating from PulseForge | [docs/migrating-from-pulseforge.md](docs/migrating-from-pulseforge.md) |
 | Architecture and layout | [docs/architecture.md](docs/architecture.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
-| Milestone specs | [docs/specs/](docs/specs/INDEX.md) |
+| Design history (milestone specs) | [docs/specs/](docs/specs/INDEX.md) |
+| Example scenarios | [examples/scenarios](examples/scenarios/README.md) |
+| What is stable | [STABILITY.md](STABILITY.md) |
+| Changes | [CHANGELOG.md](CHANGELOG.md) |
+| Security reports | [SECURITY.md](SECURITY.md) |
 | Governance | [GOVERNANCE.md](GOVERNANCE.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

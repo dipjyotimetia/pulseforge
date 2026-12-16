@@ -41,4 +41,3 @@ secrets: ["secret://env/API_TOKEN"]
 hooks:
   setup: ["echo setup"]
   teardown: ["echo teardown"]
-  sessionInit: ["echo init"]

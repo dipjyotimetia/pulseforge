@@ -1,77 +1,77 @@
-# Contributing
+# Contributing to Typhon
 
-Thank you for contributing to Typhon. This project is spec-driven: **acceptance tests in CI define done**.
+Thanks for helping. Bug reports, docs fixes, examples, adapters and code
+are all welcome. If you are planning something large, open an issue or a
+discussion first so we can agree on the shape before you write it.
 
-## Before you open a PR
+## Set up
 
-1. Read [GOVERNANCE.md](GOVERNANCE.md) and the relevant [spec](docs/specs/INDEX.md).
-2. If you change a contract or normative timing doc, write or update an [ADR](docs/adr/) first.
-3. Run the scoped checks below locally.
-
-## One PR ≈ one spec
-
-Keep pull requests focused on a **single spec** (or a tight task group within one spec). Cross-cutting refactors need their own ADR and spec/amendment.
-
-Examples:
-
-- SPEC-03 work: plan.proto, canonical JSON, plan conformance fixtures only.
-- SPEC-04 work: adapter.proto, echo adapters, adapter conformance only.
-
-## Clean room (required)
-
-**Never read AGPL or source-available competitor source code** for Typhon implementation, including forks of k6, Locust, or similar tools. See [ADR-020](docs/adr/ADR-020.md).
-
-Benchmarking and comparison (SPEC-06) use installed CLIs and black-box behaviour only.
-
-## Commands
-
-From the repository root:
+You need Go (the version in [go.mod](go.mod)) and nothing else.
 
 ```bash
-make proto         # regenerate Go code from contracts/ with Buf
-make proto-check   # fail if checked-in generated code is stale
-make proto-lint    # buf lint (STANDARD + COMMENTS), buf format, buf breaking vs main
-make test          # go test ./...
-make test-race     # go test -race ./...
-make conformance   # go test ./conformance/... ./pkg/adapterkit/...
-make lint          # go vet ./...
-make vuln          # govulncheck ./...
+git clone https://github.com/dipjyotimetia/typhon.git
+cd typhon
+go build -o ./typhon ./cmd/typhon
+./typhon mock-server &              # a local system under test
+./typhon init demo && cd demo
+../typhon run scenario.yaml --html report.html
 ```
 
-Install tooling:
+## Make a change
 
-- Go **1.27.5** (the version in `go.mod`; CI pins the same).
-- Nothing else for contracts: `make proto` runs Buf with `go run` at the version
-  pinned in the Makefile, and the protoc plugins (`protoc-gen-go`,
-  `protoc-gen-go-grpc`, `protoc-gen-connect-go`) are Go tool dependencies in
-  `go.mod`, so generation needs no network after the first module download.
-  `make proto-python` (the echo sidecar's Python stubs) uses Buf Schema Registry
-  remote plugins and needs network access.
+```bash
+go test ./internal/compiler/ -run TestNames   # one package, one test
+make test                                    # everything
+make lint                                    # go vet; CI also runs gofmt and staticcheck
+```
 
-CI runs the same targets on Ubuntu ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+- Add a test with the change; for a bug, a test that fails before the fix.
+- Keep a pull request to one topic. Small PRs get reviewed faster.
+- Update [docs/guide.md](docs/guide.md) and the `--help` text when you
+  change behaviour users see, and add a line to [CHANGELOG.md](CHANGELOG.md)
+  under *Unreleased*.
+- Write commit messages as plain sentences that say what changed and why.
 
-## Contract changes
+## Where things are
 
-The contracts under `contracts/` are frozen on the wire at v0. Read
-[contracts/README.md](contracts/README.md) before touching a `.proto` file. In short:
+| You want to change | Look in |
+| --- | --- |
+| The scenario YAML | `internal/compiler` (and `contracts/schemas/scenario.schema.json`) |
+| How a run executes and is judged | `internal/engine/run`, `internal/engine/verdict` |
+| A built-in protocol | `internal/adapters/<name>` |
+| Reports and the summary | `internal/engine/report`, `internal/engine/summary` |
+| Distributed runs | `internal/controller`, `internal/provisioner` |
+| The CLI | `internal/cli` |
 
-- Add fields with new numbers; never renumber, rename, retype or remove one.
-- Comment every new element (Buf's COMMENTS lint enforces it) and say what its
-  zero value means, because peers on older builds send zero.
-- Run `make proto` and commit the generated code; CI's `proto` job fails on stale
-  output and the `buf` job fails on any change that breaks the FILE category
-  against the PR's base branch.
+[docs/architecture.md](docs/architecture.md) explains how these fit
+together.
 
-Do not hand-edit generated `*.pb.go`, `*_grpc.pb.go` or `*.connect.go` files.
+## Adapters
 
-## Adapter contributions
+A new protocol does not need to live in this repository. Write a sidecar
+in any language against [the adapter contract](contracts/adapter/v0/adapter.proto);
+in Go, [`pkg/adaptersdk`](pkg/adaptersdk/doc.go) does the plumbing and
+[`pkg/adapterkit`](pkg/adapterkit/kit.go) checks conformance. Adapters with
+heavy dependencies that ship with Typhon live under [extensions/](extensions/),
+each its own Go module. See [docs/adapters.md](docs/adapters.md).
 
-Sidecar adapters live in their own repositories or, when in-tree, under `internal/adapters/` (built in) or `examples/` (reference sidecars). Go sidecars build on [`pkg/adaptersdk`](pkg/adaptersdk/doc.go) and check themselves with [`pkg/adapterkit`](pkg/adapterkit/kit.go). They must pass adapter conformance before being listed in user-facing docs ([GOVERNANCE.md](GOVERNANCE.md)).
+## Protobuf contracts
 
-## Commit messages
+`contracts/` holds the wire contracts. Read
+[contracts/README.md](contracts/README.md) before you edit a `.proto`
+file: add fields, never renumber or remove them, comment every element, and
+run `make proto` to regenerate the Go code. CI checks lint, formatting,
+breaking changes and stale generated code. A change to the plan or adapter
+contract also needs an [ADR](docs/adr/).
 
-Use clear, complete sentences. Reference spec IDs where helpful (`SPEC-03: add plan digest fixtures`).
+## Clean room
 
-## Code of conduct
+Do not copy code from other load testing tools, and do not read the source
+of AGPL or source-available ones (such as k6) while working on Typhon
+([ADR-020](docs/adr/ADR-020.md)). Comparing behaviour through their
+published binaries is fine.
 
-Be respectful and constructive. Maintainers may close contributions that bypass governance (missing ADR, mixed specs, or clean-room violations).
+## Conduct and security
+
+Follow the [code of conduct](CODE_OF_CONDUCT.md). Report security problems
+privately as described in [SECURITY.md](SECURITY.md).

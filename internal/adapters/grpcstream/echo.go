@@ -6,11 +6,11 @@ import (
 	"google.golang.org/grpc"
 )
 
-const defaultMethod = "/pulseforge.stream.v0.Echo/Talk"
+const defaultMethod = "/typhon.stream.v0.Echo/Talk"
 
 // EchoServiceDesc is a hand-written bidi service. Talk echoes each client frame.
 var EchoServiceDesc = grpc.ServiceDesc{
-	ServiceName: "pulseforge.stream.v0.Echo",
+	ServiceName: "typhon.stream.v0.Echo",
 	HandlerType: (*echoService)(nil),
 	Streams: []grpc.StreamDesc{{
 		StreamName:    "Talk",
@@ -18,7 +18,7 @@ var EchoServiceDesc = grpc.ServiceDesc{
 		ServerStreams: true,
 		ClientStreams: true,
 	}},
-	Metadata: "pulseforge/stream/v0/echo.proto",
+	Metadata: "typhon/stream/v0/echo.proto",
 }
 
 // echoService exists so RegisterService can type-check a non-nil implementation.

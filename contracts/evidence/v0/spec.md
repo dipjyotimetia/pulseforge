@@ -8,7 +8,7 @@ digests are SHA-256.
 
 ```text
 manifest.json          # Manifest: the index of every other member
-plan.pb                # pulseforge.plan.v0.Plan, binary
+plan.pb                # typhon.plan.v0.Plan, binary
 run.json               # run facts (run id, verdict exit code, timings, ...)
 environment.json       # host and build facts
 shards.json            # this run's shard and shard count

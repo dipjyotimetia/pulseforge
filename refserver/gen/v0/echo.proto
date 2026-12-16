@@ -1,8 +1,8 @@
 syntax = "proto3";
 
-// Package pulseforge.refserver.v0 is the reference server's echo service,
+// Package typhon.refserver.v0 is the reference server's echo service,
 // a gRPC target for the accuracy harness and adapter tests.
-package pulseforge.refserver.v0;
+package typhon.refserver.v0;
 
 option go_package = "github.com/dipjyotimetia/typhon/refserver/gen/v0;refserverv0";
 

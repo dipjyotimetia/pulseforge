@@ -1,0 +1,24 @@
+# An open-loop ramp: 0 to 50 requests per second over 30s, hold for a
+# minute, ramp down. Arrivals keep their schedule whatever the latency, so
+# a slow service shows up as latency, not as a lower rate.
+name: ramp-stages
+hardEnd: 3m
+allowHosts: ["127.0.0.1"]
+dataSources:
+  - {location: "range:1-1000", format: generator}
+scenarios:
+  - name: browse
+    startRate: 0/s
+    stages:
+      - {duration: 30s, target: 50/s}
+      - {duration: 1m, target: 50/s}
+      - {duration: 20s, target: 0/s}
+    inFlight: 256
+    steps:
+      - name: product
+        op: http
+        kind: get
+        url: http://127.0.0.1:8080/api/products/{{n}}
+thresholds:
+  - {step: browse/product, p99: "<250ms", abortOnFail: true, abortGrace: 20s}
+  - {step: browse/product, error_rate: "<1%"}

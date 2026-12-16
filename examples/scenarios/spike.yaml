@@ -1,0 +1,23 @@
+# A spike: a steady 10/s, a jump to 200/s for 20 seconds, then back.
+# Pass when the service recovers: errors stay under 2% over the run.
+name: spike
+hardEnd: 2m
+allowHosts: ["127.0.0.1"]
+scenarios:
+  - name: catalog
+    startRate: 10/s
+    stages:
+      - {duration: 30s, target: 10/s}
+      - {duration: 5s, target: 200/s}
+      - {duration: 20s, target: 200/s}
+      - {duration: 5s, target: 10/s}
+      - {duration: 30s, target: 10/s}
+    inFlight: 512
+    steps:
+      - name: list
+        op: http
+        kind: get
+        url: http://127.0.0.1:8080/api/products
+thresholds:
+  - {step: catalog/list, error_rate: "<2%"}
+  - {step: catalog/list, p95: "<500ms"}

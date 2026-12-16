@@ -102,7 +102,7 @@ type ProbeOptions struct {
 	OutDir func(i int, rate float64) string
 	// Observe, when set, sees every probe's run.
 	Observe func(ProbeRun)
-	// AutoHighLoad allows a probe past the 10000-arrival guard without
+	// AutoHighLoad allows a probe past the run.SafetyCap arrival guard without
 	// base.AllowHighLoad. Callers that take the user's consent leave it off.
 	AutoHighLoad bool
 }
@@ -121,7 +121,7 @@ func ExecuteProbeWith(plan *planv0.Plan, base run.Config, window time.Duration, 
 		cfg.MaxArrivals = n
 		cfg.HardEnd = window
 		// The run's safety cap counts arrivals across all scenarios.
-		if ProbeArrivals(plan, cfg.Scenarios, rate, window) > 10000 && opt.AutoHighLoad {
+		if ProbeArrivals(plan, cfg.Scenarios, rate, window) > run.SafetyCap && opt.AutoHighLoad {
 			cfg.AllowHighLoad = true
 		}
 		if opt.OutDir != nil {

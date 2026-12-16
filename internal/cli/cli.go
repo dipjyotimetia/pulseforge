@@ -85,39 +85,78 @@ func exitCode(w io.Writer, err error) int {
 	return 3
 }
 
+// Command groups in typhon --help.
+const (
+	groupStart    = "start"
+	groupResults  = "results"
+	groupFleet    = "fleet"
+	groupAdvanced = "advanced"
+)
+
+// experimental marks a command whose flags and output may change in a 0.x
+// minor release (STABILITY.md).
+func experimental(c *cobra.Command) *cobra.Command {
+	c.Short += " (experimental)"
+	if c.Long != "" {
+		c.Long += "\n\nExperimental: flags and output may change in a 0.x minor release."
+	}
+	return c
+}
+
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "typhon",
-		Short:         "Plan-driven load and journey engine",
+		Short:         "Load and journey testing with a verdict you can trust in CI",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version(),
 	}
-	root.AddCommand(
-		newVersion(),
+	root.AddGroup(
+		&cobra.Group{ID: groupStart, Title: "Write and run a test:"},
+		&cobra.Group{ID: groupResults, Title: "Results:"},
+		&cobra.Group{ID: groupFleet, Title: "Distributed runs:"},
+		&cobra.Group{ID: groupAdvanced, Title: "Advanced:"},
+	)
+	add := func(group string, cmds ...*cobra.Command) {
+		for _, c := range cmds {
+			c.GroupID = group
+			root.AddCommand(c)
+		}
+	}
+	add(groupStart,
 		newInit(),
 		newValidate(),
-		newCompile(),
-		newPlan(),
 		withLogging(newRun(false), "run"),
-		withLogging(newRun(true), "run"),
+		newMockServer(),
+		newImport(),
+	)
+	add(groupResults,
 		newReport(),
 		newCompare(),
-		newAdapters(),
-		withLogging(newController(), "controller"),
-		withLogging(newLocal(), "local"),
-		newToken(),
-		withLogging(newWorker(), "worker"),
-		newCorrelator(),
-		newProvision(),
-		newCollect(),
 		newHistory(),
-		newImport(),
-		newMCP(),
-		newDemoServer(),
-		newMockServer(),
-		newCapacity(),
 	)
+	add(groupFleet,
+		withLogging(newLocal(), "local"),
+		withLogging(newController(), "controller"),
+		withLogging(newWorker(), "worker"),
+		newProvision(),
+		experimental(newCollect()),
+	)
+	add(groupAdvanced,
+		withLogging(newRun(true), "run"),
+		newAdapters(),
+		experimental(newCapacity()),
+		newCompile(),
+		newPlan(),
+		newToken(),
+		experimental(newMCP()),
+	)
+	// Internal roles and test targets: they work, but stay out of --help.
+	correlator := newCorrelator()
+	correlator.Hidden = true
+	root.AddCommand(newVersion(), correlator, newDemoServer())
+	root.SetHelpCommandGroupID(groupAdvanced)
+	root.SetCompletionCommandGroupID(groupAdvanced)
 	return root
 }
 
@@ -245,8 +284,8 @@ func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
 	cmd.Flags().IntVar(&f.executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
-	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals")
-	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
+	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals")
+	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
 	cmd.Flags().StringVar(&f.htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().DurationVar(&f.apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
 	cmd.Flags().StringVar(&f.otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
@@ -298,11 +337,11 @@ func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
 	for _, w := range compiler.Warnings(plan) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 	}
-	warnHooks(cmd.ErrOrStderr(), plan)
 	cfg, err := f.config(cmd, args[0])
 	if err != nil {
 		return err
 	}
+	cfg.Hook = shellHook(filepath.Dir(args[0]), cmd.ErrOrStderr(), runID)
 	cfg.Plan = plan
 	cfg.Debug = debug
 	cfg.RunID = runID
@@ -595,6 +634,12 @@ func parseGates(raw []string) (map[string]verdict.Gate, error) {
 	}
 	out := verdict.DefaultGates()
 	for _, item := range raw {
+		if item == "ci" {
+			// The CI profile replaces the defaults; overrides after it
+			// still apply.
+			out = verdict.CIGates()
+			continue
+		}
 		name, rest, ok := strings.Cut(item, "=")
 		if !ok || name == "" {
 			return nil, fmt.Errorf("gate %q must look like signal=lte:1 or signal=off", item)
@@ -622,19 +667,9 @@ func parseGates(raw []string) (map[string]verdict.Gate, error) {
 	return out, nil
 }
 
-// allowFilePath is the allowlist file next to a scenario in base:
-// .typhon/allow, or the .pulseforge/allow an older `init` wrote when only
-// that one exists, so projects from before the rename keep their hosts.
+// allowFilePath is the allowlist file next to a scenario in base.
 func allowFilePath(base string) string {
-	current := filepath.Join(base, ".typhon", "allow")
-	if _, err := os.Stat(current); err == nil {
-		return current
-	}
-	legacy := filepath.Join(base, ".pulseforge", "allow")
-	if _, err := os.Stat(legacy); err == nil {
-		return legacy
-	}
-	return current
+	return filepath.Join(base, ".typhon", "allow")
 }
 
 func readAllowFile(path string) []string {

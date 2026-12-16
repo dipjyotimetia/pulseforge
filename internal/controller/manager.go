@@ -147,7 +147,7 @@ type Options struct {
 	// is on what remains. Zero only records the measurements.
 	MaxClockSkew time.Duration
 	// EngineVersion names this build in the merged run.json
-	// (pulseforge_version). Empty leaves it out.
+	// (typhon_version). Empty leaves it out.
 	EngineVersion string
 	// Now is the controller's clock for leases, the scheduled start and
 	// the merged window. Nil uses time.Now.

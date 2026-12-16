@@ -37,17 +37,11 @@ func diagSummary(diags []compiler.Diagnostic, err error) error {
 	}
 }
 
-// warnHooks says that hooks: entries do nothing in a CLI run: the CLI does
-// not run shell commands from a plan. An embedding program runs them through
-// run.Config.Hook.
-func warnHooks(w io.Writer, plan *planv0.Plan) {
-	n := 0
-	for _, ds := range plan.GetDataSources() {
-		if ds.GetFormat() == "hook" {
-			n++
-		}
-	}
+// warnHooks says that a command which does not run hooks (the long-lived
+// controller, workers) ignores the plan's hooks: entries.
+func warnHooks(w io.Writer, plan *planv0.Plan, where string) {
+	n := len(planHooks(plan, "setup")) + len(planHooks(plan, "teardown"))
 	if n > 0 {
-		fmt.Fprintf(w, "warning: the plan declares %d hook(s); typhon run does not execute hook commands (an embedding program runs them through run.Config.Hook)\n", n)
+		fmt.Fprintf(w, "warning: the plan declares %d hook(s); %s does not run them (typhon run and typhon local do)\n", n, where)
 	}
 }

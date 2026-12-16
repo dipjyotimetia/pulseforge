@@ -4,7 +4,7 @@
 // - protoc             (unknown)
 // source: contracts/adapter/v0/adapter.proto
 
-// Package pulseforge.adapter.v0 is the contract between the engine host and
+// Package typhon.adapter.v0 is the contract between the engine host and
 // a protocol adapter running as a sidecar process, over gRPC on a Unix
 // socket. Built-in adapters implement the same model in process.
 //
@@ -34,13 +34,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Adapter_Describe_FullMethodName  = "/pulseforge.adapter.v0.Adapter/Describe"
-	Adapter_Validate_FullMethodName  = "/pulseforge.adapter.v0.Adapter/Validate"
-	Adapter_Prepare_FullMethodName   = "/pulseforge.adapter.v0.Adapter/Prepare"
-	Adapter_Sessions_FullMethodName  = "/pulseforge.adapter.v0.Adapter/Sessions"
-	Adapter_Execute_FullMethodName   = "/pulseforge.adapter.v0.Adapter/Execute"
-	Adapter_Subscribe_FullMethodName = "/pulseforge.adapter.v0.Adapter/Subscribe"
-	Adapter_Shutdown_FullMethodName  = "/pulseforge.adapter.v0.Adapter/Shutdown"
+	Adapter_Describe_FullMethodName  = "/typhon.adapter.v0.Adapter/Describe"
+	Adapter_Validate_FullMethodName  = "/typhon.adapter.v0.Adapter/Validate"
+	Adapter_Prepare_FullMethodName   = "/typhon.adapter.v0.Adapter/Prepare"
+	Adapter_Sessions_FullMethodName  = "/typhon.adapter.v0.Adapter/Sessions"
+	Adapter_Execute_FullMethodName   = "/typhon.adapter.v0.Adapter/Execute"
+	Adapter_Subscribe_FullMethodName = "/typhon.adapter.v0.Adapter/Subscribe"
+	Adapter_Shutdown_FullMethodName  = "/typhon.adapter.v0.Adapter/Shutdown"
 )
 
 // AdapterClient is the client API for Adapter service.
@@ -345,7 +345,7 @@ func _Adapter_Shutdown_Handler(srv interface{}, ctx context.Context, dec func(in
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var Adapter_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "pulseforge.adapter.v0.Adapter",
+	ServiceName: "typhon.adapter.v0.Adapter",
 	HandlerType: (*AdapterServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{

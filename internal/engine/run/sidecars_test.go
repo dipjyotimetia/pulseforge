@@ -258,10 +258,9 @@ func moduleRootDir(t *testing.T) string {
 // secret or token), only the rest of the environment.
 func TestSidecarEnvDropsEngineSecrets(t *testing.T) {
 	t.Setenv("TYPHON_SECRET", "join")
-	t.Setenv("PULSEFORGE_TOKEN", "legacy")
 	t.Setenv("SPANNER_EMULATOR_HOST", "localhost:9010")
 	env := strings.Join(sidecarEnv(), "\n")
-	if strings.Contains(env, "TYPHON_SECRET") || strings.Contains(env, "PULSEFORGE_TOKEN") || !strings.Contains(env, "SPANNER_EMULATOR_HOST=localhost:9010") {
+	if strings.Contains(env, "TYPHON_SECRET") || !strings.Contains(env, "SPANNER_EMULATOR_HOST=localhost:9010") {
 		t.Fatalf("sidecar env:\n%s", env)
 	}
 }

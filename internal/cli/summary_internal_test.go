@@ -119,11 +119,11 @@ func TestDiagSummary(t *testing.T) {
 
 func TestWarnHooks(t *testing.T) {
 	var b bytes.Buffer
-	warnHooks(&b, &planv0.Plan{})
+	warnHooks(&b, &planv0.Plan{}, "typhon controller")
 	if b.Len() != 0 {
 		t.Fatalf("warned without hooks: %q", b.String())
 	}
-	warnHooks(&b, &planv0.Plan{DataSources: []*planv0.DataSource{{Format: "hook"}, {Format: "csv"}, {Format: "hook"}}})
+	warnHooks(&b, &planv0.Plan{DataSources: []*planv0.DataSource{{Format: "hook", SelectionMode: "setup"}, {Format: "csv"}, {Format: "hook", SelectionMode: "teardown"}}}, "typhon controller")
 	if !strings.Contains(b.String(), "declares 2 hook(s)") {
 		t.Fatalf("warnHooks = %q", b.String())
 	}

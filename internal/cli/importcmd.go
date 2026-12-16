@@ -42,7 +42,7 @@ func newImport() *cobra.Command {
 	var assets, pauses bool
 	cmd := &cobra.Command{
 		Use:   "import <" + strings.Join(importFormats, "|") + "> <file>",
-		Short: "Convert a Vegeta target list, k6 script, HAR capture, JMeter .jmx, Postman collection or OpenAPI 3 spec into scenario YAML",
+		Short: "Convert a HAR capture, Postman collection or OpenAPI 3 spec (experimental: JMeter .jmx, k6 script, Vegeta targets) into scenario YAML",
 		Long: `Convert another tool's test into a typhon scenario, written to stdout.
 Comments at the top list what could not be translated. Review the result,
 in particular recorded credentials, before running it.`,

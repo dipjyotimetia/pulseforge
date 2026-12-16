@@ -45,7 +45,6 @@ Kafka broker, a mixed-protocol scenario, Prometheus, Grafana and Jaeger.
 
 ```yaml
 name: checkout
-seed: 1
 hardEnd: 60s
 allowHosts: [api.example.test]
 scenarios:
@@ -53,20 +52,17 @@ scenarios:
     workload: constant:50/s
     overload: Drop          # Drop (default), Queue or Abort
     inFlight: 64            # concurrent journeys this scenario may have
-    slots: 2
     steps:
       - name: list
         op: http
         kind: get
         url: https://api.example.test/items
         timeout: 2s
-      - end: true
-metrics:
-  - {scenario: browse, step: list, measure: latency_nano}
 thresholds:
-  # metric is the index into metrics. Latency limits need a unit (250ms, 2s):
-  # a bare number is refused. count/errors take numbers, rates 0.01 or 1%.
-  - {metric: 0, statistic: p99, comparison: lte, limit: 250ms, window: "10s.."}
+  # Latency limits need a unit (250ms, 2s): a bare number is refused.
+  # Counts take numbers, rates 0.01 or 1%.
+  - {step: browse/list, p99: "<=250ms", window: "10s.."}
+  - {step: browse/list, error_rate: "<1%"}
 ```
 
 ```bash
@@ -88,18 +84,29 @@ together, less a threshold window), and two steps whose `<scenario>.<step>`
 coincide (scenario `api.v2` step `list` and scenario `api` step `v2.list`).
 Write `GET /items` as `GET_items`; the importers already do.
 
-Each scenario's steps must end the journey: a step that could run past the
-scenario's last step (no final `end: true`, or a trailing `loop` or `jumpIf`)
-is refused with PF002. Each scenario needs `workload`, `stages` or `users`
-(PF016).
+A journey ends after its last step; `end: true` ends it earlier (before a
+`fork` branch's steps, say). A trailing `loop` or `jumpIf` that could run
+past the last step is refused with PF002. Each scenario needs `workload`,
+`stages` or `users` (PF016). `seed` defaults to 1.
 
 Only hosts in `allowHosts` (or `--allow`) are reachable. Every run stops
 scheduling at `hardEnd`; see [Concurrency](#concurrency) for what happens to
 journeys still in flight.
 
-Every threshold needs a `limit`. A threshold on a step that ran no operation
-fails (`errors`, `error_rate` and the latency statistics alike) rather than
-passing on nothing.
+A threshold names its step as `scenario/step` (or `scenario:` and `step:`;
+a step name unique in the plan needs no scenario) and one statistic with
+its limit: `p50`, `p90`, `p95`, `p99`, `p999`, `max`, `mean`, `count`,
+`errors` or `error_rate`, written `"<250ms"`, `"<=1%"`, `">100"`.
+`measure: service_nano` (or `ttfb_nano`) judges another measure. The long
+form, `{metric: N, statistic: p99, comparison: lte, limit: 250ms}` with
+`N` an index into `metrics:`, still works. A threshold on a step that ran
+no operation fails (`errors`, `error_rate` and the latency statistics
+alike) rather than passing on nothing.
+
+`abortOnFail: true` stops the run as soon as the threshold fails, checked
+every second, rather than at the end; `abortGrace: 30s` waits that long
+into the run before it may abort. An aborted run exits 1 and its summary
+says which threshold stopped it.
 
 ### Requests with headers and bodies
 
@@ -116,9 +123,10 @@ passing on nothing.
         timeout: 2s
 ```
 
-`{{N}}` inserts session slot N (set by `set` steps, captures or data
-sources). Every request also carries an `Idempotency-Key` header unique to
-the run and operation.
+`{{name}}` inserts a variable: a data column, a capture's `as:` name, a
+`set: {var: ...}` or a name under the scenario's `vars:`. The numbered
+form `{{N}}` (session slot N) still works. Every request also carries an
+`Idempotency-Key` header unique to the run and operation.
 
 Values that come from slots or data are often not safe to paste into a
 URL or a JSON body: a search term with `&` splits a query parameter, and a
@@ -148,6 +156,21 @@ the substituted value for where it goes:
 at most one of `body`, `form` and `json`. In `json`, numbers and booleans
 written in the YAML stay numbers and booleans; a substituted value is
 always a string.
+
+`multipart` sends `multipart/form-data`: text fields and files read from
+beside the scenario (relative paths inside its directory, at most 1 MiB
+each, embedded in the plan when it compiles):
+
+<!-- fragment -->
+```yaml
+      - name: upload
+        op: http
+        kind: post
+        url: https://api.example.test/documents
+        multipart:
+          title: "Report for {{user}}"
+          file: {file: report.pdf, filename: q3.pdf, contentType: application/pdf}
+```
 
 A status of 400 or above fails the operation (and the journey) unless the
 step lists it, as in `expectStatus: [200, 404]`. `onError: continue` keeps
@@ -180,7 +203,14 @@ hold Typhon's own credentials, such as the worker join token.
 A journey runs its steps top to bottom. Each step has exactly one verb, plus
 an optional `name` that other steps can target and that labels the step in
 the failure breakdown. Expressions are [CEL](https://cel.dev) over the
-session slots, written `slot0`, `slot1` and so on.
+journey's variables by name.
+
+Variables are declared, never guessed: a data source's columns (`user`
+from a CSV header, `n` from a generator), a capture's `as:`, a
+`set: {var: ...}`, or a name listed under the scenario's `vars:`. They are
+strings. A misspelled name is refused when the scenario compiles. Under the
+hood each name is a numbered session slot, and the older `slot0`/`{{0}}`
+spelling still works.
 
 ```yaml
 name: flow
@@ -192,20 +222,20 @@ dataSources:
 scenarios:
   - name: shop
     workload: constant:5/s
-    slots: 3
+    vars: [visits]
     steps:
       - name: login
         op: http
         kind: post
         url: https://api.example.test/login
-        body: '{"user": "u{{0}}"}'
+        json: {user: "u{{n}}"}
         expectStatus: [200]
         captures:
-          - {type: json_pointer, rule: /token, slot: 1}
+          - {type: json_pointer, rule: /token, as: token}
         checks:
-          - 'slot1 != ""'
-          - {name: has_token, expr: 'size(slot1) > 10'}
-      - set: {slot: 2, value: "0"}
+          - 'token != ""'
+          - {name: has_token, expr: 'size(token) > 10'}
+      - set: {var: visits, value: "0"}
       - name: browse
         loop:
           count: 3
@@ -213,17 +243,25 @@ scenarios:
             - name: item
               op: http
               kind: get
-              url: https://api.example.test/items/{{0}}
-              headers: {Authorization: "Bearer {{1}}"}
+              url: https://api.example.test/items/{{n}}
+              headers: {Authorization: "Bearer {{token}}"}
               onError: continue
             - pause: 1s-3s
-      - jumpIf: {expr: 'slot0 == "1"', target: done}
+      - if: 'n == "1"'
+        then:
+          - name: first_user
+            op: http
+            kind: get
+            url: https://api.example.test/welcome
+        else:
+          - pause: 100ms
+      - jumpIf: {expr: 'n == "2"', target: done}
       - fork: {entry: audit}
       - name: cart
-        check: 'slot1 != ""'
+        check: 'token != ""'
       - join: true
       - name: done
-        assert: 'slot1 != ""'
+        assert: 'token != ""'
       - end: true
       - name: audit
         op: http
@@ -238,7 +276,8 @@ thresholds:
 | Step | What it does |
 | --- | --- |
 | `op` | Sends a request (`http`, `grpc`, ...). `kind`, `url`, `headers`, `body`, `timeout`, `expectStatus`, `onError: continue`, `captures`, `checks`. |
-| `set` | `{slot: N, value: "text"}` or `{slot: N, expr: "cel"}`. |
+| `set` | `{var: name, value: "text"}` or `{var: name, expr: "cel"}` (`slot: N` in place of `var`). |
+| `if` | Run `then:` steps when the CEL expression is true, else the optional `else:` steps. |
 | `assert` | A CEL expression; false fails the journey (named steps show in the failure breakdown). |
 | `check` | A soft assertion: counted, never fails the journey. `checks:` on an `op` step adds checks after the request. |
 | `jump` / `jumpIf` | Go to the named step, always or when `expr` is true. |
@@ -251,12 +290,12 @@ Expressions can use CEL's standard operators and string functions plus
 `sha256`, `hmac_sha256(key, msg)`, `base64_encode`/`base64_decode`,
 `hex_encode`/`hex_decode`, `url_encode` (a query value or form field),
 `url_path_escape` (one path segment, as in
-`set: {slot: 2, expr: 'url_path_escape(slot0)'}` before `url: .../users/{{2}}`),
+`set: {var: path, expr: 'url_path_escape(user)'}` before `url: .../users/{{path}}`),
 `format_time_unix_nano(ns, layout)`, `uuid_from_seed(a, b, c)` and
 `seeded_random(a, b, c)`, and the variables `seed`, `shard` and
 `arrival_index`.
 
-**Captures** copy part of a response into a slot: `json_pointer` (`/token`),
+**Captures** copy part of a response into a variable (`as: name`): `json_pointer` (`/token`),
 `header` (`X-Request-Id`), `regex` (first group) or `body`. A capture that
 does not match fails the journey as `capture_missing`.
 
@@ -279,8 +318,11 @@ hooks:
   setup: ["./seed-db.sh"]
 ```
 
-`hooks` are stored in the plan but `typhon run` does not execute them;
-it prints a warning so a skipped setup step is never silent.
+`typhon run` and `typhon local` run `hooks.setup` before the load and
+`hooks.teardown` after it, each as a shell command in the scenario's
+directory with `TYPHON_RUN_ID` set. A failing setup stops the run with
+exit 3; teardown runs even when the load fails. `typhon controller` does
+not run hooks and warns that it skipped them.
 
 **Checks** are reported as `checks 98.5% (985/1000)` with one line per check
 in the run summary. Use the `checks` metric (all checks) or `checks.<name>`
@@ -299,13 +341,16 @@ start time. Named checks store counts in `checks.<name>.total` and successes in
 | `grpcstream` | bidi | gRPC streams: `mode: bidi` (default), `server` (read until the server ends) or `client` |
 | `websocket` | websocket, ws_connect, ws_send, ws_receive, ws_close | WebSocket: one-shot, or a connection kept for the journey |
 | `kafka` | produce, consume | Kafka, run in-process. Brokers from `adapters.kafka.brokers` or `TYPHON_KAFKA_BROKERS` |
-| `pubsub` | publish, pull | Google Cloud Pub/Sub when `TYPHON_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `TYPHON_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
-| `temporal` | start_workflow, signal, query | A real cluster's HTTP API when `TYPHON_TEMPORAL_HTTP` is set (with `TYPHON_TEMPORAL_NAMESPACE`, `TYPHON_TEMPORAL_TASK_QUEUE`, `TYPHON_TEMPORAL_API_KEY`) |
 
-The Pub/Sub, Temporal and Kafka hosts must be in `allowHosts` like any
-target. A plan that uses Kafka, Pub/Sub or Temporal without a real service
-configured stops with exit 3 before any load; with `--lab` it uses an
-in-memory stand-in instead and prints a warning.
+Google Cloud Pub/Sub (publish, pull) and Temporal (start_workflow, signal,
+query) are sidecar adapters in `extensions/`, not part of the core binary:
+build them with `make adapters` and declare them under `adapters:`, as
+[adapters.md](adapters.md#adapters-in-this-repository) shows. For Pub/Sub,
+`group` is the subscription ID.
+
+The Kafka host must be in `allowHosts` like any target. A plan that uses
+Kafka without brokers configured stops with exit 3 before any load; with
+`--lab` it uses an in-memory stand-in instead and prints a warning.
 
 Fields beyond `url`, `headers` and `body` go in `payload`. String values
 are templates like `url`:
@@ -534,8 +579,8 @@ structured JSON records ([logging.md](logging.md)).
 
 ### Arrival cap
 
-A run whose profile schedules more than 10,000 arrivals in all (or whose
-`--max-arrivals` is above 10,000) is refused before any load is sent, with
+A run whose profile schedules more than 1,000,000 arrivals in all (or whose
+`--max-arrivals` is above 1,000,000) is refused before any load is sent, with
 the number it would schedule, unless you pass `--allow-high-load`. The cap
 guards against typos like `constant:50000/s`; closed-loop users do not count
 toward it. An explicit `--max-arrivals N` caps each scenario at N arrivals:
@@ -680,6 +725,7 @@ counts failed requests, including ones a step allowed with
 | Flag | Effect |
 | --- | --- |
 | `--duration 2m` | Override the plan's `hardEnd`. |
+| `--gate ci` | Loosen the timing gates for shared CI runners: p99 scheduler lag 10 ms, missed arrivals 1%. |
 | `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`); the others keep their defaults. |
 | `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `typhon history list DIR` prints them. |
 | `--out DIR` | Evidence directory. A directory that is not empty is refused unless `--force`, so earlier evidence is never mixed in. |
@@ -730,8 +776,8 @@ typhon worker --controller 10.0.0.5:9090 --token '<join token>' --subject <uniqu
 The printed line is shell-quoted (the join token contains `|`), so paste it
 as is and replace only `<unique name>`.
 
-`worker` takes `--lab` like `run`: in-memory stand-ins for Kafka, Pub/Sub
-and Temporal when no real service is configured. `local --lab` passes it to
+`worker` takes `--lab` like `run`: in-memory stand-ins for Kafka (and the
+Pub/Sub and Temporal sidecars) when no real service is configured. `local --lab` passes it to
 every worker process. A plan with a sidecar adapter (see
 [adapters.md](adapters.md)) needs the adapter binary and `adapters.lock` on
 every worker machine too.
@@ -819,8 +865,8 @@ an annotation capped at 256 KiB, so a larger scenario ConfigMap fails
 not pinned by digest. Warnings and the cleanup command go to stderr and into
 the manifest's comment header.
 
-A plan that schedules more than 10,000 arrivals in all needs
-`provision --max-arrivals N` (with `--allow-high-load` above 10,000) or
+A plan that schedules more than 1,000,000 arrivals in all needs
+`provision --max-arrivals N` (with `--allow-high-load` above 1,000,000) or
 `--allow-high-load`; without them `provision` warns, because every worker
 would refuse its shard.
 
@@ -932,7 +978,7 @@ any Connect or gRPC client, for example:
 
 ```bash
 buf curl --protocol grpc --header "Authorization: Bearer $TOKEN" \
-  http://ctrl:9090/pulseforge.worker.v0.WorkerControl/Watch
+  http://ctrl:9090/typhon.worker.v0.WorkerControl/Watch
 ```
 
 The controller Job exits with the fleet verdict code. A worker that dies

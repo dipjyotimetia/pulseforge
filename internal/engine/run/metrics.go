@@ -29,7 +29,10 @@ type metricRouter struct {
 // metricSeries is one plan metric: its key, what it measures and the time
 // windows its thresholds read.
 type metricSeries struct {
-	key     string
+	key string
+	// okKey is the success-only copy of a latency_nano series (APDEX),
+	// empty for other measures.
+	okKey   string
 	keys    countKeys
 	measure string
 	windows []windowSeries
@@ -126,6 +129,9 @@ func newMetricRouter(plan *planv0.Plan) metricRouter {
 			continue
 		}
 		series[i] = &metricSeries{key: metricKey(m), keys: countKeysFor(metricKey(m)), measure: m.GetMeasure()}
+		if m.GetMeasure() == "latency_nano" {
+			series[i].okKey = record.OKPrefix + metricKey(m)
+		}
 		r.all = append(r.all, series[i])
 	}
 	for _, th := range plan.GetThresholds() {

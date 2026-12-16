@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: contracts/plan/v0/plan.proto
 
-// Package pulseforge.plan.v0 is the compiled plan: the scheduler-ready form
+// Package typhon.plan.v0 is the compiled plan: the scheduler-ready form
 // of a YAML test plan that every worker executes.
 //
 // Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
@@ -565,7 +565,7 @@ func (x *Scenario) GetPhases() []string {
 type Step struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The instruction.
-	Opcode Opcode `protobuf:"varint,1,opt,name=opcode,proto3,enum=pulseforge.plan.v0.Opcode" json:"opcode,omitempty"`
+	Opcode Opcode `protobuf:"varint,1,opt,name=opcode,proto3,enum=typhon.plan.v0.Opcode" json:"opcode,omitempty"`
 	// Index into Plan.capabilities of the adapter an OP runs on.
 	// Informational in v0: the engine routes by kind.
 	AdapterId uint32 `protobuf:"varint,2,opt,name=adapter_id,json=adapterId,proto3" json:"adapter_id,omitempty"`
@@ -1217,9 +1217,16 @@ type Threshold struct {
 	Limit float64 `protobuf:"fixed64,4,opt,name=limit,proto3" json:"limit,omitempty"`
 	// Restricts the threshold to part of the run, from its start: "30s.."
 	// or "30s..2m". Empty means the whole run.
-	Window        string `protobuf:"bytes,5,opt,name=window,proto3" json:"window,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Window string `protobuf:"bytes,5,opt,name=window,proto3" json:"window,omitempty"`
+	// Stops the run as soon as this threshold fails while it runs (checked
+	// about once a second), instead of judging it only at the end. False,
+	// the zero value, judges it at the end only, as before.
+	AbortOnFail bool `protobuf:"varint,6,opt,name=abort_on_fail,json=abortOnFail,proto3" json:"abort_on_fail,omitempty"`
+	// With abort_on_fail: how long into the run before the threshold may
+	// abort it, so a cold start does not. Zero checks from the start.
+	AbortGraceNano int64 `protobuf:"varint,7,opt,name=abort_grace_nano,json=abortGraceNano,proto3" json:"abort_grace_nano,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Threshold) Reset() {
@@ -1285,6 +1292,20 @@ func (x *Threshold) GetWindow() string {
 		return x.Window
 	}
 	return ""
+}
+
+func (x *Threshold) GetAbortOnFail() bool {
+	if x != nil {
+		return x.AbortOnFail
+	}
+	return false
+}
+
+func (x *Threshold) GetAbortGraceNano() int64 {
+	if x != nil {
+		return x.AbortGraceNano
+	}
+	return 0
 }
 
 // SourceMapEntry maps a step to its YAML source.
@@ -1364,36 +1385,36 @@ var File_contracts_plan_v0_plan_proto protoreflect.FileDescriptor
 
 const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\n" +
-	"\x1ccontracts/plan/v0/plan.proto\x12\x12pulseforge.plan.v0\"\x9f\x05\n" +
-	"\x04Plan\x122\n" +
-	"\x06header\x18\x01 \x01(\v2\x1a.pulseforge.plan.v0.HeaderR\x06header\x12B\n" +
-	"\fcapabilities\x18\x02 \x03(\v2\x1e.pulseforge.plan.v0.CapabilityR\fcapabilities\x12:\n" +
-	"\tscenarios\x18\x03 \x03(\v2\x1c.pulseforge.plan.v0.ScenarioR\tscenarios\x12.\n" +
-	"\x05steps\x18\x04 \x03(\v2\x18.pulseforge.plan.v0.StepR\x05steps\x12:\n" +
-	"\ttemplates\x18\x05 \x03(\v2\x1c.pulseforge.plan.v0.TemplateR\ttemplates\x12@\n" +
-	"\vexpressions\x18\x06 \x03(\v2\x1e.pulseforge.plan.v0.ExpressionR\vexpressions\x127\n" +
-	"\bcaptures\x18\a \x03(\v2\x1b.pulseforge.plan.v0.CaptureR\bcaptures\x127\n" +
-	"\ametrics\x18\b \x03(\v2\x1d.pulseforge.plan.v0.MetricDefR\ametrics\x12A\n" +
-	"\fdata_sources\x18\t \x03(\v2\x1e.pulseforge.plan.v0.DataSourceR\vdataSources\x12=\n" +
+	"\x1ccontracts/plan/v0/plan.proto\x12\x0etyphon.plan.v0\"\xf3\x04\n" +
+	"\x04Plan\x12.\n" +
+	"\x06header\x18\x01 \x01(\v2\x16.typhon.plan.v0.HeaderR\x06header\x12>\n" +
+	"\fcapabilities\x18\x02 \x03(\v2\x1a.typhon.plan.v0.CapabilityR\fcapabilities\x126\n" +
+	"\tscenarios\x18\x03 \x03(\v2\x18.typhon.plan.v0.ScenarioR\tscenarios\x12*\n" +
+	"\x05steps\x18\x04 \x03(\v2\x14.typhon.plan.v0.StepR\x05steps\x126\n" +
+	"\ttemplates\x18\x05 \x03(\v2\x18.typhon.plan.v0.TemplateR\ttemplates\x12<\n" +
+	"\vexpressions\x18\x06 \x03(\v2\x1a.typhon.plan.v0.ExpressionR\vexpressions\x123\n" +
+	"\bcaptures\x18\a \x03(\v2\x17.typhon.plan.v0.CaptureR\bcaptures\x123\n" +
+	"\ametrics\x18\b \x03(\v2\x19.typhon.plan.v0.MetricDefR\ametrics\x12=\n" +
+	"\fdata_sources\x18\t \x03(\v2\x1a.typhon.plan.v0.DataSourceR\vdataSources\x129\n" +
 	"\n" +
 	"thresholds\x18\n" +
-	" \x03(\v2\x1d.pulseforge.plan.v0.ThresholdR\n" +
-	"thresholds\x12A\n" +
+	" \x03(\v2\x19.typhon.plan.v0.ThresholdR\n" +
+	"thresholds\x12=\n" +
 	"\n" +
-	"source_map\x18\v \x03(\v2\".pulseforge.plan.v0.SourceMapEntryR\tsourceMap\"\xaf\x01\n" +
+	"source_map\x18\v \x03(\v2\x1e.typhon.plan.v0.SourceMapEntryR\tsourceMap\"\xaf\x01\n" +
 	"\x06Header\x12)\n" +
 	"\x10contract_version\x18\x01 \x01(\tR\x0fcontractVersion\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12%\n" +
 	"\x0econtent_digest\x18\x03 \x01(\fR\rcontentDigest\x12\x12\n" +
 	"\x04seed\x18\x04 \x01(\x04R\x04seed\x12+\n" +
-	"\x12hard_end_unix_nano\x18\x05 \x01(\x03R\x0fhardEndUnixNano\"\xa7\x02\n" +
+	"\x12hard_end_unix_nano\x18\x05 \x01(\x03R\x0fhardEndUnixNano\"\xa3\x02\n" +
 	"\n" +
 	"Capability\x12\x18\n" +
 	"\aadapter\x18\x01 \x01(\tR\aadapter\x120\n" +
 	"\x14min_contract_version\x18\x02 \x01(\tR\x12minContractVersion\x12'\n" +
 	"\x0foperation_kinds\x18\x03 \x03(\tR\x0eoperationKinds\x12!\n" +
-	"\fimage_digest\x18\x04 \x01(\tR\vimageDigest\x12E\n" +
-	"\aoptions\x18\x05 \x03(\v2+.pulseforge.plan.v0.Capability.OptionsEntryR\aoptions\x1a:\n" +
+	"\fimage_digest\x18\x04 \x01(\tR\vimageDigest\x12A\n" +
+	"\aoptions\x18\x05 \x03(\v2'.typhon.plan.v0.Capability.OptionsEntryR\aoptions\x1a:\n" +
 	"\fOptionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xed\x01\n" +
@@ -1404,9 +1425,9 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\x0foverload_policy\x18\x03 \x01(\tR\x0eoverloadPolicy\x12.\n" +
 	"\x13variable_slot_count\x18\x04 \x01(\rR\x11variableSlotCount\x12*\n" +
 	"\x11in_flight_ceiling\x18\x05 \x01(\rR\x0finFlightCeiling\x12\x16\n" +
-	"\x06phases\x18\x06 \x03(\tR\x06phases\"\xd6\x04\n" +
-	"\x04Step\x122\n" +
-	"\x06opcode\x18\x01 \x01(\x0e2\x1a.pulseforge.plan.v0.OpcodeR\x06opcode\x12\x1d\n" +
+	"\x06phases\x18\x06 \x03(\tR\x06phases\"\xd2\x04\n" +
+	"\x04Step\x12.\n" +
+	"\x06opcode\x18\x01 \x01(\x0e2\x16.typhon.plan.v0.OpcodeR\x06opcode\x12\x1d\n" +
 	"\n" +
 	"adapter_id\x18\x02 \x01(\rR\tadapterId\x12\x12\n" +
 	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x1f\n" +
@@ -1432,9 +1453,9 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\vjoin_policy\x18\x10 \x01(\rR\n" +
 	"joinPolicy\x12#\n" +
 	"\rfailure_class\x18\x11 \x01(\rR\ffailureClass\x12\"\n" +
-	"\rtxn_metric_id\x18\x12 \x01(\rR\vtxnMetricId\"K\n" +
-	"\bTemplate\x12?\n" +
-	"\bsegments\x18\x01 \x03(\v2#.pulseforge.plan.v0.TemplateSegmentR\bsegments\"\x86\x01\n" +
+	"\rtxn_metric_id\x18\x12 \x01(\rR\vtxnMetricId\"G\n" +
+	"\bTemplate\x12;\n" +
+	"\bsegments\x18\x01 \x03(\v2\x1f.typhon.plan.v0.TemplateSegmentR\bsegments\"\x86\x01\n" +
 	"\x0fTemplateSegment\x12\x1a\n" +
 	"\aliteral\x18\x01 \x01(\fH\x00R\aliteral\x12\x14\n" +
 	"\x04slot\x18\x02 \x01(\rH\x00R\x04slot\x12\x18\n" +
@@ -1461,7 +1482,7 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\blocation\x18\x01 \x01(\tR\blocation\x12\x16\n" +
 	"\x06format\x18\x02 \x01(\tR\x06format\x12%\n" +
 	"\x0eselection_mode\x18\x03 \x01(\tR\rselectionMode\x12%\n" +
-	"\x0epartition_rule\x18\x04 \x01(\tR\rpartitionRule\"\x94\x01\n" +
+	"\x0epartition_rule\x18\x04 \x01(\tR\rpartitionRule\"\xe2\x01\n" +
 	"\tThreshold\x12\x1b\n" +
 	"\tmetric_id\x18\x01 \x01(\rR\bmetricId\x12\x1c\n" +
 	"\tstatistic\x18\x02 \x01(\tR\tstatistic\x12\x1e\n" +
@@ -1469,7 +1490,9 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"comparison\x18\x03 \x01(\tR\n" +
 	"comparison\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\x01R\x05limit\x12\x16\n" +
-	"\x06window\x18\x05 \x01(\tR\x06window\"i\n" +
+	"\x06window\x18\x05 \x01(\tR\x06window\x12\"\n" +
+	"\rabort_on_fail\x18\x06 \x01(\bR\vabortOnFail\x12(\n" +
+	"\x10abort_grace_nano\x18\a \x01(\x03R\x0eabortGraceNano\"i\n" +
 	"\x0eSourceMapEntry\x12\x17\n" +
 	"\astep_id\x18\x01 \x01(\rR\x06stepId\x12\x12\n" +
 	"\x04file\x18\x02 \x01(\tR\x04file\x12\x12\n" +
@@ -1513,37 +1536,37 @@ func file_contracts_plan_v0_plan_proto_rawDescGZIP() []byte {
 var file_contracts_plan_v0_plan_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_contracts_plan_v0_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_contracts_plan_v0_plan_proto_goTypes = []any{
-	(Opcode)(0),             // 0: pulseforge.plan.v0.Opcode
-	(*Plan)(nil),            // 1: pulseforge.plan.v0.Plan
-	(*Header)(nil),          // 2: pulseforge.plan.v0.Header
-	(*Capability)(nil),      // 3: pulseforge.plan.v0.Capability
-	(*Scenario)(nil),        // 4: pulseforge.plan.v0.Scenario
-	(*Step)(nil),            // 5: pulseforge.plan.v0.Step
-	(*Template)(nil),        // 6: pulseforge.plan.v0.Template
-	(*TemplateSegment)(nil), // 7: pulseforge.plan.v0.TemplateSegment
-	(*Expression)(nil),      // 8: pulseforge.plan.v0.Expression
-	(*Capture)(nil),         // 9: pulseforge.plan.v0.Capture
-	(*MetricDef)(nil),       // 10: pulseforge.plan.v0.MetricDef
-	(*DataSource)(nil),      // 11: pulseforge.plan.v0.DataSource
-	(*Threshold)(nil),       // 12: pulseforge.plan.v0.Threshold
-	(*SourceMapEntry)(nil),  // 13: pulseforge.plan.v0.SourceMapEntry
-	nil,                     // 14: pulseforge.plan.v0.Capability.OptionsEntry
+	(Opcode)(0),             // 0: typhon.plan.v0.Opcode
+	(*Plan)(nil),            // 1: typhon.plan.v0.Plan
+	(*Header)(nil),          // 2: typhon.plan.v0.Header
+	(*Capability)(nil),      // 3: typhon.plan.v0.Capability
+	(*Scenario)(nil),        // 4: typhon.plan.v0.Scenario
+	(*Step)(nil),            // 5: typhon.plan.v0.Step
+	(*Template)(nil),        // 6: typhon.plan.v0.Template
+	(*TemplateSegment)(nil), // 7: typhon.plan.v0.TemplateSegment
+	(*Expression)(nil),      // 8: typhon.plan.v0.Expression
+	(*Capture)(nil),         // 9: typhon.plan.v0.Capture
+	(*MetricDef)(nil),       // 10: typhon.plan.v0.MetricDef
+	(*DataSource)(nil),      // 11: typhon.plan.v0.DataSource
+	(*Threshold)(nil),       // 12: typhon.plan.v0.Threshold
+	(*SourceMapEntry)(nil),  // 13: typhon.plan.v0.SourceMapEntry
+	nil,                     // 14: typhon.plan.v0.Capability.OptionsEntry
 }
 var file_contracts_plan_v0_plan_proto_depIdxs = []int32{
-	2,  // 0: pulseforge.plan.v0.Plan.header:type_name -> pulseforge.plan.v0.Header
-	3,  // 1: pulseforge.plan.v0.Plan.capabilities:type_name -> pulseforge.plan.v0.Capability
-	4,  // 2: pulseforge.plan.v0.Plan.scenarios:type_name -> pulseforge.plan.v0.Scenario
-	5,  // 3: pulseforge.plan.v0.Plan.steps:type_name -> pulseforge.plan.v0.Step
-	6,  // 4: pulseforge.plan.v0.Plan.templates:type_name -> pulseforge.plan.v0.Template
-	8,  // 5: pulseforge.plan.v0.Plan.expressions:type_name -> pulseforge.plan.v0.Expression
-	9,  // 6: pulseforge.plan.v0.Plan.captures:type_name -> pulseforge.plan.v0.Capture
-	10, // 7: pulseforge.plan.v0.Plan.metrics:type_name -> pulseforge.plan.v0.MetricDef
-	11, // 8: pulseforge.plan.v0.Plan.data_sources:type_name -> pulseforge.plan.v0.DataSource
-	12, // 9: pulseforge.plan.v0.Plan.thresholds:type_name -> pulseforge.plan.v0.Threshold
-	13, // 10: pulseforge.plan.v0.Plan.source_map:type_name -> pulseforge.plan.v0.SourceMapEntry
-	14, // 11: pulseforge.plan.v0.Capability.options:type_name -> pulseforge.plan.v0.Capability.OptionsEntry
-	0,  // 12: pulseforge.plan.v0.Step.opcode:type_name -> pulseforge.plan.v0.Opcode
-	7,  // 13: pulseforge.plan.v0.Template.segments:type_name -> pulseforge.plan.v0.TemplateSegment
+	2,  // 0: typhon.plan.v0.Plan.header:type_name -> typhon.plan.v0.Header
+	3,  // 1: typhon.plan.v0.Plan.capabilities:type_name -> typhon.plan.v0.Capability
+	4,  // 2: typhon.plan.v0.Plan.scenarios:type_name -> typhon.plan.v0.Scenario
+	5,  // 3: typhon.plan.v0.Plan.steps:type_name -> typhon.plan.v0.Step
+	6,  // 4: typhon.plan.v0.Plan.templates:type_name -> typhon.plan.v0.Template
+	8,  // 5: typhon.plan.v0.Plan.expressions:type_name -> typhon.plan.v0.Expression
+	9,  // 6: typhon.plan.v0.Plan.captures:type_name -> typhon.plan.v0.Capture
+	10, // 7: typhon.plan.v0.Plan.metrics:type_name -> typhon.plan.v0.MetricDef
+	11, // 8: typhon.plan.v0.Plan.data_sources:type_name -> typhon.plan.v0.DataSource
+	12, // 9: typhon.plan.v0.Plan.thresholds:type_name -> typhon.plan.v0.Threshold
+	13, // 10: typhon.plan.v0.Plan.source_map:type_name -> typhon.plan.v0.SourceMapEntry
+	14, // 11: typhon.plan.v0.Capability.options:type_name -> typhon.plan.v0.Capability.OptionsEntry
+	0,  // 12: typhon.plan.v0.Step.opcode:type_name -> typhon.plan.v0.Opcode
+	7,  // 13: typhon.plan.v0.Template.segments:type_name -> typhon.plan.v0.TemplateSegment
 	14, // [14:14] is the sub-list for method output_type
 	14, // [14:14] is the sub-list for method input_type
 	14, // [14:14] is the sub-list for extension type_name
