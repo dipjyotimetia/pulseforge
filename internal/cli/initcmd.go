@@ -13,10 +13,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// defaultTarget is what `typhon demo-server` serves by default.
+// The starter scenario's default target is `typhon mock-server`'s shop API.
 const (
-	defaultDemoListen = "127.0.0.1:8088"
-	defaultTarget     = "http://" + defaultDemoListen + "/control/health"
+	defaultMockHost = "127.0.0.1:8080"
 )
 
 func newInit() *cobra.Command {
@@ -25,14 +24,18 @@ func newInit() *cobra.Command {
 		Use:   "init [dir]",
 		Short: "Write a starter scenario, allowlist, and gitignore",
 		Long: `Write a starter scenario.yaml, a .typhon/allow allowlist and a
-.gitignore. The scenario sends one GET per second to --target, by default
-the health endpoint of ` + "`typhon demo-server`" + ` on ` + defaultDemoListen + `.
+.gitignore. By default the scenario is a shopper journey (log in, list
+products, open one) against ` + "`typhon mock-server`" + ` on ` + defaultMockHost + `.
+With --target it sends one GET per second to that URL instead.
 Existing files are kept.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
 			if len(args) == 1 {
 				dir = args[0]
+			}
+			if target == "" {
+				return writeStarter(cmd.OutOrStdout(), dir, "", "127.0.0.1")
 			}
 			u, err := url.Parse(target)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
@@ -41,7 +44,7 @@ Existing files are kept.`,
 			return writeStarter(cmd.OutOrStdout(), dir, target, u.Hostname())
 		},
 	}
-	cmd.Flags().StringVar(&target, "target", defaultTarget, "URL the starter scenario requests (its host is allowlisted)")
+	cmd.Flags().StringVar(&target, "target", "", "URL the starter scenario requests once per second (its host is allowlisted); default: a journey against typhon mock-server")
 	return cmd
 }
 
@@ -74,8 +77,8 @@ func writeStarter(out io.Writer, dir, target, host string) error {
 	if dir != "." {
 		fmt.Fprintf(out, "  cd %s\n", dir)
 	}
-	if target == defaultTarget {
-		fmt.Fprintf(out, "  typhon demo-server &        # a local target on %s; or rerun init with --target URL\n", defaultDemoListen)
+	if target == "" {
+		fmt.Fprintf(out, "  typhon mock-server &        # a local shop API on %s; or rerun init with --target URL\n", defaultMockHost)
 	}
 	fmt.Fprintln(out, "  typhon run scenario.yaml --html report.html")
 	return nil
@@ -98,30 +101,70 @@ func writeIfMissing(path, data string) (bool, error) {
 }
 
 func starterScenario(target, host string) string {
+	if target == "" {
+		return starterJourney
+	}
 	r := strings.NewReplacer("{{TARGET}}", yamlQuote(target), "{{HOST}}", yamlQuote(host))
-	return r.Replace(`name: starter
-seed: 1
+	return r.Replace(`# One GET per second for 30 seconds. Guide: https://github.com/dipjyotimetia/typhon/blob/main/docs/guide.md
+name: starter
 hardEnd: 30s
 allowHosts: [{{HOST}}]
 scenarios:
   - name: ping
     workload: constant:1/s
-    overload: Drop
-    slots: 1
-    inFlight: 4
     steps:
       - name: get
         op: http
         kind: get
         url: {{TARGET}}
         timeout: 2s
-      - end: true
-metrics:
-  - {scenario: ping, step: get, measure: latency_nano}
 thresholds:
-  - {metric: 0, statistic: p99, comparison: lte, limit: 5s}
+  - {step: ping/get, p99: "<1s"}
+  - {step: ping/get, error_rate: "<1%"}
 `)
 }
+
+// starterJourney logs in to typhon mock-server's shop API, keeps the token
+// and browses with it: captures, named variables, data and checks in a few
+// lines.
+const starterJourney = `# A shopper journey against ` + "`typhon mock-server`" + ` (start it first).
+# Guide: https://github.com/dipjyotimetia/typhon/blob/main/docs/guide.md
+name: starter
+hardEnd: 30s
+allowHosts: ["127.0.0.1"]
+dataSources:
+  # One number per journey, as {{n}}: user names and product ids.
+  - {location: "range:1-1000", format: generator, selection: sequential}
+scenarios:
+  - name: shop
+    workload: constant:5/s          # open loop: 5 new journeys per second
+    steps:
+      - name: login
+        op: http
+        kind: post
+        url: http://127.0.0.1:8080/api/login
+        json: {user: "u{{n}}"}
+        captures:
+          - {type: json_pointer, rule: /token, as: token}
+      - name: products
+        op: http
+        kind: get
+        url: http://127.0.0.1:8080/api/products
+        headers: {Authorization: "Bearer {{token}}"}
+      - pause: 100ms-300ms
+      - name: product
+        op: http
+        kind: get
+        url: http://127.0.0.1:8080/api/products/{{n}}
+        headers: {Authorization: "Bearer {{token}}"}
+        checks:
+          - {name: got_token, expr: 'token.startsWith("tok_")'}
+thresholds:
+  - {step: shop/login, p99: "<500ms"}
+  - {step: shop/product, p95: "<500ms"}
+  - {step: shop/product, error_rate: "<1%"}
+  - {metric: checks, statistic: rate, comparison: gte, limit: 99%}
+`
 
 // yamlQuote writes s as a double-quoted YAML string.
 func yamlQuote(s string) string {

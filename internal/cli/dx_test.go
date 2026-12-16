@@ -82,18 +82,18 @@ func dxTarget(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// C9: init reports a kept file as kept, and the starter threshold reads 5s.
+// C9: init reports a kept file as kept; a --target starter judges that URL.
 func TestInitKeepsAndTargets(t *testing.T) {
 	dir := t.TempDir()
 	out, _, code := dxRun(t, nil, "init", dir, "--target", "http://127.0.0.1:9/health")
 	if code != 0 || !strings.Contains(out, "wrote "+filepath.Join(dir, "scenario.yaml")) || !strings.Contains(out, "typhon run scenario.yaml") {
 		t.Fatalf("init: %d\n%s", code, out)
 	}
-	if strings.Contains(out, "demo-server") {
-		t.Errorf("with --target the demo server is not needed:\n%s", out)
+	if strings.Contains(out, "mock-server") {
+		t.Errorf("with --target the mock server is not needed:\n%s", out)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "scenario.yaml"))
-	for _, want := range []string{`url: "http://127.0.0.1:9/health"`, `allowHosts: ["127.0.0.1"]`, "limit: 5s"} {
+	for _, want := range []string{`url: "http://127.0.0.1:9/health"`, `allowHosts: ["127.0.0.1"]`, `{step: ping/get, p99: "<1s"}`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("starter lacks %q:\n%s", want, raw)
 		}
@@ -105,8 +105,15 @@ func TestInitKeepsAndTargets(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "kept existing "+filepath.Join(dir, "scenario.yaml")) || strings.Contains(out, "wrote") {
 		t.Fatalf("second init: %d\n%s", code, out)
 	}
-	if !strings.Contains(out, "demo-server") {
-		t.Errorf("default target needs the demo server hint:\n%s", out)
+	if !strings.Contains(out, "mock-server") {
+		t.Errorf("default target needs the mock server hint:\n%s", out)
+	}
+	fresh := t.TempDir()
+	if _, _, code := dxRun(t, nil, "init", fresh); code != 0 {
+		t.Fatal("default init failed")
+	}
+	if _, e, code := dxRun(t, nil, "validate", filepath.Join(fresh, "scenario.yaml")); code != 0 {
+		t.Fatalf("default starter does not validate: %s", e)
 	}
 	if _, _, code := dxRun(t, nil, "init", dir, "--target", "ftp://x"); code != 3 {
 		t.Fatal("non-http target accepted")
@@ -264,7 +271,7 @@ func TestCapacityCommand(t *testing.T) {
 	if len(entries) != 3 {
 		t.Fatalf("want one evidence dir per probe, got %d", len(entries))
 	}
-	if _, e, code := dxRun(t, nil, "capacity", scenario, "--high", "50000", "--window", "1s", "--out", filepath.Join(dir, "cap2")); code != 3 || !strings.Contains(e, "--allow-high-load") {
+	if _, e, code := dxRun(t, nil, "capacity", scenario, "--high", "5000000", "--window", "1s", "--out", filepath.Join(dir, "cap2")); code != 3 || !strings.Contains(e, "--allow-high-load") {
 		t.Fatalf("high load guard: %d %s", code, e)
 	}
 }
