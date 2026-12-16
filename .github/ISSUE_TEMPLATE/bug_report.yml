@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in Typhon does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For a security problem, use
+        [private vulnerability reporting](https://github.com/dipjyotimetia/typhon/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Scenario
+      description: The smallest scenario YAML that shows the problem. Remove hosts and secrets you cannot share.
+      render: yaml
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The terminal output, and `summary.json` from the evidence directory if the verdict looks wrong.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Typhon version
+      description: The output of `typhon version`.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and architecture, and whether this was `run`, `local`, controller and workers, or Kubernetes.

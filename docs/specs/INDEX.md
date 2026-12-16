@@ -1,5 +1,9 @@
 # Specification index
 
+> **Design history.** These specs record how Typhon was first designed and
+> built. They are kept for context; contributors do not need to follow them.
+> Current behaviour is in the [user guide](../guide.md).
+
 Thirty-four specs across six milestones. SPEC-22 through SPEC-34 are detailed for implementation.
 
 | Spec | Title | Milestone | Depends on | Decisions |

@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest a capability or an improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to test or measure, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How it could look in a scenario or on the command line. Mention how k6, Locust or JMeter handle it if that helps.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds you tried
