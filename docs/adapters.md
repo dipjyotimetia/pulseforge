@@ -1,7 +1,6 @@
 # Adapters for any database, cloud SDK or protocol
 
-typhon runs HTTP, gRPC, WebSocket, Kafka, Pub/Sub and Temporal in
-process. Everything else (a database, a cloud service's SDK, a message bus,
+typhon runs HTTP, gRPC, WebSocket and Kafka in process. Everything else (a database, a cloud service's SDK, a message bus,
 a proprietary protocol) is an **adapter you declare in the scenario**: a
 sidecar process, written in any language, that speaks the
 [adapter.v0 contract](../contracts/adapter/v0/adapter.proto). The engine
@@ -11,6 +10,29 @@ thresholds, in local and distributed runs alike.
 
 Nothing in typhon changes to add one. The engine knows an adapter only
 by its name in the plan and the kinds its `Describe` offers.
+
+## Adapters in this repository
+
+| Adapter | Kinds | Build | Options |
+| --- | --- | --- | --- |
+| [Pub/Sub](../extensions/pubsub) | publish, pull | `go build ./extensions/pubsub/cmd/typhon-pubsub` | `project`; `emulator` (host:port) or `endpoint`; `token` (a `secret://` reference), else the GCE/GKE metadata server |
+| [Temporal](../extensions/temporal) | start_workflow, signal, query | `go build ./extensions/temporal/cmd/typhon-temporal` | `http` (the frontend HTTP API), `namespace`, `task_queue`, `api_key` (a `secret://` reference) |
+| [SQL](../extensions/sql-adapter) | query, exec, tx | its own Go module: `cd extensions/sql-adapter && go build` | `driver` (spanner, pgx, mysql), `dsn` |
+| [Echo](../examples/echo-adapter) | echo | Go, Python and TypeScript examples | none |
+
+`make adapters` builds Pub/Sub and Temporal into `bin/`. Without its
+backend option (`project`, `http`), a `--lab` run gets an in-memory
+stand-in and a warning; any other run stops before load. The backend's host
+must be allowlisted like any target. For example:
+
+<!-- fragment -->
+```yaml
+adapters:
+  pubsub:
+    sidecar: {command: [./bin/typhon-pubsub]}
+    kinds: [publish, pull]
+    options: {project: my-project, token: 'secret://env/PUBSUB_TOKEN'}
+```
 
 ## Declaring an adapter
 

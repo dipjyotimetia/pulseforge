@@ -299,13 +299,16 @@ start time. Named checks store counts in `checks.<name>.total` and successes in
 | `grpcstream` | bidi | gRPC streams: `mode: bidi` (default), `server` (read until the server ends) or `client` |
 | `websocket` | websocket, ws_connect, ws_send, ws_receive, ws_close | WebSocket: one-shot, or a connection kept for the journey |
 | `kafka` | produce, consume | Kafka, run in-process. Brokers from `adapters.kafka.brokers` or `TYPHON_KAFKA_BROKERS` |
-| `pubsub` | publish, pull | Google Cloud Pub/Sub when `TYPHON_PUBSUB_PROJECT` is set (`PUBSUB_EMULATOR_HOST` for the emulator, `TYPHON_PUBSUB_TOKEN` or the GCE/GKE metadata server for credentials). `group` is the subscription ID. |
-| `temporal` | start_workflow, signal, query | A real cluster's HTTP API when `TYPHON_TEMPORAL_HTTP` is set (with `TYPHON_TEMPORAL_NAMESPACE`, `TYPHON_TEMPORAL_TASK_QUEUE`, `TYPHON_TEMPORAL_API_KEY`) |
 
-The Pub/Sub, Temporal and Kafka hosts must be in `allowHosts` like any
-target. A plan that uses Kafka, Pub/Sub or Temporal without a real service
-configured stops with exit 3 before any load; with `--lab` it uses an
-in-memory stand-in instead and prints a warning.
+Google Cloud Pub/Sub (publish, pull) and Temporal (start_workflow, signal,
+query) are sidecar adapters in `extensions/`, not part of the core binary:
+build them with `make adapters` and declare them under `adapters:`, as
+[adapters.md](adapters.md#adapters-in-this-repository) shows. For Pub/Sub,
+`group` is the subscription ID.
+
+The Kafka host must be in `allowHosts` like any target. A plan that uses
+Kafka without brokers configured stops with exit 3 before any load; with
+`--lab` it uses an in-memory stand-in instead and prints a warning.
 
 Fields beyond `url`, `headers` and `body` go in `payload`. String values
 are templates like `url`:
@@ -730,8 +733,8 @@ typhon worker --controller 10.0.0.5:9090 --token '<join token>' --subject <uniqu
 The printed line is shell-quoted (the join token contains `|`), so paste it
 as is and replace only `<unique name>`.
 
-`worker` takes `--lab` like `run`: in-memory stand-ins for Kafka, Pub/Sub
-and Temporal when no real service is configured. `local --lab` passes it to
+`worker` takes `--lab` like `run`: in-memory stand-ins for Kafka (and the
+Pub/Sub and Temporal sidecars) when no real service is configured. `local --lab` passes it to
 every worker process. A plan with a sidecar adapter (see
 [adapters.md](adapters.md)) needs the adapter binary and `adapters.lock` on
 every worker machine too.

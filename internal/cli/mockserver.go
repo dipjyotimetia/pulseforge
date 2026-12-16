@@ -37,8 +37,10 @@ for demos and for checking what Typhon reports against the truth:
   gRPC (--grpc, default :50051): typhon.refserver.v0.Echo/Echo (unary,
     with server reflection) and typhon.stream.v0.Echo/Talk (bidi, the
     grpcstream adapter's default method)
-  Pub/Sub REST (--pubsub, default :8085): set PUBSUB_EMULATOR_HOST to it
-  Temporal HTTP API (--temporal, default :7243): set TYPHON_TEMPORAL_HTTP
+  Pub/Sub REST (--pubsub, default :8085): the typhon-pubsub sidecar's
+    emulator option
+  Temporal HTTP API (--temporal, default :7243): the typhon-temporal
+    sidecar's http option
 
 --config reads a YAML or JSON file over the defaults (see --print-config):
 per-endpoint latency (fixed, uniform, or lognormal by median and p99),

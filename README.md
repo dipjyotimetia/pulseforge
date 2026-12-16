@@ -1,8 +1,8 @@
 # Typhon
 
-Typhon is a load and journey testing tool for HTTP, gRPC, WebSocket,
-Kafka, Google Cloud Pub/Sub and Temporal. You describe a test in YAML, run it
-from one binary on a laptop, across processes, across machines or on
+Typhon is a load and journey testing tool for HTTP, gRPC, WebSocket and
+Kafka, with Google Cloud Pub/Sub, Temporal and SQL databases as sidecar
+adapters. You describe a test in YAML, run it from one binary on a laptop, across processes, across machines or on
 Kubernetes, and get one verdict you can trust in CI: did the service meet its
 objectives, and did the load generator actually offer the load it claims.
 
@@ -59,7 +59,7 @@ you whether that number can be believed, and keeps the evidence.
 | | Typhon | k6 | JMeter | Locust |
 | --- | --- | --- | --- | --- |
 | Test definition | YAML compiled to a plan with a digest; Go builder | JavaScript | XML, usually edited in a GUI | Python |
-| Built-in protocols | HTTP/1.1 and 2, gRPC unary and streaming, WebSocket, Kafka, Pub/Sub, Temporal; anything else as a sidecar in any language | HTTP, WebSocket, gRPC; more through extensions | Many, through samplers and plugins | HTTP; others by writing Python clients |
+| Built-in protocols | HTTP/1.1 and 2, gRPC unary and streaming, WebSocket, Kafka; Pub/Sub, Temporal and SQL as bundled sidecars; anything else as a sidecar in any language | HTTP, WebSocket, gRPC; more through extensions | Many, through samplers and plugins | HTTP; others by writing Python clients |
 | Distributed | Built in: `local --processes`, controller and workers, rendered Kubernetes Jobs | Through a Kubernetes operator or a hosted service | Controller and remote engines | Master and workers |
 | Run result | Pass, fail or **invalid**, with the reasons, SLO error budgets and burn rate, and a sealed evidence bundle | Thresholds pass or fail | Assertions and listeners | Statistics and CSV |
 

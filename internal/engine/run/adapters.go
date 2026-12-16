@@ -31,8 +31,8 @@ const (
 
 // planKinds returns the kinds the plan's op and stream steps use on the
 // built-in adapters. Ops on a declared (sidecar) adapter are left out: their
-// kind names are the sidecar's own, and a sidecar's "query" or "publish"
-// must not start the Temporal or Pub/Sub backend.
+// kind names are the sidecar's own, and a sidecar's "produce" or "query"
+// must not start Kafka or be refused as a moved kind.
 func planKinds(plan *planv0.Plan) map[string]bool {
 	out := map[string]bool{}
 	caps := plan.GetCapabilities()

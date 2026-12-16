@@ -94,14 +94,11 @@ func TestGCPBackendThroughAdapter(t *testing.T) {
 	}
 }
 
-func TestPubSubFromEnv(t *testing.T) {
-	t.Setenv(EnvProject, "")
-	if b, err := FromEnv(); b != nil || err != nil {
+func TestPubSubFromConfig(t *testing.T) {
+	if b, err := FromConfig(nil, nil); b != nil || err != nil {
 		t.Fatalf("unset: %v %v", b, err)
 	}
-	t.Setenv(EnvProject, "p1")
-	t.Setenv(EnvEmulator, "localhost:8085")
-	b, err := FromEnv()
+	b, err := FromConfig(map[string]string{"project": "p1", "emulator": "localhost:8085"}, nil)
 	if err != nil || b.Endpoint != "http://localhost:8085" || b.Token != nil || b.Host() != "localhost" {
 		t.Fatalf("emulator %+v %v", b, err)
 	}

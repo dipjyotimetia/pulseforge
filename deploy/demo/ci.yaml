@@ -21,4 +21,3 @@ services:
       - --out=/home/nonroot/evidence
       - --force
       - --html=/home/nonroot/report.html
-      - --allow-high-load

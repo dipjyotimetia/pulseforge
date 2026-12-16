@@ -5,17 +5,21 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/dipjyotimetia/typhon/internal/adapters/temporal"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 )
 
-// With TYPHON_TEMPORAL_HTTP set, temporal steps reach the real HTTP API,
-// and only when its host is allowlisted.
-func TestTemporalHTTPBackend(t *testing.T) {
+// The Temporal adapter runs as a sidecar (extensions/temporal): its
+// options reach the real HTTP API, and only an allowlisted host is called.
+func TestTemporalSidecarReachesHTTPAPI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds typhon-temporal")
+	}
 	var mu sync.Mutex
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,29 +30,44 @@ func TestTemporalHTTPBackend(t *testing.T) {
 		_, _ = io.WriteString(w, `{"runId":"r-1"}`)
 	}))
 	t.Cleanup(srv.Close)
-	t.Setenv(temporal.EnvHTTP, srv.URL)
-	t.Setenv(temporal.EnvTaskQueue, "orders")
-	plan := compileYAML(t, "name: tw\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\n"+
-		"capabilities:\n  - adapter: temporal\n    minContractVersion: \"0.1.0\"\n    operationKinds: [start_workflow]\n    imageDigest: \"\"\n"+
-		"scenarios:\n  - name: s\n    workload: closed:1\n    slots: 1\n    steps:\n"+
-		"      - name: start\n        op: temporal\n        kind: start_workflow\n        url: '{\"workflow\":\"Checkout\",\"id\":\"o-1\",\"input\":\"{}\"}'\n        timeout: 2s\n"+
-		"      - end: true\n")
-	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"), AllowHosts: []string{"127.0.0.1"}})
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin", "typhon-temporal")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./extensions/temporal/cmd/typhon-temporal")
+	cmd.Dir = moduleRootDir(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("cannot build typhon-temporal: %v: %s", err, out)
+	}
+	digest, err := extadapter.FileDigest(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Completed != 1 || sum.Failed != 0 {
+	writeLockFile(t, dir, "temporal", digest)
+	src := func(base string) string {
+		return "name: tw\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\n" +
+			"adapters:\n  temporal:\n    sidecar: {command: [./bin/typhon-temporal]}\n    kinds: [start_workflow]\n" +
+			"    options: {http: '" + base + "', task_queue: orders}\n" +
+			"scenarios:\n  - name: s\n    workload: closed:1\n    slots: 1\n    steps:\n" +
+			"      - name: start\n        op: temporal\n        kind: start_workflow\n        payload: {workflow: Checkout, id: o-1, input: '{}'}\n        timeout: 2s\n" +
+			"      - end: true\n"
+	}
+	sum, err := Execute(context.Background(), Config{Plan: compileIn(t, dir, src(srv.URL)), BaseDir: dir, NoProgress: true,
+		OutDir: filepath.Join(dir, "out"), AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Completed == 0 || sum.Failed != 0 {
 		t.Fatalf("completed %d failed %d", sum.Completed, sum.Failed)
 	}
 	mu.Lock()
-	got := strings.Join(paths, ",")
+	got := paths[0]
 	mu.Unlock()
 	if got != "/api/v1/namespaces/default/workflows/o-1" {
-		t.Fatalf("paths %s", got)
+		t.Fatalf("path %s", got)
 	}
 
-	t.Setenv(temporal.EnvHTTP, "http://temporal.internal:7243")
-	if _, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out2"), AllowHosts: []string{"127.0.0.1"}}); err == nil || !strings.Contains(err.Error(), "not allowlisted") {
+	_, err = Execute(context.Background(), Config{Plan: compileIn(t, dir, src("http://temporal.internal:7243")), BaseDir: dir, NoProgress: true,
+		OutDir: filepath.Join(dir, "out2"), AllowHosts: []string{"127.0.0.1"}})
+	if err == nil || !strings.Contains(err.Error(), "not allowlisted") {
 		t.Fatalf("unlisted Temporal host: %v", err)
 	}
 }

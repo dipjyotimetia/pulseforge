@@ -748,7 +748,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .typhon/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")
-	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
+	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
 	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")

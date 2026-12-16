@@ -144,19 +144,15 @@ func TestMustJSON(t *testing.T) {
 	}
 }
 
-func TestFromEnvCredentials(t *testing.T) {
-	t.Setenv(EnvProject, "p1")
-	t.Setenv(EnvEmulator, "")
-	t.Setenv(EnvToken, "static")
-	b, err := FromEnv()
+func TestFromConfigCredentials(t *testing.T) {
+	b, err := FromConfig(map[string]string{"project": "p1"}, map[string]string{"token": "static"})
 	if err != nil || b.Endpoint != "https://pubsub.googleapis.com" {
 		t.Fatalf("token: %+v %v", b, err)
 	}
 	if tok, err := b.Token(t.Context()); err != nil || tok != "static" {
 		t.Fatalf("Token = %q, %v", tok, err)
 	}
-	t.Setenv(EnvToken, "")
-	b, err = FromEnv()
+	b, err = FromConfig(map[string]string{"project": "p1"}, nil)
 	if err != nil || b.Token == nil {
 		t.Fatalf("metadata: %+v %v", b, err)
 	}

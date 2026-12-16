@@ -10,17 +10,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
-
-	"github.com/dipjyotimetia/typhon/internal/envvar"
 )
 
 // GCPBackend publishes and pulls with the Google Cloud Pub/Sub REST API, or
-// the Pub/Sub emulator when PUBSUB_EMULATOR_HOST is set. A step's topic is
+// the Pub/Sub emulator when the emulator option is set. A step's topic is
 // the topic ID; for pull, group is the subscription ID. Pulled messages are
 // acknowledged straight away.
 type GCPBackend struct {
@@ -34,19 +31,15 @@ type GCPBackend struct {
 	HTTP  *http.Client
 }
 
-// Environment variables read by FromEnv.
-const (
-	EnvProject  = "TYPHON_PUBSUB_PROJECT"
-	EnvToken    = "TYPHON_PUBSUB_TOKEN"
-	EnvEmulator = "PUBSUB_EMULATOR_HOST"
-)
-
-// FromEnv returns a GCPBackend when TYPHON_PUBSUB_PROJECT is set, and nil
-// otherwise (the adapter then keeps its in-memory broker). Credentials, in
-// order: none for the emulator, TYPHON_PUBSUB_TOKEN, then the GCE/GKE
-// metadata server (workload identity).
-func FromEnv() (*GCPBackend, error) {
-	project := strings.TrimSpace(envvar.Get(EnvProject))
+// FromConfig returns a GCPBackend for the adapter options, and nil when
+// project is not set (the adapter then keeps its in-memory broker).
+// Options: project, emulator (host:port of the Pub/Sub emulator; no
+// credentials are sent), endpoint (API root, default
+// https://pubsub.googleapis.com). Credentials, in order: none for the
+// emulator, the token option (usually a secret:// reference), then the
+// GCE/GKE metadata server (workload identity).
+func FromConfig(config, secrets map[string]string) (*GCPBackend, error) {
+	project := strings.TrimSpace(config["project"])
 	if project == "" {
 		return nil, nil
 	}
@@ -55,11 +48,22 @@ func FromEnv() (*GCPBackend, error) {
 		Endpoint: "https://pubsub.googleapis.com",
 		HTTP:     &http.Client{Timeout: 60 * time.Second},
 	}
-	if host := strings.TrimSpace(os.Getenv(EnvEmulator)); host != "" {
+	if host := strings.TrimSpace(config["emulator"]); host != "" {
 		b.Endpoint = "http://" + host
 		return b, nil
 	}
-	if tok := strings.TrimSpace(envvar.Get(EnvToken)); tok != "" {
+	if ep := strings.TrimRight(strings.TrimSpace(config["endpoint"]), "/"); ep != "" {
+		u, err := url.Parse(ep)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, errors.New("pubsub: endpoint must be an http(s) URL")
+		}
+		b.Endpoint = ep
+	}
+	tok := strings.TrimSpace(secrets["token"])
+	if tok == "" {
+		tok = strings.TrimSpace(config["token"])
+	}
+	if tok != "" {
 		b.Token = func(context.Context) (string, error) { return tok, nil }
 		return b, nil
 	}
@@ -250,7 +254,7 @@ func fetchMetadataToken(ctx context.Context, hc *http.Client, endpoint string) (
 	req.Header.Set("Metadata-Flavor", "Google")
 	res, err := hc.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("metadata server: %w (set %s outside GCP)", err, EnvToken)
+		return "", 0, fmt.Errorf("metadata server: %w (set the token option outside GCP)", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {

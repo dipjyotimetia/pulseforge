@@ -92,9 +92,9 @@ type runner struct {
 	timeline
 	tally
 
-	live      *liveWindow
+	live *liveWindow
 	// abortOn holds the plan's abortOnFail thresholds, nil without any.
-	abortOn *planv0.Plan
+	abortOn   *planv0.Plan
 	scenNames []string
 	// active counts journeys in progress per scenario.
 	active []atomic.Int64
@@ -308,7 +308,7 @@ func (r *runner) lane(i int) *record.Recorder {
 
 // adapterNames are the in-process adapters every run registers, in the
 // order their ports are looked up.
-var adapterNames = []string{"http", "grpc", "grpcstream", "websocket", "pubsub", "temporal", "driver"}
+var adapterNames = []string{"http", "grpc", "grpcstream", "websocket", "driver"}
 
 // startAdapters registers the adapters on an in-process host, starts Kafka
 // when the plan produces or consumes, prepares every adapter with the
@@ -333,12 +333,9 @@ func (r *runner) startAdapters() error {
 	h.Register("grpcstream", grpcstream.New())
 	h.Register("websocket", ws.New())
 	kinds := planKinds(cfg.Plan)
-	ps, tc, err := realBackends(r.allow, kinds, cfg.Lab, cfg.Status)
-	if err != nil {
+	if err := refuseMovedKinds(kinds); err != nil {
 		return err
 	}
-	h.Register("pubsub", ps)
-	h.Register("temporal", tc)
 	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
 		return "", errors.New("driver: no step handler configured")
 	}))
@@ -422,25 +419,19 @@ func (r *runner) startAdapters() error {
 // default, the rest by kind. kafka may be nil when the plan uses none.
 func newMarkingPort(runID string, ports map[string]port.AdapterPort, kafka port.AdapterPort) *markingPort {
 	stream, wsPort := ports["grpcstream"], ports["websocket"]
-	pubsubPort, temporalPort := ports["pubsub"], ports["temporal"]
 	m := &markingPort{
 		inner: ports["http"],
 		grpc:  ports["grpc"],
 		runID: runID,
 		nonce: newNonce(),
 		byKind: map[string]port.AdapterPort{
-			"bidi":           stream,
-			"websocket":      wsPort,
-			"ws_connect":     wsPort,
-			"ws_send":        wsPort,
-			"ws_receive":     wsPort,
-			"ws_close":       wsPort,
-			"publish":        pubsubPort,
-			"pull":           pubsubPort,
-			"start_workflow": temporalPort,
-			"signal":         temporalPort,
-			"query":          temporalPort,
-			"step":           ports["driver"],
+			"bidi":       stream,
+			"websocket":  wsPort,
+			"ws_connect": wsPort,
+			"ws_send":    wsPort,
+			"ws_receive": wsPort,
+			"ws_close":   wsPort,
+			"step":       ports["driver"],
 		},
 	}
 	if kafka != nil {

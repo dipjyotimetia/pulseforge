@@ -33,7 +33,7 @@ flowchart LR
 | Interpreter | `internal/engine/interp` | Opcode VM over the Plan's step table, FORK/JOIN, captures |
 | Correlator | `internal/engine/correlator` | Match async events to open `AWAIT` handles via capture keys |
 | Adapter host | `internal/engine/host` | Sessions, credits, Execute/Subscribe framing |
-| Built-in adapters | `internal/adapters/http`, `internal/adapters/grpc`, `internal/adapters/grpcstream`, `internal/adapters/ws`, `internal/adapters/pubsub`, `internal/adapters/temporal`, `internal/adapters/driver` | In-process shims implementing the Adapter contract |
+| Built-in adapters | `internal/adapters/http`, `internal/adapters/grpc`, `internal/adapters/grpcstream`, `internal/adapters/ws`, `internal/adapters/driver` | In-process shims implementing the Adapter contract. Pub/Sub and Temporal are sidecars in `extensions/` |
 | Sidecar adapters | `internal/adapters/kafka`, user binaries | gRPC over a Unix socket ([ADR-003](adr/ADR-003.md)). `run` serves the Kafka adapter in-process on a private socket; `cmd/kafka-adapter` is the same adapter as a separate binary |
 | Recorder | `internal/engine/record` | Timestamps, HDR histograms, validity counters |
 | Live metrics | `internal/engine/export`, `internal/engine/otel` | Prometheus `/metrics` and remote-write, OTLP metrics and traces ([observability.md](observability.md)) |
@@ -288,7 +288,7 @@ typhon/
     extadapter/            # sidecar adapters a plan declares, adapters.lock
     engine/{run,scheduler,interp,host,record,bundle,verdict,correlator,data,slo,
             export,otel,opmeta,port,report,summary}/
-    adapters/{http,grpc,grpcstream,ws,kafka,pubsub,temporal,driver,
+    adapters/{http,grpc,grpcstream,ws,kafka,driver,
               httpobs,grpcobs}/
     capacity/ history/ importer/ mcp/ mockserver/ refserver/
     canonical/ cel/ evidence/ logging/ netguard/ tlsconf/
@@ -296,6 +296,8 @@ typhon/
   conformance/{plan,adapter,evidence}/   # contract conformance suites
   examples/echo-adapter/{go,python}/  # reference sidecar adapters
   extensions/sql-adapter/          # database/sql adapter (Spanner, PostgreSQL, MySQL), own module
+  extensions/{pubsub,temporal}/    # Pub/Sub and Temporal sidecars (typhon-pubsub, typhon-temporal)
+  extensions/sidecar/              # serves an in-process style adapter as a sidecar
   bench/{accuracy,compare,recorder}/     # accuracy harness, black-box comparisons
   deploy/{demo,grafana,prometheus,k8s}/  # demo stack, dashboard, alert rules
   docs/{adr,specs}/

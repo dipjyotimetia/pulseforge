@@ -722,7 +722,7 @@ func (b *builder) adapterID(name string, at *yNode, field string) (uint32, bool)
 		if name == "http" {
 			return 0, true
 		}
-		b.diagf(at, "PF009", field, "unknown adapter %q", name)
+		b.diagf(at, "PF009", field, "unknown adapter %q%s", name, movedHint(name))
 		return 0, false
 	}
 	for i, c := range b.plan.Capabilities {
@@ -730,8 +730,18 @@ func (b *builder) adapterID(name string, at *yNode, field string) (uint32, bool)
 			return uint32(i), true
 		}
 	}
-	b.diagf(at, "PF009", field, "unknown adapter %q", name)
+	b.diagf(at, "PF009", field, "unknown adapter %q%s", name, movedHint(name))
 	return 0, false
+}
+
+// movedHint points a plan written for the adapters that left the engine at
+// their sidecars.
+func movedHint(name string) string {
+	switch name {
+	case "pubsub", "temporal":
+		return fmt.Sprintf(" (%s is now a sidecar: declare adapters.%s.sidecar with the typhon-%s command from extensions/%s)", name, name, name, name)
+	}
+	return ""
 }
 
 var stepVerbs = map[string]bool{

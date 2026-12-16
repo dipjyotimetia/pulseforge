@@ -2,13 +2,16 @@ package mockserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/dipjyotimetia/typhon/internal/cli"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 	"github.com/dipjyotimetia/typhon/internal/mockserver"
 )
 
@@ -54,8 +57,15 @@ capabilities:
   - adapter: http
   - adapter: websocket
   - adapter: grpc
-  - adapter: pubsub
-  - adapter: temporal
+adapters:
+  pubsub:
+    sidecar: {command: [./bin/typhon-pubsub]}
+    kinds: [publish, pull]
+    options: {project: p, emulator: "%[3]s"}
+  temporal:
+    sidecar: {command: [./bin/typhon-temporal]}
+    kinds: [start_workflow, signal, query]
+    options: {http: "http://%[4]s", task_queue: q}
 dataSources:
   - {location: "range:1-100000", format: generator, selection: sequential}
 scenarios:
@@ -90,15 +100,12 @@ scenarios:
       - {name: publish, op: pubsub, kind: publish, payload: {topic: orders}, body: 'o{{0}}', timeout: 2s}
       - {name: start, op: temporal, kind: start_workflow, payload: {workflow: W, id: "w{{0}}"}, timeout: 2s}
       - end: true
-`, srv.HTTPAddr, srv.GRPCAddr)
+`, srv.HTTPAddr, srv.GRPCAddr, srv.PubSubAddr, srv.TemporalAddr)
 	path := filepath.Join(dir, "plan.yaml")
 	if err := os.WriteFile(path, []byte(plan), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TYPHON_PUBSUB_PROJECT", "p")
-	t.Setenv("PUBSUB_EMULATOR_HOST", srv.PubSubAddr)
-	t.Setenv("TYPHON_TEMPORAL_HTTP", "http://"+srv.TemporalAddr)
-	t.Setenv("TYPHON_TEMPORAL_TASK_QUEUE", "q")
+	buildSidecars(t, dir)
 	out := filepath.Join(dir, "evidence")
 	// Exit 1: checkout fails 10% of the time on purpose. The mock server
 	// shares this process, so on a busy machine the scheduler-lag gate can
@@ -153,5 +160,36 @@ scenarios:
 	// The configured service time is a floor for what the client sees.
 	if l := sum.Metrics["shop.login.latency_nano"]; l.P50MS < 20 {
 		t.Errorf("login p50 %vms under the fixed 20ms service time", l.P50MS)
+	}
+}
+
+// buildSidecars builds the Pub/Sub and Temporal sidecars into dir/bin and
+// pins them in dir/adapters.lock, as a user would with typhon adapters add.
+func buildSidecars(t *testing.T, dir string) {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock extadapter.Lock
+	for _, name := range []string{"pubsub", "temporal"} {
+		bin := filepath.Join(dir, "bin", "typhon-"+name)
+		cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./extensions/"+name+"/cmd/typhon-"+name)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build typhon-%s: %v: %s", name, err, out)
+		}
+		digest, err := extadapter.FileDigest(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock.Adapters = append(lock.Adapters, extadapter.LockEntry{Name: name, Digest: digest})
+	}
+	raw, err := json.Marshal(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, extadapter.LockFile), raw, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

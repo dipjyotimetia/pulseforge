@@ -94,13 +94,15 @@ docker compose -f deploy/demo/docker-compose.yaml restart loadgen
   endpoint takes `fixed`, `uniform` (`min`, `max`) or `lognormal` (`median`,
   `p99`) service times, `errorRate` and `errorStatus`.
 - Load: edit [plans/shop.yaml](plans/shop.yaml) (rates, users, duration) and
-  restart `loadgen`.
+  `docker compose -f deploy/demo/docker-compose.yaml up -d --build loadgen`.
+  The plan is built into the demo image (`--target demo`), next to the
+  Pub/Sub and Temporal sidecars and an `adapters.lock` that pins them.
 - Run from the host instead: the mocks publish their ports (8080 HTTP and
   WebSocket, 50051 gRPC, 8085 Pub/Sub, 7243 Temporal) and Kafka listens on
-  `localhost:29092`. Point a copy of the plan at `localhost`, set
-  `TYPHON_PUBSUB_PROJECT=demo PUBSUB_EMULATOR_HOST=localhost:8085
-  TYPHON_TEMPORAL_HTTP=http://localhost:7243
-  TYPHON_TEMPORAL_TASK_QUEUE=fulfilment`, and run with
+  `localhost:29092`. Build the sidecars (`make adapters`), point a copy of
+  the plan at `localhost` (the pubsub `emulator` and temporal `http`
+  options too) and at `bin/typhon-pubsub` and `bin/typhon-temporal`, pin
+  them with `typhon adapters add`, and run with
   `--metrics-listen :9464 --otel-endpoint localhost:4318 --otel-insecure
   --otel-metrics=false`.
 - Without Docker: `typhon mock-server` runs the same mocks on the same

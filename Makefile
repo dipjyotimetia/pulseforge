@@ -1,4 +1,4 @@
-.PHONY: proto proto-check proto-python proto-lint test test-race conformance lint staticcheck vuln gate refserver
+.PHONY: proto proto-check proto-python proto-lint test test-race conformance lint staticcheck vuln gate refserver typhon adapters
 
 export PATH := $(PATH):$(shell go env GOPATH)/bin
 
@@ -56,6 +56,12 @@ refserver:
 
 typhon:
 	go build -o bin/typhon ./cmd/typhon
+
+# The sidecar adapters under extensions/ that are not in the core binary.
+# Pin them next to a plan with `typhon adapters add --lock`.
+adapters:
+	go build -o bin/typhon-pubsub ./extensions/pubsub/cmd/typhon-pubsub
+	go build -o bin/typhon-temporal ./extensions/temporal/cmd/typhon-temporal
 
 gate:
 	chmod +x prototypes/gate/run_gate.sh
