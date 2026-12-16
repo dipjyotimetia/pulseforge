@@ -132,3 +132,26 @@ func TestNameDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestMultipartEmbedsFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := "name: n\nhardEnd: 5s\nallowHosts: [api.test]\nscenarios:\n  - name: s\n    workload: constant:1/s\n    steps:\n      - name: up\n        op: http\n        kind: post\n        url: https://api.test/up\n        multipart:\n          title: x\n          doc: {file: a.txt, contentType: text/plain}\n"
+	plan, diags := compileText(t, dir, "s.yaml", doc)
+	if len(diags) > 0 {
+		t.Fatal(diags)
+	}
+	var lit strings.Builder
+	for _, sg := range plan.Templates[plan.Steps[0].TemplateId].Segments {
+		lit.Write(sg.GetLiteral())
+	}
+	if !strings.Contains(lit.String(), `"doc":{"filename":"a.txt","content_type":"text/plain","data":"aGk="}`) {
+		t.Fatalf("template = %s", lit.String())
+	}
+	_, diags = compileText(t, dir, "bad.yaml", strings.Replace(doc, "file: a.txt", "file: ../etc/passwd", 1))
+	if len(diags) == 0 {
+		t.Fatal("a path outside the scenario directory was accepted")
+	}
+}

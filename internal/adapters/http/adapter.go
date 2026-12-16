@@ -2,6 +2,7 @@ package httpadapter
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -10,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -17,6 +20,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +139,72 @@ type requestPayload struct {
 	// escapes substituted values inside its strings, so a slot holding a
 	// quote cannot break the document, which a templated body can.
 	JSON json.RawMessage `json:"json"`
+	// Multipart is a multipart/form-data body: text fields and file parts
+	// whose bytes the compiler embedded, base64-encoded.
+	Multipart map[string]multipartField `json:"multipart"`
+}
+
+// multipartField is one multipart/form-data field: Text, or a file part
+// with a filename, a content type and its bytes.
+type multipartField struct {
+	Text        string
+	File        bool
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
+// UnmarshalJSON reads "text" or {"filename":..,"content_type":..,"data":base64}.
+func (f *multipartField) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &f.Text); err == nil {
+		return nil
+	}
+	var part struct {
+		Filename    string `json:"filename"`
+		ContentType string `json:"content_type"`
+		Data        []byte `json:"data"`
+	}
+	if err := json.Unmarshal(b, &part); err != nil {
+		return fmt.Errorf("multipart field: want a string or a file part")
+	}
+	f.File, f.Filename, f.ContentType, f.Data = true, part.Filename, part.ContentType, part.Data
+	return nil
+}
+
+// encodeMultipart writes fields as a multipart/form-data body, names
+// sorted, and returns it with its Content-Type (which carries the
+// boundary).
+func encodeMultipart(fields map[string]multipartField) (string, string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	names := make([]string, 0, len(fields))
+	for k := range fields {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		f := fields[name]
+		if !f.File {
+			if err := w.WriteField(name, f.Text); err != nil {
+				return "", "", err
+			}
+			continue
+		}
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": name, "filename": f.Filename}))
+		h.Set("Content-Type", cmp.Or(f.ContentType, "application/octet-stream"))
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return "", "", err
+		}
+		if _, err := part.Write(f.Data); err != nil {
+			return "", "", err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return "", "", err
+	}
+	return buf.String(), w.FormDataContentType(), nil
 }
 
 // paramMap is a query or form mapping: each name takes one string or a
@@ -186,16 +256,29 @@ func withQuery(u *url.URL, q paramMap) {
 func (p *requestPayload) buildBody() error {
 	hasJSON := len(p.JSON) > 0 && string(p.JSON) != "null"
 	n := 0
-	for _, set := range []bool{p.Body != "", len(p.Form) > 0, hasJSON} {
+	for _, set := range []bool{p.Body != "", len(p.Form) > 0, hasJSON, len(p.Multipart) > 0} {
 		if set {
 			n++
 		}
 	}
 	if n > 1 {
-		return &policyError{msg: "body, form and json are exclusive"}
+		return &policyError{msg: "body, form, json and multipart are exclusive"}
 	}
 	ctype := ""
 	switch {
+	case len(p.Multipart) > 0:
+		body, mtype, err := encodeMultipart(p.Multipart)
+		if err != nil {
+			return &policyError{msg: "multipart: " + err.Error()}
+		}
+		// The boundary is in the Content-Type, so it always comes from
+		// here: a step's own Content-Type would not match the body.
+		for k := range p.Headers {
+			if strings.EqualFold(k, "Content-Type") {
+				delete(p.Headers, k)
+			}
+		}
+		p.Body, ctype = body, mtype
 	case len(p.Form) > 0:
 		p.Body, ctype = p.Form.encode(), "application/x-www-form-urlencoded"
 	case hasJSON:

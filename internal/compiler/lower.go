@@ -746,7 +746,7 @@ var opExtra = map[string]bool{
 	"kind": true, "url": true, "timeout": true, "captures": true,
 	"method": true, "headers": true, "body": true, "expectStatus": true,
 	"onError": true, "checks": true, "payload": true,
-	"query": true, "form": true, "json": true,
+	"query": true, "form": true, "json": true, "multipart": true,
 }
 
 // failClassOp is the failure class an op step records when its operation
@@ -907,7 +907,7 @@ func (b *builder) emitOp(n *yNode, field, name string, slots uint32) {
 	}
 	b.checkParamFields(n, opName, field)
 	if n.get("method") != nil || n.get("headers") != nil || n.get("body") != nil || n.get("expectStatus") != nil || n.get("payload") != nil ||
-		n.get("query") != nil || n.get("form") != nil || n.get("json") != nil {
+		n.get("query") != nil || n.get("form") != nil || n.get("json") != nil || n.get("multipart") != nil {
 		st.TemplateId = b.requestTemplate(n, url, slots, urlNode, field)
 	} else {
 		// A bare URL keeps its original one-template form, so plans that
@@ -985,6 +985,17 @@ func (b *builder) checkParamFields(n *yNode, opName, field string) {
 	}
 	if fn, bn := n.get("form"), n.get("body"); fn != nil && bn != nil {
 		b.diagf(fn, "PF009", field+".form", "form and body are exclusive: form builds the body")
+	}
+	if mn := n.get("multipart"); mn != nil {
+		f := field + ".multipart"
+		switch {
+		case opName != "http":
+			b.diagf(mn, "PF009", f, "multipart is for http ops")
+		case mn.kind != yMap || len(mn.keys) == 0:
+			b.diagf(mn, "PF009", f, "multipart must be a mapping of field name to a string or {file: PATH}")
+		case n.get("body") != nil || n.get("form") != nil || n.get("json") != nil:
+			b.diagf(mn, "PF009", f, "multipart, json, form and body are exclusive: each builds the body")
+		}
 	}
 	if jn := n.get("json"); jn != nil {
 		f := field + ".json"
@@ -2234,6 +2245,10 @@ func (b *builder) requestTemplate(n *yNode, url string, slots uint32, urlNode *y
 			add(`,"` + key + `":`)
 			segs = append(segs, b.payloadValue(pn, slots, field+"."+key, 0)...)
 		}
+	}
+	if mn := n.get("multipart"); mn != nil && mn.kind == yMap && len(mn.keys) > 0 {
+		add(`,"multipart":`)
+		segs = append(segs, b.multipartTemplate(mn, slots, field+".multipart")...)
 	}
 	if jn := n.get("json"); jn != nil && (jn.kind == yMap || jn.kind == ySeq) {
 		add(`,"json":`)

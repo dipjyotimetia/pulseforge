@@ -272,6 +272,7 @@
             "query": { "$ref": "#/$defs/httpParams", "description": "HTTP query parameters, URL-encoded after substitution and appended to the URL." },
             "form": { "$ref": "#/$defs/httpParams", "description": "HTTP form fields, sent URL-encoded as an application/x-www-form-urlencoded body. Not with body or json." },
             "json": { "type": ["object", "array"], "description": "HTTP JSON body; substituted values are escaped inside its strings. Not with body or form." },
+            "multipart": { "type": "object", "description": "HTTP multipart/form-data body: field name to a string, or {file: PATH, filename, contentType} (embedded in the plan, up to 1 MiB). Not with body, form or json." },
             "expectStatus": {
               "oneOf": [
                 { "$ref": "#/$defs/statusSpec" },
