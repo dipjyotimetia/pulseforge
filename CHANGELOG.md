@@ -21,6 +21,10 @@ First public release candidate.
 - `multipart:` HTTP bodies with file parts.
 - `typhon run` and `typhon local` run `hooks.setup` and `hooks.teardown`.
 - `--gate ci`, a validity profile for shared CI runners.
+- Ops on `grpc`, `grpcstream`, `websocket` and `kafka` no longer need a
+  `capabilities:` entry.
+- `make adapters` builds the Pub/Sub and Temporal sidecars; the demo image
+  (`docker build --target demo`) carries them.
 - A GitHub Action (`action.yml`), runnable examples under
   [examples/scenarios](examples/scenarios), SECURITY.md, STABILITY.md and a
   code of conduct.
@@ -33,10 +37,15 @@ First public release candidate.
 - APDEX counts every failed request as frustrated, however fast it failed.
 - The Temporal and Pub/Sub adapters are sidecar extensions under
   [extensions/](extensions/), no longer built into the `typhon` binary.
+  They are configured with adapter options (`project`, `emulator`, `token`;
+  `http`, `namespace`, `task_queue`, `api_key`) instead of environment
+  variables.
 - `typhon --help` groups commands; internal ones are hidden and some are
   marked experimental.
 
 ### Removed
 
 - `PULSEFORGE_*` environment variables and `.pulseforge/allow`.
+- `TYPHON_PUBSUB_*`, `PUBSUB_EMULATOR_HOST` and `TYPHON_TEMPORAL_*`: use
+  the sidecars' adapter options.
 - `hooks.sessionInit` (per-journey setup belongs in steps).
