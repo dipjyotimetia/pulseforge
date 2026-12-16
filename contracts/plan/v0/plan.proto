@@ -290,6 +290,13 @@ message Threshold {
   // Restricts the threshold to part of the run, from its start: "30s.."
   // or "30s..2m". Empty means the whole run.
   string window = 5;
+  // Stops the run as soon as this threshold fails while it runs (checked
+  // about once a second), instead of judging it only at the end. False,
+  // the zero value, judges it at the end only, as before.
+  bool abort_on_fail = 6;
+  // With abort_on_fail: how long into the run before the threshold may
+  // abort it, so a cold start does not. Zero checks from the start.
+  int64 abort_grace_nano = 7;
 }
 
 // SourceMapEntry maps a step to its YAML source.

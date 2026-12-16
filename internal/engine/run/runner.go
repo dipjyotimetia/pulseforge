@@ -14,6 +14,7 @@ import (
 	"time"
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/dipjyotimetia/typhon/internal/adapters/driver"
 	grpcadapter "github.com/dipjyotimetia/typhon/internal/adapters/grpc"
 	grpcstream "github.com/dipjyotimetia/typhon/internal/adapters/grpcstream"
@@ -92,6 +93,8 @@ type runner struct {
 	tally
 
 	live      *liveWindow
+	// abortOn holds the plan's abortOnFail thresholds, nil without any.
+	abortOn *planv0.Plan
 	scenNames []string
 	// active counts journeys in progress per scenario.
 	active []atomic.Int64
@@ -136,6 +139,9 @@ type tally struct {
 	interrupted atomic.Uint64
 	missed      atomic.Uint64
 	aborted     atomic.Bool
+	// thresholdAbort is why an abortOnFail threshold stopped the run, or
+	// empty while none has (abort.go).
+	thresholdAbort atomic.Pointer[string]
 	// misses counts scheduler misses; only the timing thread writes it.
 	misses int
 
@@ -229,6 +235,12 @@ func (r *runner) setup() error {
 	}
 
 	r.rec = record.New()
+	// abortOnFail is judged by a single-process run. A fleet worker sees
+	// only its shard, so a distributed run judges those thresholds at the
+	// end, like any other.
+	if r.cfg.AwaitStart == nil {
+		r.abortOn = abortPlan(r.cfg.Plan)
+	}
 	r.sched = r.rec.Lane()
 	r.lanes = r.rec.Lanes(recorderLanes())
 	if r.budget.truncated > 0 {

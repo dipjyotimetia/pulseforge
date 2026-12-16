@@ -1217,9 +1217,16 @@ type Threshold struct {
 	Limit float64 `protobuf:"fixed64,4,opt,name=limit,proto3" json:"limit,omitempty"`
 	// Restricts the threshold to part of the run, from its start: "30s.."
 	// or "30s..2m". Empty means the whole run.
-	Window        string `protobuf:"bytes,5,opt,name=window,proto3" json:"window,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Window string `protobuf:"bytes,5,opt,name=window,proto3" json:"window,omitempty"`
+	// Stops the run as soon as this threshold fails while it runs (checked
+	// about once a second), instead of judging it only at the end. False,
+	// the zero value, judges it at the end only, as before.
+	AbortOnFail bool `protobuf:"varint,6,opt,name=abort_on_fail,json=abortOnFail,proto3" json:"abort_on_fail,omitempty"`
+	// With abort_on_fail: how long into the run before the threshold may
+	// abort it, so a cold start does not. Zero checks from the start.
+	AbortGraceNano int64 `protobuf:"varint,7,opt,name=abort_grace_nano,json=abortGraceNano,proto3" json:"abort_grace_nano,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Threshold) Reset() {
@@ -1285,6 +1292,20 @@ func (x *Threshold) GetWindow() string {
 		return x.Window
 	}
 	return ""
+}
+
+func (x *Threshold) GetAbortOnFail() bool {
+	if x != nil {
+		return x.AbortOnFail
+	}
+	return false
+}
+
+func (x *Threshold) GetAbortGraceNano() int64 {
+	if x != nil {
+		return x.AbortGraceNano
+	}
+	return 0
 }
 
 // SourceMapEntry maps a step to its YAML source.
@@ -1461,7 +1482,7 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"\blocation\x18\x01 \x01(\tR\blocation\x12\x16\n" +
 	"\x06format\x18\x02 \x01(\tR\x06format\x12%\n" +
 	"\x0eselection_mode\x18\x03 \x01(\tR\rselectionMode\x12%\n" +
-	"\x0epartition_rule\x18\x04 \x01(\tR\rpartitionRule\"\x94\x01\n" +
+	"\x0epartition_rule\x18\x04 \x01(\tR\rpartitionRule\"\xe2\x01\n" +
 	"\tThreshold\x12\x1b\n" +
 	"\tmetric_id\x18\x01 \x01(\rR\bmetricId\x12\x1c\n" +
 	"\tstatistic\x18\x02 \x01(\tR\tstatistic\x12\x1e\n" +
@@ -1469,7 +1490,9 @@ const file_contracts_plan_v0_plan_proto_rawDesc = "" +
 	"comparison\x18\x03 \x01(\tR\n" +
 	"comparison\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\x01R\x05limit\x12\x16\n" +
-	"\x06window\x18\x05 \x01(\tR\x06window\"i\n" +
+	"\x06window\x18\x05 \x01(\tR\x06window\x12\"\n" +
+	"\rabort_on_fail\x18\x06 \x01(\bR\vabortOnFail\x12(\n" +
+	"\x10abort_grace_nano\x18\a \x01(\x03R\x0eabortGraceNano\"i\n" +
 	"\x0eSourceMapEntry\x12\x17\n" +
 	"\astep_id\x18\x01 \x01(\rR\x06stepId\x12\x12\n" +
 	"\x04file\x18\x02 \x01(\tR\x04file\x12\x12\n" +

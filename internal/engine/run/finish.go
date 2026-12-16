@@ -49,6 +49,7 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	// budget, not counted against the run on their own.
 	failed := slo.UncoveredFailures(cfg.Plan, rec.Counters(), r.failed.Load())
 	report = judgeRun(report, r.aborted.Load(), failed, r.parent.Err() != nil)
+	report = judgeAbort(report, r.abortReason())
 
 	endUnix := clampEnd(time.Now().UnixNano(), r.hardEndUnix, r.lastSnap)
 	r.intervals = append(r.intervals, rec.SnapshotWith(r.lastSnap, endUnix, r.sampleGauges()))

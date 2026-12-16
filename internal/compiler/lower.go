@@ -1587,6 +1587,7 @@ func (b *builder) buildThresholds(doc *yNode) {
 	allowed := map[string]bool{
 		"metric": true, "statistic": true, "comparison": true, "limit": true, "window": true,
 		"scenario": true, "step": true, "measure": true,
+		"abortOnFail": true, "abortGrace": true,
 	}
 	for _, st := range verdict.Statistics {
 		allowed[st] = true
@@ -1645,6 +1646,26 @@ func (b *builder) lowerThreshold(item *yNode, field string, nMetrics uint64) (*p
 		return nil, false
 	}
 	th.Limit = limit
+	if an := item.get("abortOnFail"); an != nil {
+		if an.kind != yBool {
+			b.diagf(an, "PF009", field+".abortOnFail", "abortOnFail must be true or false")
+			return nil, false
+		}
+		th.AbortOnFail = an.boolV
+	}
+	if gn := item.get("abortGrace"); gn != nil {
+		if !th.AbortOnFail {
+			b.diagf(gn, "PF009", field+".abortGrace", "abortGrace needs abortOnFail: true")
+			return nil, false
+		}
+		gs, _ := literalText(gn)
+		d, err := time.ParseDuration(gs)
+		if err != nil || d < 0 {
+			b.diagf(gn, "PF009", field+".abortGrace", "abortGrace must be a duration such as 30s")
+			return nil, false
+		}
+		th.AbortGraceNano = d.Nanoseconds()
+	}
 	return th, true
 }
 

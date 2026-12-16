@@ -189,7 +189,9 @@
         "statistic": { "type": "string" },
         "comparison": { "type": "string" },
         "limit": { "type": ["number", "string"], "description": "A number, a duration (250ms) or a percentage (1%)." },
-        "window": { "type": "string" }
+        "window": { "type": "string" },
+        "abortOnFail": { "type": "boolean", "description": "Stop the run as soon as this threshold fails while it runs." },
+        "abortGrace": { "type": "string", "description": "With abortOnFail: how long into the run before it may abort, such as 30s." }
       }
     },
     "dataSource": {

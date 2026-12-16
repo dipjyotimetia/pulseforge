@@ -62,7 +62,9 @@ func (r *runner) startStatus() (stop func()) {
 			case <-quit:
 				return
 			case <-t.C:
-				r.progress(time.Now(), false)
+				now := time.Now()
+				r.progress(now, false)
+				r.checkAbort(now)
 			case <-snap.C:
 				r.snapshot(time.Now().UnixNano())
 			}
