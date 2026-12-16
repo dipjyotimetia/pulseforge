@@ -6,10 +6,6 @@ from one binary on a laptop, across processes, across machines or on
 Kubernetes, and get one verdict you can trust in CI: did the service meet its
 objectives, and did the load generator actually offer the load it claims.
 
-Typhon was called PulseForge before its first release. Old `PULSEFORGE_*`
-environment variables still work; everything else is listed in
-[Migrating from PulseForge](docs/migrating-from-pulseforge.md).
-
 ```bash
 git clone https://github.com/dipjyotimetia/typhon.git
 cd typhon
@@ -225,7 +221,6 @@ Details in [docs/architecture.md](docs/architecture.md#repository-layout).
 | Grafana dashboard | [deploy/grafana](deploy/grafana/README.md) |
 | Demo stack | [deploy/demo](deploy/demo/README.md) |
 | Contracts and compatibility rules | [contracts/README.md](contracts/README.md) |
-| Migrating from PulseForge | [docs/migrating-from-pulseforge.md](docs/migrating-from-pulseforge.md) |
 | Architecture and layout | [docs/architecture.md](docs/architecture.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
 | Milestone specs | [docs/specs/](docs/specs/INDEX.md) |

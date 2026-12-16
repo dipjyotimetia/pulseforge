@@ -134,7 +134,7 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files 
 			"journeys_completed":   r.done.Load(),
 			"journeys_failed":      r.failed.Load(),
 			"journeys_interrupted": r.interrupted.Load(),
-			"pulseforge_version":   cfg.Observe.Version,
+			"typhon_version":   cfg.Observe.Version,
 		},
 		WorkerIDs:  []string{"local"},
 		Counters:   rec.Counters(),

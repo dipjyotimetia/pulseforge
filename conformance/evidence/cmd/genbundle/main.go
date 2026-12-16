@@ -21,7 +21,7 @@ func main() {
 		panic(err)
 	}
 
-	write(root, "plan.pb", []byte("pulseforge-sample-plan-v0"))
+	write(root, "plan.pb", []byte("typhon-sample-plan-v0"))
 	writeJSON(root, "environment.json", map[string]any{
 		"contract_version": "0.1.0",
 		"hostname":         "sample-worker",
@@ -31,7 +31,7 @@ func main() {
 		map[string]any{"shard_id": "0", "worker_id": "worker-a"},
 	})
 	writeJSON(root, "adapters.json", []any{
-		map[string]any{"name": "pulseforge-echo", "kind": "echo"},
+		map[string]any{"name": "typhon-echo", "kind": "echo"},
 	})
 	write(root, "ambiguous.jsonl", []byte("{}\n"))
 	write(root, "samples.jsonl", []byte(`{"op_id":1,"redacted":true}`+"\n"))

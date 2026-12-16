@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: contracts/adapter/v0/adapter.proto
 
-// Package pulseforge.adapter.v0 is the contract between the engine host and
+// Package typhon.adapter.v0 is the contract between the engine host and
 // a protocol adapter running as a sidecar process, over gRPC on a Unix
 // socket. Built-in adapters implement the same model in process.
 //
@@ -1599,7 +1599,7 @@ type Outcome struct {
 	// Operation.op_id of the operation.
 	OpId uint64 `protobuf:"varint,1,opt,name=op_id,json=opId,proto3" json:"op_id,omitempty"`
 	// The result class.
-	Status Status `protobuf:"varint,2,opt,name=status,proto3,enum=pulseforge.adapter.v0.Status" json:"status,omitempty"`
+	Status Status `protobuf:"varint,2,opt,name=status,proto3,enum=typhon.adapter.v0.Status" json:"status,omitempty"`
 	// The protocol's own code, such as an HTTP status or a gRPC code. Zero
 	// when the protocol has none.
 	NativeCode int32 `protobuf:"varint,3,opt,name=native_code,json=nativeCode,proto3" json:"native_code,omitempty"`
@@ -1953,14 +1953,14 @@ var File_contracts_adapter_v0_adapter_proto protoreflect.FileDescriptor
 
 const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\n" +
-	"\"contracts/adapter/v0/adapter.proto\x12\x15pulseforge.adapter.v0\"\x11\n" +
-	"\x0fDescribeRequest\"\xbc\x02\n" +
+	"\"contracts/adapter/v0/adapter.proto\x12\x11typhon.adapter.v0\"\x11\n" +
+	"\x0fDescribeRequest\"\xb4\x02\n" +
 	"\x11AdapterDescriptor\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12)\n" +
-	"\x10contract_version\x18\x02 \x01(\tR\x0fcontractVersion\x12:\n" +
-	"\x05kinds\x18\x03 \x03(\v2$.pulseforge.adapter.v0.OperationKindR\x05kinds\x12#\n" +
-	"\rsession_model\x18\x04 \x01(\tR\fsessionModel\x12L\n" +
-	"\x06limits\x18\x05 \x03(\v24.pulseforge.adapter.v0.AdapterDescriptor.LimitsEntryR\x06limits\x1a9\n" +
+	"\x10contract_version\x18\x02 \x01(\tR\x0fcontractVersion\x126\n" +
+	"\x05kinds\x18\x03 \x03(\v2 .typhon.adapter.v0.OperationKindR\x05kinds\x12#\n" +
+	"\rsession_model\x18\x04 \x01(\tR\fsessionModel\x12H\n" +
+	"\x06limits\x18\x05 \x03(\v20.typhon.adapter.v0.AdapterDescriptor.LimitsEntryR\x06limits\x1a9\n" +
 	"\vLimitsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"q\n" +
@@ -1968,16 +1968,16 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12+\n" +
 	"\x11interaction_shape\x18\x02 \x01(\tR\x10interactionShape\x12\x1f\n" +
 	"\vjson_schema\x18\x03 \x01(\tR\n" +
-	"jsonSchema\"t\n" +
-	"\x0fValidateRequest\x12:\n" +
-	"\x05kinds\x18\x01 \x03(\v2$.pulseforge.adapter.v0.OperationKindR\x05kinds\x12%\n" +
+	"jsonSchema\"p\n" +
+	"\x0fValidateRequest\x126\n" +
+	"\x05kinds\x18\x01 \x03(\v2 .typhon.adapter.v0.OperationKindR\x05kinds\x12%\n" +
 	"\x0esample_payload\x18\x02 \x01(\fR\rsamplePayload\":\n" +
 	"\x10ValidateResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x16\n" +
-	"\x06errors\x18\x02 \x03(\tR\x06errors\"\xa0\x02\n" +
-	"\x0ePrepareRequest\x12L\n" +
-	"\asecrets\x18\x01 \x03(\v22.pulseforge.adapter.v0.PrepareRequest.SecretsEntryR\asecrets\x12I\n" +
-	"\x06config\x18\x02 \x03(\v21.pulseforge.adapter.v0.PrepareRequest.ConfigEntryR\x06config\x1a:\n" +
+	"\x06errors\x18\x02 \x03(\tR\x06errors\"\x98\x02\n" +
+	"\x0ePrepareRequest\x12H\n" +
+	"\asecrets\x18\x01 \x03(\v2..typhon.adapter.v0.PrepareRequest.SecretsEntryR\asecrets\x12E\n" +
+	"\x06config\x18\x02 \x03(\v2-.typhon.adapter.v0.PrepareRequest.ConfigEntryR\x06config\x1a:\n" +
 	"\fSecretsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a9\n" +
@@ -1990,17 +1990,17 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\x0fShutdownRequest\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12&\n" +
 	"\x0fgrace_mono_nano\x18\x02 \x01(\x03R\rgraceMonoNano\"\x12\n" +
-	"\x10ShutdownResponse\"\xcc\x01\n" +
-	"\x0eSessionCommand\x128\n" +
-	"\x04open\x18\x01 \x01(\v2\".pulseforge.adapter.v0.SessionOpenH\x00R\x04open\x12;\n" +
-	"\x05close\x18\x02 \x01(\v2#.pulseforge.adapter.v0.SessionCloseH\x00R\x05close\x128\n" +
-	"\x04ping\x18\x03 \x01(\v2\".pulseforge.adapter.v0.SessionPingH\x00R\x04pingB\t\n" +
-	"\acommand\"\xc1\x01\n" +
+	"\x10ShutdownResponse\"\xc0\x01\n" +
+	"\x0eSessionCommand\x124\n" +
+	"\x04open\x18\x01 \x01(\v2\x1e.typhon.adapter.v0.SessionOpenH\x00R\x04open\x127\n" +
+	"\x05close\x18\x02 \x01(\v2\x1f.typhon.adapter.v0.SessionCloseH\x00R\x05close\x124\n" +
+	"\x04ping\x18\x03 \x01(\v2\x1e.typhon.adapter.v0.SessionPingH\x00R\x04pingB\t\n" +
+	"\acommand\"\xbd\x01\n" +
 	"\vSessionOpen\x12\x1f\n" +
 	"\vsession_key\x18\x01 \x01(\tR\n" +
-	"sessionKey\x12R\n" +
+	"sessionKey\x12N\n" +
 	"\n" +
-	"attributes\x18\x02 \x03(\v22.pulseforge.adapter.v0.SessionOpen.AttributesEntryR\n" +
+	"attributes\x18\x02 \x03(\v2..typhon.adapter.v0.SessionOpen.AttributesEntryR\n" +
 	"attributes\x1a=\n" +
 	"\x0fAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
@@ -2009,11 +2009,11 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\vsession_key\x18\x01 \x01(\tR\n" +
 	"sessionKey\"*\n" +
 	"\vSessionPing\x12\x1b\n" +
-	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\"\xce\x01\n" +
-	"\fSessionEvent\x12;\n" +
-	"\x05ready\x18\x01 \x01(\v2#.pulseforge.adapter.v0.SessionReadyH\x00R\x05ready\x12>\n" +
-	"\x06failed\x18\x02 \x01(\v2$.pulseforge.adapter.v0.SessionFailedH\x00R\x06failed\x128\n" +
-	"\x04pong\x18\x03 \x01(\v2\".pulseforge.adapter.v0.SessionPongH\x00R\x04pongB\a\n" +
+	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\"\xc2\x01\n" +
+	"\fSessionEvent\x127\n" +
+	"\x05ready\x18\x01 \x01(\v2\x1f.typhon.adapter.v0.SessionReadyH\x00R\x05ready\x12:\n" +
+	"\x06failed\x18\x02 \x01(\v2 .typhon.adapter.v0.SessionFailedH\x00R\x06failed\x124\n" +
+	"\x04pong\x18\x03 \x01(\v2\x1e.typhon.adapter.v0.SessionPongH\x00R\x04pongB\a\n" +
 	"\x05event\"/\n" +
 	"\fSessionReady\x12\x1f\n" +
 	"\vsession_key\x18\x01 \x01(\tR\n" +
@@ -2025,19 +2025,19 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"errorClass\x12#\n" +
 	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\"*\n" +
 	"\vSessionPong\x12\x1b\n" +
-	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\"\xbd\x01\n" +
-	"\fExecuteFrame\x122\n" +
-	"\x02op\x18\x01 \x01(\v2 .pulseforge.adapter.v0.OperationH\x00R\x02op\x127\n" +
-	"\x06cancel\x18\x02 \x01(\v2\x1d.pulseforge.adapter.v0.CancelH\x00R\x06cancel\x127\n" +
-	"\x06credit\x18\x03 \x01(\v2\x1d.pulseforge.adapter.v0.CreditH\x00R\x06creditB\a\n" +
-	"\x05frame\"\xd6\x02\n" +
+	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\"\xb1\x01\n" +
+	"\fExecuteFrame\x12.\n" +
+	"\x02op\x18\x01 \x01(\v2\x1c.typhon.adapter.v0.OperationH\x00R\x02op\x123\n" +
+	"\x06cancel\x18\x02 \x01(\v2\x19.typhon.adapter.v0.CancelH\x00R\x06cancel\x123\n" +
+	"\x06credit\x18\x03 \x01(\v2\x19.typhon.adapter.v0.CreditH\x00R\x06creditB\a\n" +
+	"\x05frame\"\xce\x02\n" +
 	"\tOperation\x12\x13\n" +
 	"\x05op_id\x18\x01 \x01(\x04R\x04opId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x18\n" +
 	"\apayload\x18\x03 \x01(\fR\apayload\x12,\n" +
-	"\x12deadline_mono_nano\x18\x04 \x01(\x03R\x10deadlineMonoNano\x12>\n" +
-	"\bcaptures\x18\x05 \x03(\v2\".pulseforge.adapter.v0.CaptureRuleR\bcaptures\x12W\n" +
-	"\rtrace_context\x18\x06 \x03(\v22.pulseforge.adapter.v0.Operation.TraceContextEntryR\ftraceContext\x1a?\n" +
+	"\x12deadline_mono_nano\x18\x04 \x01(\x03R\x10deadlineMonoNano\x12:\n" +
+	"\bcaptures\x18\x05 \x03(\v2\x1e.typhon.adapter.v0.CaptureRuleR\bcaptures\x12S\n" +
+	"\rtrace_context\x18\x06 \x03(\v2..typhon.adapter.v0.Operation.TraceContextEntryR\ftraceContext\x1a?\n" +
 	"\x11TraceContextEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"@\n" +
@@ -2050,22 +2050,22 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\vCaptureRule\x12\x1b\n" +
 	"\trule_type\x18\x01 \x01(\tR\bruleType\x12\x12\n" +
 	"\x04rule\x18\x02 \x01(\tR\x04rule\x12!\n" +
-	"\fjson_pointer\x18\x03 \x01(\tR\vjsonPointer\"\xc9\x01\n" +
-	"\fOutcomeFrame\x12:\n" +
-	"\aoutcome\x18\x01 \x01(\v2\x1e.pulseforge.adapter.v0.OutcomeH\x00R\aoutcome\x127\n" +
-	"\x06credit\x18\x02 \x01(\v2\x1d.pulseforge.adapter.v0.CreditH\x00R\x06credit\x12;\n" +
-	"\x05stats\x18\x03 \x01(\v2#.pulseforge.adapter.v0.AdapterStatsH\x00R\x05statsB\a\n" +
-	"\x05frame\"\xca\x04\n" +
+	"\fjson_pointer\x18\x03 \x01(\tR\vjsonPointer\"\xbd\x01\n" +
+	"\fOutcomeFrame\x126\n" +
+	"\aoutcome\x18\x01 \x01(\v2\x1a.typhon.adapter.v0.OutcomeH\x00R\aoutcome\x123\n" +
+	"\x06credit\x18\x02 \x01(\v2\x19.typhon.adapter.v0.CreditH\x00R\x06credit\x127\n" +
+	"\x05stats\x18\x03 \x01(\v2\x1f.typhon.adapter.v0.AdapterStatsH\x00R\x05statsB\a\n" +
+	"\x05frame\"\xc2\x04\n" +
 	"\aOutcome\x12\x13\n" +
-	"\x05op_id\x18\x01 \x01(\x04R\x04opId\x125\n" +
-	"\x06status\x18\x02 \x01(\x0e2\x1d.pulseforge.adapter.v0.StatusR\x06status\x12\x1f\n" +
+	"\x05op_id\x18\x01 \x01(\x04R\x04opId\x121\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x19.typhon.adapter.v0.StatusR\x06status\x12\x1f\n" +
 	"\vnative_code\x18\x03 \x01(\x05R\n" +
 	"nativeCode\x12#\n" +
 	"\rcaptures_json\x18\x04 \x01(\fR\fcapturesJson\x120\n" +
 	"\x14dispatched_mono_nano\x18\x05 \x01(\x03R\x12dispatchedMonoNano\x12/\n" +
 	"\x14first_byte_mono_nano\x18\x06 \x01(\x03R\x11firstByteMonoNano\x12.\n" +
-	"\x13completed_mono_nano\x18\a \x01(\x03R\x11completedMonoNano\x12O\n" +
-	"\vphases_nano\x18\b \x03(\v2..pulseforge.adapter.v0.Outcome.PhasesNanoEntryR\n" +
+	"\x13completed_mono_nano\x18\a \x01(\x03R\x11completedMonoNano\x12K\n" +
+	"\vphases_nano\x18\b \x03(\v2*.typhon.adapter.v0.Outcome.PhasesNanoEntryR\n" +
 	"phasesNano\x12\x1f\n" +
 	"\verror_class\x18\t \x01(\tR\n" +
 	"errorClass\x12#\n" +
@@ -2100,15 +2100,15 @@ const file_contracts_adapter_v0_adapter_proto_rawDesc = "" +
 	"\tCANCELLED\x10\x03\x12\f\n" +
 	"\bREJECTED\x10\x04\x12\x13\n" +
 	"\x0fGENERATOR_FAULT\x10\x05\x12\x11\n" +
-	"\rADAPTER_FAULT\x10\x062\x8b\x05\n" +
-	"\aAdapter\x12\\\n" +
-	"\bDescribe\x12&.pulseforge.adapter.v0.DescribeRequest\x1a(.pulseforge.adapter.v0.AdapterDescriptor\x12[\n" +
-	"\bValidate\x12&.pulseforge.adapter.v0.ValidateRequest\x1a'.pulseforge.adapter.v0.ValidateResponse\x12X\n" +
-	"\aPrepare\x12%.pulseforge.adapter.v0.PrepareRequest\x1a&.pulseforge.adapter.v0.PrepareResponse\x12Z\n" +
-	"\bSessions\x12%.pulseforge.adapter.v0.SessionCommand\x1a#.pulseforge.adapter.v0.SessionEvent(\x010\x01\x12W\n" +
-	"\aExecute\x12#.pulseforge.adapter.v0.ExecuteFrame\x1a#.pulseforge.adapter.v0.OutcomeFrame(\x010\x01\x12Y\n" +
-	"\tSubscribe\x12'.pulseforge.adapter.v0.SubscribeRequest\x1a!.pulseforge.adapter.v0.EventFrame0\x01\x12[\n" +
-	"\bShutdown\x12&.pulseforge.adapter.v0.ShutdownRequest\x1a'.pulseforge.adapter.v0.ShutdownResponseB@Z>github.com/dipjyotimetia/typhon/contracts/adapter/v0;adapterv0b\x06proto3"
+	"\rADAPTER_FAULT\x10\x062\xd3\x04\n" +
+	"\aAdapter\x12T\n" +
+	"\bDescribe\x12\".typhon.adapter.v0.DescribeRequest\x1a$.typhon.adapter.v0.AdapterDescriptor\x12S\n" +
+	"\bValidate\x12\".typhon.adapter.v0.ValidateRequest\x1a#.typhon.adapter.v0.ValidateResponse\x12P\n" +
+	"\aPrepare\x12!.typhon.adapter.v0.PrepareRequest\x1a\".typhon.adapter.v0.PrepareResponse\x12R\n" +
+	"\bSessions\x12!.typhon.adapter.v0.SessionCommand\x1a\x1f.typhon.adapter.v0.SessionEvent(\x010\x01\x12O\n" +
+	"\aExecute\x12\x1f.typhon.adapter.v0.ExecuteFrame\x1a\x1f.typhon.adapter.v0.OutcomeFrame(\x010\x01\x12Q\n" +
+	"\tSubscribe\x12#.typhon.adapter.v0.SubscribeRequest\x1a\x1d.typhon.adapter.v0.EventFrame0\x01\x12S\n" +
+	"\bShutdown\x12\".typhon.adapter.v0.ShutdownRequest\x1a#.typhon.adapter.v0.ShutdownResponseB@Z>github.com/dipjyotimetia/typhon/contracts/adapter/v0;adapterv0b\x06proto3"
 
 var (
 	file_contracts_adapter_v0_adapter_proto_rawDescOnce sync.Once
@@ -2125,78 +2125,78 @@ func file_contracts_adapter_v0_adapter_proto_rawDescGZIP() []byte {
 var file_contracts_adapter_v0_adapter_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_contracts_adapter_v0_adapter_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_contracts_adapter_v0_adapter_proto_goTypes = []any{
-	(Status)(0),               // 0: pulseforge.adapter.v0.Status
-	(*DescribeRequest)(nil),   // 1: pulseforge.adapter.v0.DescribeRequest
-	(*AdapterDescriptor)(nil), // 2: pulseforge.adapter.v0.AdapterDescriptor
-	(*OperationKind)(nil),     // 3: pulseforge.adapter.v0.OperationKind
-	(*ValidateRequest)(nil),   // 4: pulseforge.adapter.v0.ValidateRequest
-	(*ValidateResponse)(nil),  // 5: pulseforge.adapter.v0.ValidateResponse
-	(*PrepareRequest)(nil),    // 6: pulseforge.adapter.v0.PrepareRequest
-	(*PrepareResponse)(nil),   // 7: pulseforge.adapter.v0.PrepareResponse
-	(*ShutdownRequest)(nil),   // 8: pulseforge.adapter.v0.ShutdownRequest
-	(*ShutdownResponse)(nil),  // 9: pulseforge.adapter.v0.ShutdownResponse
-	(*SessionCommand)(nil),    // 10: pulseforge.adapter.v0.SessionCommand
-	(*SessionOpen)(nil),       // 11: pulseforge.adapter.v0.SessionOpen
-	(*SessionClose)(nil),      // 12: pulseforge.adapter.v0.SessionClose
-	(*SessionPing)(nil),       // 13: pulseforge.adapter.v0.SessionPing
-	(*SessionEvent)(nil),      // 14: pulseforge.adapter.v0.SessionEvent
-	(*SessionReady)(nil),      // 15: pulseforge.adapter.v0.SessionReady
-	(*SessionFailed)(nil),     // 16: pulseforge.adapter.v0.SessionFailed
-	(*SessionPong)(nil),       // 17: pulseforge.adapter.v0.SessionPong
-	(*ExecuteFrame)(nil),      // 18: pulseforge.adapter.v0.ExecuteFrame
-	(*Operation)(nil),         // 19: pulseforge.adapter.v0.Operation
-	(*Cancel)(nil),            // 20: pulseforge.adapter.v0.Cancel
-	(*Credit)(nil),            // 21: pulseforge.adapter.v0.Credit
-	(*CaptureRule)(nil),       // 22: pulseforge.adapter.v0.CaptureRule
-	(*OutcomeFrame)(nil),      // 23: pulseforge.adapter.v0.OutcomeFrame
-	(*Outcome)(nil),           // 24: pulseforge.adapter.v0.Outcome
-	(*AdapterStats)(nil),      // 25: pulseforge.adapter.v0.AdapterStats
-	(*SubscribeRequest)(nil),  // 26: pulseforge.adapter.v0.SubscribeRequest
-	(*EventFrame)(nil),        // 27: pulseforge.adapter.v0.EventFrame
-	nil,                       // 28: pulseforge.adapter.v0.AdapterDescriptor.LimitsEntry
-	nil,                       // 29: pulseforge.adapter.v0.PrepareRequest.SecretsEntry
-	nil,                       // 30: pulseforge.adapter.v0.PrepareRequest.ConfigEntry
-	nil,                       // 31: pulseforge.adapter.v0.SessionOpen.AttributesEntry
-	nil,                       // 32: pulseforge.adapter.v0.Operation.TraceContextEntry
-	nil,                       // 33: pulseforge.adapter.v0.Outcome.PhasesNanoEntry
+	(Status)(0),               // 0: typhon.adapter.v0.Status
+	(*DescribeRequest)(nil),   // 1: typhon.adapter.v0.DescribeRequest
+	(*AdapterDescriptor)(nil), // 2: typhon.adapter.v0.AdapterDescriptor
+	(*OperationKind)(nil),     // 3: typhon.adapter.v0.OperationKind
+	(*ValidateRequest)(nil),   // 4: typhon.adapter.v0.ValidateRequest
+	(*ValidateResponse)(nil),  // 5: typhon.adapter.v0.ValidateResponse
+	(*PrepareRequest)(nil),    // 6: typhon.adapter.v0.PrepareRequest
+	(*PrepareResponse)(nil),   // 7: typhon.adapter.v0.PrepareResponse
+	(*ShutdownRequest)(nil),   // 8: typhon.adapter.v0.ShutdownRequest
+	(*ShutdownResponse)(nil),  // 9: typhon.adapter.v0.ShutdownResponse
+	(*SessionCommand)(nil),    // 10: typhon.adapter.v0.SessionCommand
+	(*SessionOpen)(nil),       // 11: typhon.adapter.v0.SessionOpen
+	(*SessionClose)(nil),      // 12: typhon.adapter.v0.SessionClose
+	(*SessionPing)(nil),       // 13: typhon.adapter.v0.SessionPing
+	(*SessionEvent)(nil),      // 14: typhon.adapter.v0.SessionEvent
+	(*SessionReady)(nil),      // 15: typhon.adapter.v0.SessionReady
+	(*SessionFailed)(nil),     // 16: typhon.adapter.v0.SessionFailed
+	(*SessionPong)(nil),       // 17: typhon.adapter.v0.SessionPong
+	(*ExecuteFrame)(nil),      // 18: typhon.adapter.v0.ExecuteFrame
+	(*Operation)(nil),         // 19: typhon.adapter.v0.Operation
+	(*Cancel)(nil),            // 20: typhon.adapter.v0.Cancel
+	(*Credit)(nil),            // 21: typhon.adapter.v0.Credit
+	(*CaptureRule)(nil),       // 22: typhon.adapter.v0.CaptureRule
+	(*OutcomeFrame)(nil),      // 23: typhon.adapter.v0.OutcomeFrame
+	(*Outcome)(nil),           // 24: typhon.adapter.v0.Outcome
+	(*AdapterStats)(nil),      // 25: typhon.adapter.v0.AdapterStats
+	(*SubscribeRequest)(nil),  // 26: typhon.adapter.v0.SubscribeRequest
+	(*EventFrame)(nil),        // 27: typhon.adapter.v0.EventFrame
+	nil,                       // 28: typhon.adapter.v0.AdapterDescriptor.LimitsEntry
+	nil,                       // 29: typhon.adapter.v0.PrepareRequest.SecretsEntry
+	nil,                       // 30: typhon.adapter.v0.PrepareRequest.ConfigEntry
+	nil,                       // 31: typhon.adapter.v0.SessionOpen.AttributesEntry
+	nil,                       // 32: typhon.adapter.v0.Operation.TraceContextEntry
+	nil,                       // 33: typhon.adapter.v0.Outcome.PhasesNanoEntry
 }
 var file_contracts_adapter_v0_adapter_proto_depIdxs = []int32{
-	3,  // 0: pulseforge.adapter.v0.AdapterDescriptor.kinds:type_name -> pulseforge.adapter.v0.OperationKind
-	28, // 1: pulseforge.adapter.v0.AdapterDescriptor.limits:type_name -> pulseforge.adapter.v0.AdapterDescriptor.LimitsEntry
-	3,  // 2: pulseforge.adapter.v0.ValidateRequest.kinds:type_name -> pulseforge.adapter.v0.OperationKind
-	29, // 3: pulseforge.adapter.v0.PrepareRequest.secrets:type_name -> pulseforge.adapter.v0.PrepareRequest.SecretsEntry
-	30, // 4: pulseforge.adapter.v0.PrepareRequest.config:type_name -> pulseforge.adapter.v0.PrepareRequest.ConfigEntry
-	11, // 5: pulseforge.adapter.v0.SessionCommand.open:type_name -> pulseforge.adapter.v0.SessionOpen
-	12, // 6: pulseforge.adapter.v0.SessionCommand.close:type_name -> pulseforge.adapter.v0.SessionClose
-	13, // 7: pulseforge.adapter.v0.SessionCommand.ping:type_name -> pulseforge.adapter.v0.SessionPing
-	31, // 8: pulseforge.adapter.v0.SessionOpen.attributes:type_name -> pulseforge.adapter.v0.SessionOpen.AttributesEntry
-	15, // 9: pulseforge.adapter.v0.SessionEvent.ready:type_name -> pulseforge.adapter.v0.SessionReady
-	16, // 10: pulseforge.adapter.v0.SessionEvent.failed:type_name -> pulseforge.adapter.v0.SessionFailed
-	17, // 11: pulseforge.adapter.v0.SessionEvent.pong:type_name -> pulseforge.adapter.v0.SessionPong
-	19, // 12: pulseforge.adapter.v0.ExecuteFrame.op:type_name -> pulseforge.adapter.v0.Operation
-	20, // 13: pulseforge.adapter.v0.ExecuteFrame.cancel:type_name -> pulseforge.adapter.v0.Cancel
-	21, // 14: pulseforge.adapter.v0.ExecuteFrame.credit:type_name -> pulseforge.adapter.v0.Credit
-	22, // 15: pulseforge.adapter.v0.Operation.captures:type_name -> pulseforge.adapter.v0.CaptureRule
-	32, // 16: pulseforge.adapter.v0.Operation.trace_context:type_name -> pulseforge.adapter.v0.Operation.TraceContextEntry
-	24, // 17: pulseforge.adapter.v0.OutcomeFrame.outcome:type_name -> pulseforge.adapter.v0.Outcome
-	21, // 18: pulseforge.adapter.v0.OutcomeFrame.credit:type_name -> pulseforge.adapter.v0.Credit
-	25, // 19: pulseforge.adapter.v0.OutcomeFrame.stats:type_name -> pulseforge.adapter.v0.AdapterStats
-	0,  // 20: pulseforge.adapter.v0.Outcome.status:type_name -> pulseforge.adapter.v0.Status
-	33, // 21: pulseforge.adapter.v0.Outcome.phases_nano:type_name -> pulseforge.adapter.v0.Outcome.PhasesNanoEntry
-	1,  // 22: pulseforge.adapter.v0.Adapter.Describe:input_type -> pulseforge.adapter.v0.DescribeRequest
-	4,  // 23: pulseforge.adapter.v0.Adapter.Validate:input_type -> pulseforge.adapter.v0.ValidateRequest
-	6,  // 24: pulseforge.adapter.v0.Adapter.Prepare:input_type -> pulseforge.adapter.v0.PrepareRequest
-	10, // 25: pulseforge.adapter.v0.Adapter.Sessions:input_type -> pulseforge.adapter.v0.SessionCommand
-	18, // 26: pulseforge.adapter.v0.Adapter.Execute:input_type -> pulseforge.adapter.v0.ExecuteFrame
-	26, // 27: pulseforge.adapter.v0.Adapter.Subscribe:input_type -> pulseforge.adapter.v0.SubscribeRequest
-	8,  // 28: pulseforge.adapter.v0.Adapter.Shutdown:input_type -> pulseforge.adapter.v0.ShutdownRequest
-	2,  // 29: pulseforge.adapter.v0.Adapter.Describe:output_type -> pulseforge.adapter.v0.AdapterDescriptor
-	5,  // 30: pulseforge.adapter.v0.Adapter.Validate:output_type -> pulseforge.adapter.v0.ValidateResponse
-	7,  // 31: pulseforge.adapter.v0.Adapter.Prepare:output_type -> pulseforge.adapter.v0.PrepareResponse
-	14, // 32: pulseforge.adapter.v0.Adapter.Sessions:output_type -> pulseforge.adapter.v0.SessionEvent
-	23, // 33: pulseforge.adapter.v0.Adapter.Execute:output_type -> pulseforge.adapter.v0.OutcomeFrame
-	27, // 34: pulseforge.adapter.v0.Adapter.Subscribe:output_type -> pulseforge.adapter.v0.EventFrame
-	9,  // 35: pulseforge.adapter.v0.Adapter.Shutdown:output_type -> pulseforge.adapter.v0.ShutdownResponse
+	3,  // 0: typhon.adapter.v0.AdapterDescriptor.kinds:type_name -> typhon.adapter.v0.OperationKind
+	28, // 1: typhon.adapter.v0.AdapterDescriptor.limits:type_name -> typhon.adapter.v0.AdapterDescriptor.LimitsEntry
+	3,  // 2: typhon.adapter.v0.ValidateRequest.kinds:type_name -> typhon.adapter.v0.OperationKind
+	29, // 3: typhon.adapter.v0.PrepareRequest.secrets:type_name -> typhon.adapter.v0.PrepareRequest.SecretsEntry
+	30, // 4: typhon.adapter.v0.PrepareRequest.config:type_name -> typhon.adapter.v0.PrepareRequest.ConfigEntry
+	11, // 5: typhon.adapter.v0.SessionCommand.open:type_name -> typhon.adapter.v0.SessionOpen
+	12, // 6: typhon.adapter.v0.SessionCommand.close:type_name -> typhon.adapter.v0.SessionClose
+	13, // 7: typhon.adapter.v0.SessionCommand.ping:type_name -> typhon.adapter.v0.SessionPing
+	31, // 8: typhon.adapter.v0.SessionOpen.attributes:type_name -> typhon.adapter.v0.SessionOpen.AttributesEntry
+	15, // 9: typhon.adapter.v0.SessionEvent.ready:type_name -> typhon.adapter.v0.SessionReady
+	16, // 10: typhon.adapter.v0.SessionEvent.failed:type_name -> typhon.adapter.v0.SessionFailed
+	17, // 11: typhon.adapter.v0.SessionEvent.pong:type_name -> typhon.adapter.v0.SessionPong
+	19, // 12: typhon.adapter.v0.ExecuteFrame.op:type_name -> typhon.adapter.v0.Operation
+	20, // 13: typhon.adapter.v0.ExecuteFrame.cancel:type_name -> typhon.adapter.v0.Cancel
+	21, // 14: typhon.adapter.v0.ExecuteFrame.credit:type_name -> typhon.adapter.v0.Credit
+	22, // 15: typhon.adapter.v0.Operation.captures:type_name -> typhon.adapter.v0.CaptureRule
+	32, // 16: typhon.adapter.v0.Operation.trace_context:type_name -> typhon.adapter.v0.Operation.TraceContextEntry
+	24, // 17: typhon.adapter.v0.OutcomeFrame.outcome:type_name -> typhon.adapter.v0.Outcome
+	21, // 18: typhon.adapter.v0.OutcomeFrame.credit:type_name -> typhon.adapter.v0.Credit
+	25, // 19: typhon.adapter.v0.OutcomeFrame.stats:type_name -> typhon.adapter.v0.AdapterStats
+	0,  // 20: typhon.adapter.v0.Outcome.status:type_name -> typhon.adapter.v0.Status
+	33, // 21: typhon.adapter.v0.Outcome.phases_nano:type_name -> typhon.adapter.v0.Outcome.PhasesNanoEntry
+	1,  // 22: typhon.adapter.v0.Adapter.Describe:input_type -> typhon.adapter.v0.DescribeRequest
+	4,  // 23: typhon.adapter.v0.Adapter.Validate:input_type -> typhon.adapter.v0.ValidateRequest
+	6,  // 24: typhon.adapter.v0.Adapter.Prepare:input_type -> typhon.adapter.v0.PrepareRequest
+	10, // 25: typhon.adapter.v0.Adapter.Sessions:input_type -> typhon.adapter.v0.SessionCommand
+	18, // 26: typhon.adapter.v0.Adapter.Execute:input_type -> typhon.adapter.v0.ExecuteFrame
+	26, // 27: typhon.adapter.v0.Adapter.Subscribe:input_type -> typhon.adapter.v0.SubscribeRequest
+	8,  // 28: typhon.adapter.v0.Adapter.Shutdown:input_type -> typhon.adapter.v0.ShutdownRequest
+	2,  // 29: typhon.adapter.v0.Adapter.Describe:output_type -> typhon.adapter.v0.AdapterDescriptor
+	5,  // 30: typhon.adapter.v0.Adapter.Validate:output_type -> typhon.adapter.v0.ValidateResponse
+	7,  // 31: typhon.adapter.v0.Adapter.Prepare:output_type -> typhon.adapter.v0.PrepareResponse
+	14, // 32: typhon.adapter.v0.Adapter.Sessions:output_type -> typhon.adapter.v0.SessionEvent
+	23, // 33: typhon.adapter.v0.Adapter.Execute:output_type -> typhon.adapter.v0.OutcomeFrame
+	27, // 34: typhon.adapter.v0.Adapter.Subscribe:output_type -> typhon.adapter.v0.EventFrame
+	9,  // 35: typhon.adapter.v0.Adapter.Shutdown:output_type -> typhon.adapter.v0.ShutdownResponse
 	29, // [29:36] is the sub-list for method output_type
 	22, // [22:29] is the sub-list for method input_type
 	22, // [22:22] is the sub-list for extension type_name

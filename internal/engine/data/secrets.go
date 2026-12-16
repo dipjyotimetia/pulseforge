@@ -77,7 +77,7 @@ func (EnvResolver) Resolve(ctx context.Context, uri string) (string, error) {
 }
 
 // reservedEnvName covers Typhon's own credentials (join and controller
-// tokens, adapter keys), under TYPHON_ and the legacy PULSEFORGE_ prefix.
+// tokens, adapter keys), under the TYPHON_ prefix.
 // A plan, which may come from an untrusted author, must not be able to read
 // them via secret://env and send them to a target. The match is
 // case-insensitive because Windows environment names are.

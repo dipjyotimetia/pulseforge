@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// Package pulseforge.plan.v0 is the compiled plan: the scheduler-ready form
+// Package typhon.plan.v0 is the compiled plan: the scheduler-ready form
 // of a YAML test plan that every worker executes.
 //
 // Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
@@ -11,7 +11,7 @@ syntax = "proto3";
 //
 // Indexes: fields named *_id that point into a Plan list are 0-based unless
 // the field says 1-based; a 1-based field uses 0 for "none".
-package pulseforge.plan.v0;
+package typhon.plan.v0;
 
 option go_package = "github.com/dipjyotimetia/typhon/contracts/plan/v0;planv0";
 

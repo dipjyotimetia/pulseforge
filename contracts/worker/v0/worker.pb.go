@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: contracts/worker/v0/worker.proto
 
-// Package pulseforge.worker.v0 is the control plane between a distributed
+// Package typhon.worker.v0 is the control plane between a distributed
 // run's controller and its load workers.
 //
 // Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
@@ -2270,9 +2270,9 @@ var File_contracts_worker_v0_worker_proto protoreflect.FileDescriptor
 
 const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\n" +
-	" contracts/worker/v0/worker.proto\x12\x14pulseforge.worker.v0\"3\n" +
+	" contracts/worker/v0/worker.proto\x12\x10typhon.worker.v0\"3\n" +
 	"\fWatchRequest\x12#\n" +
-	"\rinterval_nano\x18\x01 \x01(\x03R\fintervalNano\"\xca\x03\n" +
+	"\rinterval_nano\x18\x01 \x01(\x03R\fintervalNano\"\xc2\x03\n" +
 	"\tRunStatus\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12&\n" +
@@ -2280,12 +2280,12 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x12hard_end_unix_nano\x18\x04 \x01(\x03R\x0fhardEndUnixNano\x12\x14\n" +
 	"\x05slots\x18\x05 \x01(\rR\x05slots\x12%\n" +
 	"\x0eslots_uploaded\x18\x06 \x01(\rR\rslotsUploaded\x12\x1c\n" +
-	"\tfailovers\x18\a \x01(\rR\tfailovers\x12<\n" +
-	"\aworkers\x18\b \x03(\v2\".pulseforge.worker.v0.WorkerStatusR\aworkers\x12#\n" +
+	"\tfailovers\x18\a \x01(\rR\tfailovers\x128\n" +
+	"\aworkers\x18\b \x03(\v2\x1e.typhon.worker.v0.WorkerStatusR\aworkers\x12#\n" +
 	"\rverdict_ready\x18\t \x01(\bR\fverdictReady\x12\x1b\n" +
 	"\texit_code\x18\n" +
-	" \x01(\x05R\bexitCode\x129\n" +
-	"\x05fleet\x18\v \x01(\v2#.pulseforge.worker.v0.FleetProgressR\x05fleet\x12%\n" +
+	" \x01(\x05R\bexitCode\x125\n" +
+	"\x05fleet\x18\v \x01(\v2\x1f.typhon.worker.v0.FleetProgressR\x05fleet\x12%\n" +
 	"\x0eslots_prepared\x18\f \x01(\rR\rslotsPrepared\"\xe1\x02\n" +
 	"\rFleetProgress\x12\x1a\n" +
 	"\brequests\x18\x01 \x01(\x04R\brequests\x12\x16\n" +
@@ -2299,7 +2299,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x06missed\x18\b \x01(\x04R\x06missed\x12+\n" +
 	"\x11reporting_workers\x18\t \x01(\rR\x10reportingWorkers\x12*\n" +
 	"\x11updated_unix_nano\x18\n" +
-	" \x01(\x03R\x0fupdatedUnixNano\"\xc6\x05\n" +
+	" \x01(\x03R\x0fupdatedUnixNano\"\xc2\x05\n" +
 	"\fWorkerStatus\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x12\n" +
 	"\x04slot\x18\x02 \x01(\x05R\x04slot\x12%\n" +
@@ -2317,29 +2317,29 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0fcpu_utilization\x18\f \x01(\x01R\x0ecpuUtilization\x12*\n" +
 	"\x11clock_offset_nano\x18\r \x01(\x03R\x0fclockOffsetNano\x12$\n" +
 	"\x0eclock_rtt_nano\x18\x0e \x01(\x03R\fclockRttNano\x12%\n" +
-	"\x0eclock_measured\x18\x0f \x01(\bR\rclockMeasured\x12@\n" +
-	"\bprogress\x18\x10 \x01(\v2$.pulseforge.worker.v0.ProgressUpdateR\bprogress\x12\x1e\n" +
+	"\x0eclock_measured\x18\x0f \x01(\bR\rclockMeasured\x12<\n" +
+	"\bprogress\x18\x10 \x01(\v2 .typhon.worker.v0.ProgressUpdateR\bprogress\x12\x1e\n" +
 	"\vvu_shard_id\x18\x11 \x01(\rR\tvuShardId\x12$\n" +
 	"\x0evu_shard_count\x18\x12 \x01(\rR\fvuShardCount\x12\x1a\n" +
-	"\bprepared\x18\x13 \x01(\bR\bprepared\"\xba\x02\n" +
+	"\bprepared\x18\x13 \x01(\bR\bprepared\"\xb6\x02\n" +
 	"\x0fRegisterRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12,\n" +
 	"\x12worker_instance_id\x18\x02 \x01(\tR\x10workerInstanceId\x12.\n" +
 	"\x13plan_content_digest\x18\x03 \x01(\fR\x11planContentDigest\x12%\n" +
-	"\x0eengine_version\x18\x04 \x01(\tR\rengineVersion\x12C\n" +
-	"\tresources\x18\x05 \x01(\v2%.pulseforge.worker.v0.WorkerResourcesR\tresources\x12%\n" +
+	"\x0eengine_version\x18\x04 \x01(\tR\rengineVersion\x12?\n" +
+	"\tresources\x18\x05 \x01(\v2!.typhon.worker.v0.WorkerResourcesR\tresources\x12%\n" +
 	"\x0eadapter_images\x18\x06 \x03(\tR\radapterImages\x12\x1f\n" +
 	"\vdata_digest\x18\a \x01(\fR\n" +
 	"dataDigest\"}\n" +
 	"\x0fWorkerResources\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12*\n" +
-	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\x92\x03\n" +
+	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\x8e\x03\n" +
 	"\x10RegisterResponse\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
-	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x12:\n" +
-	"\abinding\x18\x04 \x01(\v2 .pulseforge.worker.v0.RunBindingR\abinding\x12#\n" +
+	"\x16lease_expiry_unix_nano\x18\x03 \x01(\x03R\x13leaseExpiryUnixNano\x126\n" +
+	"\abinding\x18\x04 \x01(\v2\x1c.typhon.worker.v0.RunBindingR\abinding\x12#\n" +
 	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\x120\n" +
 	"\x14prepare_before_start\x18\x06 \x01(\bR\x12prepareBeforeStart\x128\n" +
 	"\x18preparation_max_arrivals\x18\a \x01(\x04R\x16preparationMaxArrivals\x12:\n" +
@@ -2359,16 +2359,16 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0evu_shard_count\x18\n" +
 	" \x01(\rR\fvuShardCount\x12\"\n" +
 	"\rdata_shard_id\x18\v \x01(\rR\vdataShardId\x12(\n" +
-	"\x10data_shard_count\x18\f \x01(\rR\x0edataShardCount\"\x8b\x04\n" +
-	"\fSessionFrame\x12E\n" +
-	"\theartbeat\x18\x01 \x01(\v2%.pulseforge.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12I\n" +
-	"\rheartbeat_ack\x18\x02 \x01(\v2\".pulseforge.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12R\n" +
-	"\x10scenario_command\x18\x03 \x01(\v2%.pulseforge.worker.v0.ScenarioCommandH\x00R\x0fscenarioCommand\x12O\n" +
-	"\x0fscenario_status\x18\x04 \x01(\v2$.pulseforge.worker.v0.ScenarioStatusH\x00R\x0escenarioStatus\x126\n" +
-	"\x04stop\x18\x05 \x01(\v2 .pulseforge.worker.v0.StopWorkerH\x00R\x04stop\x12?\n" +
-	"\astopped\x18\x06 \x01(\v2#.pulseforge.worker.v0.WorkerStoppedH\x00R\astopped\x12B\n" +
-	"\bprogress\x18\a \x01(\v2$.pulseforge.worker.v0.ProgressUpdateH\x00R\bprogressB\a\n" +
-	"\x05frame\"\x8f\x03\n" +
+	"\x10data_shard_count\x18\f \x01(\rR\x0edataShardCount\"\xef\x03\n" +
+	"\fSessionFrame\x12A\n" +
+	"\theartbeat\x18\x01 \x01(\v2!.typhon.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12E\n" +
+	"\rheartbeat_ack\x18\x02 \x01(\v2\x1e.typhon.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12N\n" +
+	"\x10scenario_command\x18\x03 \x01(\v2!.typhon.worker.v0.ScenarioCommandH\x00R\x0fscenarioCommand\x12K\n" +
+	"\x0fscenario_status\x18\x04 \x01(\v2 .typhon.worker.v0.ScenarioStatusH\x00R\x0escenarioStatus\x122\n" +
+	"\x04stop\x18\x05 \x01(\v2\x1c.typhon.worker.v0.StopWorkerH\x00R\x04stop\x12;\n" +
+	"\astopped\x18\x06 \x01(\v2\x1f.typhon.worker.v0.WorkerStoppedH\x00R\astopped\x12>\n" +
+	"\bprogress\x18\a \x01(\v2 .typhon.worker.v0.ProgressUpdateH\x00R\bprogressB\a\n" +
+	"\x05frame\"\x8b\x03\n" +
 	"\x0fWorkerHeartbeat\x12\x1b\n" +
 	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\x12\"\n" +
 	"\rin_flight_ops\x18\x02 \x01(\rR\vinFlightOps\x12'\n" +
@@ -2376,22 +2376,22 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\fmemory_bytes\x18\x04 \x01(\x04R\vmemoryBytes\x12*\n" +
 	"\x11clock_offset_nano\x18\x05 \x01(\x03R\x0fclockOffsetNano\x12$\n" +
 	"\x0eclock_rtt_nano\x18\x06 \x01(\x03R\fclockRttNano\x12%\n" +
-	"\x0eclock_measured\x18\a \x01(\bR\rclockMeasured\x12@\n" +
-	"\bprogress\x18\b \x01(\v2$.pulseforge.worker.v0.ProgressUpdateR\bprogress\x124\n" +
-	"\x16prepared_fencing_token\x18\t \x01(\x04R\x14preparedFencingToken\"\x9e\x02\n" +
+	"\x0eclock_measured\x18\a \x01(\bR\rclockMeasured\x12<\n" +
+	"\bprogress\x18\b \x01(\v2 .typhon.worker.v0.ProgressUpdateR\bprogress\x124\n" +
+	"\x16prepared_fencing_token\x18\t \x01(\x04R\x14preparedFencingToken\"\x9a\x02\n" +
 	"\fHeartbeatAck\x12\x1b\n" +
 	"\tmono_nano\x18\x01 \x01(\x03R\bmonoNano\x123\n" +
 	"\x16lease_expiry_unix_nano\x18\x02 \x01(\x03R\x13leaseExpiryUnixNano\x120\n" +
 	"\x14controller_unix_nano\x18\x03 \x01(\x03R\x12controllerUnixNano\x12#\n" +
-	"\rstate_version\x18\x04 \x01(\x04R\fstateVersion\x129\n" +
-	"\x05start\x18\x05 \x01(\v2#.pulseforge.worker.v0.StartScenarioR\x05start\x12\x16\n" +
+	"\rstate_version\x18\x04 \x01(\x04R\fstateVersion\x125\n" +
+	"\x05start\x18\x05 \x01(\v2\x1f.typhon.worker.v0.StartScenarioR\x05start\x12\x16\n" +
 	"\x06paused\x18\x06 \x01(\bR\x06paused\x12\x12\n" +
-	"\x04stop\x18\a \x01(\bR\x04stop\"\xb8\x02\n" +
-	"\x0fScenarioCommand\x12;\n" +
-	"\x05start\x18\x01 \x01(\v2#.pulseforge.worker.v0.StartScenarioH\x00R\x05start\x12;\n" +
-	"\x05pause\x18\x02 \x01(\v2#.pulseforge.worker.v0.PauseScenarioH\x00R\x05pause\x12>\n" +
-	"\x06resume\x18\x03 \x01(\v2$.pulseforge.worker.v0.ResumeScenarioH\x00R\x06resume\x12;\n" +
-	"\x05abort\x18\x04 \x01(\v2#.pulseforge.worker.v0.AbortScenarioH\x00R\x05abort\x12#\n" +
+	"\x04stop\x18\a \x01(\bR\x04stop\"\xa8\x02\n" +
+	"\x0fScenarioCommand\x127\n" +
+	"\x05start\x18\x01 \x01(\v2\x1f.typhon.worker.v0.StartScenarioH\x00R\x05start\x127\n" +
+	"\x05pause\x18\x02 \x01(\v2\x1f.typhon.worker.v0.PauseScenarioH\x00R\x05pause\x12:\n" +
+	"\x06resume\x18\x03 \x01(\v2 .typhon.worker.v0.ResumeScenarioH\x00R\x06resume\x127\n" +
+	"\x05abort\x18\x04 \x01(\v2\x1f.typhon.worker.v0.AbortScenarioH\x00R\x05abort\x12#\n" +
 	"\rstate_version\x18\x05 \x01(\x04R\fstateVersionB\t\n" +
 	"\acommand\"\xc1\x01\n" +
 	"\rStartScenario\x12%\n" +
@@ -2443,12 +2443,12 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x16UploadEvidenceResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x124\n" +
 	"\x16stored_manifest_digest\x18\x02 \x01(\fR\x14storedManifestDigest\x12)\n" +
-	"\x10rejection_reason\x18\x03 \x01(\tR\x0frejectionReason2\xfe\x02\n" +
-	"\rWorkerControl\x12Y\n" +
-	"\bRegister\x12%.pulseforge.worker.v0.RegisterRequest\x1a&.pulseforge.worker.v0.RegisterResponse\x12U\n" +
-	"\aSession\x12\".pulseforge.worker.v0.SessionFrame\x1a\".pulseforge.worker.v0.SessionFrame(\x010\x01\x12k\n" +
-	"\x0eUploadEvidence\x12+.pulseforge.worker.v0.UploadEvidenceRequest\x1a,.pulseforge.worker.v0.UploadEvidenceResponse\x12N\n" +
-	"\x05Watch\x12\".pulseforge.worker.v0.WatchRequest\x1a\x1f.pulseforge.worker.v0.RunStatus0\x01B>Z<github.com/dipjyotimetia/typhon/contracts/worker/v0;workerv0b\x06proto3"
+	"\x10rejection_reason\x18\x03 \x01(\tR\x0frejectionReason2\xde\x02\n" +
+	"\rWorkerControl\x12Q\n" +
+	"\bRegister\x12!.typhon.worker.v0.RegisterRequest\x1a\".typhon.worker.v0.RegisterResponse\x12M\n" +
+	"\aSession\x12\x1e.typhon.worker.v0.SessionFrame\x1a\x1e.typhon.worker.v0.SessionFrame(\x010\x01\x12c\n" +
+	"\x0eUploadEvidence\x12'.typhon.worker.v0.UploadEvidenceRequest\x1a(.typhon.worker.v0.UploadEvidenceResponse\x12F\n" +
+	"\x05Watch\x12\x1e.typhon.worker.v0.WatchRequest\x1a\x1b.typhon.worker.v0.RunStatus0\x01B>Z<github.com/dipjyotimetia/typhon/contracts/worker/v0;workerv0b\x06proto3"
 
 var (
 	file_contracts_worker_v0_worker_proto_rawDescOnce sync.Once
@@ -2464,56 +2464,56 @@ func file_contracts_worker_v0_worker_proto_rawDescGZIP() []byte {
 
 var file_contracts_worker_v0_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_contracts_worker_v0_worker_proto_goTypes = []any{
-	(*WatchRequest)(nil),           // 0: pulseforge.worker.v0.WatchRequest
-	(*RunStatus)(nil),              // 1: pulseforge.worker.v0.RunStatus
-	(*FleetProgress)(nil),          // 2: pulseforge.worker.v0.FleetProgress
-	(*WorkerStatus)(nil),           // 3: pulseforge.worker.v0.WorkerStatus
-	(*RegisterRequest)(nil),        // 4: pulseforge.worker.v0.RegisterRequest
-	(*WorkerResources)(nil),        // 5: pulseforge.worker.v0.WorkerResources
-	(*RegisterResponse)(nil),       // 6: pulseforge.worker.v0.RegisterResponse
-	(*RunBinding)(nil),             // 7: pulseforge.worker.v0.RunBinding
-	(*SessionFrame)(nil),           // 8: pulseforge.worker.v0.SessionFrame
-	(*WorkerHeartbeat)(nil),        // 9: pulseforge.worker.v0.WorkerHeartbeat
-	(*HeartbeatAck)(nil),           // 10: pulseforge.worker.v0.HeartbeatAck
-	(*ScenarioCommand)(nil),        // 11: pulseforge.worker.v0.ScenarioCommand
-	(*StartScenario)(nil),          // 12: pulseforge.worker.v0.StartScenario
-	(*PauseScenario)(nil),          // 13: pulseforge.worker.v0.PauseScenario
-	(*ResumeScenario)(nil),         // 14: pulseforge.worker.v0.ResumeScenario
-	(*AbortScenario)(nil),          // 15: pulseforge.worker.v0.AbortScenario
-	(*ScenarioStatus)(nil),         // 16: pulseforge.worker.v0.ScenarioStatus
-	(*StopWorker)(nil),             // 17: pulseforge.worker.v0.StopWorker
-	(*WorkerStopped)(nil),          // 18: pulseforge.worker.v0.WorkerStopped
-	(*ProgressUpdate)(nil),         // 19: pulseforge.worker.v0.ProgressUpdate
-	(*UploadEvidenceRequest)(nil),  // 20: pulseforge.worker.v0.UploadEvidenceRequest
-	(*UploadEvidenceResponse)(nil), // 21: pulseforge.worker.v0.UploadEvidenceResponse
+	(*WatchRequest)(nil),           // 0: typhon.worker.v0.WatchRequest
+	(*RunStatus)(nil),              // 1: typhon.worker.v0.RunStatus
+	(*FleetProgress)(nil),          // 2: typhon.worker.v0.FleetProgress
+	(*WorkerStatus)(nil),           // 3: typhon.worker.v0.WorkerStatus
+	(*RegisterRequest)(nil),        // 4: typhon.worker.v0.RegisterRequest
+	(*WorkerResources)(nil),        // 5: typhon.worker.v0.WorkerResources
+	(*RegisterResponse)(nil),       // 6: typhon.worker.v0.RegisterResponse
+	(*RunBinding)(nil),             // 7: typhon.worker.v0.RunBinding
+	(*SessionFrame)(nil),           // 8: typhon.worker.v0.SessionFrame
+	(*WorkerHeartbeat)(nil),        // 9: typhon.worker.v0.WorkerHeartbeat
+	(*HeartbeatAck)(nil),           // 10: typhon.worker.v0.HeartbeatAck
+	(*ScenarioCommand)(nil),        // 11: typhon.worker.v0.ScenarioCommand
+	(*StartScenario)(nil),          // 12: typhon.worker.v0.StartScenario
+	(*PauseScenario)(nil),          // 13: typhon.worker.v0.PauseScenario
+	(*ResumeScenario)(nil),         // 14: typhon.worker.v0.ResumeScenario
+	(*AbortScenario)(nil),          // 15: typhon.worker.v0.AbortScenario
+	(*ScenarioStatus)(nil),         // 16: typhon.worker.v0.ScenarioStatus
+	(*StopWorker)(nil),             // 17: typhon.worker.v0.StopWorker
+	(*WorkerStopped)(nil),          // 18: typhon.worker.v0.WorkerStopped
+	(*ProgressUpdate)(nil),         // 19: typhon.worker.v0.ProgressUpdate
+	(*UploadEvidenceRequest)(nil),  // 20: typhon.worker.v0.UploadEvidenceRequest
+	(*UploadEvidenceResponse)(nil), // 21: typhon.worker.v0.UploadEvidenceResponse
 }
 var file_contracts_worker_v0_worker_proto_depIdxs = []int32{
-	3,  // 0: pulseforge.worker.v0.RunStatus.workers:type_name -> pulseforge.worker.v0.WorkerStatus
-	2,  // 1: pulseforge.worker.v0.RunStatus.fleet:type_name -> pulseforge.worker.v0.FleetProgress
-	19, // 2: pulseforge.worker.v0.WorkerStatus.progress:type_name -> pulseforge.worker.v0.ProgressUpdate
-	5,  // 3: pulseforge.worker.v0.RegisterRequest.resources:type_name -> pulseforge.worker.v0.WorkerResources
-	7,  // 4: pulseforge.worker.v0.RegisterResponse.binding:type_name -> pulseforge.worker.v0.RunBinding
-	9,  // 5: pulseforge.worker.v0.SessionFrame.heartbeat:type_name -> pulseforge.worker.v0.WorkerHeartbeat
-	10, // 6: pulseforge.worker.v0.SessionFrame.heartbeat_ack:type_name -> pulseforge.worker.v0.HeartbeatAck
-	11, // 7: pulseforge.worker.v0.SessionFrame.scenario_command:type_name -> pulseforge.worker.v0.ScenarioCommand
-	16, // 8: pulseforge.worker.v0.SessionFrame.scenario_status:type_name -> pulseforge.worker.v0.ScenarioStatus
-	17, // 9: pulseforge.worker.v0.SessionFrame.stop:type_name -> pulseforge.worker.v0.StopWorker
-	18, // 10: pulseforge.worker.v0.SessionFrame.stopped:type_name -> pulseforge.worker.v0.WorkerStopped
-	19, // 11: pulseforge.worker.v0.SessionFrame.progress:type_name -> pulseforge.worker.v0.ProgressUpdate
-	19, // 12: pulseforge.worker.v0.WorkerHeartbeat.progress:type_name -> pulseforge.worker.v0.ProgressUpdate
-	12, // 13: pulseforge.worker.v0.HeartbeatAck.start:type_name -> pulseforge.worker.v0.StartScenario
-	12, // 14: pulseforge.worker.v0.ScenarioCommand.start:type_name -> pulseforge.worker.v0.StartScenario
-	13, // 15: pulseforge.worker.v0.ScenarioCommand.pause:type_name -> pulseforge.worker.v0.PauseScenario
-	14, // 16: pulseforge.worker.v0.ScenarioCommand.resume:type_name -> pulseforge.worker.v0.ResumeScenario
-	15, // 17: pulseforge.worker.v0.ScenarioCommand.abort:type_name -> pulseforge.worker.v0.AbortScenario
-	4,  // 18: pulseforge.worker.v0.WorkerControl.Register:input_type -> pulseforge.worker.v0.RegisterRequest
-	8,  // 19: pulseforge.worker.v0.WorkerControl.Session:input_type -> pulseforge.worker.v0.SessionFrame
-	20, // 20: pulseforge.worker.v0.WorkerControl.UploadEvidence:input_type -> pulseforge.worker.v0.UploadEvidenceRequest
-	0,  // 21: pulseforge.worker.v0.WorkerControl.Watch:input_type -> pulseforge.worker.v0.WatchRequest
-	6,  // 22: pulseforge.worker.v0.WorkerControl.Register:output_type -> pulseforge.worker.v0.RegisterResponse
-	8,  // 23: pulseforge.worker.v0.WorkerControl.Session:output_type -> pulseforge.worker.v0.SessionFrame
-	21, // 24: pulseforge.worker.v0.WorkerControl.UploadEvidence:output_type -> pulseforge.worker.v0.UploadEvidenceResponse
-	1,  // 25: pulseforge.worker.v0.WorkerControl.Watch:output_type -> pulseforge.worker.v0.RunStatus
+	3,  // 0: typhon.worker.v0.RunStatus.workers:type_name -> typhon.worker.v0.WorkerStatus
+	2,  // 1: typhon.worker.v0.RunStatus.fleet:type_name -> typhon.worker.v0.FleetProgress
+	19, // 2: typhon.worker.v0.WorkerStatus.progress:type_name -> typhon.worker.v0.ProgressUpdate
+	5,  // 3: typhon.worker.v0.RegisterRequest.resources:type_name -> typhon.worker.v0.WorkerResources
+	7,  // 4: typhon.worker.v0.RegisterResponse.binding:type_name -> typhon.worker.v0.RunBinding
+	9,  // 5: typhon.worker.v0.SessionFrame.heartbeat:type_name -> typhon.worker.v0.WorkerHeartbeat
+	10, // 6: typhon.worker.v0.SessionFrame.heartbeat_ack:type_name -> typhon.worker.v0.HeartbeatAck
+	11, // 7: typhon.worker.v0.SessionFrame.scenario_command:type_name -> typhon.worker.v0.ScenarioCommand
+	16, // 8: typhon.worker.v0.SessionFrame.scenario_status:type_name -> typhon.worker.v0.ScenarioStatus
+	17, // 9: typhon.worker.v0.SessionFrame.stop:type_name -> typhon.worker.v0.StopWorker
+	18, // 10: typhon.worker.v0.SessionFrame.stopped:type_name -> typhon.worker.v0.WorkerStopped
+	19, // 11: typhon.worker.v0.SessionFrame.progress:type_name -> typhon.worker.v0.ProgressUpdate
+	19, // 12: typhon.worker.v0.WorkerHeartbeat.progress:type_name -> typhon.worker.v0.ProgressUpdate
+	12, // 13: typhon.worker.v0.HeartbeatAck.start:type_name -> typhon.worker.v0.StartScenario
+	12, // 14: typhon.worker.v0.ScenarioCommand.start:type_name -> typhon.worker.v0.StartScenario
+	13, // 15: typhon.worker.v0.ScenarioCommand.pause:type_name -> typhon.worker.v0.PauseScenario
+	14, // 16: typhon.worker.v0.ScenarioCommand.resume:type_name -> typhon.worker.v0.ResumeScenario
+	15, // 17: typhon.worker.v0.ScenarioCommand.abort:type_name -> typhon.worker.v0.AbortScenario
+	4,  // 18: typhon.worker.v0.WorkerControl.Register:input_type -> typhon.worker.v0.RegisterRequest
+	8,  // 19: typhon.worker.v0.WorkerControl.Session:input_type -> typhon.worker.v0.SessionFrame
+	20, // 20: typhon.worker.v0.WorkerControl.UploadEvidence:input_type -> typhon.worker.v0.UploadEvidenceRequest
+	0,  // 21: typhon.worker.v0.WorkerControl.Watch:input_type -> typhon.worker.v0.WatchRequest
+	6,  // 22: typhon.worker.v0.WorkerControl.Register:output_type -> typhon.worker.v0.RegisterResponse
+	8,  // 23: typhon.worker.v0.WorkerControl.Session:output_type -> typhon.worker.v0.SessionFrame
+	21, // 24: typhon.worker.v0.WorkerControl.UploadEvidence:output_type -> typhon.worker.v0.UploadEvidenceResponse
+	1,  // 25: typhon.worker.v0.WorkerControl.Watch:output_type -> typhon.worker.v0.RunStatus
 	22, // [22:26] is the sub-list for method output_type
 	18, // [18:22] is the sub-list for method input_type
 	18, // [18:18] is the sub-list for extension type_name

@@ -4,7 +4,7 @@
 // - protoc             (unknown)
 // source: contracts/worker/v0/worker.proto
 
-// Package pulseforge.worker.v0 is the control plane between a distributed
+// Package typhon.worker.v0 is the control plane between a distributed
 // run's controller and its load workers.
 //
 // Compatibility: v0 is frozen on the wire (contracts/VERSION 0.1.0). Field
@@ -32,10 +32,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	WorkerControl_Register_FullMethodName       = "/pulseforge.worker.v0.WorkerControl/Register"
-	WorkerControl_Session_FullMethodName        = "/pulseforge.worker.v0.WorkerControl/Session"
-	WorkerControl_UploadEvidence_FullMethodName = "/pulseforge.worker.v0.WorkerControl/UploadEvidence"
-	WorkerControl_Watch_FullMethodName          = "/pulseforge.worker.v0.WorkerControl/Watch"
+	WorkerControl_Register_FullMethodName       = "/typhon.worker.v0.WorkerControl/Register"
+	WorkerControl_Session_FullMethodName        = "/typhon.worker.v0.WorkerControl/Session"
+	WorkerControl_UploadEvidence_FullMethodName = "/typhon.worker.v0.WorkerControl/UploadEvidence"
+	WorkerControl_Watch_FullMethodName          = "/typhon.worker.v0.WorkerControl/Watch"
 )
 
 // WorkerControlClient is the client API for WorkerControl service.
@@ -259,7 +259,7 @@ type WorkerControl_WatchServer = grpc.ServerStreamingServer[RunStatus]
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var WorkerControl_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "pulseforge.worker.v0.WorkerControl",
+	ServiceName: "typhon.worker.v0.WorkerControl",
 	HandlerType: (*WorkerControlServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{

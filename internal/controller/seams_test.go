@@ -189,7 +189,7 @@ func TestEngineVersionReachesRegisterAndRunJSON(t *testing.T) {
 	if err := json.Unmarshal(raw, &info); err != nil {
 		t.Fatal(err)
 	}
-	if info["pulseforge_version"] != "ctl-1.2.3" {
+	if info["typhon_version"] != "ctl-1.2.3" {
 		t.Fatalf("run.json %s", raw)
 	}
 }

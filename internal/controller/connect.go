@@ -37,7 +37,7 @@ func (m *Manager) mountConnect(mux *http.ServeMux) {
 	workerv0connect.RegisterWorkerControlHandler(srv, &connectService{m: m})
 	inner := http.NewServeMux()
 	connecthttp.Mount(inner, srv, connecthttp.WithReadMaxBytes(limit+uploadEnvelopeBytes))
-	mux.Handle("/pulseforge.worker.v0.WorkerControl/", m.guardBodies(inner, limit))
+	mux.Handle("/typhon.worker.v0.WorkerControl/", m.guardBodies(inner, limit))
 }
 
 // uploadEnvelopeBytes is the room the transport read limit leaves above

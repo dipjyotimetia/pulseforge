@@ -226,7 +226,7 @@ func loadIntervals(dir string) ([]Interval, error) {
 func loadRunInfo(dir string, ev *Evidence) {
 	if raw, err := os.ReadFile(filepath.Join(dir, "environment.json")); err == nil {
 		var env struct {
-			Version  string `json:"pulseforge_version"`
+			Version  string `json:"typhon_version"`
 			Version2 string `json:"version"`
 		}
 		if json.Unmarshal(raw, &env) == nil {
@@ -242,7 +242,7 @@ func loadRunInfo(dir string, ev *Evidence) {
 		Start       int64   `json:"start_unix_nano"`
 		End         int64   `json:"end_unix_nano"`
 		HardEnd     int64   `json:"hard_end_unix_nano"`
-		Version     string  `json:"pulseforge_version"`
+		Version     string  `json:"typhon_version"`
 		Version2    string  `json:"version"`
 		Started     *uint64 `json:"journeys_started"`
 		Completed   *uint64 `json:"journeys_completed"`

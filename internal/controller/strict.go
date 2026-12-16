@@ -60,10 +60,10 @@ const (
 
 // Schemas of the strict records. A reader refuses a schema it does not know.
 const (
-	admissionSchema = "pulseforge.execution.admission/v1"
-	intentSchema    = "pulseforge.execution.start-intent/v1"
-	receiptSchema   = "pulseforge.execution.receipt/v1"
-	finalSchema     = "pulseforge.execution.final/v1"
+	admissionSchema = "typhon.execution.admission/v1"
+	intentSchema    = "typhon.execution.start-intent/v1"
+	receiptSchema   = "typhon.execution.receipt/v1"
+	finalSchema     = "typhon.execution.final/v1"
 )
 
 // linkFile publishes a staged file under its final name. A hard link

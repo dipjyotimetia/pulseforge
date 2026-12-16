@@ -232,7 +232,7 @@ func writeMergedBundle(dir string, in *finishInput, counters map[string]uint64, 
 		"worker_ids": in.ids,
 	}
 	if in.engineVersion != "" {
-		info["pulseforge_version"] = in.engineVersion
+		info["typhon_version"] = in.engineVersion
 	}
 	if in.window[0] > 0 {
 		info["start_unix_nano"] = in.window[0]

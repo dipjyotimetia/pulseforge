@@ -176,7 +176,7 @@ func copyExecutable(src, dst string) error {
 }
 
 // sidecarEnv is the environment sidecars start with: this process's,
-// without the engine's own TYPHON_ (and legacy PULSEFORGE_) variables (a
+// without the engine's own TYPHON_ variables (a
 // worker's join secret or token among them). Everything else stays, so a cloud SDK's default
 // credentials (GOOGLE_APPLICATION_CREDENTIALS, AWS_*, AZURE_*) and
 // emulator settings reach it.

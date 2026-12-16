@@ -72,7 +72,7 @@ scenarios:
     workload: constant:20/s
     slots: 1
     steps:
-      - {name: echo, op: grpc, kind: unary, url: '{"target":"%[2]s","method":"/pulseforge.refserver.v0.Echo/Echo","body":"ping"}', timeout: 2s}
+      - {name: echo, op: grpc, kind: unary, url: '{"target":"%[2]s","method":"/typhon.refserver.v0.Echo/Echo","body":"ping"}', timeout: 2s}
       - end: true
   - name: chat
     workload: constant:5/s

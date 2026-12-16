@@ -3,7 +3,7 @@
 ## Sidecar adapters
 
 [`echo-adapter/`](echo-adapter/) holds the reference echo adapter, one per
-language, each serving `pulseforge.adapter.v0.Adapter` over gRPC on a Unix
+language, each serving `typhon.adapter.v0.Adapter` over gRPC on a Unix
 socket ([contracts/adapter/v0](../contracts/adapter/v0/adapter.proto)):
 
 | Language | Path | Notes |

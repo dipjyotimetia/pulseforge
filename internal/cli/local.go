@@ -26,7 +26,6 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/controller"
 	"github.com/dipjyotimetia/typhon/internal/engine/report"
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
-	"github.com/dipjyotimetia/typhon/internal/envvar"
 	"github.com/dipjyotimetia/typhon/internal/logging"
 )
 
@@ -531,8 +530,7 @@ func scrubEnv(env []string) []string {
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case secretEnv, tokenEnv, "TYPHON_SUBJECT",
-			legacyEnv(secretEnv), legacyEnv(tokenEnv), "PULSEFORGE_SUBJECT":
+		case secretEnv, tokenEnv, "TYPHON_SUBJECT":
 			continue
 		}
 		out = append(out, kv)
@@ -633,9 +631,4 @@ func stopProcs(procs []*workerProc) {
 			return
 		}
 	}
-}
-
-// legacyEnv is name's spelling from before the rename to Typhon.
-func legacyEnv(name string) string {
-	return envvar.LegacyPrefix + strings.TrimPrefix(name, envvar.Prefix)
 }

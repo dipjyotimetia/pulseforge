@@ -16,37 +16,37 @@ class AdapterStub:
             channel: A grpc.Channel.
         """
         self.Describe = channel.unary_unary(
-                '/pulseforge.adapter.v0.Adapter/Describe',
+                '/typhon.adapter.v0.Adapter/Describe',
                 request_serializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.DescribeRequest.SerializeToString,
                 response_deserializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.AdapterDescriptor.FromString,
                 _registered_method=True)
         self.Validate = channel.unary_unary(
-                '/pulseforge.adapter.v0.Adapter/Validate',
+                '/typhon.adapter.v0.Adapter/Validate',
                 request_serializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.ValidateRequest.SerializeToString,
                 response_deserializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.ValidateResponse.FromString,
                 _registered_method=True)
         self.Prepare = channel.unary_unary(
-                '/pulseforge.adapter.v0.Adapter/Prepare',
+                '/typhon.adapter.v0.Adapter/Prepare',
                 request_serializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.PrepareRequest.SerializeToString,
                 response_deserializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.PrepareResponse.FromString,
                 _registered_method=True)
         self.Sessions = channel.stream_stream(
-                '/pulseforge.adapter.v0.Adapter/Sessions',
+                '/typhon.adapter.v0.Adapter/Sessions',
                 request_serializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.SessionCommand.SerializeToString,
                 response_deserializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.SessionEvent.FromString,
                 _registered_method=True)
         self.Execute = channel.stream_stream(
-                '/pulseforge.adapter.v0.Adapter/Execute',
+                '/typhon.adapter.v0.Adapter/Execute',
                 request_serializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.ExecuteFrame.SerializeToString,
                 response_deserializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.OutcomeFrame.FromString,
                 _registered_method=True)
         self.Subscribe = channel.unary_stream(
-                '/pulseforge.adapter.v0.Adapter/Subscribe',
+                '/typhon.adapter.v0.Adapter/Subscribe',
                 request_serializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.SubscribeRequest.SerializeToString,
                 response_deserializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.EventFrame.FromString,
                 _registered_method=True)
         self.Shutdown = channel.unary_unary(
-                '/pulseforge.adapter.v0.Adapter/Shutdown',
+                '/typhon.adapter.v0.Adapter/Shutdown',
                 request_serializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.ShutdownRequest.SerializeToString,
                 response_deserializer=contracts_dot_adapter_dot_v0_dot_adapter__pb2.ShutdownResponse.FromString,
                 _registered_method=True)
@@ -152,9 +152,9 @@ def add_AdapterServicer_to_server(servicer, server):
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
-            'pulseforge.adapter.v0.Adapter', rpc_method_handlers)
+            'typhon.adapter.v0.Adapter', rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
-    server.add_registered_method_handlers('pulseforge.adapter.v0.Adapter', rpc_method_handlers)
+    server.add_registered_method_handlers('typhon.adapter.v0.Adapter', rpc_method_handlers)
 
 
  # This class is part of an EXPERIMENTAL API.
@@ -176,7 +176,7 @@ class Adapter:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/pulseforge.adapter.v0.Adapter/Describe',
+            '/typhon.adapter.v0.Adapter/Describe',
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.DescribeRequest.SerializeToString,
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.AdapterDescriptor.FromString,
             options,
@@ -203,7 +203,7 @@ class Adapter:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/pulseforge.adapter.v0.Adapter/Validate',
+            '/typhon.adapter.v0.Adapter/Validate',
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.ValidateRequest.SerializeToString,
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.ValidateResponse.FromString,
             options,
@@ -230,7 +230,7 @@ class Adapter:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/pulseforge.adapter.v0.Adapter/Prepare',
+            '/typhon.adapter.v0.Adapter/Prepare',
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.PrepareRequest.SerializeToString,
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.PrepareResponse.FromString,
             options,
@@ -257,7 +257,7 @@ class Adapter:
         return grpc.experimental.stream_stream(
             request_iterator,
             target,
-            '/pulseforge.adapter.v0.Adapter/Sessions',
+            '/typhon.adapter.v0.Adapter/Sessions',
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.SessionCommand.SerializeToString,
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.SessionEvent.FromString,
             options,
@@ -284,7 +284,7 @@ class Adapter:
         return grpc.experimental.stream_stream(
             request_iterator,
             target,
-            '/pulseforge.adapter.v0.Adapter/Execute',
+            '/typhon.adapter.v0.Adapter/Execute',
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.ExecuteFrame.SerializeToString,
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.OutcomeFrame.FromString,
             options,
@@ -311,7 +311,7 @@ class Adapter:
         return grpc.experimental.unary_stream(
             request,
             target,
-            '/pulseforge.adapter.v0.Adapter/Subscribe',
+            '/typhon.adapter.v0.Adapter/Subscribe',
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.SubscribeRequest.SerializeToString,
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.EventFrame.FromString,
             options,
@@ -338,7 +338,7 @@ class Adapter:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/pulseforge.adapter.v0.Adapter/Shutdown',
+            '/typhon.adapter.v0.Adapter/Shutdown',
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.ShutdownRequest.SerializeToString,
             contracts_dot_adapter_dot_v0_dot_adapter__pb2.ShutdownResponse.FromString,
             options,

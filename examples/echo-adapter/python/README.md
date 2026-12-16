@@ -1,6 +1,6 @@
 # Python echo adapter
 
-Third-language reference implementation of `pulseforge.adapter.v0.Adapter`.
+Third-language reference implementation of `typhon.adapter.v0.Adapter`.
 
 ## Generate stubs
 

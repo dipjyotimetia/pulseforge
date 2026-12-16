@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// Package pulseforge.adapter.v0 is the contract between the engine host and
+// Package typhon.adapter.v0 is the contract between the engine host and
 // a protocol adapter running as a sidecar process, over gRPC on a Unix
 // socket. Built-in adapters implement the same model in process.
 //
@@ -14,7 +14,7 @@ syntax = "proto3";
 // monotonically, so a sidecar can treat a deadline as an absolute Unix time
 // (the Go SDK does). Outcome times may come from the adapter's own clock;
 // the host maps times that fall outside its dispatch window back into it.
-package pulseforge.adapter.v0;
+package typhon.adapter.v0;
 
 option go_package = "github.com/dipjyotimetia/typhon/contracts/adapter/v0;adapterv0";
 

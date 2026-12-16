@@ -34,8 +34,8 @@ for demos and for checking what Typhon reports against the truth:
     POST /mock/reset          clear the stats
     GET  /mock/config         the effective configuration
     GET  /metrics             the same as Prometheus metrics (typhon_mock_*)
-  gRPC (--grpc, default :50051): pulseforge.refserver.v0.Echo/Echo (unary,
-    with server reflection) and pulseforge.stream.v0.Echo/Talk (bidi, the
+  gRPC (--grpc, default :50051): typhon.refserver.v0.Echo/Echo (unary,
+    with server reflection) and typhon.stream.v0.Echo/Talk (bidi, the
     grpcstream adapter's default method)
   Pub/Sub REST (--pubsub, default :8085): set PUBSUB_EMULATOR_HOST to it
   Temporal HTTP API (--temporal, default :7243): set TYPHON_TEMPORAL_HTTP

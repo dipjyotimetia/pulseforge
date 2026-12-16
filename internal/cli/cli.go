@@ -622,19 +622,9 @@ func parseGates(raw []string) (map[string]verdict.Gate, error) {
 	return out, nil
 }
 
-// allowFilePath is the allowlist file next to a scenario in base:
-// .typhon/allow, or the .pulseforge/allow an older `init` wrote when only
-// that one exists, so projects from before the rename keep their hosts.
+// allowFilePath is the allowlist file next to a scenario in base.
 func allowFilePath(base string) string {
-	current := filepath.Join(base, ".typhon", "allow")
-	if _, err := os.Stat(current); err == nil {
-		return current
-	}
-	legacy := filepath.Join(base, ".pulseforge", "allow")
-	if _, err := os.Stat(legacy); err == nil {
-		return legacy
-	}
-	return current
+	return filepath.Join(base, ".typhon", "allow")
 }
 
 func readAllowFile(path string) []string {

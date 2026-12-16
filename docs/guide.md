@@ -932,7 +932,7 @@ any Connect or gRPC client, for example:
 
 ```bash
 buf curl --protocol grpc --header "Authorization: Bearer $TOKEN" \
-  http://ctrl:9090/pulseforge.worker.v0.WorkerControl/Watch
+  http://ctrl:9090/typhon.worker.v0.WorkerControl/Watch
 ```
 
 The controller Job exits with the fleet verdict code. A worker that dies
