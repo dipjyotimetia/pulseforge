@@ -13,7 +13,7 @@ func (b *builder) checkFlow() {
 		}
 		seen := reach(sc.entry, succs, sc.end)
 		for i := sc.begin; i < sc.end; i++ {
-			if seen[i] {
+			if seen[i] || b.emitted[i].implicit {
 				continue
 			}
 			e := b.emitted[i]

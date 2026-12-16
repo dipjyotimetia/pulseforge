@@ -245,7 +245,7 @@ func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
 	cmd.Flags().IntVar(&f.executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
-	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals")
+	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals")
 	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
 	cmd.Flags().StringVar(&f.htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().DurationVar(&f.apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
@@ -298,11 +298,11 @@ func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
 	for _, w := range compiler.Warnings(plan) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 	}
-	warnHooks(cmd.ErrOrStderr(), plan)
 	cfg, err := f.config(cmd, args[0])
 	if err != nil {
 		return err
 	}
+	cfg.Hook = shellHook(filepath.Dir(args[0]), cmd.ErrOrStderr(), runID)
 	cfg.Plan = plan
 	cfg.Debug = debug
 	cfg.RunID = runID

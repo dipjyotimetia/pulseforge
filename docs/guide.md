@@ -534,8 +534,8 @@ structured JSON records ([logging.md](logging.md)).
 
 ### Arrival cap
 
-A run whose profile schedules more than 10,000 arrivals in all (or whose
-`--max-arrivals` is above 10,000) is refused before any load is sent, with
+A run whose profile schedules more than 1,000,000 arrivals in all (or whose
+`--max-arrivals` is above 1,000,000) is refused before any load is sent, with
 the number it would schedule, unless you pass `--allow-high-load`. The cap
 guards against typos like `constant:50000/s`; closed-loop users do not count
 toward it. An explicit `--max-arrivals N` caps each scenario at N arrivals:
@@ -819,8 +819,8 @@ an annotation capped at 256 KiB, so a larger scenario ConfigMap fails
 not pinned by digest. Warnings and the cleanup command go to stderr and into
 the manifest's comment header.
 
-A plan that schedules more than 10,000 arrivals in all needs
-`provision --max-arrivals N` (with `--allow-high-load` above 10,000) or
+A plan that schedules more than 1,000,000 arrivals in all needs
+`provision --max-arrivals N` (with `--allow-high-load` above 1,000,000) or
 `--allow-high-load`; without them `provision` warns, because every worker
 would refuse its shard.
 

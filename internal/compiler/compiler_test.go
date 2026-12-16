@@ -170,7 +170,6 @@ func TestBrowse(t *testing.T) {
 		{Location: "data/users.csv", Format: "csv", SelectionMode: "sequential", PartitionRule: "shard"},
 		{Location: "setup:echo setup", Format: "hook", SelectionMode: "setup"},
 		{Location: "teardown:echo teardown", Format: "hook", SelectionMode: "teardown"},
-		{Location: "session_init:echo init", Format: "hook", SelectionMode: "session_init"},
 		{Location: "example.test", Format: "allow"},
 	}
 	if len(p1.DataSources) != len(wantDS) {

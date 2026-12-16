@@ -78,7 +78,7 @@ type slotRef struct {
 
 // rewriteSlots rewrites authoring identifiers slot0, slot1, ... into slots[0], slots[1], ...
 // Identifiers inside strings and comments, and selectors after '.', are left alone.
-func rewriteSlots(src string) (string, []slotRef) {
+func rewriteSlots(src string, vars *varTable) (string, []slotRef) {
 	var b strings.Builder
 	b.Grow(len(src) + 8)
 	var refs []slotRef
@@ -118,6 +118,14 @@ func rewriteSlots(src string) (string, []slotRef) {
 				continue
 			}
 			prevDot := i > 0 && src[i-1] == '.'
+			if !prevDot && !callFollows(src, j) {
+				if idx, ok := vars.lookup(ident); ok {
+					refs = append(refs, slotRef{index: idx})
+					fmt.Fprintf(&b, "slots[%d]", idx)
+					i = j
+					continue
+				}
+			}
 			if !prevDot {
 				if ref, ok := parseSlotIdent(ident); ok {
 					refs = append(refs, ref)
@@ -234,7 +242,7 @@ func isPlainIdent(s string) bool {
 }
 
 func (b *builder) compileExpr(src string, slots uint32, n *yNode, field string) (uint32, bool) {
-	rewritten, refs := rewriteSlots(src)
+	rewritten, refs := rewriteSlots(src, b.vars)
 	bad := false
 	for _, ref := range refs {
 		if ref.overflow || ref.index >= slots {
@@ -380,6 +388,14 @@ func (b *builder) appendTemplateSlot(inner string, slots uint32, n *yNode, field
 		*segs = append(*segs, &planv0.TemplateSegment{Part: &planv0.TemplateSegment_Secret{Secret: uri}})
 		return
 	}
+	if idx, ok := b.vars.lookup(inner); ok {
+		if idx >= slots {
+			b.diagf(n, "PF018", field, "slot index %d >= slots %d", idx, slots)
+			return
+		}
+		*segs = append(*segs, slotSegment(idx))
+		return
+	}
 	if idx, overflow, ok := numericSlot(inner); ok {
 		if overflow || idx >= slots {
 			shown := uint64(idx)
@@ -409,7 +425,7 @@ func (b *builder) appendTemplateSlot(inner string, slots uint32, n *yNode, field
 		b.diagf(n, "PF009", field, "template substitution %q is not a slot index", inner)
 	default:
 		if isPlainIdent(inner) {
-			b.diagf(n, "PF001", field, "undefined identifier %q", inner)
+			b.diagf(n, "PF001", field, "undefined variable %q (declare it under the scenario's vars:, capture it with as:, or name a data column)", inner)
 		} else {
 			b.diagf(n, "PF009", field, "invalid template substitution %q", inner)
 		}
@@ -430,4 +446,13 @@ func numericSlot(inner string) (uint32, bool, bool) {
 		return 0, true, true
 	}
 	return uint32(n), false, true
+}
+
+// callFollows reports whether the identifier ending at j is called, as in
+// name(...): a function, never a variable.
+func callFollows(src string, j int) bool {
+	for j < len(src) && (src[j] == ' ' || src[j] == '\t') {
+		j++
+	}
+	return j < len(src) && src[j] == '('
 }

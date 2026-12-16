@@ -253,6 +253,18 @@ printed at the start.`,
 					joinTTL, shellQuote(target), shellQuote(join), strings.Join(append(extra, files...), " "))
 			}
 
+			// Setup hooks run once, here, before any worker starts;
+			// teardown hooks run once after the fleet ends.
+			hookDir := filepath.Dir(args[0])
+			if err := runHooks(cmd.Context(), plan, "setup", hookDir, errOut, runID); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
+			}
+			defer func() {
+				if err := runHooks(context.WithoutCancel(cmd.Context()), plan, "teardown", hookDir, errOut, runID); err != nil {
+					fmt.Fprintf(errOut, "warning: %v\n", err)
+				}
+			}()
+
 			// Workers are this binary in worker mode, each with its own
 			// worker token; none sees the secret.
 			exe, err := workerExecutable()
@@ -381,7 +393,7 @@ printed at the start.`,
 	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
 	cmd.Flags().IntVar(&executors, "executors", 0, "journeys each worker may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
-	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 10000 arrivals (or --max-arrivals above it)")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals (or --max-arrivals above it)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka, Pub/Sub and Temporal stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")

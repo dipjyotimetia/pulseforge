@@ -64,7 +64,7 @@ func scenarioSelected(only []uint32, i uint32) bool {
 // high-load opt-in.
 const SafetyCap = safetyCap
 
-const safetyCap = 10_000
+const safetyCap = 1_000_000
 
 // Config is one standalone run.
 type Config struct {

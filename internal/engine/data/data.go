@@ -660,3 +660,30 @@ func Digest(plan *planv0.Plan, baseDir string) ([]byte, error) {
 	}
 	return h.Sum(nil), nil
 }
+
+// ColumnNames returns the column names a data source fills slots with, in
+// slot order, without loading its rows: "n" for a generator, the CSV
+// header, or the JSONL keys in first-seen order. The compiler uses it to
+// let scenarios refer to data columns by name. A file that cannot be read
+// yields nil.
+func ColumnNames(ds *planv0.DataSource, baseDir string) []string {
+	switch strings.TrimSpace(ds.GetFormat()) {
+	case "generator":
+		return []string{"n"}
+	case "csv", "jsonl":
+	default:
+		return nil
+	}
+	path := ds.GetLocation()
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(baseDir, path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	if ds.GetFormat() == "csv" {
+		return csvHeader(raw)
+	}
+	return jsonlKeys(raw)
+}
