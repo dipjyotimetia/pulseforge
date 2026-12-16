@@ -41,3 +41,9 @@ func (t Tx) NoteMiss(cause string) {
 		t.r.addLocked(counterMissedArrival+"."+cause, 1)
 	}
 }
+
+// OKPrefix starts the success-only copy of a latency series: an op that
+// succeeded is observed on both "<series>" and "ok:<series>". Reports use
+// it for APDEX, where a failed request must count as frustrated however
+// fast it failed. Code that lists series skips it.
+const OKPrefix = "ok:"

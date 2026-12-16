@@ -272,10 +272,10 @@ func TestFormatHasNoScientificNotation(t *testing.T) {
 
 func TestApdex(t *testing.T) {
 	h := hist(100_000_000, 200_000_000, 1_000_000_000, 3_000_000_000) // 2 satisfied, 1 tolerating, 1 frustrated at T=500ms
-	if got := apdex(h, 500*time.Millisecond, 0, 4); got < 0.62 || got > 0.63 {
+	if got := apdex(h, nil, 500*time.Millisecond, 0, 4); got < 0.62 || got > 0.63 {
 		t.Errorf("apdex = %v, want 0.625", got)
 	}
-	if got := apdex(h, 500*time.Millisecond, 2, 4); got < 0.31 || got > 0.32 {
+	if got := apdex(h, nil, 500*time.Millisecond, 2, 4); got < 0.31 || got > 0.32 {
 		t.Errorf("apdex with half failed = %v, want 0.3125", got)
 	}
 }

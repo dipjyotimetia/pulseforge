@@ -390,6 +390,7 @@ func metaItems(ev *Evidence, scen []scenarioStat, opts Options) []metaItem {
 func kpis(ev *Evidence, tl *timeline, all *hdr.Histogram, steps []stepStat, apdexT time.Duration) []kpi {
 	c := ev.Counters
 	total, failed := c["ops.total"], c["ops.failed"]
+	okAll := okSteps(ev.Histograms, seriesOf(steps))
 	secs := ev.Duration().Seconds()
 	rps := tl.rate("ops.total")
 	var out []kpi
@@ -447,7 +448,7 @@ func kpis(ev *Evidence, tl *timeline, all *hdr.Histogram, steps []stepStat, apde
 		out = append(out, kpi{Label: "Checks passed", Value: pctOrDash(all.Pass, all.Total), Note: fmtCount(all.Pass) + " of " + fmtCount(all.Total), Class: errClass(all.failed(), all.Total)})
 	}
 	if all != nil {
-		score := apdex(all, apdexT, failed, total)
+		score := apdex(all, okAll, apdexT, failed, total)
 		word, cl := apdexWord(score)
 		out = append(out, kpi{Label: "APDEX", Value: strconv.FormatFloat(score, 'f', 2, 64), Note: word + " · T = " + fmtMs(float64(apdexT)), Class: "apdex-" + cl})
 	}

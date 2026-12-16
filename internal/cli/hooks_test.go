@@ -41,3 +41,13 @@ func TestRunHooksRunsInOrderAndStopsOnFailure(t *testing.T) {
 		t.Fatal("a hook after a failing one ran")
 	}
 }
+
+func TestGateCIProfile(t *testing.T) {
+	g, err := parseGates([]string{"ci", "interrupted_journey_rate=lte:0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g["p99_scheduler_lag"].Limit != 10_000_000 || g["missed_arrival_rate"].Limit != 0.01 || g["interrupted_journey_rate"].Limit != 0.1 {
+		t.Fatalf("gates = %+v", g)
+	}
+}

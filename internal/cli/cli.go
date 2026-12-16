@@ -285,7 +285,7 @@ func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
 	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals")
-	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay")
+	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
 	cmd.Flags().StringVar(&f.htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().DurationVar(&f.apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
 	cmd.Flags().StringVar(&f.otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
@@ -634,6 +634,12 @@ func parseGates(raw []string) (map[string]verdict.Gate, error) {
 	}
 	out := verdict.DefaultGates()
 	for _, item := range raw {
+		if item == "ci" {
+			// The CI profile replaces the defaults; overrides after it
+			// still apply.
+			out = verdict.CIGates()
+			continue
+		}
 		name, rest, ok := strings.Cut(item, "=")
 		if !ok || name == "" {
 			return nil, fmt.Errorf("gate %q must look like signal=lte:1 or signal=off", item)

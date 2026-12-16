@@ -2,6 +2,7 @@ package history
 
 import (
 	"fmt"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
 	"math"
 	"slices"
 	"strings"
@@ -109,6 +110,9 @@ func (c *Comparison) add(regress bool, format string, args ...any) {
 func latencySeries(h map[string]*hdr.Histogram) []string {
 	series := make([]string, 0, len(h))
 	for k := range h {
+		if strings.HasPrefix(k, record.OKPrefix) {
+			continue
+		}
 		if strings.HasSuffix(k, "_nano") || strings.Contains(k, "_nano@") {
 			series = append(series, k)
 		}

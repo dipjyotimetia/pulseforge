@@ -371,7 +371,7 @@ func stepTable(ev *Evidence, tl *timeline, steps []stepStat, apdexT time.Duratio
 		}}
 		r.Cells[9].Class, r.Cells[10].Class = "em", "em"
 		if s.h != nil {
-			score := apdex(s.h, apdexT, s.errs, s.count)
+			score := apdex(s.h, s.ok, apdexT, s.errs, s.count)
 			word, cl := apdexWord(score)
 			r.Cells = append(r.Cells, cell{HTML: template.HTML(`<span class="apdex ` + cl + `" title="` + word + `">` + strconv.FormatFloat(score, 'f', 2, 64) + `</span>`), Sort: strconv.FormatFloat(score, 'f', 4, 64)})
 		} else {
