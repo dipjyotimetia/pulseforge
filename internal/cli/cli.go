@@ -85,39 +85,78 @@ func exitCode(w io.Writer, err error) int {
 	return 3
 }
 
+// Command groups in typhon --help.
+const (
+	groupStart    = "start"
+	groupResults  = "results"
+	groupFleet    = "fleet"
+	groupAdvanced = "advanced"
+)
+
+// experimental marks a command whose flags and output may change in a 0.x
+// minor release (STABILITY.md).
+func experimental(c *cobra.Command) *cobra.Command {
+	c.Short += " (experimental)"
+	if c.Long != "" {
+		c.Long += "\n\nExperimental: flags and output may change in a 0.x minor release."
+	}
+	return c
+}
+
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "typhon",
-		Short:         "Plan-driven load and journey engine",
+		Short:         "Load and journey testing with a verdict you can trust in CI",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version(),
 	}
-	root.AddCommand(
-		newVersion(),
+	root.AddGroup(
+		&cobra.Group{ID: groupStart, Title: "Write and run a test:"},
+		&cobra.Group{ID: groupResults, Title: "Results:"},
+		&cobra.Group{ID: groupFleet, Title: "Distributed runs:"},
+		&cobra.Group{ID: groupAdvanced, Title: "Advanced:"},
+	)
+	add := func(group string, cmds ...*cobra.Command) {
+		for _, c := range cmds {
+			c.GroupID = group
+			root.AddCommand(c)
+		}
+	}
+	add(groupStart,
 		newInit(),
 		newValidate(),
-		newCompile(),
-		newPlan(),
 		withLogging(newRun(false), "run"),
-		withLogging(newRun(true), "run"),
+		newMockServer(),
+		newImport(),
+	)
+	add(groupResults,
 		newReport(),
 		newCompare(),
-		newAdapters(),
-		withLogging(newController(), "controller"),
-		withLogging(newLocal(), "local"),
-		newToken(),
-		withLogging(newWorker(), "worker"),
-		newCorrelator(),
-		newProvision(),
-		newCollect(),
 		newHistory(),
-		newImport(),
-		newMCP(),
-		newDemoServer(),
-		newMockServer(),
-		newCapacity(),
 	)
+	add(groupFleet,
+		withLogging(newLocal(), "local"),
+		withLogging(newController(), "controller"),
+		withLogging(newWorker(), "worker"),
+		newProvision(),
+		experimental(newCollect()),
+	)
+	add(groupAdvanced,
+		withLogging(newRun(true), "run"),
+		newAdapters(),
+		experimental(newCapacity()),
+		newCompile(),
+		newPlan(),
+		newToken(),
+		experimental(newMCP()),
+	)
+	// Internal roles and test targets: they work, but stay out of --help.
+	correlator := newCorrelator()
+	correlator.Hidden = true
+	root.AddCommand(newVersion(), correlator, newDemoServer())
+	root.SetHelpCommandGroupID(groupAdvanced)
+	root.SetCompletionCommandGroupID(groupAdvanced)
 	return root
 }
 
