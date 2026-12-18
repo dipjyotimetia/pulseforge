@@ -23,7 +23,12 @@ go build -o ./typhon ./cmd/typhon
 go test ./internal/compiler/ -run TestNames   # one package, one test
 make test                                    # everything
 make lint                                    # go vet; CI also runs gofmt and staticcheck
+bash scripts/check.sh                        # build, gofmt, vet, go fix, staticcheck, tests
 ```
+
+`scripts/check.sh` is what CI's `check` job runs and what a change must pass
+before it is done. Slower checks (race detector, govulncheck, buf breaking,
+accuracy harness, image build) run in CI only.
 
 - Add a test with the change; for a bug, a test that fails before the fix.
 - Keep a pull request to one topic. Small PRs get reviewed faster.
@@ -45,6 +50,16 @@ make lint                                    # go vet; CI also runs gofmt and st
 
 [docs/architecture.md](docs/architecture.md) explains how these fit
 together.
+
+## Working with Claude Code
+
+[CLAUDE.md](CLAUDE.md) holds the project rules that are not visible in the
+code. `.claude/settings.json` denies destructive git commands and merges, and
+in cloud sessions a Stop hook keeps Claude working until `scripts/check.sh`
+passes. The `verify` skill (`.claude/skills/verify/`) runs Typhon against the
+mock server the way a user would. [REVIEW.md](REVIEW.md) says what a review
+should treat as important. Put personal overrides in
+`.claude/settings.local.json`, which git ignores.
 
 ## Adapters
 

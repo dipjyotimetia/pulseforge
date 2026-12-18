@@ -9,6 +9,6 @@
 ## Checklist
 
 - [ ] Tests cover the change (a failing test first for a bug fix).
-- [ ] `make test` and `make lint` pass locally.
+- [ ] `bash scripts/check.sh` passes locally.
 - [ ] User-facing behaviour is documented (`docs/guide.md`, `--help`) and noted in `CHANGELOG.md` under Unreleased.
 - [ ] A `.proto` change follows [contracts/README.md](../contracts/README.md) and the generated code is committed (`make proto`).
