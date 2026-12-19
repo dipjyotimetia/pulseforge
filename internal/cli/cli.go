@@ -351,9 +351,33 @@ func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
 		if code == 0 {
 			code = 3
 		}
+		warnTeardown(cmd.ErrOrStderr(), summary.TeardownErr)
 		return &ExitError{Code: code, Err: err}
 	}
-	return f.report(cmd, plan, summary, debug)
+	return teardownExit(cmd.ErrOrStderr(), f.report(cmd, plan, summary, debug), summary.TeardownErr)
+}
+
+// warnTeardown prints a failed teardown hook to w; nil prints nothing.
+func warnTeardown(w io.Writer, err error) {
+	if err != nil {
+		fmt.Fprintf(w, "warning: teardown hook failed: %v\n", err)
+	}
+}
+
+// teardownExit is the command's result once teardown hooks have run: a
+// run that would otherwise succeed fails with exit 3 when a teardown hook
+// failed, since the next run starts from an environment it did not leave
+// clean. A run that already fails keeps its own code, and the teardown
+// failure is printed as a warning.
+func teardownExit(w io.Writer, runErr, teardownErr error) error {
+	if teardownErr == nil {
+		return runErr
+	}
+	if runErr == nil {
+		return &ExitError{Code: 3, Err: fmt.Errorf("teardown hook failed: %w", teardownErr)}
+	}
+	warnTeardown(w, teardownErr)
+	return runErr
 }
 
 // config builds the run.Config from the flags, the allow file next to the

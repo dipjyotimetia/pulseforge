@@ -198,6 +198,11 @@ type Summary struct {
 	// MetricsDone closes once /metrics has stopped serving (after
 	// Observe.MetricsLinger). It is closed already when nothing serves.
 	MetricsDone <-chan struct{}
+	// TeardownErr joins the errors of the plan's teardown hooks that
+	// failed. Every teardown hook runs whatever an earlier one did. The
+	// verdict and the evidence bundle, written before teardown, do not
+	// depend on it; the caller decides what a failed teardown means.
+	TeardownErr error
 }
 
 // StartWindow is the controller-authorized run window in the local clock.
@@ -212,7 +217,7 @@ type StartWindow struct {
 // fix the deadline, set up hooks, data, adapters and telemetry, then run
 // the executors, the closed-loop users and the status loop alongside the
 // arrival scheduler, and finally judge the run and write its evidence.
-func Execute(ctx context.Context, cfg Config) (Summary, error) {
+func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 	if cfg.Plan == nil {
 		return Summary{ExitCode: 3}, fmt.Errorf("run: nil plan")
 	}
@@ -237,7 +242,10 @@ func Execute(ctx context.Context, cfg Config) (Summary, error) {
 	}
 
 	r := newRunner(ctx, cfg, budget, allow)
-	defer r.close()
+	defer func() {
+		r.close()
+		sum.TeardownErr = r.teardownErr
+	}()
 	if cfg.AwaitStart == nil {
 		r.startClock()
 	} else {

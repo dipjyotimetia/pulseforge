@@ -52,5 +52,8 @@ First public release candidate.
 
 ### Fixed
 
+- A failing teardown hook no longer passes silently. Every teardown hook
+  runs even after one fails (`typhon local` used to stop at the first), the
+  failure is printed, and a run that would otherwise exit 0 exits 3.
 - A closed-loop user no longer starts one more iteration after the
   schedule's end when the end's timer fires late.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -57,4 +58,18 @@ func runHooks(ctx context.Context, plan *planv0.Plan, mode, dir string, w io.Wri
 		}
 	}
 	return nil
+}
+
+// runTeardownHooks runs every teardown hook in order, whatever an earlier
+// one did, and joins the failures: one failing clean-up step must not
+// leave the others undone.
+func runTeardownHooks(ctx context.Context, plan *planv0.Plan, dir string, w io.Writer, runID string) error {
+	fn := shellHook(dir, w, runID)
+	var errs []error
+	for _, h := range planHooks(plan, "teardown") {
+		if err := fn(ctx, h); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

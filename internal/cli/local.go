@@ -50,7 +50,8 @@ func newLocal() *cobra.Command {
 		Long: `Run a distributed test without Kubernetes: one command starts a controller
 in this process and --processes worker processes on this machine, shards the
 plan across them, merges their evidence and exits with the fleet verdict
-code (0 pass, 1 objective fail, 2 invalid, 3 tool error).
+code (0 pass, 1 objective fail, 2 invalid, 3 tool error or a failed setup
+or teardown hook).
 
 Worker processes spread the load over CPU cores and give each its own
 connection pools and garbage collector, as Locust's --processes does. A
@@ -79,7 +80,7 @@ files differ.
 The dashboard is served on the controller address; paste the viewer token
 printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (cmdErr error) {
 			if err := checkLocalFlags(processes, remote, maxArrivals, allowHigh, leaseTTL, joinTTL, duration); err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -259,9 +260,8 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
 			}
 			defer func() {
-				if err := runHooks(context.WithoutCancel(cmd.Context()), plan, "teardown", hookDir, errOut, runID); err != nil {
-					fmt.Fprintf(errOut, "warning: %v\n", err)
-				}
+				err := runTeardownHooks(context.WithoutCancel(cmd.Context()), plan, hookDir, errOut, runID)
+				cmdErr = teardownExit(errOut, cmdErr, err)
 			}()
 
 			// Workers are this binary in worker mode, each with its own

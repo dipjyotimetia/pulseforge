@@ -123,6 +123,9 @@ type timeline struct {
 	skipBefore int64
 	// endMono is when the schedule ends.
 	endMono int64
+	// teardownErr is what the plan's teardown hooks returned; Execute
+	// copies it into the Summary after the closers have run.
+	teardownErr error
 	// deadlineMono is the hard cancellation, or zero without a deadline.
 	deadlineMono int64
 	// cutMono is when the run's context ended (hard end or cancel), so a
@@ -216,7 +219,7 @@ func (r *runner) setup() error {
 	if err := r.hooks.SetupAll(r.ctx); err != nil {
 		return err
 	}
-	r.onTeardown(func(ctx context.Context) { _ = r.hooks.TeardownAll(ctx) })
+	r.onTeardown(func(ctx context.Context) { r.teardownErr = r.hooks.TeardownAll(ctx) })
 
 	dataID, dataCount := cfg.ShardID, cfg.ShardCount
 	if cfg.DataShardCount > 0 {

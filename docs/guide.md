@@ -321,8 +321,14 @@ hooks:
 `typhon run` and `typhon local` run `hooks.setup` before the load and
 `hooks.teardown` after it, each as a shell command in the scenario's
 directory with `TYPHON_RUN_ID` set. A failing setup stops the run with
-exit 3; teardown runs even when the load fails. `typhon controller` does
-not run hooks and warns that it skipped them.
+exit 3; teardown runs even when the load fails. Every teardown hook runs,
+even after an earlier one fails. A failed teardown hook is printed as
+`teardown hook failed`, and a run that would otherwise exit 0 exits 3, since
+the next run would start from an environment this one did not clean up. A
+run that already failed keeps its exit code. The verdict and the evidence
+bundle are written before teardown and do not change. To ignore a hook's
+failure, end its command with `|| true`. `typhon controller` does not run
+hooks and warns that it skipped them.
 
 **Checks** are reported as `checks 98.5% (985/1000)` with one line per check
 in the run summary. Use the `checks` metric (all checks) or `checks.<name>`
@@ -595,7 +601,7 @@ summary, so a short run never passes for a full one.
 | 0 | Valid run, every objective passed |
 | 1 | Valid run, an objective (threshold) failed or journeys failed |
 | 2 | Invalid run: the generator could not keep its promises (missed arrivals over 0.1%, p99 scheduler lag over 2 ms, more than 5% of journeys interrupted at the hard end, a worker lost, and so on) |
-| 3 | Tool or configuration error |
+| 3 | Tool or configuration error, or a setup or teardown hook failed |
 
 Scheduler lag is measured from an arrival's intended time to when the
 scheduler hands it to the executor queue; the wait for a free executor is a
