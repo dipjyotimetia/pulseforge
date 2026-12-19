@@ -164,3 +164,41 @@ func TestMergeIntervalsGCPauseIsMaxAcrossWorkers(t *testing.T) {
 		}
 	}
 }
+
+// A count split over the buckets it overlaps rounds each bucket's share to
+// the nearest count, so the remainder is not always in the last bucket,
+// and the shares still sum to the count (M2).
+func TestSplitCountRoundsAndConserves(t *testing.T) {
+	// 10 over three equal thirds: 3.33, 3.33, 3.33 -> 3, 4, 3 (cumulative
+	// 3.33 -> 3, 6.67 -> 7, 10), not 3, 3, 4.
+	var shares []uint64
+	var prev uint64
+	for _, cum := range []int64{1, 2, 3} {
+		c := splitCount(10, cum, 3)
+		shares = append(shares, c-prev)
+		prev = c
+	}
+	if fmt.Sprint(shares) != "[3 4 3]" {
+		t.Fatalf("shares %v, want [3 4 3]", shares)
+	}
+	for v := uint64(0); v < 50; v++ {
+		for total := int64(1); total < 23; total++ {
+			var sum, last uint64
+			for cum := int64(0); cum <= total; cum++ {
+				c := splitCount(v, cum, total)
+				if c < last {
+					t.Fatalf("splitCount(%d, %d, %d) = %d decreased from %d", v, cum, total, c, last)
+				}
+				sum += c - last
+				last = c
+			}
+			if sum != v {
+				t.Fatalf("v %d total %d: shares sum to %d", v, total, sum)
+			}
+		}
+	}
+	// The largest counts do not overflow the rounding (Div64 would panic).
+	if got := splitCount(^uint64(0), 1<<62-1, 1<<62); got == 0 {
+		t.Fatal("near-whole share of the largest count is 0")
+	}
+}

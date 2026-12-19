@@ -333,7 +333,10 @@ func readRefs(p IntervalPart, items []ivItem, idx []int, out map[int]*evidencev0
 }
 
 // splitCount is v's share up to cum of a span of length total, rounded
-// down: the shares of consecutive overlaps then sum to v exactly.
+// to the nearest count: it never decreases with cum and is exactly 0 and
+// v at the ends, so the shares of consecutive overlaps (differences of
+// it) sum to v exactly. Rounding down instead put every remainder in the
+// last bucket a snapshot overlaps.
 func splitCount(v uint64, cum, total int64) uint64 {
 	if cum >= total {
 		return v
@@ -342,6 +345,10 @@ func splitCount(v uint64, cum, total int64) uint64 {
 		return 0
 	}
 	hi, lo := bits.Mul64(v, uint64(cum))
+	var carry uint64
+	lo, carry = bits.Add64(lo, uint64(total)/2, 0)
+	hi += carry
+	// (v*cum + total/2) / total <= v for cum < total, so hi < total.
 	q, _ := bits.Div64(hi, lo, uint64(total))
 	return q
 }
