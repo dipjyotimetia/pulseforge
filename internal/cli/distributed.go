@@ -112,6 +112,7 @@ func newController() *cobra.Command {
 	var maxLost float64
 	var minWorkers int
 	var resume bool
+	var sharedUploads string
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -157,6 +158,13 @@ plan's load from fewer generators; the verdict records workers_started and
 fleet.json planned_workers and started_workers. Workers of a build that
 cannot take a binding at start are refused while a quorum start is possible.
 Not available with --execution-id.
+
+Workers upload their evidence in 4 MiB chunks, each with its SHA-256 and
+the bundle's on the last (workers of older builds send one message). With
+--shared-upload-dir, workers that mount the same volume at the same path
+(worker --shared-upload-dir) write their bundle there and send only its
+file:// reference and SHA-256; the controller reads it only from inside
+that directory. Either way a bundle is held to --max-upload-mib.
 
 A pause skips arrivals, so a paused run is invalid (paused_arrival_rate)
 unless --allow-pause is set.
@@ -248,6 +256,9 @@ A slot whose evidence never arrives is judged as missing as usual. Without
 			if err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
 			}
+			if err := controller.CheckSharedUploadDir(sharedUploads); err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
 			if resume && executionID == "" {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --resume needs the strict profile (--execution-id)")}
 			}
@@ -299,6 +310,7 @@ A slot whose evidence never arrives is judged as missing as usual. Without
 				MaxLostShare:         maxLost,
 				MinWorkers:           minWorkers,
 				Resume:               resume,
+				SharedUploadDir:      sharedUploads,
 				Logger:               logging.FromContext(cmd.Context()),
 				MaxConcurrentUploads: maxUploads,
 				MaxUploadBytes:       maxUploadMiB << 20,
@@ -416,6 +428,7 @@ A slot whose evidence never arrives is judged as missing as usual. Without
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
 	cmd.Flags().StringVar(&image, "image", "", "strict profile: the container image, recorded in the admission record")
 	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
+	cmd.Flags().StringVar(&sharedUploads, "shared-upload-dir", "", "absolute path of a directory on a volume the workers mount at the same path: workers started with the same --shared-upload-dir write their bundles there and upload a file:// reference (checked for containment and SHA-256) instead of the bytes")
 	cmd.Flags().BoolVar(&resume, "resume", false, "strict profile: resume this execution after a controller restart from its journal under --evidence-dir, and let workers keep their load through a controller outage (see above)")
 	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "--auto: when --register-timeout passes with at least this many of --workers registered, start with them and re-shard the plan over them (0: wait for every worker); not with --execution-id")
 	return cmd
@@ -738,6 +751,7 @@ func newWorker() *cobra.Command {
 	var duration time.Duration
 	var allowHigh, lab bool
 	var executionID string
+	var sharedUploads string
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
 		Short: "Register with a controller and execute the assigned shard",
@@ -779,11 +793,12 @@ func newWorker() *cobra.Command {
 			}
 			logIDs(cmd, cmp.Or(executionID, controller.PlanRunID(plan)), workerLogID(token, subject, joining))
 			wcfg := controller.WorkerConfig{
-				Addr:          addr,
-				Plan:          plan,
-				Token:         token,
-				EngineVersion: engineVersion(),
-				ExecutionID:   executionID,
+				Addr:            addr,
+				Plan:            plan,
+				Token:           token,
+				EngineVersion:   engineVersion(),
+				ExecutionID:     executionID,
+				SharedUploadDir: sharedUploads,
 			}
 			if joining {
 				wcfg.InstanceID = subject
@@ -856,6 +871,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
 	cmd.Flags().StringVar(&tlsServerName, "tls-server-name", "", "name to verify on the controller certificate")
+	cmd.Flags().StringVar(&sharedUploads, "shared-upload-dir", "", "where this worker mounts the controller's --shared-upload-dir volume; when the paths match the bundle is written there and uploaded as a file:// reference")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: the execution to join (or set "+executionEnv+"); must match the controller's")
 	cmd.Flags().Uint32Var(&shard, "shard", 0, "ignored; the controller binding sets the shard id")
 	cmd.Flags().Uint32Var(&count, "shard-count", 1, "ignored; the controller binding sets the shard count")

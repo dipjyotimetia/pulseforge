@@ -193,6 +193,11 @@ type Options struct {
 	// strict run keeps running when a worker is lost. Zero (the default)
 	// keeps the fail-closed behaviour: any loss is invalid.
 	MaxLostShare float64
+	// SharedUploadDir is an absolute directory, on a volume the workers
+	// mount at the same path, that workers may write their bundles to and
+	// upload as file:// URIs (see CheckSharedUploadDir). Empty refuses URI
+	// uploads.
+	SharedUploadDir string
 	// Resume makes a strict execution survive a controller restart: Open
 	// with the same ExecutionID and Dir resumes an execution admitted
 	// there before (roster, fences, start, committed uploads) instead of
@@ -302,9 +307,11 @@ type Manager struct {
 	rebound    bool
 	// resume is Options.Resume; outages are the controller outages this
 	// execution survived, and lastAlive when liveness was last journaled.
-	resume    bool
-	outages   []resumeRecord
-	lastAlive time.Time
+	resume  bool
+	outages []resumeRecord
+	// sharedUploadDir is Options.SharedUploadDir, cleaned.
+	sharedUploadDir string
+	lastAlive       time.Time
 	// wasPaused records that the run was paused at least once. The
 	// verdict judges it even when no worker counted a paused arrival: a
 	// closed-loop (vus) shard skips iterations, not arrivals.
@@ -522,16 +529,22 @@ func New(opts Options) *Manager {
 		maxLost:       max(opts.MaxLostShare, 0),
 		minWorkers:    max(opts.MinWorkers, 0),
 		resume:        opts.Resume && opts.ExecutionID != "",
-		planned:       opts.ExpectedWorkers,
-		gates:         opts.Gates,
-		uploads:       make(chan struct{}, upN),
-		phase:         PhaseCreated,
-		workers:       make(map[string]*workerState),
-		bySubject:     make(map[string]string),
-		leases:        make(map[string]*lease),
-		fence:         make(map[shardKey]uint64),
-		bundles:       make(map[string]storedEvidence),
-		stopping:      make(chan struct{}),
+		sharedUploadDir: func() string {
+			if opts.SharedUploadDir == "" {
+				return ""
+			}
+			return filepath.Clean(opts.SharedUploadDir)
+		}(),
+		planned:   opts.ExpectedWorkers,
+		gates:     opts.Gates,
+		uploads:   make(chan struct{}, upN),
+		phase:     PhaseCreated,
+		workers:   make(map[string]*workerState),
+		bySubject: make(map[string]string),
+		leases:    make(map[string]*lease),
+		fence:     make(map[shardKey]uint64),
+		bundles:   make(map[string]storedEvidence),
+		stopping:  make(chan struct{}),
 	}
 	// A worker compares its lease with the clock every leaseCheckEvery of
 	// its heartbeat, its clock may be off from ours by up to the skew bound

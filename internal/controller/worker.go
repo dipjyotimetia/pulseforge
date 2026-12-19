@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -73,6 +74,11 @@ type WorkerConfig struct {
 	Tune func(*run.Config)
 	// Exec runs the shard; nil runs run.Execute.
 	Exec ExecFunc
+	// SharedUploadDir is where this worker mounts the controller's shared
+	// upload volume. When it is the directory the controller advertises
+	// (RunBinding.shared_upload_dir), the worker writes its bundle there
+	// and uploads its file:// URI instead of the bytes.
+	SharedUploadDir string
 }
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
@@ -457,6 +463,14 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			BundleBytes: zipped,
 		},
 	}
+	mode := "bytes"
+	if uri, sum, ok := writeSharedBundle(log, cfg.SharedUploadDir, binding.GetSharedUploadDir(), runID, reg.GetWorkerId(), zipped); ok {
+		req.Payload = &workerv0.UploadEvidenceRequest_BundleUri{BundleUri: uri}
+		req.BundleSha256 = sum
+		mode = "file"
+	} else if binding.GetUploadStream() {
+		mode = "stream"
+	}
 	upStart := time.Now()
 	// A first SIGINT/SIGTERM cancels ctx, but the engine has still written
 	// the shard's (interrupted) evidence: upload it anyway, bounded by the
@@ -464,7 +478,13 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	// signal kills the process.
 	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(ctx), retries.upload.giveUpAfter)
 	defer upCancel()
-	up, err := uploadWithRetry(upCtx, client, sessHeader, retries.upload, req, sess)
+	up, err := uploadWithRetry(upCtx, client, sessHeader, retries.upload, req, mode == "stream", sess)
+	if uri := req.GetBundleUri(); uri != "" {
+		// The controller has read it (or never will); it keeps its own copy.
+		if u, perr := url.Parse(uri); perr == nil {
+			_ = os.Remove(u.Path)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("controller: upload: %w", err)
 	}
@@ -478,6 +498,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	}
 	logging.Event(log, slog.LevelInfo, evUploadSent, "evidence uploaded",
 		slog.Int("bytes", len(zipped)),
+		slog.String("mode", mode),
 		sinceMs("duration_ms", upStart),
 	)
 	// /metrics keeps serving through --metrics-linger so a scraper gets
@@ -835,8 +856,11 @@ func leaseCheckEvery(interval time.Duration) time.Duration {
 
 // uploadWithRetry uploads req, retrying transient failures by policy for
 // as long as sess's lease outlives the wait.
-func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
+func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, stream bool, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
 	call := func(ctx context.Context) (*workerv0.UploadEvidenceResponse, error) {
+		if stream {
+			return uploadStream(withHeader(ctx, header), client, req)
+		}
 		return client.UploadEvidence(withHeader(ctx, header), req)
 	}
 	return retry(ctx, policy, call, func(err error, wait time.Duration) bool {
@@ -862,6 +886,72 @@ func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlCl
 			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		return true
 	})
+}
+
+// uploadStream sends req's bundle with UploadEvidenceStream: chunks of
+// uploadChunkBytes with their checksums, the whole bundle's on the last.
+func uploadStream(ctx context.Context, client workerv0connect.WorkerControlClient, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
+	body := req.GetBundleBytes()
+	st, err := client.UploadEvidenceStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	whole := sha256.Sum256(body)
+	for off := 0; ; {
+		end := min(off+uploadChunkBytes, len(body))
+		data := body[off:end]
+		sum := sha256.Sum256(data)
+		c := &workerv0.UploadEvidenceChunk{Offset: uint64(off), Data: data, DataSha256: sum[:]}
+		if off == 0 {
+			c.RunId, c.WorkerId, c.FencingToken, c.TotalSize = req.GetRunId(), req.GetWorkerId(), req.GetFencingToken(), uint64(len(body))
+		}
+		if end == len(body) {
+			c.BundleSha256 = whole[:]
+		}
+		if err := st.Send(c); err != nil {
+			// The server ended the stream; its answer says why.
+			break
+		}
+		if end == len(body) {
+			break
+		}
+		off = end
+	}
+	return st.CloseAndReceive()
+}
+
+// writeSharedBundle writes the bundle into the controller's shared upload
+// directory when this worker mounts it (mine equals the advertised one)
+// and returns its file:// URI and SHA-256. Any failure falls back to
+// sending the bytes.
+func writeSharedBundle(log *slog.Logger, mine, advertised, runID, workerID string, body []byte) (string, []byte, bool) {
+	if mine == "" || advertised == "" || filepath.Clean(mine) != filepath.Clean(advertised) {
+		return "", nil, false
+	}
+	f, err := os.CreateTemp(mine, ".bundle-"+workerID+"-*")
+	if err != nil {
+		logging.Event(log, slog.LevelWarn, evUploadRetry, "shared upload directory not writable; sending the bytes", slog.String("reason", err.Error()))
+		return "", nil, false
+	}
+	tmp := f.Name()
+	_, err = f.Write(body)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	final := filepath.Join(mine, fmt.Sprintf("%s-%s-%d.zip", runID, workerID, time.Now().UnixNano()))
+	if err == nil {
+		err = os.Rename(tmp, final)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		logging.Event(log, slog.LevelWarn, evUploadRetry, "could not write the bundle to the shared upload directory; sending the bytes", slog.String("reason", err.Error()))
+		return "", nil, false
+	}
+	sum := sha256.Sum256(body)
+	return (&url.URL{Scheme: "file", Path: final}).String(), sum[:], true
 }
 
 // retry calls call until it succeeds or a failure is not worth another

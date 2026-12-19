@@ -41,6 +41,14 @@ service WorkerControl {
   // Watch streams the run's status to an operator: once straight away, then
   // at most every interval while it changes, until the run ends.
   rpc Watch(WatchRequest) returns (stream RunStatus);
+  // UploadEvidenceStream is UploadEvidence in chunks, each with its own
+  // SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+  // is not one large message. The controller checks every chunk and the
+  // whole, then stores the bundle exactly as UploadEvidence would and
+  // answers the same way. Workers use it when RunBinding.upload_stream is
+  // set; older controllers do not serve it, and their workers use
+  // UploadEvidence.
+  rpc UploadEvidenceStream(stream UploadEvidenceChunk) returns (UploadEvidenceResponse);
 }
 
 // WatchRequest opens a Watch stream.
@@ -308,6 +316,15 @@ message RunBinding {
   uint32 data_shard_id = 11;
   // The number of data shards; see data_shard_id.
   uint32 data_shard_count = 12;
+  // The controller serves UploadEvidenceStream. False (older
+  // controllers): upload with UploadEvidence.
+  bool upload_stream = 13;
+  // A directory the controller reads bundles from (controller
+  // --shared-upload-dir), for workers that mount the same volume at the
+  // same path: such a worker writes its bundle there and uploads its
+  // file:// URI (UploadEvidenceRequest.bundle_uri) with its SHA-256.
+  // Empty: no shared directory; upload the bytes.
+  string shared_upload_dir = 14;
 }
 
 // SessionFrame is one message on the Session stream, in either direction.
@@ -519,11 +536,42 @@ message UploadEvidenceRequest {
     // The bundle directory as a zip archive, at most
     // RunBinding.max_upload_bytes.
     bytes bundle_bytes = 4;
-    // Reserved: the controller rejects URI uploads.
+    // A file:// URI of the bundle (a zip archive) inside the controller's
+    // shared upload directory (RunBinding.shared_upload_dir), at most
+    // RunBinding.max_upload_bytes. The controller refuses any other scheme,
+    // a path outside that directory (symbolic links included), a file that
+    // is not regular, and a file whose SHA-256 differs from bundle_sha256.
+    // Controllers without a shared upload directory reject URI uploads.
     string bundle_uri = 5;
   }
   // fencing_token must match the worker's active lease. A stale token is rejected.
   uint64 fencing_token = 6;
+  // SHA-256 of the bundle at bundle_uri; required with bundle_uri. Ignored
+  // with bundle_bytes (the controller hashes the bytes it receives).
+  bytes bundle_sha256 = 7;
+}
+
+// UploadEvidenceChunk is one message of UploadEvidenceStream.
+message UploadEvidenceChunk {
+  // The run the bundle belongs to. Read from the first chunk.
+  string run_id = 1;
+  // RegisterResponse.worker_id. Read from the first chunk.
+  string worker_id = 2;
+  // The worker's current fencing token. Read from the first chunk.
+  uint64 fencing_token = 3;
+  // The bundle's size in bytes, at most RunBinding.max_upload_bytes.
+  // Read from the first chunk.
+  uint64 total_size = 4;
+  // Where data starts in the bundle. Chunks come in order, without gaps.
+  uint64 offset = 5;
+  // Part of the bundle: at most 4 MiB, and non-empty except on a last
+  // chunk that only carries bundle_sha256.
+  bytes data = 6;
+  // SHA-256 of data.
+  bytes data_sha256 = 7;
+  // SHA-256 of the whole bundle. Set on the last chunk only, which ends
+  // the bundle: offset plus the size of data must then be total_size.
+  bytes bundle_sha256 = 8;
 }
 
 // UploadEvidenceResponse says whether the bundle was stored.

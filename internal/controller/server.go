@@ -324,6 +324,8 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			DataShardCount:        w.dataCount,
 			HeartbeatIntervalNano: int64(m.hbEvery),
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
+			UploadStream:          true,
+			SharedUploadDir:       m.sharedUploadDir,
 		},
 	}, nil
 }
@@ -672,6 +674,22 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
 		return nil, err
 	}
+	if _, ok := req.GetPayload().(*workerv0.UploadEvidenceRequest_BundleUri); ok {
+		// Check the lease before reading the file, so a stale worker's
+		// bundle is never read.
+		m.mu.Lock()
+		reason := m.uploadRejectionLocked(req)
+		if m.sharedUploadDir == "" {
+			reason = "uri payload rejected"
+		}
+		m.unlock()
+		if reason != "" {
+			return rejected(reason)
+		}
+		if req, err = m.resolveBundleURI(req); err != nil {
+			return nil, err
+		}
+	}
 	if m.execID != "" {
 		return m.uploadStrict(req)
 	}
@@ -694,8 +712,6 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		return nil, status.Errorf(codes.ResourceExhausted, "controller: evidence bundle is %d bytes, over the %d byte upload limit", n, maxUp)
 	}
 	switch req.GetPayload().(type) {
-	case *workerv0.UploadEvidenceRequest_BundleUri:
-		return rejected("uri payload rejected")
 	case *workerv0.UploadEvidenceRequest_BundleBytes:
 	default:
 		return rejected("missing bundle bytes")

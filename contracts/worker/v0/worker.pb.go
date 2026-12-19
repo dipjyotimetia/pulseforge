@@ -1054,8 +1054,17 @@ type RunBinding struct {
 	DataShardId uint32 `protobuf:"varint,11,opt,name=data_shard_id,json=dataShardId,proto3" json:"data_shard_id,omitempty"`
 	// The number of data shards; see data_shard_id.
 	DataShardCount uint32 `protobuf:"varint,12,opt,name=data_shard_count,json=dataShardCount,proto3" json:"data_shard_count,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The controller serves UploadEvidenceStream. False (older
+	// controllers): upload with UploadEvidence.
+	UploadStream bool `protobuf:"varint,13,opt,name=upload_stream,json=uploadStream,proto3" json:"upload_stream,omitempty"`
+	// A directory the controller reads bundles from (controller
+	// --shared-upload-dir), for workers that mount the same volume at the
+	// same path: such a worker writes its bundle there and uploads its
+	// file:// URI (UploadEvidenceRequest.bundle_uri) with its SHA-256.
+	// Empty: no shared directory; upload the bytes.
+	SharedUploadDir string `protobuf:"bytes,14,opt,name=shared_upload_dir,json=sharedUploadDir,proto3" json:"shared_upload_dir,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *RunBinding) Reset() {
@@ -1170,6 +1179,20 @@ func (x *RunBinding) GetDataShardCount() uint32 {
 		return x.DataShardCount
 	}
 	return 0
+}
+
+func (x *RunBinding) GetUploadStream() bool {
+	if x != nil {
+		return x.UploadStream
+	}
+	return false
+}
+
+func (x *RunBinding) GetSharedUploadDir() string {
+	if x != nil {
+		return x.SharedUploadDir
+	}
+	return ""
 }
 
 // SessionFrame is one message on the Session stream, in either direction.
@@ -2274,7 +2297,10 @@ type UploadEvidenceRequest struct {
 	//	*UploadEvidenceRequest_BundleUri
 	Payload isUploadEvidenceRequest_Payload `protobuf_oneof:"payload"`
 	// fencing_token must match the worker's active lease. A stale token is rejected.
-	FencingToken  uint64 `protobuf:"varint,6,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	FencingToken uint64 `protobuf:"varint,6,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	// SHA-256 of the bundle at bundle_uri; required with bundle_uri. Ignored
+	// with bundle_bytes (the controller hashes the bytes it receives).
+	BundleSha256  []byte `protobuf:"bytes,7,opt,name=bundle_sha256,json=bundleSha256,proto3" json:"bundle_sha256,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2362,6 +2388,13 @@ func (x *UploadEvidenceRequest) GetFencingToken() uint64 {
 	return 0
 }
 
+func (x *UploadEvidenceRequest) GetBundleSha256() []byte {
+	if x != nil {
+		return x.BundleSha256
+	}
+	return nil
+}
+
 type isUploadEvidenceRequest_Payload interface {
 	isUploadEvidenceRequest_Payload()
 }
@@ -2373,13 +2406,130 @@ type UploadEvidenceRequest_BundleBytes struct {
 }
 
 type UploadEvidenceRequest_BundleUri struct {
-	// Reserved: the controller rejects URI uploads.
+	// A file:// URI of the bundle (a zip archive) inside the controller's
+	// shared upload directory (RunBinding.shared_upload_dir), at most
+	// RunBinding.max_upload_bytes. The controller refuses any other scheme,
+	// a path outside that directory (symbolic links included), a file that
+	// is not regular, and a file whose SHA-256 differs from bundle_sha256.
+	// Controllers without a shared upload directory reject URI uploads.
 	BundleUri string `protobuf:"bytes,5,opt,name=bundle_uri,json=bundleUri,proto3,oneof"`
 }
 
 func (*UploadEvidenceRequest_BundleBytes) isUploadEvidenceRequest_Payload() {}
 
 func (*UploadEvidenceRequest_BundleUri) isUploadEvidenceRequest_Payload() {}
+
+// UploadEvidenceChunk is one message of UploadEvidenceStream.
+type UploadEvidenceChunk struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The run the bundle belongs to. Read from the first chunk.
+	RunId string `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// RegisterResponse.worker_id. Read from the first chunk.
+	WorkerId string `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	// The worker's current fencing token. Read from the first chunk.
+	FencingToken uint64 `protobuf:"varint,3,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	// The bundle's size in bytes, at most RunBinding.max_upload_bytes.
+	// Read from the first chunk.
+	TotalSize uint64 `protobuf:"varint,4,opt,name=total_size,json=totalSize,proto3" json:"total_size,omitempty"`
+	// Where data starts in the bundle. Chunks come in order, without gaps.
+	Offset uint64 `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"`
+	// Part of the bundle: at most 4 MiB, and non-empty except on a last
+	// chunk that only carries bundle_sha256.
+	Data []byte `protobuf:"bytes,6,opt,name=data,proto3" json:"data,omitempty"`
+	// SHA-256 of data.
+	DataSha256 []byte `protobuf:"bytes,7,opt,name=data_sha256,json=dataSha256,proto3" json:"data_sha256,omitempty"`
+	// SHA-256 of the whole bundle. Set on the last chunk only, which ends
+	// the bundle: offset plus the size of data must then be total_size.
+	BundleSha256  []byte `protobuf:"bytes,8,opt,name=bundle_sha256,json=bundleSha256,proto3" json:"bundle_sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UploadEvidenceChunk) Reset() {
+	*x = UploadEvidenceChunk{}
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UploadEvidenceChunk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UploadEvidenceChunk) ProtoMessage() {}
+
+func (x *UploadEvidenceChunk) ProtoReflect() protoreflect.Message {
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UploadEvidenceChunk.ProtoReflect.Descriptor instead.
+func (*UploadEvidenceChunk) Descriptor() ([]byte, []int) {
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *UploadEvidenceChunk) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *UploadEvidenceChunk) GetWorkerId() string {
+	if x != nil {
+		return x.WorkerId
+	}
+	return ""
+}
+
+func (x *UploadEvidenceChunk) GetFencingToken() uint64 {
+	if x != nil {
+		return x.FencingToken
+	}
+	return 0
+}
+
+func (x *UploadEvidenceChunk) GetTotalSize() uint64 {
+	if x != nil {
+		return x.TotalSize
+	}
+	return 0
+}
+
+func (x *UploadEvidenceChunk) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *UploadEvidenceChunk) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *UploadEvidenceChunk) GetDataSha256() []byte {
+	if x != nil {
+		return x.DataSha256
+	}
+	return nil
+}
+
+func (x *UploadEvidenceChunk) GetBundleSha256() []byte {
+	if x != nil {
+		return x.BundleSha256
+	}
+	return nil
+}
 
 // UploadEvidenceResponse says whether the bundle was stored.
 type UploadEvidenceResponse struct {
@@ -2398,7 +2548,7 @@ type UploadEvidenceResponse struct {
 
 func (x *UploadEvidenceResponse) Reset() {
 	*x = UploadEvidenceResponse{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[22]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2410,7 +2560,7 @@ func (x *UploadEvidenceResponse) String() string {
 func (*UploadEvidenceResponse) ProtoMessage() {}
 
 func (x *UploadEvidenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[22]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2423,7 +2573,7 @@ func (x *UploadEvidenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadEvidenceResponse.ProtoReflect.Descriptor instead.
 func (*UploadEvidenceResponse) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{22}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *UploadEvidenceResponse) GetAccepted() bool {
@@ -2536,7 +2686,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x19preparation_duration_nano\x18\b \x01(\x03R\x17preparationDurationNano\x129\n" +
 	"\x19autonomous_until_hard_end\x18\t \x01(\bR\x16autonomousUntilHardEnd\x12A\n" +
 	"\x1dautonomous_upload_window_nano\x18\n" +
-	" \x01(\x03R\x1aautonomousUploadWindowNano\"\xd7\x03\n" +
+	" \x01(\x03R\x1aautonomousUploadWindowNano\"\xa8\x04\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
@@ -2552,7 +2702,9 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0evu_shard_count\x18\n" +
 	" \x01(\rR\fvuShardCount\x12\"\n" +
 	"\rdata_shard_id\x18\v \x01(\rR\vdataShardId\x12(\n" +
-	"\x10data_shard_count\x18\f \x01(\rR\x0edataShardCount\"\xef\x03\n" +
+	"\x10data_shard_count\x18\f \x01(\rR\x0edataShardCount\x12#\n" +
+	"\rupload_stream\x18\r \x01(\bR\fuploadStream\x12*\n" +
+	"\x11shared_upload_dir\x18\x0e \x01(\tR\x0fsharedUploadDir\"\xef\x03\n" +
 	"\fSessionFrame\x12A\n" +
 	"\theartbeat\x18\x01 \x01(\v2!.typhon.worker.v0.WorkerHeartbeatH\x00R\theartbeat\x12E\n" +
 	"\rheartbeat_ack\x18\x02 \x01(\v2\x1e.typhon.worker.v0.HeartbeatAckH\x00R\fheartbeatAck\x12N\n" +
@@ -2625,7 +2777,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"windowNano\x12&\n" +
 	"\x0fwindow_p95_nano\x18\n" +
 	" \x01(\x03R\rwindowP95Nano\x12G\n" +
-	"\x0ewindow_latency\x18\v \x01(\v2 .typhon.worker.v0.LatencyBucketsR\rwindowLatency\"\xea\x01\n" +
+	"\x0ewindow_latency\x18\v \x01(\v2 .typhon.worker.v0.LatencyBucketsR\rwindowLatency\"\x8f\x02\n" +
 	"\x15UploadEvidenceRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12'\n" +
@@ -2633,17 +2785,30 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\fbundle_bytes\x18\x04 \x01(\fH\x00R\vbundleBytes\x12\x1f\n" +
 	"\n" +
 	"bundle_uri\x18\x05 \x01(\tH\x00R\tbundleUri\x12#\n" +
-	"\rfencing_token\x18\x06 \x01(\x04R\ffencingTokenB\t\n" +
-	"\apayload\"\x95\x01\n" +
+	"\rfencing_token\x18\x06 \x01(\x04R\ffencingToken\x12#\n" +
+	"\rbundle_sha256\x18\a \x01(\fR\fbundleSha256B\t\n" +
+	"\apayload\"\xff\x01\n" +
+	"\x13UploadEvidenceChunk\x12\x15\n" +
+	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
+	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12#\n" +
+	"\rfencing_token\x18\x03 \x01(\x04R\ffencingToken\x12\x1d\n" +
+	"\n" +
+	"total_size\x18\x04 \x01(\x04R\ttotalSize\x12\x16\n" +
+	"\x06offset\x18\x05 \x01(\x04R\x06offset\x12\x12\n" +
+	"\x04data\x18\x06 \x01(\fR\x04data\x12\x1f\n" +
+	"\vdata_sha256\x18\a \x01(\fR\n" +
+	"dataSha256\x12#\n" +
+	"\rbundle_sha256\x18\b \x01(\fR\fbundleSha256\"\x95\x01\n" +
 	"\x16UploadEvidenceResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x124\n" +
 	"\x16stored_manifest_digest\x18\x02 \x01(\fR\x14storedManifestDigest\x12)\n" +
-	"\x10rejection_reason\x18\x03 \x01(\tR\x0frejectionReason2\xde\x02\n" +
+	"\x10rejection_reason\x18\x03 \x01(\tR\x0frejectionReason2\xc9\x03\n" +
 	"\rWorkerControl\x12Q\n" +
 	"\bRegister\x12!.typhon.worker.v0.RegisterRequest\x1a\".typhon.worker.v0.RegisterResponse\x12M\n" +
 	"\aSession\x12\x1e.typhon.worker.v0.SessionFrame\x1a\x1e.typhon.worker.v0.SessionFrame(\x010\x01\x12c\n" +
 	"\x0eUploadEvidence\x12'.typhon.worker.v0.UploadEvidenceRequest\x1a(.typhon.worker.v0.UploadEvidenceResponse\x12F\n" +
-	"\x05Watch\x12\x1e.typhon.worker.v0.WatchRequest\x1a\x1b.typhon.worker.v0.RunStatus0\x01B>Z<github.com/dipjyotimetia/typhon/contracts/worker/v0;workerv0b\x06proto3"
+	"\x05Watch\x12\x1e.typhon.worker.v0.WatchRequest\x1a\x1b.typhon.worker.v0.RunStatus0\x01\x12i\n" +
+	"\x14UploadEvidenceStream\x12%.typhon.worker.v0.UploadEvidenceChunk\x1a(.typhon.worker.v0.UploadEvidenceResponse(\x01B>Z<github.com/dipjyotimetia/typhon/contracts/worker/v0;workerv0b\x06proto3"
 
 var (
 	file_contracts_worker_v0_worker_proto_rawDescOnce sync.Once
@@ -2657,7 +2822,7 @@ func file_contracts_worker_v0_worker_proto_rawDescGZIP() []byte {
 	return file_contracts_worker_v0_worker_proto_rawDescData
 }
 
-var file_contracts_worker_v0_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_contracts_worker_v0_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_contracts_worker_v0_worker_proto_goTypes = []any{
 	(*WatchRequest)(nil),           // 0: typhon.worker.v0.WatchRequest
 	(*RunStatus)(nil),              // 1: typhon.worker.v0.RunStatus
@@ -2681,7 +2846,8 @@ var file_contracts_worker_v0_worker_proto_goTypes = []any{
 	(*WorkerStopped)(nil),          // 19: typhon.worker.v0.WorkerStopped
 	(*ProgressUpdate)(nil),         // 20: typhon.worker.v0.ProgressUpdate
 	(*UploadEvidenceRequest)(nil),  // 21: typhon.worker.v0.UploadEvidenceRequest
-	(*UploadEvidenceResponse)(nil), // 22: typhon.worker.v0.UploadEvidenceResponse
+	(*UploadEvidenceChunk)(nil),    // 22: typhon.worker.v0.UploadEvidenceChunk
+	(*UploadEvidenceResponse)(nil), // 23: typhon.worker.v0.UploadEvidenceResponse
 }
 var file_contracts_worker_v0_worker_proto_depIdxs = []int32{
 	4,  // 0: typhon.worker.v0.RunStatus.workers:type_name -> typhon.worker.v0.WorkerStatus
@@ -2708,12 +2874,14 @@ var file_contracts_worker_v0_worker_proto_depIdxs = []int32{
 	9,  // 21: typhon.worker.v0.WorkerControl.Session:input_type -> typhon.worker.v0.SessionFrame
 	21, // 22: typhon.worker.v0.WorkerControl.UploadEvidence:input_type -> typhon.worker.v0.UploadEvidenceRequest
 	0,  // 23: typhon.worker.v0.WorkerControl.Watch:input_type -> typhon.worker.v0.WatchRequest
-	7,  // 24: typhon.worker.v0.WorkerControl.Register:output_type -> typhon.worker.v0.RegisterResponse
-	9,  // 25: typhon.worker.v0.WorkerControl.Session:output_type -> typhon.worker.v0.SessionFrame
-	22, // 26: typhon.worker.v0.WorkerControl.UploadEvidence:output_type -> typhon.worker.v0.UploadEvidenceResponse
-	1,  // 27: typhon.worker.v0.WorkerControl.Watch:output_type -> typhon.worker.v0.RunStatus
-	24, // [24:28] is the sub-list for method output_type
-	20, // [20:24] is the sub-list for method input_type
+	22, // 24: typhon.worker.v0.WorkerControl.UploadEvidenceStream:input_type -> typhon.worker.v0.UploadEvidenceChunk
+	7,  // 25: typhon.worker.v0.WorkerControl.Register:output_type -> typhon.worker.v0.RegisterResponse
+	9,  // 26: typhon.worker.v0.WorkerControl.Session:output_type -> typhon.worker.v0.SessionFrame
+	23, // 27: typhon.worker.v0.WorkerControl.UploadEvidence:output_type -> typhon.worker.v0.UploadEvidenceResponse
+	1,  // 28: typhon.worker.v0.WorkerControl.Watch:output_type -> typhon.worker.v0.RunStatus
+	23, // 29: typhon.worker.v0.WorkerControl.UploadEvidenceStream:output_type -> typhon.worker.v0.UploadEvidenceResponse
+	25, // [25:30] is the sub-list for method output_type
+	20, // [20:25] is the sub-list for method input_type
 	20, // [20:20] is the sub-list for extension type_name
 	20, // [20:20] is the sub-list for extension extendee
 	0,  // [0:20] is the sub-list for field type_name
@@ -2749,7 +2917,7 @@ func file_contracts_worker_v0_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_contracts_worker_v0_worker_proto_rawDesc), len(file_contracts_worker_v0_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
