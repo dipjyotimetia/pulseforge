@@ -7,6 +7,7 @@ import (
 
 	"github.com/dipjyotimetia/typhon/internal/engine/interp"
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // runJourney runs one session of scenario and records its outcome. Arrival
@@ -62,7 +63,7 @@ func (r *runner) runJourney(rec *record.Recorder, scenario uint32, index uint64,
 	ok, interrupted := classifyJourney(res, err, ctx.Err() != nil, r.cutAt)
 	r.recordJourney(rec, ctx, scenario, res, err, ok, interrupted, intended)
 	for _, op := range res.Ops {
-		r.recordOp(rec, sctx, scenario, index, op, interrupted)
+		r.recordOp(rec, sctx, scenario, index, op)
 	}
 	if cfg.Debug && len(res.Trace) > 0 {
 		r.mu.Lock()
@@ -112,7 +113,9 @@ func classifyJourney(res interp.Result, err error, cancelled bool, cutAt func() 
 	}
 	cut := cutAt()
 	for _, op := range res.Ops {
-		if !op.OK && op.Completed > 0 && op.Completed < cut {
+		// An op the cut reached is the cut's doing, whatever its clock
+		// reading says.
+		if !op.OK && op.ErrorClass != interp.CutOffClass && op.Completed > 0 && op.Completed < cut {
 			return false, false
 		}
 	}
@@ -152,6 +155,19 @@ func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenar
 			recordFailure(tx, r.cfg.Plan, res, err)
 		}
 		tx.Add("journeys."+name+"."+outcome, 1)
+		if fw := r.finalWindowMono; fw > 0 {
+			// Both keys exist once the window is on, so the gate reads
+			// the windowed rate (verdict.interruptedRate).
+			var in, cut uint64
+			if intended >= fw {
+				in = 1
+				if interrupted {
+					cut = 1
+				}
+			}
+			tx.Add(verdict.StartedFinalWindow, in)
+			tx.Add(verdict.InterruptedFinalWindow, cut)
+		}
 		if !interrupted {
 			tx.Observe("journey_nano:"+name, journeyNanos)
 		}
@@ -162,22 +178,27 @@ func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenar
 }
 
 // recordOp records one op of a journey: its counters, then its latency
-// series. An op the hard end cut off is not a failure of the target and
-// carries no latency. It records into rec, the caller's lane.
-func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario uint32, index uint64, op interp.OpSample, interrupted bool) {
+// series. It records into rec, the caller's lane.
+//
+// An op the hard end cut off after it was sent (interp.CutOffClass) was
+// a request the target received: it counts in ops.total as a failed op of
+// class cut_off, so error-rate thresholds see it, and its latency is
+// censored at the cut (at least cut time minus intended time), so the
+// percentiles are a lower bound rather than missing the slowest requests.
+// Its journey still counts as interrupted, not failed.
+func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario uint32, index uint64, op interp.OpSample) {
 	// Extra phase names beyond the run's cap are dropped before any sink
 	// sees them, so evidence, /metrics and OTLP agree.
 	r.phaseNames.Filter(&op.Phases)
-	r.obs.op(sctx, scenario, int64(index), &op, interrupted)
-	cutOff := interrupted && !op.OK
-	timed := !(op.Intended <= 0 || op.Completed < op.Intended || cutOff)
+	if op.ErrorClass == interp.CutOffClass {
+		op.OK = false
+		op.Completed = max(op.Completed, r.cutAt())
+	}
+	r.obs.op(sctx, scenario, int64(index), &op)
+	timed := !(op.Intended <= 0 || op.Completed < op.Intended)
 	ms := r.keys.forOp(op.MetricID)
 	if timed {
 		r.live.observe(op.Completed-op.Intended, op.OK)
-	}
-	if cutOff {
-		// Cut off by the hard end: not a failure of the target, no latency.
-		return
 	}
 	// The op's counters and its latency series go in under one lock.
 	rec.Update(func(tx record.Tx) {

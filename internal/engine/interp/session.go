@@ -24,12 +24,16 @@ type Session struct {
 	group *forkGroup
 	trace []StepTrace
 
-	pool       *Pool
-	plan       *planv0.Plan
-	clock      port.Clock
-	adapter    port.AdapterPort
-	corr       Correlator
-	ctx        context.Context
+	pool    *Pool
+	plan    *planv0.Plan
+	clock   port.Clock
+	adapter port.AdapterPort
+	corr    Correlator
+	ctx     context.Context
+	// runCtx is the journey's own context (the run's), shared by its fork
+	// branches: an op cut off when it ends is recorded (CutOffClass); an
+	// op a fork group cancels is not.
+	runCtx     context.Context
 	sessionKey string
 	secrets    map[string]string
 	// opTimeout bounds op steps that set no timeout (0: none).
@@ -164,6 +168,7 @@ func (s *Session) detach() {
 	s.adapter = nil
 	s.corr = nil
 	s.ctx = nil
+	s.runCtx = nil
 	s.sessionKey = ""
 	s.secrets = nil
 	s.opTimeout = 0

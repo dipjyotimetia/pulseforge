@@ -136,6 +136,10 @@ type timeline struct {
 	endMono int64
 	// deadlineMono is the hard cancellation, or zero without a deadline.
 	deadlineMono int64
+	// finalWindowMono starts the window interrupted_journey_rate is
+	// judged over (journeys started within the last op timeout plus
+	// graceful stop before the hard end); zero judges every journey.
+	finalWindowMono int64
 	// cutMono is when the run's context ended (hard end or cancel), so a
 	// journey that failed before then is a real failure, not a casualty
 	// of the cut. Zero until it ends.
@@ -519,7 +523,37 @@ func (r *runner) startTimeline() {
 			r.endMono = schedMono
 		}
 	}
+	r.finalWindowMono = finalWindowStart(r.cfg, r.adapterTimeouts, r.start, r.endMono, r.grace)
 	r.recordBeyondEnd()
+}
+
+// finalWindowStart is where the interrupted-journey window starts: the
+// op timeout plus the graceful stop before the schedule's end. Only a
+// journey started after it can still be in flight when the run is cut,
+// so interrupted_journey_rate is judged over those journeys rather than
+// over every journey of a long run, which would hide a target that left
+// many of its last requests hanging. It is zero (every journey) without
+// a graceful stop, where every journey in flight at the hard end is cut
+// as an edge effect, and when ops have no timeout.
+func finalWindowStart(cfg Config, adapterTimeouts []time.Duration, start, endMono int64, grace time.Duration) int64 {
+	if grace <= 0 || cfg.OpTimeout < 0 {
+		return 0
+	}
+	span := interp.DefaultOpTimeout
+	if cfg.OpTimeout > 0 {
+		span = cfg.OpTimeout
+	}
+	for _, d := range adapterTimeouts {
+		span = max(span, d)
+	}
+	for _, st := range cfg.Plan.GetSteps() {
+		span = max(span, time.Duration(st.GetTimeoutNano()))
+	}
+	from := endMono - int64(span+grace)
+	if from <= start {
+		return 0
+	}
+	return from
 }
 
 // recordBeyondEnd counts the arrivals of a stages: profile designed after

@@ -249,10 +249,10 @@ func (o *observer) checks(scenario uint32, checks []interp.CheckSample) {
 }
 
 // op feeds one finished op to the registry, OTLP and the raw output. An op
-// the hard end cut off (interrupted and not OK) is left out, as it is from
-// the ops.total counter.
-func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op *interp.OpSample, interrupted bool) {
-	if o == nil || (interrupted && !op.OK) {
+// the hard end cut off after it was sent arrives with error class cut_off
+// and its censored latency, as it is counted in ops.total.
+func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op *interp.OpSample) {
+	if o == nil {
 		return
 	}
 	scen := o.scenario(scenario)

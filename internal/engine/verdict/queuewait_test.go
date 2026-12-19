@@ -80,3 +80,26 @@ func TestQueueWaitSmallSampleAllowance(t *testing.T) {
 		t.Fatalf("two blips: exit %d", r.ExitCode)
 	}
 }
+
+// With a graceful stop the engine records the journeys started in the
+// run's final window (op timeout plus graceful stop before the hard end):
+// only those can still be in flight at the cut, so the rate is judged
+// over them. A long run's earlier journeys used to dilute it.
+func TestInterruptedRateOverFinalWindow(t *testing.T) {
+	long := map[string]uint64{"started": 100_000, "interrupted": 300, StartedFinalWindow: 2_000, InterruptedFinalWindow: 300}
+	r := Evaluate(Input{Counters: long, Gates: DefaultGates()})
+	if r.ExitCode != 2 {
+		t.Fatalf("300 of the last 2,000 journeys cut off: exit %d, want 2", r.ExitCode)
+	}
+	// Bundles without the window keep the run-wide rate.
+	delete(long, StartedFinalWindow)
+	delete(long, InterruptedFinalWindow)
+	if r := Evaluate(Input{Counters: long, Gates: DefaultGates()}); r.ExitCode != 0 {
+		t.Fatalf("no window recorded: exit %d, want 0 (0.3%%)", r.ExitCode)
+	}
+	// A short run's window holds every journey: same as before.
+	short := map[string]uint64{"started": 100, "interrupted": 4, StartedFinalWindow: 100, InterruptedFinalWindow: 4}
+	if r := Evaluate(Input{Counters: short, Gates: DefaultGates()}); r.ExitCode != 0 {
+		t.Fatalf("4%%: exit %d", r.ExitCode)
+	}
+}

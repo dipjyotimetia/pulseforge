@@ -152,7 +152,7 @@ func Compute(in Input) []Reason {
 	}
 	if j.interrupted > 0 {
 		out = append(out, Reason{Kind: KindInterrupted, Severity: Warn, Count: j.interrupted,
-			Message: humanize.Plural(j.interrupted, "journey was", "journeys were") + " cut off at the hard end (not counted as failures)."})
+			Message: humanize.Plural(j.interrupted, "journey was", "journeys were") + " cut off at the hard end (not counted as failed journeys; requests they had in flight count as cut_off errors)."})
 	}
 	if in.Failovers > 0 {
 		out = append(out, Reason{Kind: KindFailover, Severity: Warn, Count: uint64(in.Failovers),

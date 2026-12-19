@@ -365,7 +365,7 @@ var gateCounters = []string{
 	"scheduled", "dispatched", "completed",
 }
 
-var failureClasses = []string{"adapter_fault", "cancelled", "closed", "empty", "no_connection", "error", "generator_fault", "http_status", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
+var failureClasses = []string{"adapter_fault", "cancelled", "closed", "cut_off", "empty", "no_connection", "error", "generator_fault", "http_status", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
 
 // QueueWaitLimit is the default p99_queue_wait gate, in nanoseconds.
 const QueueWaitLimit = 2_000_000
@@ -434,9 +434,30 @@ func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
 		}
 		return countAbove(h, limit) <= 1
 	case "interrupted_journey_rate":
-		return in.Counters["interrupted"] <= MinInterruptedJourneys
+		n, _ := interruptedCounts(in.Counters)
+		return n <= MinInterruptedJourneys
 	}
 	return false
+}
+
+// StartedFinalWindow and InterruptedFinalWindow count the journeys started
+// in the run's final window (the op timeout plus the graceful stop before
+// the hard end), and those of them the hard end cut off. When the engine
+// records them, interrupted_journey_rate is judged over that window: only
+// those journeys could still be in flight at the cut, so a long run's
+// earlier journeys do not dilute the rate.
+const (
+	StartedFinalWindow     = "started.final_window"
+	InterruptedFinalWindow = "interrupted.final_window"
+)
+
+// interruptedCounts are the interrupted_journey_rate numerator and
+// denominator: the final window's when it holds journeys, else the run's.
+func interruptedCounts(c map[string]uint64) (interrupted, started uint64) {
+	if n := c[StartedFinalWindow]; n > 0 {
+		return c[InterruptedFinalWindow], n
+	}
+	return c["interrupted"], journeysStarted(c)
 }
 
 // journeysStarted is the interrupted_journey_rate denominator: the
@@ -470,11 +491,11 @@ func gateObserved(sig string, in Input) float64 {
 		}
 		return SchedulerLagP99(h)
 	case "interrupted_journey_rate":
-		started := journeysStarted(in.Counters)
+		interrupted, started := interruptedCounts(in.Counters)
 		if started == 0 {
 			return 0
 		}
-		return float64(in.Counters["interrupted"]) / float64(started)
+		return float64(interrupted) / float64(started)
 	case "adapter_backpressure_time_fraction":
 		if elapsed := in.Counters["credit_window_nano"]; elapsed > 0 {
 			return float64(in.Counters["credit_wait_nano"]) / float64(elapsed)

@@ -70,6 +70,7 @@ func Execute(ctx context.Context, req Request) (Result, error) {
 
 func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapter port.AdapterPort, pool *Pool, limit int) {
 	s.ctx = ctx
+	s.runCtx = ctx
 	s.plan = req.Plan
 	s.clock = clock
 	s.adapter = adapter
@@ -425,12 +426,22 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 	if callCtx != nil {
 		callCtx = opmeta.With(callCtx, meta)
 	}
+	// An op handed to the adapter while the run was live is sent: if the
+	// run's hard end cuts it off, it is still recorded (CutOffClass) so
+	// the request does not vanish from the counts.
+	var sentAt int64
+	if s.clock != nil && (s.ctx == nil || s.ctx.Err() == nil) {
+		sentAt = s.clock.Mono()
+	}
 	if stream {
 		out, err = s.adapter.Stream(callCtx, step.Opcode, req)
 	} else {
 		out, err = s.adapter.Execute(callCtx, req)
 	}
 	if s.ctx != nil && s.ctx.Err() != nil {
+		if sentAt > 0 && s.runCtx != nil && s.runCtx.Err() != nil {
+			s.samples = append(s.samples, cutOffSample(opIntended, sentAt, s.clock.Mono(), s.firstSample(), out, step))
+		}
 		res, aerr := s.abort()
 		return res, aerr, true
 	}
@@ -537,6 +548,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.adapter = s.adapter
 	child.corr = s.corr
 	child.ctx = group.ctx
+	child.runCtx = s.runCtx
 	child.pool = pool
 	child.sessionKey = s.sessionKey
 	child.secrets = s.secrets
@@ -750,6 +762,30 @@ func (s *Session) build(status Status, class uint32) Result {
 		res.Slots = append([]string(nil), s.slots...)
 	}
 	return res
+}
+
+// cutOffSample is the sample of an op the run's end cut off after it was
+// sent at sentAt: failed, class CutOffClass, completed when the cut reached
+// it. A partial outcome's send time and bytes are kept when the adapter
+// returned one.
+func cutOffSample(intended, sentAt, now int64, first bool, out *adapterv0.Outcome, step *planv0.Step) OpSample {
+	op := OpSample{
+		Intended:       intended,
+		FirstOfJourney: first,
+		Dispatched:     sentAt,
+		Completed:      max(now, sentAt),
+		ErrorClass:     CutOffClass,
+		MetricID:       step.MetricId,
+		PlanStep:       step,
+	}
+	if out != nil {
+		if d := out.GetDispatchedMonoNano(); d > 0 && d <= op.Completed {
+			op.Dispatched = d
+		}
+		op.FirstByte = out.GetFirstByteMonoNano()
+		op.BytesSent, op.BytesRecv = out.GetBytesSent(), out.GetBytesReceived()
+	}
+	return op
 }
 
 // errorClass names why an op failed: the adapter's class, or its status.

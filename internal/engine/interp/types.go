@@ -135,6 +135,12 @@ type Request struct {
 	AdapterOpTimeouts []time.Duration
 }
 
+// CutOffClass is the error class of an op that the run's hard end (or the
+// run's cancellation) cut off after it was handed to the adapter. Its
+// Completed is when the cut reached it, so its latency is a lower bound
+// (a censored sample).
+const CutOffClass = "cut_off"
+
 // DefaultOpTimeout is the per-op timeout for op steps without one.
 const DefaultOpTimeout = 60 * time.Second
 
