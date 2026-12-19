@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 	iev "github.com/dipjyotimetia/typhon/internal/evidence"
@@ -114,14 +116,19 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 	}
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(idxs[a], idxs[b]) })
 
-	out := make([]*evidencev0.IntervalSnapshot, 0, maxIdx+1)
-	next := 0
-	for idx := 0; idx <= maxIdx; idx++ {
+	// Buckets merge independently, so they run in parallel, bounded by
+	// GOMAXPROCS. groups[idx] lists the snapshots of bucket idx.
+	groups := make([][]int, maxIdx+1)
+	for _, i := range order {
+		groups[idxs[i]] = append(groups[idxs[i]], i)
+	}
+	out := make([]*evidencev0.IntervalSnapshot, maxIdx+1)
+	err := forEachParallel(len(groups), func(idx int) error {
 		counters := map[string]uint64{}
-		hists := map[string]*hdr.Histogram{}
+		hists := map[string][][]byte{}
 		var maxEnd int64
-		for ; next < len(order) && idxs[order[next]] == idx; next++ {
-			s := all[order[next]]
+		for _, i := range groups[idx] {
+			s := all[i]
 			maxEnd = max(maxEnd, s.end)
 			values := s.snap.GetCounters().GetValues()
 			for k, v := range values {
@@ -135,16 +142,7 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 				}
 			}
 			for _, hm := range s.snap.GetHistograms() {
-				h, err := iev.Decompress(hm.GetHdrCompressed())
-				if err != nil {
-					return nil, fmt.Errorf("controller: interval histogram %q: %w", hm.GetSeriesKey(), err)
-				}
-				key := hm.GetSeriesKey()
-				if dst, ok := hists[key]; ok {
-					dst.Merge(h)
-				} else {
-					hists[key] = h
-				}
+				hists[hm.GetSeriesKey()] = append(hists[hm.GetSeriesKey()], hm.GetHdrCompressed())
 			}
 		}
 		start := origin + int64(idx)*width
@@ -152,26 +150,96 @@ func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalS
 		if idx == maxIdx && maxEnd > start && maxEnd < end {
 			end = maxEnd
 		}
-		keys := make([]string, 0, len(hists))
-		for k := range hists {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
 		snap := &evidencev0.IntervalSnapshot{
 			StartUnixNano: start,
 			EndUnixNano:   end,
 			Counters:      &evidencev0.Counters{Values: counters},
 		}
-		for _, k := range keys {
-			msg, err := iev.ToProto(k, hists[k])
-			if err != nil {
-				return nil, err
-			}
-			snap.Histograms = append(snap.Histograms, msg)
+		hs, err := mergeSeries(hists)
+		if err != nil {
+			return err
 		}
-		out = append(out, snap)
+		snap.Histograms = hs
+		out[idx] = snap
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// accumulators are reused HDR accumulators, one per merging goroutine.
+var accumulators = sync.Pool{New: func() any { return iev.NewAccumulator() }}
+
+// mergeSeries merges each series' encoded histograms and returns them in
+// series order. The histograms are merged from their encoded bytes into
+// one reused counts array (iev.Accumulator): the work is the populated
+// buckets, never a dense 24,576-slot histogram decoded per input, and the
+// bytes are the ones a dense decode, merge and encode give.
+func mergeSeries(hists map[string][][]byte) ([]*evidencev0.Histogram, error) {
+	keys := make([]string, 0, len(hists))
+	for k := range hists {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	acc := accumulators.Get().(*iev.Accumulator)
+	defer accumulators.Put(acc)
+	out := make([]*evidencev0.Histogram, 0, len(keys))
+	for _, k := range keys {
+		acc.Reset()
+		for _, raw := range hists[k] {
+			if err := acc.Add(raw); err != nil {
+				return nil, fmt.Errorf("controller: interval histogram %q: %w", k, err)
+			}
+		}
+		msg, err := acc.Proto(k)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, msg)
+	}
+	return out, nil
+}
+
+// forEachParallel calls fn for 0..n-1 on up to GOMAXPROCS goroutines and
+// returns the first error. Once one call fails no new call starts.
+func forEachParallel(n int, fn func(i int) error) error {
+	workers := min(runtime.GOMAXPROCS(0), n)
+	if workers <= 1 {
+		for i := range n {
+			if err := fn(i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var (
+		next    atomic.Int64
+		failed  atomic.Bool
+		errOnce sync.Once
+		first   error
+		wg      sync.WaitGroup
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !failed.Load() {
+				i := int(next.Add(1) - 1)
+				if i >= n {
+					return
+				}
+				if err := fn(i); err != nil {
+					errOnce.Do(func() { first = err })
+					failed.Store(true)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return first
 }
 
 // writeMergedBundle writes the merged directory's single-run-format
