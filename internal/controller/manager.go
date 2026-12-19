@@ -233,6 +233,10 @@ type Manager struct {
 	// changes wait for it as they did when the write held mu, while
 	// heartbeats, uploads and status do not.
 	lifeMu sync.Mutex
+	// statusMu serializes building the shared status snapshot, held in
+	// statusCache (see sharedStatus). Never taken under mu.
+	statusMu    sync.Mutex
+	statusCache atomic.Pointer[statusSnap]
 	// finishing is set while Finish works without mu: Register then
 	// treats the run as finalizing.
 	finishing bool
