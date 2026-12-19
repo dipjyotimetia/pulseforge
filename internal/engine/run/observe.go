@@ -120,6 +120,7 @@ func newObserver(cfg Config, clock port.Clock) (*observer, error) {
 	for i, name := range o.scenarios {
 		if scenarioActive(cfg.Scenarios, uint32(i)) {
 			o.reg.DeclareChecks(name, checks[i]...)
+			o.declareSteps(cfg.Plan, i, name)
 		}
 	}
 	if cfg.Observe.OutRequests != "" {
@@ -466,6 +467,28 @@ func closedChan() <-chan struct{} {
 	close(c)
 	return c
 }
+
+// declareSteps pre-creates the request series of scenario i's op steps.
+func (o *observer) declareSteps(plan *planv0.Plan, i int, scenario string) {
+	steps := plan.GetSteps()
+	begin, end := scenarioRange(plan, i)
+	seen := map[string]bool{}
+	for k := begin; k < end && k < len(steps); k++ {
+		st := steps[k]
+		if st.GetOpcode() != planv0.Opcode_OP || st.GetMetricId() == 0 {
+			continue
+		}
+		name := o.stepName(st)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		o.reg.DeclareStep(scenario, name, httpMethods[strings.ToLower(st.GetKind())])
+	}
+}
+
+// httpMethods are the op kinds the HTTP adapter serves.
+var httpMethods = map[string]bool{"get": true, "post": true, "put": true, "patch": true, "delete": true, "head": true, "options": true}
 
 // scenarioRange is the [begin, end) step range of scenario i: from its entry
 // step to the next scenario's entry step.

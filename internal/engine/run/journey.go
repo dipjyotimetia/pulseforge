@@ -190,6 +190,12 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 	// Extra phase names beyond the run's cap are dropped before any sink
 	// sees them, so evidence, /metrics and OTLP agree.
 	r.phaseNames.Filter(&op.Phases)
+	// Error classes and native codes from adapters are bounded before any
+	// sink sees them, so an out-of-process adapter cannot grow the
+	// evidence counters or the Prometheus series without bound.
+	if r.labels.bound(&op) {
+		rec.Add(OtherStatusKey, 1)
+	}
 	if op.ErrorClass == interp.CutOffClass {
 		op.OK = false
 		op.Completed = max(op.Completed, r.cutAt())

@@ -97,9 +97,11 @@ type runner struct {
 	// caps the distinct phase names of the run.
 	opKeys     *opKeyTable
 	phaseNames opmeta.PhaseNames
-	pool       *interp.Pool
-	queueCap   int
-	jobs       chan queuedArrival
+	// labels bounds the error classes and native codes adapters report.
+	labels   *labelBounds
+	pool     *interp.Pool
+	queueCap int
+	jobs     chan queuedArrival
 
 	timeline
 	tally
@@ -299,6 +301,7 @@ func (r *runner) setup() error {
 	r.live = newLiveWindow()
 	r.scenNames = scenarioNames(cfg.Plan)
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
+	r.labels = newLabelBounds()
 	r.adapterTimeouts = adapterOpTimeouts(cfg.Plan)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil

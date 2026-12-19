@@ -387,7 +387,7 @@ var gateCounters = []string{
 	"scheduled", "dispatched", "completed",
 }
 
-var failureClasses = []string{"adapter_fault", "cancelled", "closed", "cut_off", "empty", "no_connection", "error", "generator_fault", "http_status", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
+var failureClasses = []string{"adapter_fault", "cancelled", "closed", "cut_off", "empty", "no_connection", "error", "generator_fault", "http_status", "other", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
 
 // QueueWaitLimit is the default p99_queue_wait gate, in nanoseconds.
 const QueueWaitLimit = 2_000_000
