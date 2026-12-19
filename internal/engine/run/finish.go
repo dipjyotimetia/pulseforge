@@ -3,7 +3,6 @@ package run
 import (
 	"context"
 	"maps"
-	"strings"
 	"time"
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
@@ -78,9 +77,9 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	writeSummaryJSON(cfg.OutDir, cfg.Status)
 	return Summary{
 		RunID: cfg.RunID,
-		// Dense copies, so not the per-step phase series (seven a step):
-		// the summary and history never read them, and the bundle has them.
-		Histograms:  rec.HistogramsOf(summarySeries),
+		// Dense copies of every series, per-step phases included: callers
+		// (the controller's fleet tests among them) read them from here.
+		Histograms:  rec.Histograms(),
 		Duration:    time.Duration(r.sendEndUnix - r.wallStart.UnixNano()),
 		Drain:       time.Duration(r.drainNano),
 		Counters:    rec.Counters(),
@@ -200,12 +199,6 @@ func sendEnd(nowUnix, hardEndUnix, startUnix int64) int64 {
 		end = min(end, hardEndUnix)
 	}
 	return max(end, startUnix)
-}
-
-// summarySeries are the run-total series Summary.Histograms holds: all
-// but the per-step phase series (phase_nano:<phase>:<scenario>.<step>).
-func summarySeries(k string) bool {
-	return !strings.HasPrefix(k, phaseSeriesPrefix) || strings.Count(k, ":") < 2
 }
 
 // bundleFiles is the evidence bundle for a judged run.
