@@ -165,7 +165,8 @@ Behaviour changes that can change a verdict or a script that reads one:
 - The open-files preflight counts only journeys that certainly hold a
   connection each (WebSocket, HTTP/1.1, `connectionMode: perUser`); HTTP
   that may multiplex over HTTP/2 only warns. A fleet worker checks its
-  share right after it registers, so it leaves before the start.
+  share right after it registers, so it leaves before the start, and
+  again when a quorum start re-shards the plan over fewer workers.
 - Requests and checks are recorded as they complete, not when their
   journey ends, so live metrics, intervals and `abortOnFail` see long
   journeys as they run.

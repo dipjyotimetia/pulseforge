@@ -336,6 +336,17 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	}
 	defer os.RemoveAll(outDir)
 	binding := startBinding(reg.GetBinding(), start)
+	// A quorum start re-shards the plan over the workers that came, so
+	// this worker's share may be larger than the one checked at Register:
+	// check it again before any load. Refusing now loses this slot (the
+	// controller reports it, or a spare takes it) instead of failing
+	// requests against the target for the generator's own limit.
+	if start.GetBinding() != nil {
+		if err := preflightShare(plan, binding, tune); err != nil {
+			logging.Event(log, slog.LevelError, evWorkerPreflight, "refused at the start: this worker's re-sharded share does not fit its resources", slog.String("error", err.Error()))
+			return fmt.Errorf("controller: re-sharded share: %w", err)
+		}
+	}
 	shardID := binding.GetShardId()
 	shardCount := binding.GetShardCount()
 	if shardCount == 0 {

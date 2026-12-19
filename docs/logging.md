@@ -136,7 +136,7 @@ Every record carries `run_id` and `worker_id`.
 | `session.reconnecting` | warn | The session stream broke; reopening it | `reason`, `attempt`, `backoff_ms` |
 | `worker.reconnected` | info | A reopened stream is working again | `reconnects` |
 | `session.ended` | error | The session gave up (credentials refused, or the controller unreachable past the retry window) | `reason`, `code` or `down_ms` |
-| `worker.preflight_refused` | error | After registering, the worker's share does not fit its own resources (its open-files limit is below the connections its share certainly holds), so it leaves before the start instead of failing after it | `error` |
+| `worker.preflight_refused` | error | After registering, the worker's share does not fit its own resources (its open-files limit is below the connections its share certainly holds), so it leaves before the start instead of failing after it; also at a quorum start, when the re-sharded share it is given does not fit, before any load | `error` |
 | `run.start_received` | info | Start arrived | `scheduled_start`, `hard_end`, `max_arrivals` |
 | `run.shard_started` | info | The shard begins (after waiting for the common start) | `start_wait_ms`, `clock_offset_ms`, `shard`, `shard_count` |
 | `run.paused` / `run.resumed` | info | Pause state applied | |
