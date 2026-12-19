@@ -155,6 +155,10 @@ own figures.
 
 `--html report.html` writes one self-contained file (no network, every
 chart inline SVG). It has a section per question.
+The pictures here were redrawn from the runs' evidence with
+`typhon report <evidence> --html` after the two report fixes listed under
+[What this run found](#what-this-run-found), which is why the footer's
+version differs from the run's.
 
 ### Overview: did it pass, and can I trust it?
 
