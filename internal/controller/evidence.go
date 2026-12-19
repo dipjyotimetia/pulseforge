@@ -618,19 +618,34 @@ func workerSignal(worker, signal string) string {
 // histograms, and adds a failed record worker:<id>:<signal> for each
 // worker and gate that fails, which makes the fleet invalid. The merged
 // gates are judged as well, as before.
+//
+// The fleet's limits are statistics over the whole load, and one worker
+// holds a small sample of it: 500 identical healthy workers that each hand
+// 0.5% of their arrivals over late would see several of them over a 1%
+// tail by chance. So the rate and p99 gates (workerOutlierGates) fail a
+// worker only when it is clearly worse than the limit allows: a binomial
+// test of its count over the limit against the allowed share, at
+// workerOutlierAlpha split over every worker and gate judged (see
+// workerOutlier). Resource faults, in-flight ceiling hits and backpressure
+// time are not sampled: any worker over its limit fails, as before.
 func workerHealthValidity(report *verdict.Report, gates map[string]verdict.Gate, ids []string, bundles []storedEvidence) error {
 	if gates == nil {
 		gates = verdict.DefaultGates()
 	}
 	sub := map[string]verdict.Gate{}
+	tests := 0
 	for _, sig := range generatorHealthGates {
 		if g, ok := gates[sig]; ok {
 			sub[sig] = g
+			if workerOutlierGates[sig] {
+				tests++
+			}
 		}
 	}
 	if len(sub) == 0 {
 		return nil
 	}
+	alpha := workerOutlierAlpha / float64(max(1, tests*len(bundles)))
 	var failed []evidencev0.ValidityRecord
 	for i, b := range bundles {
 		hists := map[string]*hdr.Histogram{}
@@ -647,14 +662,19 @@ func workerHealthValidity(report *verdict.Report, gates map[string]verdict.Gate,
 		}
 		r := verdict.Evaluate(verdict.Input{Counters: b.counters, Histograms: hists, Gates: sub})
 		for j := range r.Validity {
-			if rec := &r.Validity[j]; !rec.Passed {
-				failed = append(failed, evidencev0.ValidityRecord{
-					Signal:     workerSignal(ids[i], rec.Signal),
-					Observed:   rec.Observed,
-					Limit:      rec.Limit,
-					Comparison: rec.Comparison,
-				})
+			rec := &r.Validity[j]
+			if rec.Passed {
+				continue
 			}
+			if workerOutlierGates[rec.Signal] && !workerOutlier(rec.Signal, sub[rec.Signal], b.counters, hists, alpha) {
+				continue
+			}
+			failed = append(failed, evidencev0.ValidityRecord{
+				Signal:     workerSignal(ids[i], rec.Signal),
+				Observed:   rec.Observed,
+				Limit:      rec.Limit,
+				Comparison: rec.Comparison,
+			})
 		}
 	}
 	if len(failed) == 0 {
