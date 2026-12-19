@@ -19,6 +19,7 @@ package workerv0connect
 import (
 	connect "connectrpc.com/connect/v2"
 	context "context"
+	errors "errors"
 	v0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	sync "sync"
 )
@@ -45,6 +46,9 @@ const (
 	WorkerControlUploadEvidenceProcedure = "/typhon.worker.v0.WorkerControl/UploadEvidence"
 	// WorkerControlWatchProcedure is the procedure name of the WorkerControl's Watch RPC.
 	WorkerControlWatchProcedure = "/typhon.worker.v0.WorkerControl/Watch"
+	// WorkerControlUploadEvidenceStreamProcedure is the procedure name of the WorkerControl's
+	// UploadEvidenceStream RPC.
+	WorkerControlUploadEvidenceStreamProcedure = "/typhon.worker.v0.WorkerControl/UploadEvidenceStream"
 )
 
 var (
@@ -76,6 +80,13 @@ var (
 			Procedure:  WorkerControlWatchProcedure,
 		}
 	})
+	workerControlUploadEvidenceStreamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeClient,
+			Schema:     v0.File_contracts_worker_v0_worker_proto.Services().ByName("WorkerControl").Methods().ByName("UploadEvidenceStream"),
+			Procedure:  WorkerControlUploadEvidenceStreamProcedure,
+		}
+	})
 )
 
 // WorkerControlClient is a client for the typhon.worker.v0.WorkerControl service.
@@ -100,6 +111,14 @@ type WorkerControlClient interface {
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.
 	Watch(context.Context, *v0.WatchRequest) (WorkerControlWatchClientStream, error)
+	// UploadEvidenceStream is UploadEvidence in chunks, each with its own
+	// SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+	// is not one large message. The controller checks every chunk and the
+	// whole, then stores the bundle exactly as UploadEvidence would and
+	// answers the same way. Workers use it when RunBinding.upload_stream is
+	// set; older controllers do not serve it, and their workers use
+	// UploadEvidence.
+	UploadEvidenceStream(context.Context) (WorkerControlUploadEvidenceStreamClientStream, error)
 }
 
 // NewWorkerControlClient constructs a client for the typhon.worker.v0.WorkerControl service.
@@ -164,6 +183,41 @@ func (s WorkerControlWatchClientStream) Close() error {
 	return s.stream.Close()
 }
 
+// WorkerControlUploadEvidenceStreamClientStream is the client stream for the WorkerControl's
+// UploadEvidenceStream RPC.
+type WorkerControlUploadEvidenceStreamClientStream struct {
+	stream connect.ClientStream
+}
+
+// SendHeaders opens the stream and flushes the request headers without a message. The first Send or
+// Receive does this implicitly.
+func (s WorkerControlUploadEvidenceStreamClientStream) SendHeaders() error {
+	return s.stream.SendHeaders()
+}
+
+// Send sends a request message to the server.
+func (s WorkerControlUploadEvidenceStreamClientStream) Send(req *v0.UploadEvidenceChunk) error {
+	return s.stream.Send(req)
+}
+
+// CloseAndReceive closes the request side of the stream and returns the single response message. It
+// closes the stream before returning.
+func (s WorkerControlUploadEvidenceStreamClientStream) CloseAndReceive() (res *v0.UploadEvidenceResponse, err error) {
+	defer func() {
+		if closeErr := s.stream.Close(); closeErr != nil && !errors.Is(err, closeErr) {
+			res, err = nil, errors.Join(err, closeErr)
+		}
+	}()
+	if err := s.stream.CloseSend(); err != nil {
+		return nil, err
+	}
+	var msg v0.UploadEvidenceResponse
+	if err := s.stream.Receive(&msg); err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
 // WorkerControlHandler is an implementation of the typhon.worker.v0.WorkerControl service.
 type WorkerControlHandler interface {
 	// Register binds a worker to the run and grants it a lease. The worker
@@ -186,6 +240,14 @@ type WorkerControlHandler interface {
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.
 	Watch(context.Context, *v0.WatchRequest, WorkerControlWatchServerStream) error
+	// UploadEvidenceStream is UploadEvidence in chunks, each with its own
+	// SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+	// is not one large message. The controller checks every chunk and the
+	// whole, then stores the bundle exactly as UploadEvidence would and
+	// answers the same way. Workers use it when RunBinding.upload_stream is
+	// set; older controllers do not serve it, and their workers use
+	// UploadEvidence.
+	UploadEvidenceStream(context.Context, WorkerControlUploadEvidenceStreamServerStream) (*v0.UploadEvidenceResponse, error)
 }
 
 // RegisterWorkerControlHandler registers svc as the typhon.worker.v0.WorkerControl implementation
@@ -197,6 +259,7 @@ func RegisterWorkerControlHandler(server *connect.Server, svc WorkerControlHandl
 		connect.Method{Spec: workerControlSessionSpec(), Handler: adapter.session},
 		connect.Method{Spec: workerControlUploadEvidenceSpec(), Handler: adapter.uploadEvidence},
 		connect.Method{Spec: workerControlWatchSpec(), Handler: adapter.watch},
+		connect.Method{Spec: workerControlUploadEvidenceStreamSpec(), Handler: adapter.uploadEvidenceStream},
 	)
 }
 
@@ -239,6 +302,21 @@ func (s WorkerControlWatchServerStream) Send(res *v0.RunStatus) error {
 	return s.stream.Send(res)
 }
 
+// WorkerControlUploadEvidenceStreamServerStream is the server stream for the WorkerControl's
+// UploadEvidenceStream RPC.
+type WorkerControlUploadEvidenceStreamServerStream struct {
+	stream connect.ServerStream
+}
+
+// Receive returns the next request message from the client.
+func (s WorkerControlUploadEvidenceStreamServerStream) Receive() (*v0.UploadEvidenceChunk, error) {
+	var req v0.UploadEvidenceChunk
+	if err := s.stream.Receive(&req); err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
 // UnimplementedWorkerControlHandler returns CodeUnimplemented from all methods.
 type UnimplementedWorkerControlHandler struct{}
 
@@ -256,6 +334,10 @@ func (UnimplementedWorkerControlHandler) UploadEvidence(context.Context, *v0.Upl
 
 func (UnimplementedWorkerControlHandler) Watch(context.Context, *v0.WatchRequest, WorkerControlWatchServerStream) error {
 	return connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.Watch is not implemented")
+}
+
+func (UnimplementedWorkerControlHandler) UploadEvidenceStream(context.Context, WorkerControlUploadEvidenceStreamServerStream) (*v0.UploadEvidenceResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.UploadEvidenceStream is not implemented")
 }
 
 type workerControlClient struct {
@@ -294,6 +376,14 @@ func (c *workerControlClient) Watch(ctx context.Context, req *v0.WatchRequest) (
 	return WorkerControlWatchClientStream{stream: stream}, nil
 }
 
+func (c *workerControlClient) UploadEvidenceStream(ctx context.Context) (WorkerControlUploadEvidenceStreamClientStream, error) {
+	stream, err := c.client.CallClientStream(ctx, workerControlUploadEvidenceStreamSpec())
+	if err != nil {
+		return WorkerControlUploadEvidenceStreamClientStream{}, err
+	}
+	return WorkerControlUploadEvidenceStreamClientStream{stream: stream}, nil
+}
+
 type workerControlHandler struct{ svc WorkerControlHandler }
 
 func (h workerControlHandler) register(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
@@ -330,4 +420,12 @@ func (h workerControlHandler) watch(ctx context.Context, _ connect.Spec, stream 
 		return err
 	}
 	return h.svc.Watch(ctx, &req, WorkerControlWatchServerStream{stream: stream})
+}
+
+func (h workerControlHandler) uploadEvidenceStream(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	res, err := h.svc.UploadEvidenceStream(ctx, WorkerControlUploadEvidenceStreamServerStream{stream: stream})
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

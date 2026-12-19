@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
@@ -33,6 +35,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"github.com/dipjyotimetia/typhon/internal/execid"
 	"github.com/dipjyotimetia/typhon/internal/logging"
+	"google.golang.org/protobuf/proto"
 )
 
 // DialFunc opens a connection for RunWorker. Tests use it with a bufconn listener.
@@ -71,6 +74,11 @@ type WorkerConfig struct {
 	Tune func(*run.Config)
 	// Exec runs the shard; nil runs run.Execute.
 	Exec ExecFunc
+	// SharedUploadDir is where this worker mounts the controller's shared
+	// upload volume. When it is the directory the controller advertises
+	// (RunBinding.shared_upload_dir), the worker writes its bundle there
+	// and uploads its file:// URI instead of the bytes.
+	SharedUploadDir string
 }
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
@@ -110,6 +118,11 @@ type workerRetries struct {
 	// delays the error.
 	session retryPolicy
 }
+
+// defaultAutonomousUploadWindow is how long an autonomous worker keeps
+// trying to upload after the hard end and graceful stop when the
+// controller names no window.
+const defaultAutonomousUploadWindow = 10 * time.Minute
 
 // uploadGiveUp bounds one worker's upload, queueing included.
 const uploadGiveUp = 30 * time.Minute
@@ -202,6 +215,8 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		EngineVersion:     cfg.EngineVersion,
 		DataDigest:        dataSum,
 		Resources:         resources,
+		// RunWorker applies StartScenario.binding (quorum starts).
+		AcceptsStartBinding: true,
 	})
 	if err != nil {
 		return fmt.Errorf("controller: register: %w", err)
@@ -272,7 +287,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		return fmt.Errorf("controller: temp dir: %w", err)
 	}
 	defer os.RemoveAll(outDir)
-	binding := reg.GetBinding()
+	binding := startBinding(reg.GetBinding(), start)
 	shardID := binding.GetShardId()
 	shardCount := binding.GetShardCount()
 	if shardCount == 0 {
@@ -310,7 +325,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			case <-execCtx.Done():
 				return
 			case now := <-tick.C:
-				if sess.leaseExpired(now) {
+				if sess.leaseExpired(now) && !sess.autonomous(now) {
 					execCancel(&leaseLostError{reason: errors.New("lease expired without renewal")})
 					return
 				}
@@ -332,6 +347,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		if err != nil {
 			return err
 		}
+		sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
 	}
 	dataID, dataCount := dataShard(binding)
 	rc := run.Config{
@@ -402,6 +418,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			if err == nil {
 				preparation.Stop()
 				activated = true
+				sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
 			}
 			return window, err
 		}
@@ -446,6 +463,14 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			BundleBytes: zipped,
 		},
 	}
+	mode := "bytes"
+	if uri, sum, ok := writeSharedBundle(log, cfg.SharedUploadDir, binding.GetSharedUploadDir(), runID, reg.GetWorkerId(), zipped); ok {
+		req.Payload = &workerv0.UploadEvidenceRequest_BundleUri{BundleUri: uri}
+		req.BundleSha256 = sum
+		mode = "file"
+	} else if binding.GetUploadStream() {
+		mode = "stream"
+	}
 	upStart := time.Now()
 	// A first SIGINT/SIGTERM cancels ctx, but the engine has still written
 	// the shard's (interrupted) evidence: upload it anyway, bounded by the
@@ -453,7 +478,13 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	// signal kills the process.
 	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(ctx), retries.upload.giveUpAfter)
 	defer upCancel()
-	up, err := uploadWithRetry(upCtx, client, sessHeader, retries.upload, req, sess)
+	up, err := uploadWithRetry(upCtx, client, sessHeader, retries.upload, req, mode == "stream", sess)
+	if uri := req.GetBundleUri(); uri != "" {
+		// The controller has read it (or never will); it keeps its own copy.
+		if u, perr := url.Parse(uri); perr == nil {
+			_ = os.Remove(u.Path)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("controller: upload: %w", err)
 	}
@@ -467,6 +498,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	}
 	logging.Event(log, slog.LevelInfo, evUploadSent, "evidence uploaded",
 		slog.Int("bytes", len(zipped)),
+		slog.String("mode", mode),
 		sinceMs("duration_ms", upStart),
 	)
 	// /metrics keeps serving through --metrics-linger so a scraper gets
@@ -536,6 +568,26 @@ func (s *workerSession) waitWindow(ctx context.Context, start *workerv0.StartSce
 	logging.Event(s.logger(), slog.LevelInfo, evWorkerShardStart, "shard starting",
 		logging.Millis("start_wait_ms", wait), logging.Millis("clock_offset_ms", offset))
 	return window, nil
+}
+
+// startBinding is the binding the worker runs: the register binding, with
+// its scenario filter and shards replaced by those StartScenario carries
+// after a quorum start re-sharded the plan.
+func startBinding(reg *workerv0.RunBinding, start *workerv0.StartScenario) *workerv0.RunBinding {
+	sb := start.GetBinding()
+	if sb == nil {
+		return reg
+	}
+	out := &workerv0.RunBinding{}
+	if reg != nil {
+		out = proto.CloneOf(reg)
+	}
+	out.ScenarioIndex = sb.GetScenarioIndex()
+	out.ShardId, out.ShardCount = sb.GetShardId(), sb.GetShardCount()
+	out.ScenarioIndices = append([]uint32(nil), sb.GetScenarioIndices()...)
+	out.VuShardId, out.VuShardCount = sb.GetVuShardId(), sb.GetVuShardCount()
+	out.DataShardId, out.DataShardCount = sb.GetDataShardId(), sb.GetDataShardCount()
+	return out
 }
 
 func dataShard(b *workerv0.RunBinding) (id, count uint32) {
@@ -684,6 +736,48 @@ type workerSession struct {
 	cpu  *export.CPUSampler
 	// progress is the run's latest live progress, sent with heartbeats.
 	progress atomic.Pointer[workerv0.ProgressUpdate]
+	// pendingMu guards pending: the latency of the windows not yet sent,
+	// merged, so each op reaches the controller's live percentiles once
+	// even when two progress windows fall between heartbeats.
+	pendingMu sync.Mutex
+	pending   *hdr.Histogram
+	// autonomousUntil and persistUntil are local Unix nanoseconds, zero
+	// unless the controller granted autonomy (RegisterResponse.
+	// autonomous_until_hard_end) and the run started: until
+	// autonomousUntil (the hard end) a lapsed lease or an unreachable
+	// controller does not stop the load, and until persistUntil the
+	// session keeps reconnecting and the upload keeps retrying, so a
+	// restarted controller can resume the run.
+	autonomousUntil atomic.Int64
+	persistUntil    atomic.Int64
+}
+
+// autonomous reports whether a lapsed lease may not stop the load at now.
+func (s *workerSession) autonomous(now time.Time) bool {
+	u := s.autonomousUntil.Load()
+	return u > 0 && now.UnixNano() < u
+}
+
+// persisting reports whether the session and the upload keep trying to
+// reach the controller at now, whatever their own retry budgets say.
+func (s *workerSession) persisting(now time.Time) bool {
+	u := s.persistUntil.Load()
+	return u > 0 && now.UnixNano() < u
+}
+
+// grantAutonomy arms autonomy for a run window when reg grants it.
+func (s *workerSession) grantAutonomy(reg *workerv0.RegisterResponse, window run.StartWindow, grace time.Duration) {
+	if !reg.GetAutonomousUntilHardEnd() || window.HardEndUnixNano <= 0 {
+		return
+	}
+	upload := time.Duration(reg.GetAutonomousUploadWindowNano())
+	if upload <= 0 {
+		upload = defaultAutonomousUploadWindow
+	}
+	s.persistUntil.Store(window.HardEndUnixNano + int64(grace+upload))
+	s.autonomousUntil.Store(window.HardEndUnixNano)
+	logging.Event(s.logger(), slog.LevelInfo, evWorkerAutonomous, "autonomous until the hard end: a controller outage does not stop the load",
+		slog.Time("hard_end", time.Unix(0, window.HardEndUnixNano)), logging.Millis("upload_window_ms", upload))
 }
 
 func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) }
@@ -691,6 +785,24 @@ func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) 
 // noteProgress keeps the run's latest progress for the next heartbeat.
 func (s *workerSession) noteProgress(p run.Progress) {
 	s.progress.Store(progressUpdate(p))
+	if h := p.WindowLatency; h != nil && h.TotalCount() > 0 {
+		s.pendingMu.Lock()
+		if s.pending == nil {
+			s.pending = h
+		} else {
+			s.pending.Merge(h)
+		}
+		s.pendingMu.Unlock()
+	}
+}
+
+// takeLatency returns the latency not yet sent, encoded, and clears it.
+func (s *workerSession) takeLatency() *workerv0.LatencyBuckets {
+	s.pendingMu.Lock()
+	h := s.pending
+	s.pending = nil
+	s.pendingMu.Unlock()
+	return encodeLatency(h)
 }
 
 func (s *workerSession) setLease(controllerUnixNano int64) {
@@ -744,8 +856,11 @@ func leaseCheckEvery(interval time.Duration) time.Duration {
 
 // uploadWithRetry uploads req, retrying transient failures by policy for
 // as long as sess's lease outlives the wait.
-func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
+func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, stream bool, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
 	call := func(ctx context.Context) (*workerv0.UploadEvidenceResponse, error) {
+		if stream {
+			return uploadStream(withHeader(ctx, header), client, req)
+		}
 		return client.UploadEvidence(withHeader(ctx, header), req)
 	}
 	return retry(ctx, policy, call, func(err error, wait time.Duration) bool {
@@ -754,14 +869,89 @@ func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlCl
 		default:
 			return false
 		}
-		// The controller only takes an upload while the lease is live.
-		if sess != nil && sess.leaseExpired(time.Now().Add(wait)) {
-			return false
+		// The controller only takes an upload while the lease is live,
+		// unless the worker is autonomous: then a restarted controller
+		// renews it when the session reconnects.
+		if sess != nil {
+			at := time.Now().Add(wait)
+			if sess.persistUntil.Load() > 0 {
+				if !sess.persisting(at) {
+					return false
+				}
+			} else if sess.leaseExpired(at) {
+				return false
+			}
 		}
 		logging.Event(logging.FromContext(ctx), slog.LevelWarn, evUploadRetry, "evidence upload failed; retrying",
 			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		return true
 	})
+}
+
+// uploadStream sends req's bundle with UploadEvidenceStream: chunks of
+// uploadChunkBytes with their checksums, the whole bundle's on the last.
+func uploadStream(ctx context.Context, client workerv0connect.WorkerControlClient, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
+	body := req.GetBundleBytes()
+	st, err := client.UploadEvidenceStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	whole := sha256.Sum256(body)
+	for off := 0; ; {
+		end := min(off+uploadChunkBytes, len(body))
+		data := body[off:end]
+		sum := sha256.Sum256(data)
+		c := &workerv0.UploadEvidenceChunk{Offset: uint64(off), Data: data, DataSha256: sum[:]}
+		if off == 0 {
+			c.RunId, c.WorkerId, c.FencingToken, c.TotalSize = req.GetRunId(), req.GetWorkerId(), req.GetFencingToken(), uint64(len(body))
+		}
+		if end == len(body) {
+			c.BundleSha256 = whole[:]
+		}
+		if err := st.Send(c); err != nil {
+			// The server ended the stream; its answer says why.
+			break
+		}
+		if end == len(body) {
+			break
+		}
+		off = end
+	}
+	return st.CloseAndReceive()
+}
+
+// writeSharedBundle writes the bundle into the controller's shared upload
+// directory when this worker mounts it (mine equals the advertised one)
+// and returns its file:// URI and SHA-256. Any failure falls back to
+// sending the bytes.
+func writeSharedBundle(log *slog.Logger, mine, advertised, runID, workerID string, body []byte) (string, []byte, bool) {
+	if mine == "" || advertised == "" || filepath.Clean(mine) != filepath.Clean(advertised) {
+		return "", nil, false
+	}
+	f, err := os.CreateTemp(mine, ".bundle-"+workerID+"-*")
+	if err != nil {
+		logging.Event(log, slog.LevelWarn, evUploadRetry, "shared upload directory not writable; sending the bytes", slog.String("reason", err.Error()))
+		return "", nil, false
+	}
+	tmp := f.Name()
+	_, err = f.Write(body)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	final := filepath.Join(mine, fmt.Sprintf("%s-%s-%d.zip", runID, workerID, time.Now().UnixNano()))
+	if err == nil {
+		err = os.Rename(tmp, final)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		logging.Event(log, slog.LevelWarn, evUploadRetry, "could not write the bundle to the shared upload directory; sending the bytes", slog.String("reason", err.Error()))
+		return "", nil, false
+	}
+	sum := sha256.Sum256(body)
+	return (&url.URL{Scheme: "file", Path: final}).String(), sum[:], true
 }
 
 // retry calls call until it succeeds or a failure is not worth another
@@ -844,7 +1034,7 @@ func (s *workerSession) run(ctx context.Context) {
 		if downSince.IsZero() {
 			downSince = time.Now()
 		}
-		if time.Since(downSince) > s.retry.giveUpAfter {
+		if time.Since(downSince) > s.retry.giveUpAfter && !s.persisting(time.Now()) {
 			if err == nil {
 				err = io.EOF
 			}
@@ -957,6 +1147,13 @@ func (s *workerSession) heartbeat() *workerv0.SessionFrame {
 		hb.ClockMeasured = true
 	}
 	hb.Progress = s.progress.Load()
+	if lat := s.takeLatency(); lat != nil && hb.Progress != nil {
+		// A copy: the stored progress is shared with later heartbeats,
+		// and its latency goes out once.
+		p := proto.CloneOf(hb.Progress)
+		p.WindowLatency = lat
+		hb.Progress = p
+	}
 	hb.PreparedFencingToken = s.preparedFence.Load()
 	return &workerv0.SessionFrame{Frame: &workerv0.SessionFrame_Heartbeat{Heartbeat: hb}}
 }

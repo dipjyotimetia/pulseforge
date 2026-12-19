@@ -41,6 +41,14 @@ service WorkerControl {
   // Watch streams the run's status to an operator: once straight away, then
   // at most every interval while it changes, until the run ends.
   rpc Watch(WatchRequest) returns (stream RunStatus);
+  // UploadEvidenceStream is UploadEvidence in chunks, each with its own
+  // SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+  // is not one large message. The controller checks every chunk and the
+  // whole, then stores the bundle exactly as UploadEvidence would and
+  // answers the same way. Workers use it when RunBinding.upload_stream is
+  // set; older controllers do not serve it, and their workers use
+  // UploadEvidence.
+  rpc UploadEvidenceStream(stream UploadEvidenceChunk) returns (UploadEvidenceResponse);
 }
 
 // WatchRequest opens a Watch stream.
@@ -86,7 +94,9 @@ message RunStatus {
 
 // FleetProgress sums the workers' latest ProgressUpdate. p95 cannot be
 // merged from per-worker percentiles, so p95_max_nano is the slowest
-// worker's last-window p95: an upper bound on the fleet's.
+// worker's last-window p95 (the worst worker's p95, not the fleet's);
+// p50_nano, p95_nano and p99_nano are the fleet's, merged from the
+// workers' histograms.
 message FleetProgress {
   // Operations sent so far across the fleet.
   uint64 requests = 1;
@@ -96,7 +106,8 @@ message FleetProgress {
   double requests_per_second = 3;
   // Sum of the workers' last-window failure rates.
   double errors_per_second = 4;
-  // The largest last-window p95 latency any worker reported.
+  // The largest last-window p95 latency any worker reported: the worst
+  // worker's p95, not the fleet's p95 (see p95_nano).
   int64 p95_max_nano = 5;
   // Journeys running now across the fleet.
   uint32 in_flight = 6;
@@ -108,6 +119,34 @@ message FleetProgress {
   uint32 reporting_workers = 9;
   // When the controller computed this sum.
   int64 updated_unix_nano = 10;
+  // Fleet latency percentiles over the last latency_window_nano, merged
+  // from the workers' ProgressUpdate.window_latency histograms (not from
+  // their percentiles), to within LatencyBuckets' bucket width (3.2%).
+  // Zero when no worker sent a histogram in the window (older workers).
+  int64 p50_nano = 11;
+  // The fleet's p95 latency over the window; see p50_nano.
+  int64 p95_nano = 12;
+  // The fleet's p99 latency over the window; see p50_nano.
+  int64 p99_nano = 13;
+  // How far back p50_nano, p95_nano and p99_nano reach.
+  int64 latency_window_nano = 14;
+  // How many operations the window's percentiles are over.
+  uint64 latency_samples = 15;
+}
+
+// LatencyBuckets is a sparse log-linear latency histogram in nanoseconds:
+// values below 64 have a bucket each; above, every power of two is split
+// into 32 equal buckets, so a bucket is at most 1/32 of its lower bound
+// wide. Bucket i >= 64 covers [m << e, (m + 1) << e) with e = i / 32 - 1
+// and m = 32 + i % 32. Only non-empty buckets are sent, in ascending order.
+// At most 1,888 buckets exist (values up to 2^63), so one message is at
+// most about 15 KB; latencies within three decades take at most about 330.
+message LatencyBuckets {
+  // Each non-empty bucket's index as the gap from the previous one (the
+  // first from zero), so ascending indexes stay small varints.
+  repeated uint32 index_deltas = 1;
+  // Each bucket's count, in the same order.
+  repeated uint64 counts = 2;
 }
 
 // WorkerStatus is one registered worker as the controller last saw it.
@@ -181,6 +220,12 @@ message RegisterRequest {
   // so the controller refuses one that does not match the fleet. Empty
   // (older workers) is not checked.
   bytes data_digest = 7;
+  // The worker runs StartScenario.binding when the controller sends one,
+  // so a quorum start can re-shard the plan over the workers that came.
+  // False (older workers): the controller refuses the worker when it may
+  // start with fewer workers than expected (controller --min-workers),
+  // since such a worker would run its share of the larger fleet.
+  bool accepts_start_binding = 8;
 }
 
 // WorkerResources describes the worker's host.
@@ -214,6 +259,20 @@ message RegisterResponse {
   uint64 preparation_max_arrivals = 7;
   // Controller's full scheduled window, used for pre-start budget checks.
   int64 preparation_duration_nano = 8;
+  // Once the run has started, keep generating load until the hard end
+  // even when the controller cannot be reached or the lease cannot be
+  // renewed, keep reopening the session, and keep retrying the evidence
+  // upload until the hard end plus the graceful stop plus
+  // autonomous_upload_window_nano. The controller grants it only when it
+  // can resume the run after a restart and never hands a started slot to
+  // another worker (a strict execution with resume), so a slot is never
+  // run twice. False (the default, and older controllers): a worker stops
+  // its load when its lease runs out.
+  bool autonomous_until_hard_end = 9;
+  // With autonomous_until_hard_end: how long after the hard end and the
+  // graceful stop the worker keeps trying to reach the controller to
+  // upload. Zero uses ten minutes.
+  int64 autonomous_upload_window_nano = 10;
 }
 
 // RunBinding is the worker's share of the run.
@@ -257,6 +316,15 @@ message RunBinding {
   uint32 data_shard_id = 11;
   // The number of data shards; see data_shard_id.
   uint32 data_shard_count = 12;
+  // The controller serves UploadEvidenceStream. False (older
+  // controllers): upload with UploadEvidence.
+  bool upload_stream = 13;
+  // A directory the controller reads bundles from (controller
+  // --shared-upload-dir), for workers that mount the same volume at the
+  // same path: such a worker writes its bundle there and uploads its
+  // file:// URI (UploadEvidenceRequest.bundle_uri) with its SHA-256.
+  // Empty: no shared directory; upload the bytes.
+  string shared_upload_dir = 14;
 }
 
 // SessionFrame is one message on the Session stream, in either direction.
@@ -369,6 +437,15 @@ message StartScenario {
   // the controller, so it lifts the worker's local safety cap. Zero keeps
   // the worker's default cap.
   uint64 max_arrivals = 4;
+  // The binding the worker runs, replacing the scenario filter and the
+  // open-loop, closed-loop and data shards of RegisterResponse.binding: a
+  // quorum start (controller --min-workers) re-shards the plan over the
+  // workers that registered, so shard_count is the started fleet's size
+  // and the shard ids this worker's index in it. Its run id, plan digest,
+  // heartbeat interval and upload limit are those of the register binding.
+  // Unset: the register binding stands. Sent only to workers that set
+  // RegisterRequest.accepts_start_binding.
+  RunBinding binding = 5;
 }
 
 // PauseScenario pauses arrivals. Arrivals due while paused are skipped and
@@ -439,6 +516,10 @@ message ProgressUpdate {
   int64 window_nano = 9;
   // The p95 latency of the last window's operations. Zero when it had none.
   int64 window_p95_nano = 10;
+  // The latency histogram of the last window's operations, so the
+  // controller can merge true fleet percentiles. Unset from older workers
+  // and when the window had no operations.
+  LatencyBuckets window_latency = 11;
 }
 
 // UploadEvidenceRequest carries one worker's evidence bundle.
@@ -455,11 +536,42 @@ message UploadEvidenceRequest {
     // The bundle directory as a zip archive, at most
     // RunBinding.max_upload_bytes.
     bytes bundle_bytes = 4;
-    // Reserved: the controller rejects URI uploads.
+    // A file:// URI of the bundle (a zip archive) inside the controller's
+    // shared upload directory (RunBinding.shared_upload_dir), at most
+    // RunBinding.max_upload_bytes. The controller refuses any other scheme,
+    // a path outside that directory (symbolic links included), a file that
+    // is not regular, and a file whose SHA-256 differs from bundle_sha256.
+    // Controllers without a shared upload directory reject URI uploads.
     string bundle_uri = 5;
   }
   // fencing_token must match the worker's active lease. A stale token is rejected.
   uint64 fencing_token = 6;
+  // SHA-256 of the bundle at bundle_uri; required with bundle_uri. Ignored
+  // with bundle_bytes (the controller hashes the bytes it receives).
+  bytes bundle_sha256 = 7;
+}
+
+// UploadEvidenceChunk is one message of UploadEvidenceStream.
+message UploadEvidenceChunk {
+  // The run the bundle belongs to. Read from the first chunk.
+  string run_id = 1;
+  // RegisterResponse.worker_id. Read from the first chunk.
+  string worker_id = 2;
+  // The worker's current fencing token. Read from the first chunk.
+  uint64 fencing_token = 3;
+  // The bundle's size in bytes, at most RunBinding.max_upload_bytes.
+  // Read from the first chunk.
+  uint64 total_size = 4;
+  // Where data starts in the bundle. Chunks come in order, without gaps.
+  uint64 offset = 5;
+  // Part of the bundle: at most 4 MiB, and non-empty except on a last
+  // chunk that only carries bundle_sha256.
+  bytes data = 6;
+  // SHA-256 of data.
+  bytes data_sha256 = 7;
+  // SHA-256 of the whole bundle. Set on the last chunk only, which ends
+  // the bundle: offset plus the size of data must then be total_size.
+  bytes bundle_sha256 = 8;
 }
 
 // UploadEvidenceResponse says whether the bundle was stored.

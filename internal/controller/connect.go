@@ -59,7 +59,7 @@ const smallRequestBytes = 1 << 20
 func (m *Manager) guardBodies(next http.Handler, limit int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case workerv0connect.WorkerControlUploadEvidenceProcedure:
+		case workerv0connect.WorkerControlUploadEvidenceProcedure, workerv0connect.WorkerControlUploadEvidenceStreamProcedure:
 			if !m.headerAuthorized(r.Context(), r.Header, ActionUpload) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
@@ -135,6 +135,11 @@ func (c *connectService) Register(ctx context.Context, req *workerv0.RegisterReq
 
 func (c *connectService) UploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
 	res, err := c.m.UploadEvidence(incoming(ctx), req)
+	return res, toConnect(err)
+}
+
+func (c *connectService) UploadEvidenceStream(ctx context.Context, stream workerv0connect.WorkerControlUploadEvidenceStreamServerStream) (*workerv0.UploadEvidenceResponse, error) {
+	res, err := c.m.uploadEvidenceStream(incoming(ctx), stream.Receive)
 	return res, toConnect(err)
 }
 

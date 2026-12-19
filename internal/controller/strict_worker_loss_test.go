@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,5 +198,72 @@ func TestStrictCommittingUploadIsNotALoss(t *testing.T) {
 	}
 	if p := r.m.Progress(time.Now()); p.Lost != 0 || p.Phase != PhaseRunning {
 		t.Fatalf("committing slot: lost %d phase %s, want 0 and running", p.Lost, p.Phase)
+	}
+}
+
+// With a lost-share tolerance a strict run keeps the rest of the fleet
+// running when a worker is lost, and Finish judges the share the lost
+// slot owned (here the plan's shape is unknown, so all of it: fail closed).
+func TestStrictWorkerLossToleratedKeepsRunning(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xtol", 2)
+	r.m.maxLost = 0.5
+	r.register("a")
+	r.register("b")
+	if err := r.m.Start(operator(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	abortReasons(r.m, "b")
+	lapse(r.m, "a")
+	if err := r.m.Tick(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.m.Progress(time.Now()); p.Phase != PhaseRunning || p.Lost != 1 {
+		t.Fatalf("phase %s lost %d, want running and 1", p.Phase, p.Lost)
+	}
+	if got := abortReasons(r.m, "b"); len(got) != 0 {
+		t.Fatalf("healthy worker b was aborted: %v", got)
+	}
+	if up, err := r.upload("b", r.bundle(5)); err != nil || !up.GetAccepted() {
+		t.Fatalf("b upload: %+v %v", up, err)
+	}
+	if err := r.m.FinishPartial(operator(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ := r.m.Report()
+	if hasFailed(rep.Validity, "worker_lost") || hasFailed(rep.Validity, "missing_worker_evidence") || !hasFailed(rep.Validity, LostLoadShare) || rep.ExitCode != 2 {
+		t.Fatalf("verdict exit %d validity %+v", rep.ExitCode, rep.Validity)
+	}
+	if res, err := VerifyExecution(r.path()); err != nil || res.ExitCode != 2 {
+		t.Fatalf("collect: %+v %v; want 2", res, err)
+	}
+}
+
+// collect accepts a pass with a missing slot only within the tolerance the
+// execution was admitted with, and only with the lost share stated.
+func TestStrictFinalLostShareCoverage(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	adm := &admissionRecord{ExecutionID: "x", PlanDigest: "d", Slots: 1}
+	man := func(share float64) *finalManifest {
+		return &finalManifest{Schema: finalSchema, ExecutionID: "x", PlanDigest: "d", ExitCode: 0, Verdict: "PASS",
+			Slots: 1, MissingSlots: 1, Partial: true, LostLoadShare: share, Receipts: []uploadReceipt{}}
+	}
+	if err := checkFinal(root, adm, &startIntent{}, man(0.01)); err == nil {
+		t.Fatal("pass with a missing slot and no admitted tolerance accepted")
+	}
+	adm.MaxLostShare = 0.05
+	if err := checkFinal(root, adm, &startIntent{}, man(0.06)); err == nil {
+		t.Fatal("pass beyond the admitted tolerance accepted")
+	}
+	if err := checkFinal(root, adm, &startIntent{}, man(0)); err == nil {
+		t.Fatal("pass with a missing slot and no stated lost share accepted")
+	}
+	// Past the coverage rule it goes on to check the merged files, which
+	// this fixture has none of.
+	if err := checkFinal(root, adm, &startIntent{}, man(0.01)); err == nil || strings.Contains(err.Error(), "coverage") {
+		t.Fatalf("tolerated pass refused for coverage: %v", err)
 	}
 }

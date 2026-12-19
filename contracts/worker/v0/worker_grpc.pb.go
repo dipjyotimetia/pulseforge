@@ -32,10 +32,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	WorkerControl_Register_FullMethodName       = "/typhon.worker.v0.WorkerControl/Register"
-	WorkerControl_Session_FullMethodName        = "/typhon.worker.v0.WorkerControl/Session"
-	WorkerControl_UploadEvidence_FullMethodName = "/typhon.worker.v0.WorkerControl/UploadEvidence"
-	WorkerControl_Watch_FullMethodName          = "/typhon.worker.v0.WorkerControl/Watch"
+	WorkerControl_Register_FullMethodName             = "/typhon.worker.v0.WorkerControl/Register"
+	WorkerControl_Session_FullMethodName              = "/typhon.worker.v0.WorkerControl/Session"
+	WorkerControl_UploadEvidence_FullMethodName       = "/typhon.worker.v0.WorkerControl/UploadEvidence"
+	WorkerControl_Watch_FullMethodName                = "/typhon.worker.v0.WorkerControl/Watch"
+	WorkerControl_UploadEvidenceStream_FullMethodName = "/typhon.worker.v0.WorkerControl/UploadEvidenceStream"
 )
 
 // WorkerControlClient is the client API for WorkerControl service.
@@ -67,6 +68,14 @@ type WorkerControlClient interface {
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.
 	Watch(ctx context.Context, in *WatchRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunStatus], error)
+	// UploadEvidenceStream is UploadEvidence in chunks, each with its own
+	// SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+	// is not one large message. The controller checks every chunk and the
+	// whole, then stores the bundle exactly as UploadEvidence would and
+	// answers the same way. Workers use it when RunBinding.upload_stream is
+	// set; older controllers do not serve it, and their workers use
+	// UploadEvidence.
+	UploadEvidenceStream(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[UploadEvidenceChunk, UploadEvidenceResponse], error)
 }
 
 type workerControlClient struct {
@@ -129,6 +138,19 @@ func (c *workerControlClient) Watch(ctx context.Context, in *WatchRequest, opts 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type WorkerControl_WatchClient = grpc.ServerStreamingClient[RunStatus]
 
+func (c *workerControlClient) UploadEvidenceStream(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[UploadEvidenceChunk, UploadEvidenceResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &WorkerControl_ServiceDesc.Streams[2], WorkerControl_UploadEvidenceStream_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[UploadEvidenceChunk, UploadEvidenceResponse]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerControl_UploadEvidenceStreamClient = grpc.ClientStreamingClient[UploadEvidenceChunk, UploadEvidenceResponse]
+
 // WorkerControlServer is the server API for WorkerControl service.
 // All implementations must embed UnimplementedWorkerControlServer
 // for forward compatibility.
@@ -158,6 +180,14 @@ type WorkerControlServer interface {
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.
 	Watch(*WatchRequest, grpc.ServerStreamingServer[RunStatus]) error
+	// UploadEvidenceStream is UploadEvidence in chunks, each with its own
+	// SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+	// is not one large message. The controller checks every chunk and the
+	// whole, then stores the bundle exactly as UploadEvidence would and
+	// answers the same way. Workers use it when RunBinding.upload_stream is
+	// set; older controllers do not serve it, and their workers use
+	// UploadEvidence.
+	UploadEvidenceStream(grpc.ClientStreamingServer[UploadEvidenceChunk, UploadEvidenceResponse]) error
 	mustEmbedUnimplementedWorkerControlServer()
 }
 
@@ -179,6 +209,9 @@ func (UnimplementedWorkerControlServer) UploadEvidence(context.Context, *UploadE
 }
 func (UnimplementedWorkerControlServer) Watch(*WatchRequest, grpc.ServerStreamingServer[RunStatus]) error {
 	return status.Error(codes.Unimplemented, "method Watch not implemented")
+}
+func (UnimplementedWorkerControlServer) UploadEvidenceStream(grpc.ClientStreamingServer[UploadEvidenceChunk, UploadEvidenceResponse]) error {
+	return status.Error(codes.Unimplemented, "method UploadEvidenceStream not implemented")
 }
 func (UnimplementedWorkerControlServer) mustEmbedUnimplementedWorkerControlServer() {}
 func (UnimplementedWorkerControlServer) testEmbeddedByValue()                       {}
@@ -255,6 +288,13 @@ func _WorkerControl_Watch_Handler(srv interface{}, stream grpc.ServerStream) err
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type WorkerControl_WatchServer = grpc.ServerStreamingServer[RunStatus]
 
+func _WorkerControl_UploadEvidenceStream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(WorkerControlServer).UploadEvidenceStream(&grpc.GenericServerStream[UploadEvidenceChunk, UploadEvidenceResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type WorkerControl_UploadEvidenceStreamServer = grpc.ClientStreamingServer[UploadEvidenceChunk, UploadEvidenceResponse]
+
 // WorkerControl_ServiceDesc is the grpc.ServiceDesc for WorkerControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -282,6 +322,11 @@ var WorkerControl_ServiceDesc = grpc.ServiceDesc{
 			StreamName:    "Watch",
 			Handler:       _WorkerControl_Watch_Handler,
 			ServerStreams: true,
+		},
+		{
+			StreamName:    "UploadEvidenceStream",
+			Handler:       _WorkerControl_UploadEvidenceStream_Handler,
+			ClientStreams: true,
 		},
 	},
 	Metadata: "contracts/worker/v0/worker.proto",

@@ -3,6 +3,7 @@ package provisioner
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +140,27 @@ func TestJobDeadlineSaturates(t *testing.T) {
 	}
 	if got := jobDeadlineSeconds(time.Duration(1<<62), time.Duration(1<<62), time.Minute); got <= 0 {
 		t.Fatalf("deadline %d wrapped negative", got)
+	}
+}
+
+// --resume: the controller runs with --resume and its Job may start a new
+// pod after a crash, but never retries a verdict exit code.
+func TestRenderStrictControllerResume(t *testing.T) {
+	in := strictInput("xres")
+	in.ControllerResume = true
+	docs := renderDocs(t, in)
+	job := findDoc(t, docs, "Job", "typhon-xres-controller")
+	if !slices.Contains(job.Spec.Template.Spec.Containers[0].Args, "--resume") || *job.Spec.BackoffLimit != 3 || job.Spec.PodFailurePolicy == nil {
+		t.Fatalf("controller job %+v", job.Spec)
+	}
+	rules := job.Spec.PodFailurePolicy.Rules
+	if len(rules) != 2 || rules[1].OnExitCodes == nil || rules[1].Action != "FailJob" {
+		t.Fatalf("failure rules %+v", rules)
+	}
+	plain := strictInput("xres")
+	plain.ExecutionID = ""
+	plain.ControllerResume = true
+	if _, err := RenderManifest(plain); err == nil {
+		t.Fatal("resume without a strict execution rendered")
 	}
 }

@@ -21,7 +21,7 @@ func (r *runner) progress(now time.Time, final bool) {
 	}
 	if r.cfg.OnProgress != nil {
 		q := p
-		q.WindowRequests, q.WindowErrors, q.WindowP95 = r.live.take(winTick)
+		q.WindowRequests, q.WindowErrors, q.WindowP95, q.WindowLatency = r.live.takeHist(winTick, true)
 		q.Window = now.Sub(r.lastTick)
 		r.lastTick = now
 		r.cfg.OnProgress(q)

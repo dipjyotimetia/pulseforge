@@ -30,6 +30,10 @@ type Progress struct {
 	WindowRequests, WindowErrors uint64
 	Window                       time.Duration
 	WindowP95                    time.Duration
+	// WindowLatency is a copy of the window's latency histogram, for a
+	// fleet worker to send so the controller can merge fleet percentiles.
+	// Set only on OnProgress, and nil when the window had no ops.
+	WindowLatency *hdr.Histogram
 }
 
 // IntervalFor is the default evidence interval for a run of length hard:
@@ -130,16 +134,26 @@ func (l *liveWindow) observe(nanos int64, ok bool) {
 
 // take returns window i's op count, errors and p95, and resets it.
 func (l *liveWindow) take(i int) (ops, errs uint64, p95 time.Duration) {
+	ops, errs, p95, _ = l.takeHist(i, false)
+	return ops, errs, p95
+}
+
+// takeHist is take that also returns a copy of the window's histogram
+// when keep is set and the window had ops.
+func (l *liveWindow) takeHist(i int, keep bool) (ops, errs uint64, p95 time.Duration, copied *hdr.Histogram) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	h := l.hs[i]
 	if h.TotalCount() > 0 {
 		p95 = time.Duration(h.ValueAtPercentile(95))
+		if keep {
+			copied = hdr.Import(h.Export())
+		}
 	}
 	ops, errs = l.ops[i], l.errs[i]
 	h.Reset()
 	l.ops[i], l.errs[i] = 0, 0
-	return ops, errs, p95
+	return ops, errs, p95, copied
 }
 
 // console prints the live progress line: one refreshed line on a

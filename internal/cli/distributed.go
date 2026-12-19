@@ -109,6 +109,10 @@ func newController() *cobra.Command {
 	var gates []string
 	var allowPause, force bool
 	var maxUploads, maxUploadMiB, maxBundleMiB, maxBundleSeries int
+	var maxLost float64
+	var minWorkers int
+	var resume bool
+	var sharedUploads string
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -137,6 +141,31 @@ run_name. The run id workers and join tokens use is still the plan name.
 empty or new unless --force replaces an earlier run's evidence there; it is
 checked before the run starts.
 
+By default a worker lost after the start (its slot failed over to a
+replacement, or never uploaded) makes the fleet invalid. --max-lost-share F
+(0 < F < 1) tolerates it: the verdict then computes the share of the plan's
+load the lost slots owned over the windows that have no evidence
+(lost_load_share, the worst scenario's) and is invalid only when it exceeds
+F. The share is stated in the verdict and in fleet.json; nothing measured is
+scaled up to stand for the lost load. A strict run with a tolerance keeps
+the rest of the fleet running when a worker is lost.
+
+--min-workers N starts a quorum: with --auto, when --register-timeout
+passes and at least N of the --workers slots are registered, the run starts
+with those workers. The controller re-shards the whole plan over them (each
+worker gets its new binding with the start), so the target still sees the
+plan's load from fewer generators; the verdict records workers_started and
+fleet.json planned_workers and started_workers. Workers of a build that
+cannot take a binding at start are refused while a quorum start is possible.
+Not available with --execution-id.
+
+Workers upload their evidence in 4 MiB chunks, each with its SHA-256 and
+the bundle's on the last (workers of older builds send one message). With
+--shared-upload-dir, workers that mount the same volume at the same path
+(worker --shared-upload-dir) write their bundle there and send only its
+file:// reference and SHA-256; the controller reads it only from inside
+that directory. Either way a bundle is held to --max-upload-mib.
+
 A pause skips arrivals, so a paused run is invalid (paused_arrival_rate)
 unless --allow-pause is set.
 
@@ -154,10 +183,17 @@ final.json last. ` + "`typhon collect`" + ` reads the result back from that
 directory even after this process is gone. Workers must run this build and
 the same data files. See docs/strict-execution.md.
 
-Limitation: controller state lives in memory. A controller that restarts
-loses the run (workers' leases lapse and they stop); there is no persisted
-state or controller failover. In the strict profile the evidence volume
-keeps what was committed, and the execution is never run again.`,
+Controller state lives in memory. Without --resume a controller that
+restarts loses the run (workers' leases lapse and they stop). In the strict
+profile, --resume makes the execution survive a restart: started again with
+the same --execution-id, --evidence-dir, plan and data, the controller
+rehydrates the run from the execution's journal (roster, fencing tokens,
+start, uploads already committed) and finishes it. Workers are told they
+may keep their load until the hard end through a controller outage and keep
+retrying their upload for 10 minutes after it; each outage is journaled
+(resume-NNN.json) and recorded in the verdict (controller_outage_seconds).
+A slot whose evidence never arrives is judged as missing as usual. Without
+--resume the execution is never run again: collect it.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			secret = resolveSecret(secret)
@@ -196,6 +232,12 @@ keeps what was committed, and the execution is never run again.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
+			if err := checkMaxLostShare(maxLost); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
+			}
+			if minWorkers < 0 || minWorkers > workers {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --min-workers must be between 0 and --workers (%d)", workers)}
+			}
 			if maxArrivals > run.SafetyCap && !allowHigh {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)}
 			}
@@ -213,6 +255,12 @@ keeps what was committed, and the execution is never run again.`,
 			executionID, err = resolveExecution(executionID)
 			if err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
+			}
+			if err := controller.CheckSharedUploadDir(sharedUploads); err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			if resume && executionID == "" {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --resume needs the strict profile (--execution-id)")}
 			}
 			runID := controller.PlanRunID(plan)
 			var dataDigest []byte
@@ -259,6 +307,10 @@ keeps what was committed, and the execution is never run again.`,
 				DataDigest:           dataDigest,
 				AllowPausedLoad:      allowPause,
 				Gates:                parsedGates,
+				MaxLostShare:         maxLost,
+				MinWorkers:           minWorkers,
+				Resume:               resume,
+				SharedUploadDir:      sharedUploads,
 				Logger:               logging.FromContext(cmd.Context()),
 				MaxConcurrentUploads: maxUploads,
 				MaxUploadBytes:       maxUploadMiB << 20,
@@ -298,7 +350,7 @@ keeps what was committed, and the execution is never run again.`,
 			var runErr error
 			var endPhase controller.Phase
 			if auto {
-				runErr = runAuto(ctx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil)
+				runErr = runAuto(ctx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil, minWorkers)
 			} else {
 				endPhase = runInteractive(ctx, cmd.Context(), cmd, mgr, op, runID, finishGrace)
 			}
@@ -375,7 +427,22 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().DurationVar(&linger, "linger", 0, "stay up this long after the verdict (evidence can be copied; SIGTERM ends it early)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
 	cmd.Flags().StringVar(&image, "image", "", "strict profile: the container image, recorded in the admission record")
+	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
+	cmd.Flags().StringVar(&sharedUploads, "shared-upload-dir", "", "absolute path of a directory on a volume the workers mount at the same path: workers started with the same --shared-upload-dir write their bundles there and upload a file:// reference (checked for containment and SHA-256) instead of the bytes")
+	cmd.Flags().BoolVar(&resume, "resume", false, "strict profile: resume this execution after a controller restart from its journal under --evidence-dir, and let workers keep their load through a controller outage (see above)")
+	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "--auto: when --register-timeout passes with at least this many of --workers registered, start with them and re-shard the plan over them (0: wait for every worker); not with --execution-id")
 	return cmd
+}
+
+// maxLostShareHelp is the --max-lost-share help on controller and local.
+const maxLostShareHelp = "tolerate lost workers: the fleet is invalid only when the share of the plan's load lost workers owned over windows with no evidence exceeds this fraction (0, the default, makes any lost worker invalid)"
+
+// checkMaxLostShare accepts 0 (no tolerance) up to, not including, 1.
+func checkMaxLostShare(f float64) error {
+	if !(f >= 0 && f < 1) {
+		return fmt.Errorf("--max-lost-share must be at least 0 and under 1 (got %g)", f)
+	}
+	return nil
 }
 
 // shutdownGrace bounds how long the controller waits, as it exits, for
@@ -543,7 +610,11 @@ func interruptRun(cmd *cobra.Command, mgr *controller.Manager, op controller.Ide
 // their uploads and finishes partially, so the verdict is invalid.
 // When sig ends (SIGINT/SIGTERM) the run is interrupted: see interruptRun.
 // It then returns nil, and the verdict (invalid) says how the run ended.
-func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration, lost func() int) error {
+//
+// minWorkers > 0 allows a quorum start: when the register timeout passes
+// with at least that many workers registered, the run starts with them
+// (the controller re-shards the plan over them).
+func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration, lost func() int, minWorkers int) error {
 	if lost == nil {
 		lost = func() int { return 0 }
 	}
@@ -581,6 +652,11 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 		return &ExitError{Code: 3, Err: err}
 	}
 
+	if p := mgr.Progress(time.Now()); p.Phase == controller.PhaseRunning || p.Phase == controller.PhasePaused || p.Phase == controller.PhaseFinalizing {
+		// A resumed execution: it started under an earlier controller.
+		fmt.Fprintf(out, "resumed %d workers; hard end %s\n", p.Slots, p.Deadline.Format(time.RFC3339))
+		return awaitUploads(ctx, cmd, mgr, op, runID, p, finishGrace, lost, poll, abort)
+	}
 	p, ok, err := poll(time.Now().Add(registerTimeout), func(p controller.Progress) bool {
 		if p.RequiresPrepare {
 			return p.Prepared >= p.Slots
@@ -589,6 +665,10 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 	})
 	if err != nil {
 		return abort(err)
+	}
+	if !ok && minWorkers > 0 && !p.RequiresPrepare && p.Registered >= minWorkers {
+		fmt.Fprintf(cmd.ErrOrStderr(), "controller: %d of %d workers registered within %s; starting with them (--min-workers %d)\n", p.Registered, p.Slots, registerTimeout, minWorkers)
+		ok = true
 	}
 	if !ok {
 		if p.RequiresPrepare {
@@ -601,9 +681,16 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 	}
 	p = mgr.Progress(time.Now())
 	fmt.Fprintf(out, "started %d workers; hard end %s\n", p.Slots, p.Deadline.Format(time.RFC3339))
+	return awaitUploads(ctx, cmd, mgr, op, runID, p, finishGrace, lost, poll, abort)
+}
+
+// awaitUploads waits for a started run's uploads, finishes it (partially
+// when some never came) and prints the verdict.
+func awaitUploads(_ context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, p controller.Progress, finishGrace time.Duration, lost func() int,
+	poll func(time.Time, func(controller.Progress) bool) (controller.Progress, bool, error), abort func(error) error) error {
 	// A strict run that lost a worker stops at once: the lost slots'
 	// uploads never come, so stop waiting when the rest are in.
-	p, ok, err = poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded+p.Lost+lost() >= p.Slots })
+	p, ok, err := poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded+p.Lost+lost() >= p.Slots })
 	if err != nil {
 		return abort(err)
 	}
@@ -632,8 +719,13 @@ func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
 	fmt.Fprintf(out, "verdict exit=%d invalid=%t objective_fail=%t journey_fail=%t\n", rep.ExitCode, rep.Invalid, rep.ObjectiveFail, rep.JourneyFail)
 	for i := range rep.Validity {
 		v := &rep.Validity[i]
-		if !v.Passed {
+		switch {
+		case !v.Passed:
 			fmt.Fprintf(out, "  invalid: %s observed=%g limit=%g\n", v.Signal, v.Observed, v.Limit)
+		case v.Signal == controller.LostLoadShare:
+			// A tolerated loss is still stated: the verdict covers less
+			// than the plan's load.
+			fmt.Fprintf(out, "  tolerated: %s observed=%g limit=%g\n", v.Signal, v.Observed, v.Limit)
 		}
 	}
 	for i := range rep.Objectives {
@@ -659,6 +751,7 @@ func newWorker() *cobra.Command {
 	var duration time.Duration
 	var allowHigh, lab bool
 	var executionID string
+	var sharedUploads string
 	cmd := &cobra.Command{
 		Use:   "worker <scenario...>",
 		Short: "Register with a controller and execute the assigned shard",
@@ -700,11 +793,12 @@ func newWorker() *cobra.Command {
 			}
 			logIDs(cmd, cmp.Or(executionID, controller.PlanRunID(plan)), workerLogID(token, subject, joining))
 			wcfg := controller.WorkerConfig{
-				Addr:          addr,
-				Plan:          plan,
-				Token:         token,
-				EngineVersion: engineVersion(),
-				ExecutionID:   executionID,
+				Addr:            addr,
+				Plan:            plan,
+				Token:           token,
+				EngineVersion:   engineVersion(),
+				ExecutionID:     executionID,
+				SharedUploadDir: sharedUploads,
 			}
 			if joining {
 				wcfg.InstanceID = subject
@@ -777,6 +871,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "PEM client certificate for mutual TLS")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
 	cmd.Flags().StringVar(&tlsServerName, "tls-server-name", "", "name to verify on the controller certificate")
+	cmd.Flags().StringVar(&sharedUploads, "shared-upload-dir", "", "where this worker mounts the controller's --shared-upload-dir volume; when the paths match the bundle is written there and uploaded as a file:// reference")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: the execution to join (or set "+executionEnv+"); must match the controller's")
 	cmd.Flags().Uint32Var(&shard, "shard", 0, "ignored; the controller binding sets the shard id")
 	cmd.Flags().Uint32Var(&count, "shard-count", 1, "ignored; the controller binding sets the shard count")
@@ -837,7 +932,7 @@ const joinTTLSlack = 2 * time.Hour
 func newProvision() *cobra.Command {
 	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret, corrSecret string
 	var workers int
-	var correlatorOn, mintJoin, strict bool
+	var correlatorOn, mintJoin, strict, ctrlResume bool
 	var executionID string
 	var hard provisionHardening
 	cmd := &cobra.Command{
@@ -886,7 +981,12 @@ The controller claims the execution on a PersistentVolumeClaim of its own
 with ` + "`typhon collect`" + `, not from the Job's status. The image must be
 pinned by digest. Submit with ` + "`kubectl create -f`" + ` (create-only); the printed
 cleanup spares the claim, and the printed purge deletes it after export. A
-join token's subject is the execution id.`,
+join token's subject is the execution id.
+
+--resume (strict only) lets the execution survive a controller restart: the
+controller runs with --resume, its Job may start a new pod up to three times
+(the new pod resumes the execution from the journal on the claim), and the
+workers keep their load through the outage until the hard end.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var visited []string
@@ -956,6 +1056,7 @@ join token's subject is the execution id.`,
 				Namespace:        namespace,
 				RunID:            plan.GetHeader().GetName(),
 				ExecutionID:      executionID,
+				ControllerResume: ctrlResume,
 				Workers:          workers,
 				Plan:             plan,
 				Scenarios:        files,
@@ -1004,6 +1105,7 @@ join token's subject is the execution id.`,
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Service and Deployment")
 	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "typhon-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
+	cmd.Flags().BoolVar(&ctrlResume, "resume", false, "strict only: let a restarted controller pod resume the execution from its journal (controller --resume, Job backoff 3)")
 	cmd.Flags().BoolVar(&strict, "strict", false, "experimental: render a strict execution with a fresh execution id (see docs/strict-execution.md)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "render a strict execution with this id instead of a fresh one")
 	hard.register(cmd)

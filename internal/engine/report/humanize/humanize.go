@@ -229,6 +229,7 @@ func StatisticUnit(stat string) Unit {
 
 // SignalUnit is the unit of a validity signal's observed value and limit.
 func SignalUnit(sig string) Unit {
+	sig, _ = splitWorkerSignal(sig)
 	switch {
 	case sig == "p99_scheduler_lag", sig == "p99_queue_wait":
 		return UnitNanos
@@ -242,6 +243,21 @@ func SignalUnit(sig string) Unit {
 		return UnitNanos
 	}
 	return UnitCount
+}
+
+// splitWorkerSignal splits a fleet's per-worker validity signal,
+// worker:<id>:<signal>, into the signal and the worker id; any other
+// signal is returned whole with an empty id.
+func splitWorkerSignal(sig string) (string, string) {
+	rest, ok := strings.CutPrefix(sig, "worker:")
+	if !ok {
+		return sig, ""
+	}
+	id, inner, ok := strings.Cut(rest, ":")
+	if !ok || id == "" || inner == "" {
+		return sig, ""
+	}
+	return inner, id
 }
 
 // signalLabels describe the validity signals a reader meets most.
@@ -263,6 +279,10 @@ var signalLabels = map[string]string{
 // SignalLabel is a validity signal's readable name; unknown signals are
 // spelled out from their snake_case key.
 func SignalLabel(sig string) string {
+	sig, worker := splitWorkerSignal(sig)
+	if worker != "" {
+		return "Worker " + worker + ": " + SignalLabel(sig)
+	}
 	if l, ok := signalLabels[sig]; ok {
 		return l
 	}

@@ -80,6 +80,39 @@ func TestFleetJudgesEachWorkersGeneratorHealth(t *testing.T) {
 	}
 }
 
+// A worker whose requests failed for lack of its own files or ports makes
+// the fleet invalid, both on the merged counters and as that worker's own
+// record, however few they are among the fleet's.
+func TestFleetGeneratorResourceFaults(t *testing.T) {
+	var bs []storedEvidence
+	for range 9 {
+		bs = append(bs, healthyWorker(t, 1000, 100*time.Microsecond))
+	}
+	bs = append(bs, healthyWorker(t, 1000, 100*time.Microsecond))
+	bs[9].counters["ops.failed.generator_fault"] = 3
+	bs[9].counters["ops.failed"] = 3
+	run, err := mergeFleet(fleetInput(bs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.report.ExitCode != 2 || !hasFailed(run.report.Validity, verdict.GeneratorResourceFaults) {
+		t.Fatalf("exit %d, validity %v: want the merged gate failed", run.report.ExitCode, run.report.Validity)
+	}
+	if !hasFailed(run.report.Validity, "worker:w09:"+verdict.GeneratorResourceFaults) {
+		t.Fatalf("validity %v: want worker w09 named", run.report.Validity)
+	}
+	in := fleetInput(bs...)
+	in.gates = verdict.DefaultGates()
+	delete(in.gates, verdict.GeneratorResourceFaults)
+	run, err = mergeFleet(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasFailed(run.report.Validity, "worker:w09:"+verdict.GeneratorResourceFaults) || hasFailed(run.report.Validity, verdict.GeneratorResourceFaults) {
+		t.Fatalf("gate turned off still judged: %v", run.report.Validity)
+	}
+}
+
 // Failed journeys outside any SLO fail the fleet as journey_fail, not as
 // an objective failure, as a standalone run reports them.
 func TestFleetJourneyFailIsNotObjectiveFail(t *testing.T) {

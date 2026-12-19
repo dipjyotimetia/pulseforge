@@ -182,6 +182,12 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			return nil, err
 		}
 	}
+	if m.quorumPossibleLocked() && !req.GetAcceptsStartBinding() {
+		// The run may start with fewer workers than expected and then
+		// re-shard at Start; a worker that ignores the start binding
+		// would run its share of the larger fleet.
+		return nil, status.Error(codes.FailedPrecondition, "this run may start with fewer workers (--min-workers) and this worker cannot take a binding at start; run the controller's build")
+	}
 	workerID := req.GetWorkerInstanceId()
 	join := id.Role == RoleJoin
 	if join {
@@ -285,7 +291,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// A worker that joins after Start (late, or as a replacement) would
 		// otherwise wait forever for a StartScenario that was only queued to
 		// workers known at Start time. A paused run pauses it straight away.
-		start := startFrame(w.scenario, m.startAt, m.hardEnd, m.budget)
+		start := m.startFrameLocked(w, m.startAt)
 		start.GetScenarioCommand().StateVersion = m.stateVersion
 		w.inbox.push(start)
 		if m.phase == PhasePaused {
@@ -295,11 +301,14 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		}
 	}
 	return &workerv0.RegisterResponse{
-		WorkerId:                workerID,
-		SessionToken:            sessionToken,
-		FencingToken:            token,
-		LeaseExpiryUnixNano:     exp.UnixNano(),
-		PrepareBeforeStart:      m.execID != "",
+		WorkerId:            workerID,
+		SessionToken:        sessionToken,
+		FencingToken:        token,
+		LeaseExpiryUnixNano: exp.UnixNano(),
+		PrepareBeforeStart:  m.execID != "",
+		// A resumable strict execution never hands a started slot on, so
+		// a worker may keep its load through a controller outage.
+		AutonomousUntilHardEnd:  m.resume,
 		PreparationMaxArrivals:  m.budget,
 		PreparationDurationNano: int64(m.hardEnd),
 		Binding: &workerv0.RunBinding{
@@ -315,6 +324,8 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			DataShardCount:        w.dataCount,
 			HeartbeatIntervalNano: int64(m.hbEvery),
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
+			UploadStream:          true,
+			SharedUploadDir:       m.sharedUploadDir,
 		},
 	}, nil
 }
@@ -551,6 +562,13 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			w.inFlight = hb.GetInFlightOps()
 			w.cpu = hb.GetCpuUtilization()
 			if p := hb.GetProgress(); p != nil {
+				if lat := p.GetWindowLatency(); lat != nil {
+					if !w.evicted {
+						m.liveLat.add(lat, now)
+					}
+					// Kept out of the stored progress: it was counted.
+					p.WindowLatency = nil
+				}
 				w.progress = p
 			}
 			firstClock := false
@@ -656,6 +674,22 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
 		return nil, err
 	}
+	if _, ok := req.GetPayload().(*workerv0.UploadEvidenceRequest_BundleUri); ok {
+		// Check the lease before reading the file, so a stale worker's
+		// bundle is never read.
+		m.mu.Lock()
+		reason := m.uploadRejectionLocked(req)
+		if m.sharedUploadDir == "" {
+			reason = "uri payload rejected"
+		}
+		m.unlock()
+		if reason != "" {
+			return rejected(reason)
+		}
+		if req, err = m.resolveBundleURI(req); err != nil {
+			return nil, err
+		}
+	}
 	if m.execID != "" {
 		return m.uploadStrict(req)
 	}
@@ -678,8 +712,6 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		return nil, status.Errorf(codes.ResourceExhausted, "controller: evidence bundle is %d bytes, over the %d byte upload limit", n, maxUp)
 	}
 	switch req.GetPayload().(type) {
-	case *workerv0.UploadEvidenceRequest_BundleUri:
-		return rejected("uri payload rejected")
 	case *workerv0.UploadEvidenceRequest_BundleBytes:
 	default:
 		return rejected("missing bundle bytes")
@@ -903,6 +935,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 			// Start does a lost share of the load invalidate the verdict.
 			if m.startedLocked() {
 				m.failovers++
+				m.slots[i].takeoverAt = now
 				m.eventLocked(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
 					slog.Int("slot", i),
 					workerAttr(workerID),

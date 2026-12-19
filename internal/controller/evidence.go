@@ -416,6 +416,14 @@ type finishInput struct {
 	// bounds (zeros when the run never started).
 	span   time.Duration
 	window [2]int64
+	// loss lists the slots' lost windows and the tolerance.
+	loss *lossInput
+	// quorum is set when the run started with fewer workers than planned.
+	quorum *quorumRecord
+	// outages are the controller outages a resumed execution survived;
+	// outageBound is how long autonomous workers wait out one.
+	outages     []resumeRecord
+	outageBound time.Duration
 	// strict is set for a strict execution: Finish then publishes
 	// final.json after the merged files.
 	strict *strictInput
@@ -428,6 +436,9 @@ type mergedRun struct {
 	hists    map[string]*hdr.Histogram
 	journeys *evidencev0.JourneyOutcomes
 	report   verdict.Report
+	// loss is the lost-load section of fleet.json; nil when no worker
+	// was lost and no tolerance was set.
+	loss *lossReport
 }
 
 // finishInputLocked copies what a Finish at now merges. With an expected
@@ -469,6 +480,14 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		perWorker:     m.perWorkerLocked(),
 		span:          m.mergedSpan,
 		strict:        m.strictInputLocked(partial),
+		loss:          m.lossInputLocked(),
+	}
+	if m.rebound {
+		in.quorum = &quorumRecord{Planned: m.planned, Started: m.expected, Min: m.minWorkers}
+	}
+	if len(m.outages) > 0 {
+		in.outages = slices.Clone(m.outages)
+		in.outageBound = m.hardEnd + m.grace + defaultAutonomousUploadWindow
 	}
 	if m.dir != "" && m.evidenceID != "" {
 		in.dir = filepath.Join(m.dir, m.evidenceID, "merged")
@@ -524,7 +543,20 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers)
+	tol := fleetTolerance{}
+	if in.loss != nil && in.loss.maxShare > 0 {
+		tol = fleetTolerance{lostWorkers: true, lateExcluded: in.loss.lateExcluded}
+	}
+	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers, tol)
+	loss := lossValidity(&report, in.plan, in.hardEnd, in.loss)
+	outageValidity(&report, in.outages, in.outageBound)
+	if q := in.quorum; q != nil {
+		// A quorum start re-sharded the whole plan over fewer workers:
+		// the load is the plan's, sent by fewer generators. Say so.
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal: "workers_started", Observed: float64(q.Started), Limit: float64(q.Min), Comparison: "gte", Passed: q.Started >= q.Min,
+		})
+	}
 	if err := workerHealthValidity(&report, in.gates, in.ids, in.bundles); err != nil {
 		return nil, err
 	}
@@ -547,7 +579,7 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		markInvalid(&report)
 	}
 	clockSkewValidity(&report, in.maxSkew, in.worstClock, in.unmeasured)
-	return &mergedRun{counters: merged, hists: hists, journeys: journeys, report: report}, nil
+	return &mergedRun{counters: merged, hists: hists, journeys: journeys, report: report, loss: loss}, nil
 }
 
 // markInvalid makes a report invalid: exit 2, and neither an objective
@@ -571,6 +603,7 @@ var generatorHealthGates = []string{
 	"p99_queue_wait",
 	"in_flight_ceiling_hit",
 	"adapter_backpressure_time_fraction",
+	verdict.GeneratorResourceFaults,
 }
 
 // workerSignal names one worker's failed gate in the fleet's validity
@@ -729,6 +762,9 @@ func writeMerged(in *finishInput, run *mergedRun) error {
 		"start_unix_nano":      in.window[0],
 		"end_unix_nano":        in.window[1],
 		"per_worker":           in.perWorker,
+		"lost":                 run.loss,
+		"quorum":               in.quorum,
+		"controller_outages":   in.outages,
 	}, "", "  ")
 	if err != nil {
 		return err
@@ -788,12 +824,22 @@ func writeMergedHistograms(dir string, hists map[string]*hdr.Histogram) error {
 // whose first holder died, since that holder's share of the load hit the
 // target but was never measured.
 func fleetVerdict(plan *planv0.Plan, counters map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, workerFailed map[string]int, missing, failovers int) verdict.Report {
-	return fleetVerdictGates(plan, nil, counters, hists, journeys, workerFailed, missing, failovers)
+	return fleetVerdictGates(plan, nil, counters, hists, journeys, workerFailed, missing, failovers, fleetTolerance{})
 }
 
 // fleetVerdictGates is fleetVerdict with the operator's validity gates
 // (--gate); nil uses verdict.DefaultGates.
-func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counters map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, workerFailed map[string]int, missing, failovers int) verdict.Report {
+// fleetTolerance is what the operator chose to tolerate in the fleet
+// verdict.
+type fleetTolerance struct {
+	// lostWorkers: missing slots and failovers are judged by
+	// lost_load_share (see lossValidity), not as gates of their own.
+	lostWorkers bool
+	// lateExcluded is late-start time already counted in a lost window.
+	lateExcluded uint64
+}
+
+func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counters map[string]uint64, hists map[string]*hdr.Histogram, journeys *evidencev0.JourneyOutcomes, workerFailed map[string]int, missing, failovers int, tol fleetTolerance) verdict.Report {
 	if gates == nil {
 		gates = verdict.DefaultGates()
 	}
@@ -830,17 +876,17 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 	for _, sig := range sigs {
 		fail(sig, float64(workerFailed[sig]))
 	}
-	if missing > 0 {
+	if missing > 0 && !tol.lostWorkers {
 		fail("missing_worker_evidence", float64(missing))
 	}
-	if failovers > 0 {
+	if failovers > 0 && !tol.lostWorkers {
 		fail("worker_failover", float64(failovers))
 	}
 	// A worker that started more than a second after the shared start (a
 	// slot first filled after Start, or a start frame that arrived late)
 	// skipped the arrivals it missed, so the fleet ran less load than the
 	// plan asked for.
-	if late := counters["late_join_skipped_nano"]; late > 0 {
+	if late := counters["late_join_skipped_nano"] - min(tol.lateExcluded, counters["late_join_skipped_nano"]); late > 0 {
 		fail("late_worker_start_seconds", float64(late)/1e9)
 	}
 	switch {

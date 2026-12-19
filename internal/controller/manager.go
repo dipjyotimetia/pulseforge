@@ -186,6 +186,31 @@ type Options struct {
 	// already shift the scheduled start by the measured offset; this bound
 	// is on what remains. Zero only records the measurements.
 	MaxClockSkew time.Duration
+	// MaxLostShare tolerates lost workers: a worker slot that failed over
+	// or never uploaded no longer makes the fleet invalid by itself;
+	// instead the share of the plan's load those slots owned over the
+	// windows with no evidence (lost_load_share) must not exceed it. A
+	// strict run keeps running when a worker is lost. Zero (the default)
+	// keeps the fail-closed behaviour: any loss is invalid.
+	MaxLostShare float64
+	// SharedUploadDir is an absolute directory, on a volume the workers
+	// mount at the same path, that workers may write their bundles to and
+	// upload as file:// URIs (see CheckSharedUploadDir). Empty refuses URI
+	// uploads.
+	SharedUploadDir string
+	// Resume makes a strict execution survive a controller restart: Open
+	// with the same ExecutionID and Dir resumes an execution admitted
+	// there before (roster, fences, start, committed uploads) instead of
+	// refusing it, workers are granted autonomy until the hard end, and
+	// the controller journals its liveness. Strict only.
+	Resume bool
+	// MinWorkers enables a quorum start: when fewer than ExpectedWorkers
+	// hold a live slot at Start but at least MinWorkers do, Start re-shards
+	// the plan over the workers that registered and sends each its new
+	// binding with StartScenario. Zero (or ExpectedWorkers) needs every
+	// slot. Workers that cannot apply a start binding are refused at
+	// Register while a quorum start is possible. Not with ExecutionID.
+	MinWorkers int
 	// EngineVersion names this build in the merged run.json
 	// (typhon_version). Empty leaves it out.
 	EngineVersion string
@@ -272,6 +297,21 @@ type Manager struct {
 	// receipts are the strict slots' committed uploads, by slot.
 	receipts   map[int]*uploadReceipt
 	allowPause bool
+	// maxLost is Options.MaxLostShare.
+	maxLost float64
+	// minWorkers is Options.MinWorkers; planned the expected worker count
+	// before a quorum start, and rebound is set once Start re-sharded the
+	// plan over fewer workers (start frames then carry each binding).
+	minWorkers int
+	planned    int
+	rebound    bool
+	// resume is Options.Resume; outages are the controller outages this
+	// execution survived, and lastAlive when liveness was last journaled.
+	resume  bool
+	outages []resumeRecord
+	// sharedUploadDir is Options.SharedUploadDir, cleaned.
+	sharedUploadDir string
+	lastAlive       time.Time
 	// wasPaused records that the run was paused at least once. The
 	// verdict judges it even when no worker counted a paused arrival: a
 	// closed-loop (vus) shard skips iterations, not arrivals.
@@ -336,6 +376,9 @@ type Manager struct {
 	mergedSend time.Duration
 	report     *verdict.Report
 
+	// liveLat is the fleet's rolling live latency from the heartbeats.
+	liveLat liveLatency
+
 	// baseLog is Options.Logger with component=controller; log adds the
 	// run id once a plan is open.
 	baseLog *slog.Logger
@@ -356,6 +399,10 @@ type slotState struct {
 	// with the lock released. The lease may run out meanwhile; the
 	// evidence is arriving, so that is not a loss.
 	committing bool
+	// takeoverAt is when the slot last failed over to a replacement after
+	// the start; zero when it never did. The slot's evidence covers only
+	// what its final holder ran from then on.
+	takeoverAt time.Time
 }
 
 type workerState struct {
@@ -479,15 +526,25 @@ func New(opts Options) *Manager {
 		dataDigest:    bytes.Clone(opts.DataDigest),
 		owner:         opts.Owner,
 		allowPause:    opts.AllowPausedLoad,
-		gates:         opts.Gates,
-		uploads:       make(chan struct{}, upN),
-		phase:         PhaseCreated,
-		workers:       make(map[string]*workerState),
-		bySubject:     make(map[string]string),
-		leases:        make(map[string]*lease),
-		fence:         make(map[shardKey]uint64),
-		bundles:       make(map[string]storedEvidence),
-		stopping:      make(chan struct{}),
+		maxLost:       max(opts.MaxLostShare, 0),
+		minWorkers:    max(opts.MinWorkers, 0),
+		resume:        opts.Resume && opts.ExecutionID != "",
+		sharedUploadDir: func() string {
+			if opts.SharedUploadDir == "" {
+				return ""
+			}
+			return filepath.Clean(opts.SharedUploadDir)
+		}(),
+		planned:   opts.ExpectedWorkers,
+		gates:     opts.Gates,
+		uploads:   make(chan struct{}, upN),
+		phase:     PhaseCreated,
+		workers:   make(map[string]*workerState),
+		bySubject: make(map[string]string),
+		leases:    make(map[string]*lease),
+		fence:     make(map[shardKey]uint64),
+		bundles:   make(map[string]storedEvidence),
+		stopping:  make(chan struct{}),
 	}
 	// A worker compares its lease with the clock every leaseCheckEvery of
 	// its heartbeat, its clock may be off from ours by up to the skew bound
@@ -526,6 +583,10 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	if err := CheckSecret(m.secret); err != nil {
 		return fmt.Errorf("controller: %w", err)
 	}
+	if m.execID != "" && m.minWorkers > 0 && m.minWorkers < m.expected {
+		// A strict execution binds its roster and shards at admission.
+		return errors.New("controller: a strict execution starts with every slot; --min-workers is not supported with --execution-id")
+	}
 	sum, err := canonical.Digest(plan)
 	if err != nil {
 		return fmt.Errorf("controller: plan digest: %w", err)
@@ -557,11 +618,18 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		}
 	}
 	runID := planRunID(plan)
+	var resumed *journal
 	if m.execID != "" {
 		// Strict: the execution id names the run, and the claim replaces
 		// the legacy clearing of an earlier run's evidence.
 		runID = m.execID
-		if err := m.admit(plan, sum, hard); err != nil {
+		if m.resumable() {
+			// Resume: the execution was admitted here by a controller
+			// that is gone; pick it up from its journal.
+			if resumed, err = m.loadJournal(sum, hard); err != nil {
+				return err
+			}
+		} else if err := m.admit(plan, sum, hard); err != nil {
 			return err
 		}
 	}
@@ -610,6 +678,9 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.phase = PhaseValidated
 	m.stateVersion++
 	m.log.Store(m.baseLog.With(logging.KeyRunID, m.runID))
+	if resumed != nil {
+		return m.rehydrateLocked(resumed)
+	}
 	m.eventLocked(slog.LevelInfo, evRunOpened, "run opened",
 		slog.Int("expected_workers", m.expected),
 		logging.Millis("hard_end_ms", hard),
@@ -638,11 +709,13 @@ func (m *Manager) Start(id Identity, runID string) error {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	var check func() error
+	var intentAt time.Time
 	if m.execID != "" {
-		roster, err := m.writeStartIntent(runID)
+		roster, at, err := m.writeStartIntent(runID)
 		if err != nil {
 			return err
 		}
+		intentAt = at
 		check = func() error {
 			current, err := m.preparedRosterLocked(m.now())
 			if err != nil {
@@ -654,10 +727,20 @@ func (m *Manager) Start(id Identity, runID string) error {
 			return nil
 		}
 	}
+	if m.execID == "" {
+		if err := m.quorumRebind(runID); err != nil {
+			return err
+		}
+	}
 	var at time.Time
 	var workers int
 	err := m.mutateLife(runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = m.now().Add(m.lead)
+		if !intentAt.IsZero() {
+			// The journaled start instant, so a resumed controller
+			// knows it.
+			at = intentAt
+		}
 		var ds []delivery
 		if m.execID != "" {
 			// mutateLife just checked each holder under mu. Use the checked
@@ -665,11 +748,11 @@ func (m *Manager) Start(id Identity, runID string) error {
 			ds = make([]delivery, 0, len(m.slots))
 			for _, slot := range m.slots {
 				w := m.workers[slot.holder]
-				ds = append(ds, delivery{inbox: w.inbox, id: w.id, frame: startFrame(w.scenario, at, m.hardEnd, m.budget)})
+				ds = append(ds, delivery{inbox: w.inbox, id: w.id, frame: m.startFrameLocked(w, at)})
 			}
 		} else {
 			ds = m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-				return startFrame(w.scenario, at, m.hardEnd, m.budget)
+				return m.startFrameLocked(w, at)
 			})
 		}
 		workers = len(ds)
@@ -829,6 +912,10 @@ func (m *Manager) stopOnWorkerLossLocked(now time.Time) {
 		lost = append(lost, i)
 	}
 	if len(lost) == 0 {
+		return
+	}
+	if m.maxLost > 0 {
+		m.tolerateLossLocked(lost)
 		return
 	}
 	m.workerLost = true
@@ -1085,6 +1172,7 @@ func (m *Manager) Progress(now time.Time) Progress {
 // Tick expires due leases, then moves running or paused to finalizing once now
 // is past the hard end, counted from the scheduled start.
 func (m *Manager) Tick(now time.Time) error {
+	m.journalAlive(now)
 	m.mu.Lock()
 	defer m.unlock()
 	m.expireDueLocked(now)
@@ -1219,7 +1307,7 @@ func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck)
 	switch m.phase {
 	case PhaseRunning, PhasePaused, PhaseFinalizing:
 		if !m.startAt.IsZero() && w.bound && !w.evicted {
-			ack.Start = startFrame(w.scenario, m.startAt, m.hardEnd, m.budget).GetScenarioCommand().GetStart()
+			ack.Start = m.startFrameLocked(w, m.startAt).GetScenarioCommand().GetStart()
 		}
 		ack.Paused = m.phase == PhasePaused
 	case PhaseAborted, PhaseFailed, PhaseCompleted:
