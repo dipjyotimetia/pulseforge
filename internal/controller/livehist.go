@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
@@ -27,34 +26,6 @@ func liveBucket(v int64) int { return iev.LiveBucket(v) }
 
 // liveBucketBounds is bucket i's lower bound and width.
 func liveBucketBounds(i int) (lo, width int64) { return iev.LiveBucketBounds(i) }
-
-// encodeLatency turns an HDR histogram into LatencyBuckets, each HDR bar
-// going whole to the bucket of its midpoint. Nil for an empty histogram.
-func encodeLatency(h *hdr.Histogram) *workerv0.LatencyBuckets {
-	if h == nil || h.TotalCount() == 0 {
-		return nil
-	}
-	counts := map[int]uint64{}
-	maxIdx := 0
-	for _, bar := range h.Distribution() {
-		if bar.Count <= 0 {
-			continue
-		}
-		idx := liveBucket(bar.From + (bar.To-bar.From)/2)
-		counts[idx] += uint64(bar.Count)
-		maxIdx = max(maxIdx, idx)
-	}
-	out := &workerv0.LatencyBuckets{}
-	prev := 0
-	for i := 0; i <= maxIdx; i++ {
-		if c := counts[i]; c > 0 {
-			out.IndexDeltas = append(out.IndexDeltas, uint32(i-prev))
-			out.Counts = append(out.Counts, c)
-			prev = i
-		}
-	}
-	return out
-}
 
 // encodeBuckets turns sparse live-bucket counts into LatencyBuckets; nil
 // when empty.

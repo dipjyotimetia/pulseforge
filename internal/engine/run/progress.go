@@ -30,10 +30,13 @@ type Progress struct {
 	WindowRequests, WindowErrors uint64
 	Window                       time.Duration
 	WindowP95                    time.Duration
-	// WindowLatency is a copy of the window's latency histogram, for a
-	// fleet worker to send so the controller can merge fleet percentiles.
-	// Set only on OnProgress, and nil when the window had no ops.
-	WindowLatency *hdr.Histogram
+	// WindowLatency is the window's latency as counts in iev.LiveBucket
+	// buckets, for a fleet worker to send so the controller can merge
+	// fleet percentiles. Set only on OnProgress, and nil when the window
+	// had no ops. It is kept sparse as ops are observed, so taking it is a
+	// map swap: no histogram copy or scan on the status goroutine, and no
+	// work under the lock every op takes beyond the swap.
+	WindowLatency map[int]uint64
 	// StepLatency is the window's latency per step, by the step's plan
 	// metric id, as counts in iev.LiveBucket buckets. Set only on
 	// OnProgress with Config.LiveStepLatency, and nil when the window had
@@ -77,6 +80,14 @@ type liveWindow struct {
 	hs   [2]*hdr.Histogram
 	errs [2]uint64
 	ops  [2]uint64
+	// spare holds each window's other histogram: take swaps it in under
+	// the lock and reads and resets the one taken out after releasing
+	// it. Only the status goroutine takes windows, so spare needs no
+	// lock.
+	spare [2]*hdr.Histogram
+	// win, when not nil (OnProgress is set), is the OnProgress window's
+	// latency in live buckets (Progress.WindowLatency).
+	win map[int]uint64
 	// active journeys and active closed-loop users.
 	inFlight, vus atomic.Int64
 	// inFlightPeak and vusPeak are their high-water marks since the last
@@ -121,7 +132,10 @@ const (
 )
 
 func newLiveWindow() *liveWindow {
-	return &liveWindow{hs: [2]*hdr.Histogram{iev.NewLatencyHistogram(), iev.NewLatencyHistogram()}}
+	return &liveWindow{
+		hs:    [2]*hdr.Histogram{iev.NewLatencyHistogram(), iev.NewLatencyHistogram()},
+		spare: [2]*hdr.Histogram{iev.NewLatencyHistogram(), iev.NewLatencyHistogram()},
+	}
 }
 
 func (l *liveWindow) observe(nanos int64, ok bool, metricID uint32) {
@@ -131,6 +145,9 @@ func (l *liveWindow) observe(nanos int64, ok bool, metricID uint32) {
 		nanos = iev.HighestTrackableNano
 	}
 	l.mu.Lock()
+	if l.win != nil {
+		l.win[iev.LiveBucket(nanos)]++
+	}
 	if l.steps != nil && metricID != 0 {
 		b := l.steps[metricID]
 		if b == nil {
@@ -149,28 +166,36 @@ func (l *liveWindow) observe(nanos int64, ok bool, metricID uint32) {
 	l.mu.Unlock()
 }
 
-// take returns window i's op count, errors and p95, and resets it.
+// take returns window i's op count, errors and p95, and resets it. Only
+// the swap happens under the lock; the p95 is read, and the histogram
+// reset, after it.
 func (l *liveWindow) take(i int) (ops, errs uint64, p95 time.Duration) {
-	ops, errs, p95, _ = l.takeHist(i, false)
+	next := l.spare[i]
+	l.mu.Lock()
+	h := l.hs[i]
+	l.hs[i] = next
+	ops, errs = l.ops[i], l.errs[i]
+	l.ops[i], l.errs[i] = 0, 0
+	l.mu.Unlock()
+	if h.TotalCount() > 0 {
+		p95 = time.Duration(h.ValueAtPercentile(95))
+	}
+	h.Reset()
+	l.spare[i] = h
 	return ops, errs, p95
 }
 
-// takeHist is take that also returns a copy of the window's histogram
-// when keep is set and the window had ops.
-func (l *liveWindow) takeHist(i int, keep bool) (ops, errs uint64, p95 time.Duration, copied *hdr.Histogram) {
+// takeWindow returns the OnProgress window's live-bucket latency and
+// starts a new one; nil when it is off or the window had no ops.
+func (l *liveWindow) takeWindow() map[int]uint64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	h := l.hs[i]
-	if h.TotalCount() > 0 {
-		p95 = time.Duration(h.ValueAtPercentile(95))
-		if keep {
-			copied = hdr.Import(h.Export())
-		}
+	if len(l.win) == 0 {
+		return nil
 	}
-	ops, errs = l.ops[i], l.errs[i]
-	h.Reset()
-	l.ops[i], l.errs[i] = 0, 0
-	return ops, errs, p95, copied
+	out := l.win
+	l.win = make(map[int]uint64, len(out))
+	return out
 }
 
 // takeSteps returns the per-step window and starts a new one; nil when

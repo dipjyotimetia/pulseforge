@@ -7,6 +7,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 	"google.golang.org/protobuf/proto"
 )
@@ -85,12 +86,8 @@ func TestFleetPercentilesMergeHistograms(t *testing.T) {
 func TestWorkerSendsEachWindowOnce(t *testing.T) {
 	s := &workerSession{}
 	s.progress.Store(&workerv0.ProgressUpdate{})
-	h1 := hist(t, map[time.Duration]int{time.Millisecond: 10})
-	h2 := hist(t, map[time.Duration]int{2 * time.Millisecond: 5})
-	s.pending = h1
-	s.pendingMu.Lock()
-	s.pending.Merge(h2)
-	s.pendingMu.Unlock()
+	s.noteProgress(run.Progress{WindowLatency: map[int]uint64{liveBucket(int64(time.Millisecond)): 10}})
+	s.noteProgress(run.Progress{WindowLatency: map[int]uint64{liveBucket(int64(2 * time.Millisecond)): 5}})
 	hb := s.heartbeat().GetHeartbeat()
 	var n uint64
 	for _, c := range hb.GetProgress().GetWindowLatency().GetCounts() {
@@ -102,4 +99,32 @@ func TestWorkerSendsEachWindowOnce(t *testing.T) {
 	if again := s.heartbeat().GetHeartbeat().GetProgress().GetWindowLatency(); again != nil {
 		t.Fatal("a window was sent twice")
 	}
+}
+
+// encodeLatency turns an HDR histogram into LatencyBuckets, each HDR bar
+// going whole to the bucket of its midpoint. Nil for an empty histogram.
+func encodeLatency(h *hdr.Histogram) *workerv0.LatencyBuckets {
+	if h == nil || h.TotalCount() == 0 {
+		return nil
+	}
+	counts := map[int]uint64{}
+	maxIdx := 0
+	for _, bar := range h.Distribution() {
+		if bar.Count <= 0 {
+			continue
+		}
+		idx := liveBucket(bar.From + (bar.To-bar.From)/2)
+		counts[idx] += uint64(bar.Count)
+		maxIdx = max(maxIdx, idx)
+	}
+	out := &workerv0.LatencyBuckets{}
+	prev := 0
+	for i := 0; i <= maxIdx; i++ {
+		if c := counts[i]; c > 0 {
+			out.IndexDeltas = append(out.IndexDeltas, uint32(i-prev))
+			out.Counts = append(out.Counts, c)
+			prev = i
+		}
+	}
+	return out
 }

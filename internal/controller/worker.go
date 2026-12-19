@@ -27,7 +27,6 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
@@ -840,7 +839,7 @@ type workerSession struct {
 	// merged, so each op reaches the controller's live percentiles once
 	// even when two progress windows fall between heartbeats.
 	pendingMu sync.Mutex
-	pending   *hdr.Histogram
+	pending   map[int]uint64
 	// pendingSteps is the per-step latency not yet sent, by metric id, in
 	// live buckets; stepLimit how many steps one heartbeat may carry
 	// (RunBinding.live_step_limit).
@@ -890,12 +889,14 @@ func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) 
 // noteProgress keeps the run's latest progress for the next heartbeat.
 func (s *workerSession) noteProgress(p run.Progress) {
 	s.progress.Store(progressUpdate(p))
-	if h := p.WindowLatency; h != nil && h.TotalCount() > 0 {
+	if len(p.WindowLatency) > 0 {
 		s.pendingMu.Lock()
 		if s.pending == nil {
-			s.pending = h
+			s.pending = p.WindowLatency
 		} else {
-			s.pending.Merge(h)
+			for k, v := range p.WindowLatency {
+				s.pending[k] += v
+			}
 		}
 		s.pendingMu.Unlock()
 	}
@@ -967,10 +968,10 @@ func (s *workerSession) takeStepLatency() ([]*workerv0.StepLatency, uint32) {
 // takeLatency returns the latency not yet sent, encoded, and clears it.
 func (s *workerSession) takeLatency() *workerv0.LatencyBuckets {
 	s.pendingMu.Lock()
-	h := s.pending
+	b := s.pending
 	s.pending = nil
 	s.pendingMu.Unlock()
-	return encodeLatency(h)
+	return encodeBuckets(b)
 }
 
 func (s *workerSession) setLease(controllerUnixNano int64) {
