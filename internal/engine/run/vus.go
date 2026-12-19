@@ -208,7 +208,18 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 	// The user's iterations share a connection group, so the HTTP
 	// adapter keeps the user on the same connections (and, with
 	// connectionMode perUser, on connections of its own).
-	uctx := opmeta.WithConnGroup(r.ctx, "u-"+strconv.FormatUint(uint64(u.scenario), 10)+"-"+strconv.Itoa(u.global))
+	group := "u-" + strconv.FormatUint(uint64(u.scenario), 10) + "-" + strconv.Itoa(u.global)
+	uctx := opmeta.WithConnGroup(r.ctx, group)
+	// With connectionMode perUser the group's connections are the user's
+	// own: close them when the user leaves (ramps down or is done), or
+	// the run holds the sockets of every user it ever had. The HTTP
+	// adapter closes a group by its key; other adapters ignore it.
+	leave := func() {
+		if r.closeJourney != nil {
+			r.closeJourney(group)
+		}
+	}
+	defer leave()
 	var iter uint64
 	if u.vus.Iterations > 0 && !cfg.Debug {
 		// However the user stops (the end of the schedule, a signal, data
@@ -244,6 +255,9 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 		}
 		elapsed := time.Duration(clock.Mono() - r.start)
 		if !(float64(u.global) < u.vus.Target(elapsed)) {
+			if activeVU {
+				leave()
+			}
 			setActive(false)
 			next, ok := u.vus.NextActive(u.global, elapsed)
 			if !ok {
