@@ -60,7 +60,11 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		workers = plural(len(ev.Workers), "worker", "workers")
 	}
 	p.line("")
-	p.line("  " + p.bold("Typhon") + p.dim(" · "+name+" · "+fmtDur(ev.Duration())+" · "+workers))
+	dur := fmtDur(ev.RateWindow())
+	if ev.Drain >= 100*time.Millisecond {
+		dur += " + " + fmtDur(ev.Drain) + " drain"
+	}
+	p.line("  " + p.bold("Typhon") + p.dim(" · "+name+" · "+dur+" · "+workers))
 	p.line("")
 
 	// Verdict and reasons.
@@ -131,7 +135,7 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 	// Traffic.
 	p.section("TRAFFIC")
 	total, failed := c["ops.total"], c["ops.failed"]
-	secs := ev.Duration().Seconds()
+	secs := ev.RateWindow().Seconds()
 	var kv [][]string
 	req := []string{"requests", fmtCount(total), rateOrDash(float64(total), secs) + " mean"}
 	if pk := peak(tl.rate("ops.total")); !math.IsNaN(pk) {

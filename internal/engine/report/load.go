@@ -52,6 +52,10 @@ type Evidence struct {
 	Version string
 	// HardEnd is the planned hard end; zero when unknown.
 	HardEnd time.Time
+	// SendWindow is run.json's send window (start to the hard end or the
+	// natural finish), zero when unknown; Drain is the graceful drain
+	// after it.
+	SendWindow, Drain time.Duration
 	// RunJourneys are run.json's journey totals (absent in older
 	// bundles and merged directories).
 	RunJourneys *JourneyTotals
@@ -77,6 +81,15 @@ type Worker struct {
 	ClockMeasured bool
 	ClockOffset   time.Duration
 	ClockRTT      time.Duration
+}
+
+// RateWindow is what rates are computed over: the send window when the
+// evidence records it, else the collection window.
+func (e *Evidence) RateWindow() time.Duration {
+	if e.SendWindow > 0 {
+		return e.SendWindow
+	}
+	return e.Duration()
 }
 
 // Duration is the collection window, or zero when unknown.
@@ -242,6 +255,8 @@ func loadRunInfo(dir string, ev *Evidence) {
 		Start       int64   `json:"start_unix_nano"`
 		End         int64   `json:"end_unix_nano"`
 		HardEnd     int64   `json:"hard_end_unix_nano"`
+		SendWindow  int64   `json:"send_window_nano"`
+		Drain       int64   `json:"drain_nano"`
 		Version     string  `json:"typhon_version"`
 		Version2    string  `json:"version"`
 		Started     *uint64 `json:"journeys_started"`
@@ -256,6 +271,9 @@ func loadRunInfo(dir string, ev *Evidence) {
 	ev.Version = cmp.Or(info.Version, info.Version2, ev.Version)
 	if info.HardEnd > 0 {
 		ev.HardEnd = time.Unix(0, info.HardEnd)
+	}
+	if info.SendWindow > 0 {
+		ev.SendWindow, ev.Drain = time.Duration(info.SendWindow), time.Duration(max(info.Drain, 0))
 	}
 	if info.Started != nil {
 		val := func(p *uint64) uint64 {

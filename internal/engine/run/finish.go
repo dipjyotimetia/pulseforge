@@ -51,7 +51,10 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	report = judgeRun(report, r.aborted.Load(), failed, r.parent.Err() != nil)
 	report = judgeAbort(report, r.abortReason())
 
-	endUnix := clampEnd(time.Now().UnixNano(), r.hardEndUnix, r.lastSnap)
+	nowUnix := time.Now().UnixNano()
+	endUnix := clampEnd(nowUnix, r.hardEndUnix, r.lastSnap)
+	r.sendEndUnix = sendEnd(nowUnix, r.hardEndUnix, r.wallStart.UnixNano())
+	r.drainNano = max(nowUnix-r.sendEndUnix, 0)
 	r.intervals = append(r.intervals, rec.SnapshotWith(r.lastSnap, endUnix, r.sampleGauges()))
 	if err := bundle.Write(cfg.OutDir, r.bundleFiles(report, endUnix)); err != nil {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, err
@@ -61,7 +64,8 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	return Summary{
 		RunID:       cfg.RunID,
 		Histograms:  rec.Histograms(),
-		Duration:    time.Duration(endUnix - r.wallStart.UnixNano()),
+		Duration:    time.Duration(r.sendEndUnix - r.wallStart.UnixNano()),
+		Drain:       time.Duration(r.drainNano),
 		Counters:    rec.Counters(),
 		ExitCode:    report.ExitCode,
 		Report:      report,
@@ -118,6 +122,20 @@ func clampEnd(now, hardEndUnix, lastSnap int64) int64 {
 	return max(end, lastSnap)
 }
 
+// sendEnd is the end of the send window: the hard end, or the run's
+// natural finish when every arrival and iteration was done before it.
+// Journeys still in flight at the hard end drain during the graceful stop
+// after it; that drain is not part of the window rates are computed over,
+// or a run with a long graceful stop would report a lower request rate
+// than it sent.
+func sendEnd(nowUnix, hardEndUnix, startUnix int64) int64 {
+	end := nowUnix
+	if hardEndUnix > 0 {
+		end = min(end, hardEndUnix)
+	}
+	return max(end, startUnix)
+}
+
 // bundleFiles is the evidence bundle for a judged run.
 func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files {
 	cfg := r.cfg
@@ -129,9 +147,16 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files 
 		EndUnixNano:   endUnix,
 		Intervals:     r.intervals,
 		RunInfo: map[string]any{
-			"exit_code":            report.ExitCode,
-			"hard_end_unix_nano":   r.hardEndUnix,
-			"graceful_stop_nano":   int64(r.grace),
+			"exit_code":          report.ExitCode,
+			"hard_end_unix_nano": r.hardEndUnix,
+			"graceful_stop_nano": int64(r.grace),
+			// The send window (start to the hard end, or the natural
+			// finish before it) is what every rate is computed over;
+			// drain is how long in-flight journeys ran on after it.
+			"send_start_unix_nano": r.wallStart.UnixNano(),
+			"send_end_unix_nano":   r.sendEndUnix,
+			"send_window_nano":     r.sendEndUnix - r.wallStart.UnixNano(),
+			"drain_nano":           r.drainNano,
 			"journeys_started":     r.started.Load(),
 			"journeys_completed":   r.done.Load(),
 			"journeys_failed":      r.failed.Load(),

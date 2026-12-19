@@ -189,10 +189,14 @@ type Summary struct {
 	Counters map[string]uint64
 	// Histograms are the run-total latency series, as written to the bundle.
 	Histograms map[string]*hdr.Histogram
-	// Duration is the collection window, start to end.
+	// Duration is the send window: the run's start to its hard end, or to
+	// its natural finish before it. Rates are computed over it.
 	Duration time.Duration
-	RunID    string
-	Trace    []interp.StepTrace
+	// Drain is how long journeys in flight at the hard end ran on after
+	// it (the graceful stop actually used).
+	Drain time.Duration
+	RunID string
+	Trace []interp.StepTrace
 	// StartedAt is when collection began.
 	StartedAt time.Time
 	// MetricsDone closes once /metrics has stopped serving (after

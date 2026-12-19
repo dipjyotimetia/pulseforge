@@ -45,21 +45,33 @@ const FileName = "summary.json"
 
 // Summary is summary.json.
 type Summary struct {
-	SchemaVersion string                  `json:"schema_version"`
-	Run           string                  `json:"run"`
-	Verdict       string                  `json:"verdict"`
-	ExitCode      int                     `json:"exit_code"`
-	StartedAt     string                  `json:"started_at"`
-	DurationS     float64                 `json:"duration_s"`
-	Metrics       map[string]Metric       `json:"metrics"`
-	Counters      map[string]uint64       `json:"counters"`
-	StatusCodes   map[string]uint64       `json:"status_codes"`
-	ErrorClasses  map[string]uint64       `json:"error_classes"`
-	Thresholds    []verdict.ObjectiveJSON `json:"thresholds"`
-	Validity      []verdict.ValidityJSON  `json:"validity"`
+	SchemaVersion string `json:"schema_version"`
+	Run           string `json:"run"`
+	Verdict       string `json:"verdict"`
+	ExitCode      int    `json:"exit_code"`
+	StartedAt     string `json:"started_at"`
+	// DurationS is the collection window: start to the last interval,
+	// which can include the graceful drain after the hard end. Rates use
+	// SendWindowS when it is set.
+	DurationS    float64                 `json:"duration_s"`
+	Metrics      map[string]Metric       `json:"metrics"`
+	Counters     map[string]uint64       `json:"counters"`
+	StatusCodes  map[string]uint64       `json:"status_codes"`
+	ErrorClasses map[string]uint64       `json:"error_classes"`
+	Thresholds   []verdict.ObjectiveJSON `json:"thresholds"`
+	Validity     []verdict.ValidityJSON  `json:"validity"`
 
 	// Fields added within summary/v1; readers of older files see them
 	// empty.
+
+	// SendWindowS is the send window in seconds: the run's start to its
+	// hard end, or to its natural finish before it. Every rate_per_s and
+	// per_s figure is over it. Absent for bundles that do not record it
+	// (rates then use duration_s).
+	SendWindowS float64 `json:"send_window_s,omitempty"`
+	// DrainS is how long journeys in flight at the hard end ran on after
+	// it (the graceful stop actually used).
+	DrainS float64 `json:"drain_s,omitempty"`
 
 	// Reasons explains the verdict, most severe first: each failed
 	// validity signal and objective, failed journeys with the top failing
@@ -186,12 +198,16 @@ func VerdictWord(exit int) string {
 
 // Input is what Build needs; FromEvidenceDir fills it from disk.
 type Input struct {
-	Run        string
-	ExitCode   int
-	StartedAt  time.Time
-	Duration   time.Duration
-	Counters   map[string]uint64
-	Histograms map[string]*hdr.Histogram
+	Run       string
+	ExitCode  int
+	StartedAt time.Time
+	Duration  time.Duration
+	// SendWindow is the window rates are over (run.json
+	// send_window_nano); zero falls back to Duration. Drain is the
+	// graceful drain after it.
+	SendWindow, Drain time.Duration
+	Counters          map[string]uint64
+	Histograms        map[string]*hdr.Histogram
 	// Precomputed digests for series without a histogram (latency.json).
 	Digests    map[string]Metric
 	Objectives []evidencev0.ObjectiveRecord
@@ -234,6 +250,11 @@ func Build(in Input) *Summary {
 		}
 	}
 	secs := in.Duration.Seconds()
+	if in.SendWindow > 0 {
+		secs = in.SendWindow.Seconds()
+		s.SendWindowS = round(secs, 3)
+		s.DrainS = round(in.Drain.Seconds(), 3)
+	}
 	maps.Copy(s.Metrics, in.Digests)
 	for k, h := range in.Histograms {
 		if h == nil || strings.HasPrefix(k, record.OKPrefix) {
@@ -669,6 +690,8 @@ func readMetadata(dir string, in *Input) error {
 			Start    int64  `json:"start_unix_nano"`
 			End      int64  `json:"end_unix_nano"`
 			ExitCode *int   `json:"exit_code"`
+			Send     int64  `json:"send_window_nano"`
+			Drain    int64  `json:"drain_nano"`
 			Started  uint64 `json:"journeys_started"`
 			Failed   uint64 `json:"journeys_failed"`
 			Intr     uint64 `json:"journeys_interrupted"`
@@ -685,6 +708,9 @@ func readMetadata(dir string, in *Input) error {
 		}
 		if info.ExitCode != nil {
 			in.ExitCode, exitKnown = *info.ExitCode, true
+		}
+		if info.Send > 0 {
+			in.SendWindow, in.Drain = time.Duration(info.Send), time.Duration(max(info.Drain, 0))
 		}
 		in.JourneysStarted, in.JourneysFailed, in.JourneysInterrupted = info.Started, info.Failed, info.Intr
 	} else if !os.IsNotExist(err) {
@@ -740,6 +766,10 @@ func readMetadata(dir string, in *Input) error {
 			}
 			if in.Duration == 0 && prev.summary.DurationS > 0 {
 				in.Duration = time.Duration(prev.summary.DurationS * float64(time.Second))
+			}
+			if in.SendWindow == 0 && prev.summary.SendWindowS > 0 {
+				in.SendWindow = time.Duration(prev.summary.SendWindowS * float64(time.Second))
+				in.Drain = time.Duration(prev.summary.DrainS * float64(time.Second))
 			}
 		}
 	} else if !os.IsNotExist(err) {

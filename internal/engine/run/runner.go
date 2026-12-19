@@ -59,6 +59,10 @@ type runner struct {
 	hard        time.Duration
 	hardEndUnix int64
 	grace       time.Duration
+	// sendEndUnix ends the send window (finish sets it); drainNano is how
+	// long journeys in flight ran on after it.
+	sendEndUnix int64
+	drainNano   int64
 
 	hooks   data.Lifecycle
 	tables  *data.Set

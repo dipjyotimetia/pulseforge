@@ -309,7 +309,7 @@ func scenarioTable(ev *Evidence, tl *timeline, scen []scenarioStat) table {
 		t.Cols = append(t.Cols, col{Label: "Data", Title: "bytes received from (in) and sent to (out) the target; sorts by the total"})
 	}
 	t.Cols = append(t.Cols, col{Label: "Trend", Title: "journeys finished per second", NoSort: true})
-	secs := ev.Duration().Seconds()
+	secs := ev.RateWindow().Seconds()
 	for _, s := range scen {
 		r := row{}
 		r.Cells = append(r.Cells, cell{HTML: template.HTML(`<b>` + html.EscapeString(s.Name) + `</b> <span class="sub">` + plural(s.Steps, "step", "steps") + `</span>`), Sort: s.Name, Left: true})
@@ -351,7 +351,7 @@ func stepTable(ev *Evidence, tl *timeline, steps []stepStat, apdexT time.Duratio
 		{Label: "Min"}, {Label: "Mean"}, {Label: "p50"}, {Label: "p90"}, {Label: "p95"}, {Label: "p99"}, {Label: "p99.9"}, {Label: "Max"},
 		{Label: "APDEX", Title: "satisfied ≤ T, tolerating ≤ 4T; failures count as frustrated"}, {Label: "p95 trend", NoSort: true},
 	}}
-	secs := ev.Duration().Seconds()
+	secs := ev.RateWindow().Seconds()
 	for _, s := range steps {
 		name := `<span class="sub">` + html.EscapeString(s.scenario) + ` /</span> <b class="mono">` + html.EscapeString(s.step) + `</b>`
 		if s.measure != "latency_nano" {

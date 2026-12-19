@@ -32,10 +32,10 @@ type Input struct {
 // Report is the validity-then-objective verdict.
 // Exit codes: 0 pass, 1 objective fail, 2 invalid, 3 tool error.
 type Report struct {
-	Validity      []evidencev0.ValidityRecord
-	Objectives    []evidencev0.ObjectiveRecord
-	ExitCode      int
-	Invalid bool
+	Validity   []evidencev0.ValidityRecord
+	Objectives []evidencev0.ObjectiveRecord
+	ExitCode   int
+	Invalid    bool
 	// ObjectiveFail is true when an objective (a threshold, an enforced
 	// SLO or an abortOnFail threshold) failed.
 	ObjectiveFail bool

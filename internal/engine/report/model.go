@@ -371,7 +371,10 @@ func metaItems(ev *Evidence, scen []scenarioStat, opts Options) []metaItem {
 	if !ev.End.IsZero() {
 		add("Ended", ev.End.UTC().Format("15:04:05 UTC"), false)
 	}
-	add("Duration", fmtDur(ev.Duration()), false)
+	add("Duration", fmtDur(ev.RateWindow()), false)
+	if ev.Drain > 0 {
+		add("Drain", fmtDur(ev.Drain)+" after the hard end (journeys in flight finishing; not in rates)", false)
+	}
 	if ev.Fleet {
 		add("Workers", strconv.Itoa(len(ev.Workers))+" (distributed)", false)
 	} else {
@@ -391,7 +394,7 @@ func kpis(ev *Evidence, tl *timeline, all *hdr.Histogram, steps []stepStat, apde
 	c := ev.Counters
 	total, failed := c["ops.total"], c["ops.failed"]
 	okAll := okSteps(ev.Histograms, seriesOf(steps))
-	secs := ev.Duration().Seconds()
+	secs := ev.RateWindow().Seconds()
 	rps := tl.rate("ops.total")
 	var out []kpi
 	out = append(out, kpi{Label: "Requests", Value: fmtCount(total), Note: fmtCount(failed) + " failed", Spark: sparkline(rps, "requests per second")})
