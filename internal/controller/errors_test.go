@@ -134,11 +134,13 @@ func TestFailedFinishWriteLeavesNoVerdict(t *testing.T) {
 	if err := os.WriteFile(notDir, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	m := New(Options{Secret: testSecret, Dir: notDir})
+	m := New(Options{Secret: testSecret, Dir: t.TempDir()})
 	op := operator()
 	if err := m.Open(op, testPlan("w", int64(time.Minute), 1)); err != nil {
 		t.Fatal(err)
 	}
+	// Open claims the run's directory, so the root breaks after it.
+	m.dir = notDir
 	if err := m.Start(op, "w"); err != nil {
 		t.Fatal(err)
 	}
@@ -162,5 +164,34 @@ func TestFailedFinishWriteLeavesNoVerdict(t *testing.T) {
 	}
 	if _, ok := m.Report(); !ok {
 		t.Fatal("no verdict after a successful Finish")
+	}
+}
+
+// The evidence directory is claimed with Mkdir when the run opens: a
+// generated id that exists is drawn again, a given one is refused, and an
+// unusable evidence root fails Open rather than the run's end.
+func TestClaimEvidenceDir(t *testing.T) {
+	dir := t.TempDir()
+	ids := []string{"a", "a", "b"}
+	gen := func() string { id := ids[0]; ids = ids[1:]; return id }
+	if got, err := claimEvidenceDir(dir, "", gen); err != nil || got != "a" {
+		t.Fatalf("first claim %q %v", got, err)
+	}
+	if got, err := claimEvidenceDir(dir, "", gen); err != nil || got != "b" {
+		t.Fatalf("a taken id was not drawn again: %q %v", got, err)
+	}
+	if _, err := claimEvidenceDir(dir, "b", nil); err == nil || !strings.Contains(err.Error(), "never overwritten") {
+		t.Fatalf("an existing given id: %v", err)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := New(Options{Secret: testSecret, Dir: file})
+	if err := m.Open(operator(), testPlan("w", int64(time.Minute), 1)); err == nil {
+		t.Fatal("Open succeeded on an evidence root that is a file")
+	}
+	if id := NewEvidenceID("r", time.Unix(0, 0)); len(id) != len("r-19700101T000000Z-")+8 {
+		t.Fatalf("evidence id %q: want an 8 hex digit suffix", id)
 	}
 }

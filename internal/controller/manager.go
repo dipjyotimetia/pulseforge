@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -676,15 +677,23 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 			return err
 		}
 		evidenceID = m.evidenceIDOpt
-		if evidenceID == "" {
-			evidenceID = NewEvidenceID(runID, m.now())
-		} else if err := checkRunID(evidenceID); err != nil {
-			return err
+		if evidenceID != "" {
+			if err := checkRunID(evidenceID); err != nil {
+				return err
+			}
 		}
 		if m.dir != "" {
-			if _, err := os.Stat(filepath.Join(m.dir, evidenceID)); err == nil {
-				return fmt.Errorf("controller: evidence for run %q already exists under %s; it is never overwritten", evidenceID, m.dir)
+			// The run's directory is claimed now with Mkdir, which fails
+			// if it exists, so two controllers sharing the evidence root
+			// can never pick the same one; a generated id that collides
+			// is drawn again.
+			id, err := claimEvidenceDir(m.dir, evidenceID, func() string { return NewEvidenceID(runID, m.now()) })
+			if err != nil {
+				return err
 			}
+			evidenceID = id
+		} else if evidenceID == "" {
+			evidenceID = NewEvidenceID(runID, m.now())
 		}
 	}
 	if plan.Header == nil {
@@ -1482,13 +1491,39 @@ func checkRunID(runID string) error {
 }
 
 // NewEvidenceID is a run's evidence id: the run id, the UTC time and a
-// short random suffix, as in checkout-20261219T053800Z-3f9a. It names the
+// random suffix, as in checkout-20261219T053800Z-3f9a0c41. It names the
 // run's directory under the evidence root and the merged run.json's
 // run_id, so every run of a plan keeps its own evidence and history id.
 func NewEvidenceID(runID string, now time.Time) string {
-	var b [2]byte
+	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("%s-%s-%s", runID, now.UTC().Format("20060102T150405Z"), hex.EncodeToString(b[:]))
+}
+
+// claimEvidenceDir creates <dir>/<id> and returns id. A given id that
+// exists is refused (evidence is never overwritten); with none given, ids
+// from gen are tried until one is new.
+func claimEvidenceDir(dir, id string, gen func() string) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("controller: evidence dir: %w", err)
+	}
+	for range 16 {
+		try := id
+		if try == "" {
+			try = gen()
+		}
+		err := os.Mkdir(filepath.Join(dir, try), 0o755)
+		if err == nil {
+			return try, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("controller: evidence dir: %w", err)
+		}
+		if id != "" {
+			return "", fmt.Errorf("controller: evidence for run %q already exists under %s; it is never overwritten", id, dir)
+		}
+	}
+	return "", fmt.Errorf("controller: no free evidence id under %s", dir)
 }
 
 // EvidenceID is the open run's evidence id (see NewEvidenceID), or "".

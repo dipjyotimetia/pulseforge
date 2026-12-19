@@ -960,7 +960,7 @@ also prints a viewer token to paste into the dashboard.
 Each run's evidence goes to a directory of its own under `--evidence-dir`
 (default `evidence`): `<plan>-<UTC time>-<suffix>/`, with the worker
 bundles under `workers/` and the merged evidence under `merged/`, for
-example `evidence/checkout-20261219T101500Z-3fa2/merged`. The path is
+example `evidence/checkout-20261219T101500Z-3fa2c01b/merged`. The path is
 printed as `merged evidence: ...`. A second run of the same plan never
 touches the first one's, and nothing is ever removed, so prune old
 directories yourself. Merged `run.json` and `fleet.json` carry that id as
