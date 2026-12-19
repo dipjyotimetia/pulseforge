@@ -609,7 +609,7 @@ func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
 		return
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "verdict exit=%d invalid=%t objective_fail=%t\n", rep.ExitCode, rep.Invalid, rep.ObjectiveFail)
+	fmt.Fprintf(out, "verdict exit=%d invalid=%t objective_fail=%t journey_fail=%t\n", rep.ExitCode, rep.Invalid, rep.ObjectiveFail, rep.JourneyFail)
 	for i := range rep.Validity {
 		v := &rep.Validity[i]
 		if !v.Passed {

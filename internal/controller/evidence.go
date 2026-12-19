@@ -18,6 +18,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/engine/slo"
 	runsummary "github.com/dipjyotimetia/typhon/internal/engine/summary"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
@@ -48,6 +49,10 @@ type storedEvidence struct {
 	// 72 GB for 500 workers x 1,440 intervals x 100 series.
 	intervals []intervalRef
 	bundle    string
+	// sendEndUnixNano and drainNano are the worker's run.json
+	// send_end_unix_nano and drain_nano, zero when it has none.
+	sendEndUnixNano int64
+	drainNano       int64
 }
 
 // validityLine is one record of a worker's validity.json.
@@ -108,8 +113,9 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		isHist := strings.HasPrefix(f.Name, "histograms/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "histograms/"), "/")
 		isJourneys := f.Name == "journeys.pb"
 		isValidity := f.Name == "validity.json"
+		isRun := f.Name == "run.json"
 		isInterval := isIntervalMember(f.Name)
-		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity && !isInterval {
+		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity && !isInterval && !isRun {
 			continue
 		}
 		if isInterval && len(out.intervals) >= maxBundleIntervals {
@@ -150,6 +156,16 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 				if !l.Passed && l.Signal != "" {
 					out.failedValidity = append(out.failedValidity, l.Signal)
 				}
+			}
+		case isRun:
+			var info struct {
+				SendEnd int64 `json:"send_end_unix_nano"`
+				Drain   int64 `json:"drain_nano"`
+			}
+			// run.json is the worker's own record; a bundle without the
+			// fields (an older worker) leaves them zero.
+			if err := json.Unmarshal(buf, &info); err == nil {
+				out.sendEndUnixNano, out.drainNano = max(info.SendEnd, 0), max(info.Drain, 0)
 			}
 		case isInterval:
 			var msg evidencev0.IntervalSnapshot
@@ -342,6 +358,7 @@ type finishInput struct {
 	workerLost    bool
 	interrupted   bool
 	maxSkew       time.Duration
+	hardEnd       time.Duration
 	runID         string
 	engineVersion string
 	// dir is the merged evidence directory; empty writes nothing.
@@ -404,6 +421,7 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		workerLost:    m.workerLost,
 		interrupted:   m.interrupted,
 		maxSkew:       m.maxSkew,
+		hardEnd:       m.hardEnd,
 		runID:         m.runID,
 		engineVersion: m.engineVersion,
 		ids:           ids,
@@ -471,6 +489,10 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		return nil, err
 	}
 	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers)
+	if err := workerHealthValidity(&report, in.gates, in.ids, in.bundles); err != nil {
+		return nil, err
+	}
+	noLoadValidity(&report, in.plan, in.hardEnd, merged)
 	pausedValidity(&report, merged, in.wasPaused, in.allowPause)
 	if in.interrupted {
 		if !hasSignal(report.Validity, "run_interrupted") {
@@ -478,9 +500,7 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 				Signal: "run_interrupted", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
 			})
 		}
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(&report)
 	}
 	if in.workerLost {
 		// A strict run stopped when a worker that was sending load was
@@ -488,12 +508,121 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
 			Signal: "worker_lost", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
 		})
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(&report)
 	}
 	clockSkewValidity(&report, in.maxSkew, in.worstClock, in.unmeasured)
 	return &mergedRun{counters: merged, hists: hists, journeys: journeys, report: report}, nil
+}
+
+// markInvalid makes a report invalid: exit 2, and neither an objective
+// nor a journey failure is what decides it.
+func markInvalid(report *verdict.Report) {
+	report.Invalid = true
+	report.ExitCode = 2
+	report.ObjectiveFail = false
+	report.JourneyFail = false
+}
+
+// generatorHealthGates are the default gates that judge the load
+// generator itself rather than the target: each worker must pass them on
+// its own. Merged, one saturated worker's lag, missed arrivals, queue
+// wait or backpressure is diluted by the healthy rest (one worker of 50
+// missing 5% of its arrivals is 0.1% of the fleet's), yet its share of
+// the load was not sent as planned.
+var generatorHealthGates = []string{
+	"missed_arrival_rate",
+	"p99_scheduler_lag",
+	"p99_queue_wait",
+	"in_flight_ceiling_hit",
+	"adapter_backpressure_time_fraction",
+}
+
+// workerSignal names one worker's failed gate in the fleet's validity
+// records: worker:<id>:<signal>.
+func workerSignal(worker, signal string) string {
+	return "worker:" + worker + ":" + signal
+}
+
+// workerHealthValidity judges each worker against the fleet's
+// generator-health gates (the operator's --gate values, or the defaults;
+// a gate turned off is skipped) over the worker's own counters and
+// histograms, and adds a failed record worker:<id>:<signal> for each
+// worker and gate that fails, which makes the fleet invalid. The merged
+// gates are judged as well, as before.
+func workerHealthValidity(report *verdict.Report, gates map[string]verdict.Gate, ids []string, bundles []storedEvidence) error {
+	if gates == nil {
+		gates = verdict.DefaultGates()
+	}
+	sub := map[string]verdict.Gate{}
+	for _, sig := range generatorHealthGates {
+		if g, ok := gates[sig]; ok {
+			sub[sig] = g
+		}
+	}
+	if len(sub) == 0 {
+		return nil
+	}
+	var failed []evidencev0.ValidityRecord
+	for i, b := range bundles {
+		hists := map[string]*hdr.Histogram{}
+		for _, series := range []string{"scheduler_lag_nano", verdict.QueueWaitSeries} {
+			raw, ok := b.histograms[series]
+			if !ok {
+				continue
+			}
+			h, err := iev.Decompress(raw)
+			if err != nil {
+				return fmt.Errorf("controller: worker %s histogram %q: %w", ids[i], series, err)
+			}
+			hists[series] = h
+		}
+		r := verdict.Evaluate(verdict.Input{Counters: b.counters, Histograms: hists, Gates: sub})
+		for _, rec := range r.Validity {
+			if !rec.Passed {
+				rec.Signal = workerSignal(ids[i], rec.Signal)
+				failed = append(failed, rec)
+			}
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	report.Validity = append(report.Validity, failed...)
+	markInvalid(report)
+	return nil
+}
+
+// noLoadValidity raises no_load_offered on the merged counters: the plan
+// designs load (arrivals over the window, or closed-loop users) but the
+// fleet scheduled no arrival and started no iteration or journey. A
+// worker does not raise it itself, since its share can be empty.
+func noLoadValidity(report *verdict.Report, plan *planv0.Plan, hardEnd time.Duration, c map[string]uint64) {
+	if plan == nil || c["scheduled"]+c["vu_iterations"]+c["started"] > 0 {
+		return
+	}
+	if !planIntendsLoad(plan, hardEnd) || hasSignal(report.Validity, "no_load_offered") {
+		return
+	}
+	report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+		Signal: "no_load_offered", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
+	})
+	markInvalid(report)
+}
+
+// planIntendsLoad reports whether the plan designs any load over a window
+// of hardEnd: an expected arrival, or a closed-loop scenario.
+func planIntendsLoad(plan *planv0.Plan, hardEnd time.Duration) bool {
+	if hardEnd > 0 {
+		if total, _, err := scheduler.ExpectedArrivals(plan, hardEnd, nil); err == nil && total > 0 {
+			return true
+		}
+	}
+	for _, sc := range plan.GetScenarios() {
+		if _, vu, err := scheduler.ParseVUs(sc.GetWorkloadModel()); err == nil && vu {
+			return true
+		}
+	}
+	return false
 }
 
 // clockSkewValidity makes the report invalid when maxSkew is set and some
@@ -515,9 +644,7 @@ func clockSkewValidity(report *verdict.Report, maxSkew, worst time.Duration, unm
 		Passed:     passed,
 	})
 	if !passed {
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(report)
 	}
 }
 
@@ -679,8 +806,10 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 	case report.Invalid:
 		report.ExitCode = 2
 	case report.ExitCode == 0 && slo.UncoveredFailures(plan, counters, journeys.GetJourneysFailed()) > 0:
+		// Failed journeys fail the run, but no objective did: read as
+		// journey_fail, as a standalone run reports it.
 		report.ExitCode = 1
-		report.ObjectiveFail = true
+		report.JourneyFail = true
 	}
 	return report
 }
@@ -758,9 +887,7 @@ func pausedValidity(report *verdict.Report, counters map[string]uint64, wasPause
 		Passed:     passed,
 	})
 	if !passed {
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(report)
 	}
 }
 

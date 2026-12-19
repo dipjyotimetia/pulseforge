@@ -182,6 +182,11 @@ func writeMergedBundle(dir string, in *finishInput, counters map[string]uint64, 
 	if in.window[0] > 0 {
 		info["start_unix_nano"] = in.window[0]
 		info["end_unix_nano"] = in.window[1]
+		send, drain := fleetSendWindow(in)
+		info["send_start_unix_nano"] = in.window[0]
+		info["send_end_unix_nano"] = in.window[0] + send
+		info["send_window_nano"] = send
+		info["drain_nano"] = drain
 	}
 	raw, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {
@@ -216,4 +221,27 @@ func (m *Manager) perWorkerLocked() map[string]workerSummary {
 		out[id] = s
 	}
 	return out
+}
+
+// fleetSendWindow is the fleet's send window, from the shared start to the
+// hard end, or to the last worker's natural finish (its send end on the
+// controller clock) when every worker finished before it; and the longest
+// drain any worker had after its send end. Rates are read over the send
+// window, as a standalone run's are.
+func fleetSendWindow(in *finishInput) (send, drain int64) {
+	start, end := in.window[0], in.window[1]
+	last := int64(0)
+	all := len(in.bundles) > 0
+	for i, b := range in.bundles {
+		drain = max(drain, b.drainNano)
+		if b.sendEndUnixNano == 0 {
+			all = false
+			continue
+		}
+		last = max(last, b.sendEndUnixNano+int64(in.offsets[i]))
+	}
+	if all && last > start && last < end {
+		end = last
+	}
+	return max(end-start, 0), drain
 }
