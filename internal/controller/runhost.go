@@ -858,24 +858,34 @@ func (h *Host) summary(r *hostedRun) *workerv0.RunSummary {
 
 // list is every run, in progress first, newest first.
 func (h *Host) list() []*hostedRun {
+	// finished is written under h.mu (drive), so it is read under it too:
+	// the sort runs on copies taken with the lock held.
+	type entry struct {
+		r      *hostedRun
+		active bool
+	}
 	h.mu.Lock()
-	out := make([]*hostedRun, 0, len(h.runs))
+	entries := make([]entry, 0, len(h.runs))
 	for _, r := range h.runs {
 		if r.mgr != nil {
-			out = append(out, r)
+			entries = append(entries, entry{r: r, active: r.finished.IsZero()})
 		}
 	}
 	h.mu.Unlock()
-	sort.Slice(out, func(i, j int) bool {
-		ai, aj := out[i].finished.IsZero(), out[j].finished.IsZero()
-		if ai != aj {
-			return ai
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.active != b.active {
+			return a.active
 		}
-		if !out[i].created.Equal(out[j].created) {
-			return out[i].created.After(out[j].created)
+		if !a.r.created.Equal(b.r.created) {
+			return a.r.created.After(b.r.created)
 		}
-		return out[i].id < out[j].id
+		return a.r.id < b.r.id
 	})
+	out := make([]*hostedRun, len(entries))
+	for i, e := range entries {
+		out[i] = e.r
+	}
 	return out
 }
 
