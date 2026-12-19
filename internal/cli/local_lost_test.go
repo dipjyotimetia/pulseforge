@@ -19,9 +19,13 @@ import (
 func TestLocalLostWorkerTolerance(t *testing.T) {
 	bin := buildTyphon(t)
 	dir := t.TempDir()
-	// The first worker started runs under timeout, which kills it.
+	// The first worker started runs under timeout, which kills it. The
+	// lock is the shell's own exclusive create (set -C opens the file with
+	// O_EXCL), not mkdir: the workers start at once, and the mkdir of uutils
+	// coreutils (Ubuntu 26.04's default) lets more than one of them win, so
+	// two or three workers ran under timeout and the lost share was wrong.
 	wrapper := filepath.Join(dir, "typhon-wrapper.sh")
-	script := "#!/bin/sh\nif mkdir \"" + filepath.Join(dir, "killed.lock") + "\" 2>/dev/null; then exec timeout -s KILL 3 \"" + bin + "\" \"$@\"; fi\nexec \"" + bin + "\" \"$@\"\n"
+	script := "#!/bin/sh\nif (set -C; : >\"" + filepath.Join(dir, "killed.lock") + "\") 2>/dev/null; then exec timeout -s KILL 3 \"" + bin + "\" \"$@\"; fi\nexec \"" + bin + "\" \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
