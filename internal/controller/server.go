@@ -706,27 +706,47 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := tmp.Close(); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
-	m.mu.Lock()
-	defer m.unlock()
-	if m.runID != runID {
-		return rejected("unknown run")
-	}
-	if reason := m.uploadRejectionLocked(req); reason != "" {
-		return rejected(reason)
-	}
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	// commitMu orders the commit with Finish (beginFinish takes it) and
+	// with another upload's commit. The rename runs without mu, so a slow
+	// evidence volume stalls neither heartbeats nor lease renewals: a
+	// healthy worker must not be fenced because the disk is slow. The
+	// slot is marked committing meanwhile, so it is not failed over.
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
+	m.mu.Lock()
+	if m.runID != runID {
+		m.unlock()
+		return rejected("unknown run")
+	}
+	if reason := m.uploadRejectionLocked(req); reason != "" {
+		m.unlock()
+		return rejected(reason)
+	}
+	slot := -1
+	if w := m.workers[req.GetWorkerId()]; w != nil && w.slot >= 0 && w.slot < len(m.slots) && m.slots[w.slot].holder == w.id {
+		slot = w.slot
+		m.slots[slot].committing = true
+	}
+	m.unlock()
+	renameErr := renameFile(tmp.Name(), path)
+	m.mu.Lock()
+	defer m.unlock()
+	if slot >= 0 {
+		m.slots[slot].committing = false
+	}
+	if renameErr != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", renameErr)
 	}
 	if m.bundles == nil {
 		m.bundles = make(map[string]storedEvidence)
 	}
 	ev.bundle = path
 	m.bundles[req.GetWorkerId()] = ev
-	if w := m.workers[req.GetWorkerId()]; w != nil && w.slot >= 0 && w.slot < len(m.slots) && m.slots[w.slot].holder == w.id {
-		m.slots[w.slot].uploaded = true
+	if slot >= 0 && m.slots[slot].holder == req.GetWorkerId() {
+		m.slots[slot].uploaded = true
 	}
 	sum := sha256.Sum256(body)
 	digest := append([]byte(nil), sum[:]...)
@@ -870,7 +890,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 	strictStarted := m.execID != "" && m.startedLocked()
 	if pick < 0 && !strictStarted && m.phase != PhaseFinalizing && m.phase != PhaseCompleted {
 		for i, sl := range m.slots {
-			if sl.uploaded || sl.holder == workerID || !m.leaseFencedLocked(sl.holder, now) {
+			if sl.uploaded || sl.committing || sl.holder == workerID || !m.leaseFencedLocked(sl.holder, now) {
 				continue
 			}
 			if old := m.workers[sl.holder]; old != nil {
@@ -1012,3 +1032,7 @@ func rejected(reason string) (*workerv0.UploadEvidenceResponse, error) {
 		RejectionReason: reason,
 	}, nil
 }
+
+// renameFile publishes an upload's temporary file; tests replace it to
+// stand for a slow evidence volume.
+var renameFile = os.Rename
