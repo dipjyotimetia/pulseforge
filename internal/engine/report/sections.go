@@ -359,6 +359,10 @@ func stepTable(ev *Evidence, tl *timeline, steps []stepStat, apdexT time.Duratio
 		if s.measure != "latency_nano" {
 			name += ` <span class="sub">(` + html.EscapeString(strings.TrimSuffix(s.measure, "_nano")) + `)</span>`
 		}
+		if s.count == 0 && s.h == nil {
+			// A step of the plan that never ran.
+			name += ` <span class="sub">· no requests</span>`
+		}
 		ep := math.NaN()
 		if s.count > 0 {
 			ep = float64(s.errs) / float64(s.count)

@@ -290,5 +290,8 @@ Behaviour changes that can change a verdict or a script that reads one:
 - The column names of a CSV data source are read from regular files only,
   with the header read bounded at 1 MiB, so a device path or a file with
   no newline cannot stall compilation.
+- A step that never ran (every journey failed before it) was left out of
+  the summary's `LATENCY` table and the HTML report's step count; it is
+  listed with "no requests".
 - A journey cut off at the end after a tolerated (`onError: continue`)
   failure counted as failed, which could fail a passing run.

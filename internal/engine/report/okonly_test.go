@@ -7,6 +7,7 @@ import (
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
 )
 
@@ -66,5 +67,35 @@ func TestTextRatesOverSendWindow(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, "10/s mean") || !strings.Contains(out, "drain") {
 		t.Fatalf("want 80 requests over the 8 s send window (10/s) and the drain shown:\n%s", out)
+	}
+}
+
+// A step of the plan that never ran (every journey failed before it) is
+// still listed, with no requests, in the summary and the HTML report, and
+// counts among the scenario's steps.
+func TestStepThatNeverRanIsListed(t *testing.T) {
+	ms := int64(time.Millisecond)
+	ev := &Evidence{
+		RunID: "r",
+		Plan: &planv0.Plan{Metrics: []*planv0.MetricDef{
+			{Scenario: "shop", Step: "login", Measure: "latency_nano"},
+			{Scenario: "shop", Step: "missing", Measure: "latency_nano"},
+			{Scenario: "shop", Step: "after", Measure: "latency_nano"},
+		}},
+		Counters: map[string]uint64{"ops.total": 2, "ops.failed": 1, "shop.login.latency_nano.total": 1, "shop.missing.latency_nano.total": 1, "shop.missing.latency_nano.errors": 1},
+		Histograms: map[string]*hdr.Histogram{
+			"shop.login.latency_nano":   hist(ms),
+			"shop.missing.latency_nano": hist(ms),
+		},
+	}
+	var buf bytes.Buffer
+	if err := WriteText(ev, &buf, TextOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "shop / after · no requests") {
+		t.Fatalf("the step that never ran is missing:\n%s", buf.String())
+	}
+	if got := scenarioStats(ev, stepStats(ev, stepKeys(ev))); len(got) != 1 || got[0].Steps != 3 {
+		t.Fatalf("scenario steps %+v, want 3", got)
 	}
 }

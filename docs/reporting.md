@@ -45,7 +45,10 @@ The header's duration is the send window, from the start to the hard end
 (or the natural finish); a graceful drain after it shows as `+ 2s drain`
 and is in no rate. Under a step with errors, `LATENCY` adds a
 `└ succeeded only` row with the successful requests' count and
-percentiles (`└ succeeded only: none` when every request failed). When
+percentiles (`└ succeeded only: none` when every request failed). A step
+of the plan that never ran (every journey ended before it) is listed as
+`<scenario> / <step> · no requests`, in the HTML report too, rather than
+left out. When
 requests were in flight at the end but not counted (see the guide's
 [Concurrency](guide.md#concurrency)), `TRAFFIC` has a line
 `cut off .. N  in flight at the end, not counted as requests`.

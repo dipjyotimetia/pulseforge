@@ -88,6 +88,28 @@ func stepKeys(ev *Evidence) []stepSeries {
 		}
 		add(k, k[:first], k[first+1:last], k[last+1:])
 	}
+	// A step of the plan that never ran (every journey ended before it)
+	// has no series at all; list it anyway, with no requests, so the
+	// tables show every step the plan has rather than silently fewer.
+	if ev.Plan != nil {
+		have := map[[2]string]bool{}
+		for _, s := range out {
+			have[[2]string{s.scenario, s.step}] = true
+		}
+		for _, m := range ev.Plan.GetMetrics() {
+			if m == nil || m.GetMeasure() != "latency_nano" || m.GetStep() == "" {
+				continue
+			}
+			id := [2]string{m.GetScenario(), m.GetStep()}
+			key := m.GetScenario() + "." + m.GetStep() + "." + m.GetMeasure()
+			if have[id] || !isStepKey(key) {
+				continue
+			}
+			have[id] = true
+			seen[key] = true
+			out = append(out, stepSeries{key, m.GetScenario(), m.GetStep(), m.GetMeasure()})
+		}
+	}
 	return out
 }
 

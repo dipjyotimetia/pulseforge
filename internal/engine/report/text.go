@@ -228,6 +228,11 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 				rows = append(rows, []string{p.dim(fmt.Sprintf("… %d more steps in the HTML report", len(steps)-i))})
 				break
 			}
+			if s.count == 0 && s.h == nil {
+				// A step of the plan that never ran: shown, not left out.
+				rows = append(rows, []string{s.label() + p.dim(" · no requests"), "0", "—", "—", "—", "—", "—", "—", "—", "—"})
+				continue
+			}
 			rows = append(rows, lat(s.label(), s.h, s.count, s.errs))
 			// A step with errors also shows its successful requests'
 			// latency: failures (a refused connection, a timeout) sit in
