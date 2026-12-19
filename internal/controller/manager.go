@@ -369,6 +369,9 @@ type Manager struct {
 	mergedSend time.Duration
 	report     *verdict.Report
 
+	// liveLat is the fleet's rolling live latency from the heartbeats.
+	liveLat liveLatency
+
 	// baseLog is Options.Logger with component=controller; log adds the
 	// run id once a plan is open.
 	baseLog *slog.Logger

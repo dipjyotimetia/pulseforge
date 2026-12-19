@@ -270,6 +270,19 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 	}
 	gauge("typhon_controller_clock_offset_max_seconds", "Largest |controller minus worker| wall-clock offset any worker measured.", worstOffset, "")
 	gauge("typhon_controller_clock_rtt_max_seconds", "Largest heartbeat round trip behind a worker's clock measurement.", worstRTT, "")
+	if f := st.GetFleet(); f != nil {
+		if f.GetLatencySamples() > 0 {
+			fmt.Fprintf(&b, "# HELP typhon_controller_fleet_latency_seconds Fleet operation latency over the last %s, merged from the workers' histograms.\n# TYPE typhon_controller_fleet_latency_seconds gauge\n", time.Duration(f.GetLatencyWindowNano()))
+			for _, q := range []struct {
+				label string
+				v     int64
+			}{{"0.5", f.GetP50Nano()}, {"0.95", f.GetP95Nano()}, {"0.99", f.GetP99Nano()}} {
+				fmt.Fprintf(&b, "typhon_controller_fleet_latency_seconds{quantile=%q} %g\n", q.label, float64(q.v)/1e9)
+			}
+		}
+		gauge("typhon_controller_fleet_latency_samples", "Operations the fleet latency quantiles are over.", float64(f.GetLatencySamples()), "")
+		gauge("typhon_controller_worst_worker_p95_seconds", "The slowest worker's last-second p95 latency (not the fleet's p95).", float64(f.GetP95MaxNano())/1e9, "")
+	}
 	ready := 0.0
 	if st.GetVerdictReady() {
 		ready = 1

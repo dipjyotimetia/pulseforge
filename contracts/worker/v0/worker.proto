@@ -86,7 +86,9 @@ message RunStatus {
 
 // FleetProgress sums the workers' latest ProgressUpdate. p95 cannot be
 // merged from per-worker percentiles, so p95_max_nano is the slowest
-// worker's last-window p95: an upper bound on the fleet's.
+// worker's last-window p95 (the worst worker's p95, not the fleet's);
+// p50_nano, p95_nano and p99_nano are the fleet's, merged from the
+// workers' histograms.
 message FleetProgress {
   // Operations sent so far across the fleet.
   uint64 requests = 1;
@@ -96,7 +98,8 @@ message FleetProgress {
   double requests_per_second = 3;
   // Sum of the workers' last-window failure rates.
   double errors_per_second = 4;
-  // The largest last-window p95 latency any worker reported.
+  // The largest last-window p95 latency any worker reported: the worst
+  // worker's p95, not the fleet's p95 (see p95_nano).
   int64 p95_max_nano = 5;
   // Journeys running now across the fleet.
   uint32 in_flight = 6;
@@ -108,6 +111,34 @@ message FleetProgress {
   uint32 reporting_workers = 9;
   // When the controller computed this sum.
   int64 updated_unix_nano = 10;
+  // Fleet latency percentiles over the last latency_window_nano, merged
+  // from the workers' ProgressUpdate.window_latency histograms (not from
+  // their percentiles), to within LatencyBuckets' bucket width (3.2%).
+  // Zero when no worker sent a histogram in the window (older workers).
+  int64 p50_nano = 11;
+  // The fleet's p95 latency over the window; see p50_nano.
+  int64 p95_nano = 12;
+  // The fleet's p99 latency over the window; see p50_nano.
+  int64 p99_nano = 13;
+  // How far back p50_nano, p95_nano and p99_nano reach.
+  int64 latency_window_nano = 14;
+  // How many operations the window's percentiles are over.
+  uint64 latency_samples = 15;
+}
+
+// LatencyBuckets is a sparse log-linear latency histogram in nanoseconds:
+// values below 64 have a bucket each; above, every power of two is split
+// into 32 equal buckets, so a bucket is at most 1/32 of its lower bound
+// wide. Bucket i >= 64 covers [m << e, (m + 1) << e) with e = i / 32 - 1
+// and m = 32 + i % 32. Only non-empty buckets are sent, in ascending order.
+// At most 1,888 buckets exist (values up to 2^63), so one message is at
+// most about 15 KB; latencies within three decades take at most about 330.
+message LatencyBuckets {
+  // Each non-empty bucket's index as the gap from the previous one (the
+  // first from zero), so ascending indexes stay small varints.
+  repeated uint32 index_deltas = 1;
+  // Each bucket's count, in the same order.
+  repeated uint64 counts = 2;
 }
 
 // WorkerStatus is one registered worker as the controller last saw it.
@@ -468,6 +499,10 @@ message ProgressUpdate {
   int64 window_nano = 9;
   // The p95 latency of the last window's operations. Zero when it had none.
   int64 window_p95_nano = 10;
+  // The latency histogram of the last window's operations, so the
+  // controller can merge true fleet percentiles. Unset from older workers
+  // and when the window had no operations.
+  LatencyBuckets window_latency = 11;
 }
 
 // UploadEvidenceRequest carries one worker's evidence bundle.

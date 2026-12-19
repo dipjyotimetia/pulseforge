@@ -24,6 +24,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	"github.com/dipjyotimetia/typhon/contracts/worker/v0/workerv0connect"
@@ -714,6 +715,11 @@ type workerSession struct {
 	cpu  *export.CPUSampler
 	// progress is the run's latest live progress, sent with heartbeats.
 	progress atomic.Pointer[workerv0.ProgressUpdate]
+	// pendingMu guards pending: the latency of the windows not yet sent,
+	// merged, so each op reaches the controller's live percentiles once
+	// even when two progress windows fall between heartbeats.
+	pendingMu sync.Mutex
+	pending   *hdr.Histogram
 	// autonomousUntil and persistUntil are local Unix nanoseconds, zero
 	// unless the controller granted autonomy (RegisterResponse.
 	// autonomous_until_hard_end) and the run started: until
@@ -758,6 +764,24 @@ func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) 
 // noteProgress keeps the run's latest progress for the next heartbeat.
 func (s *workerSession) noteProgress(p run.Progress) {
 	s.progress.Store(progressUpdate(p))
+	if h := p.WindowLatency; h != nil && h.TotalCount() > 0 {
+		s.pendingMu.Lock()
+		if s.pending == nil {
+			s.pending = h
+		} else {
+			s.pending.Merge(h)
+		}
+		s.pendingMu.Unlock()
+	}
+}
+
+// takeLatency returns the latency not yet sent, encoded, and clears it.
+func (s *workerSession) takeLatency() *workerv0.LatencyBuckets {
+	s.pendingMu.Lock()
+	h := s.pending
+	s.pending = nil
+	s.pendingMu.Unlock()
+	return encodeLatency(h)
 }
 
 func (s *workerSession) setLease(controllerUnixNano int64) {
@@ -1033,6 +1057,13 @@ func (s *workerSession) heartbeat() *workerv0.SessionFrame {
 		hb.ClockMeasured = true
 	}
 	hb.Progress = s.progress.Load()
+	if lat := s.takeLatency(); lat != nil && hb.Progress != nil {
+		// A copy: the stored progress is shared with later heartbeats,
+		// and its latency goes out once.
+		p := proto.CloneOf(hb.Progress)
+		p.WindowLatency = lat
+		hb.Progress = p
+	}
 	hb.PreparedFencingToken = s.preparedFence.Load()
 	return &workerv0.SessionFrame{Frame: &workerv0.SessionFrame_Heartbeat{Heartbeat: hb}}
 }

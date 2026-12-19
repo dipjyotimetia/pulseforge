@@ -560,6 +560,13 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			w.inFlight = hb.GetInFlightOps()
 			w.cpu = hb.GetCpuUtilization()
 			if p := hb.GetProgress(); p != nil {
+				if lat := p.GetWindowLatency(); lat != nil {
+					if !w.evicted {
+						m.liveLat.add(lat, now)
+					}
+					// Kept out of the stored progress: it was counted.
+					p.WindowLatency = nil
+				}
 				w.progress = p
 			}
 			firstClock := false

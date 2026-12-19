@@ -234,7 +234,9 @@ func (x *RunStatus) GetSlotsPrepared() uint32 {
 
 // FleetProgress sums the workers' latest ProgressUpdate. p95 cannot be
 // merged from per-worker percentiles, so p95_max_nano is the slowest
-// worker's last-window p95: an upper bound on the fleet's.
+// worker's last-window p95 (the worst worker's p95, not the fleet's);
+// p50_nano, p95_nano and p99_nano are the fleet's, merged from the
+// workers' histograms.
 type FleetProgress struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Operations sent so far across the fleet.
@@ -245,7 +247,8 @@ type FleetProgress struct {
 	RequestsPerSecond float64 `protobuf:"fixed64,3,opt,name=requests_per_second,json=requestsPerSecond,proto3" json:"requests_per_second,omitempty"`
 	// Sum of the workers' last-window failure rates.
 	ErrorsPerSecond float64 `protobuf:"fixed64,4,opt,name=errors_per_second,json=errorsPerSecond,proto3" json:"errors_per_second,omitempty"`
-	// The largest last-window p95 latency any worker reported.
+	// The largest last-window p95 latency any worker reported: the worst
+	// worker's p95, not the fleet's p95 (see p95_nano).
 	P95MaxNano int64 `protobuf:"varint,5,opt,name=p95_max_nano,json=p95MaxNano,proto3" json:"p95_max_nano,omitempty"`
 	// Journeys running now across the fleet.
 	InFlight uint32 `protobuf:"varint,6,opt,name=in_flight,json=inFlight,proto3" json:"in_flight,omitempty"`
@@ -257,8 +260,21 @@ type FleetProgress struct {
 	ReportingWorkers uint32 `protobuf:"varint,9,opt,name=reporting_workers,json=reportingWorkers,proto3" json:"reporting_workers,omitempty"`
 	// When the controller computed this sum.
 	UpdatedUnixNano int64 `protobuf:"varint,10,opt,name=updated_unix_nano,json=updatedUnixNano,proto3" json:"updated_unix_nano,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Fleet latency percentiles over the last latency_window_nano, merged
+	// from the workers' ProgressUpdate.window_latency histograms (not from
+	// their percentiles), to within LatencyBuckets' bucket width (3.2%).
+	// Zero when no worker sent a histogram in the window (older workers).
+	P50Nano int64 `protobuf:"varint,11,opt,name=p50_nano,json=p50Nano,proto3" json:"p50_nano,omitempty"`
+	// The fleet's p95 latency over the window; see p50_nano.
+	P95Nano int64 `protobuf:"varint,12,opt,name=p95_nano,json=p95Nano,proto3" json:"p95_nano,omitempty"`
+	// The fleet's p99 latency over the window; see p50_nano.
+	P99Nano int64 `protobuf:"varint,13,opt,name=p99_nano,json=p99Nano,proto3" json:"p99_nano,omitempty"`
+	// How far back p50_nano, p95_nano and p99_nano reach.
+	LatencyWindowNano int64 `protobuf:"varint,14,opt,name=latency_window_nano,json=latencyWindowNano,proto3" json:"latency_window_nano,omitempty"`
+	// How many operations the window's percentiles are over.
+	LatencySamples uint64 `protobuf:"varint,15,opt,name=latency_samples,json=latencySamples,proto3" json:"latency_samples,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *FleetProgress) Reset() {
@@ -361,6 +377,103 @@ func (x *FleetProgress) GetUpdatedUnixNano() int64 {
 	return 0
 }
 
+func (x *FleetProgress) GetP50Nano() int64 {
+	if x != nil {
+		return x.P50Nano
+	}
+	return 0
+}
+
+func (x *FleetProgress) GetP95Nano() int64 {
+	if x != nil {
+		return x.P95Nano
+	}
+	return 0
+}
+
+func (x *FleetProgress) GetP99Nano() int64 {
+	if x != nil {
+		return x.P99Nano
+	}
+	return 0
+}
+
+func (x *FleetProgress) GetLatencyWindowNano() int64 {
+	if x != nil {
+		return x.LatencyWindowNano
+	}
+	return 0
+}
+
+func (x *FleetProgress) GetLatencySamples() uint64 {
+	if x != nil {
+		return x.LatencySamples
+	}
+	return 0
+}
+
+// LatencyBuckets is a sparse log-linear latency histogram in nanoseconds:
+// values below 64 have a bucket each; above, every power of two is split
+// into 32 equal buckets, so a bucket is at most 1/32 of its lower bound
+// wide. Bucket i >= 64 covers [m << e, (m + 1) << e) with e = i / 32 - 1
+// and m = 32 + i % 32. Only non-empty buckets are sent, in ascending order.
+// At most 1,888 buckets exist (values up to 2^63), so one message is at
+// most about 15 KB; latencies within three decades take at most about 330.
+type LatencyBuckets struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Each non-empty bucket's index as the gap from the previous one (the
+	// first from zero), so ascending indexes stay small varints.
+	IndexDeltas []uint32 `protobuf:"varint,1,rep,packed,name=index_deltas,json=indexDeltas,proto3" json:"index_deltas,omitempty"`
+	// Each bucket's count, in the same order.
+	Counts        []uint64 `protobuf:"varint,2,rep,packed,name=counts,proto3" json:"counts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LatencyBuckets) Reset() {
+	*x = LatencyBuckets{}
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LatencyBuckets) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LatencyBuckets) ProtoMessage() {}
+
+func (x *LatencyBuckets) ProtoReflect() protoreflect.Message {
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LatencyBuckets.ProtoReflect.Descriptor instead.
+func (*LatencyBuckets) Descriptor() ([]byte, []int) {
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *LatencyBuckets) GetIndexDeltas() []uint32 {
+	if x != nil {
+		return x.IndexDeltas
+	}
+	return nil
+}
+
+func (x *LatencyBuckets) GetCounts() []uint64 {
+	if x != nil {
+		return x.Counts
+	}
+	return nil
+}
+
 // WorkerStatus is one registered worker as the controller last saw it.
 type WorkerStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -412,7 +525,7 @@ type WorkerStatus struct {
 
 func (x *WorkerStatus) Reset() {
 	*x = WorkerStatus{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[3]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -424,7 +537,7 @@ func (x *WorkerStatus) String() string {
 func (*WorkerStatus) ProtoMessage() {}
 
 func (x *WorkerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[3]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -437,7 +550,7 @@ func (x *WorkerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerStatus.ProtoReflect.Descriptor instead.
 func (*WorkerStatus) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{3}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *WorkerStatus) GetWorkerId() string {
@@ -611,7 +724,7 @@ type RegisterRequest struct {
 
 func (x *RegisterRequest) Reset() {
 	*x = RegisterRequest{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[4]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -623,7 +736,7 @@ func (x *RegisterRequest) String() string {
 func (*RegisterRequest) ProtoMessage() {}
 
 func (x *RegisterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[4]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -636,7 +749,7 @@ func (x *RegisterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterRequest.ProtoReflect.Descriptor instead.
 func (*RegisterRequest) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{4}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *RegisterRequest) GetRunId() string {
@@ -710,7 +823,7 @@ type WorkerResources struct {
 
 func (x *WorkerResources) Reset() {
 	*x = WorkerResources{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[5]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -722,7 +835,7 @@ func (x *WorkerResources) String() string {
 func (*WorkerResources) ProtoMessage() {}
 
 func (x *WorkerResources) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[5]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -735,7 +848,7 @@ func (x *WorkerResources) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerResources.ProtoReflect.Descriptor instead.
 func (*WorkerResources) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{5}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *WorkerResources) GetCpuCores() uint32 {
@@ -801,7 +914,7 @@ type RegisterResponse struct {
 
 func (x *RegisterResponse) Reset() {
 	*x = RegisterResponse{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[6]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -813,7 +926,7 @@ func (x *RegisterResponse) String() string {
 func (*RegisterResponse) ProtoMessage() {}
 
 func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[6]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -826,7 +939,7 @@ func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterResponse.ProtoReflect.Descriptor instead.
 func (*RegisterResponse) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{6}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RegisterResponse) GetWorkerId() string {
@@ -947,7 +1060,7 @@ type RunBinding struct {
 
 func (x *RunBinding) Reset() {
 	*x = RunBinding{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[7]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -959,7 +1072,7 @@ func (x *RunBinding) String() string {
 func (*RunBinding) ProtoMessage() {}
 
 func (x *RunBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[7]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -972,7 +1085,7 @@ func (x *RunBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunBinding.ProtoReflect.Descriptor instead.
 func (*RunBinding) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{7}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RunBinding) GetRunId() string {
@@ -1080,7 +1193,7 @@ type SessionFrame struct {
 
 func (x *SessionFrame) Reset() {
 	*x = SessionFrame{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[8]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1092,7 +1205,7 @@ func (x *SessionFrame) String() string {
 func (*SessionFrame) ProtoMessage() {}
 
 func (x *SessionFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[8]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1105,7 +1218,7 @@ func (x *SessionFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionFrame.ProtoReflect.Descriptor instead.
 func (*SessionFrame) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{8}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SessionFrame) GetFrame() isSessionFrame_Frame {
@@ -1267,7 +1380,7 @@ type WorkerHeartbeat struct {
 
 func (x *WorkerHeartbeat) Reset() {
 	*x = WorkerHeartbeat{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[9]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1279,7 +1392,7 @@ func (x *WorkerHeartbeat) String() string {
 func (*WorkerHeartbeat) ProtoMessage() {}
 
 func (x *WorkerHeartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[9]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1292,7 +1405,7 @@ func (x *WorkerHeartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerHeartbeat.ProtoReflect.Descriptor instead.
 func (*WorkerHeartbeat) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{9}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *WorkerHeartbeat) GetMonoNano() int64 {
@@ -1387,7 +1500,7 @@ type HeartbeatAck struct {
 
 func (x *HeartbeatAck) Reset() {
 	*x = HeartbeatAck{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[10]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1399,7 +1512,7 @@ func (x *HeartbeatAck) String() string {
 func (*HeartbeatAck) ProtoMessage() {}
 
 func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[10]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1412,7 +1525,7 @@ func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatAck.ProtoReflect.Descriptor instead.
 func (*HeartbeatAck) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{10}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *HeartbeatAck) GetMonoNano() int64 {
@@ -1485,7 +1598,7 @@ type ScenarioCommand struct {
 
 func (x *ScenarioCommand) Reset() {
 	*x = ScenarioCommand{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[11]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1497,7 +1610,7 @@ func (x *ScenarioCommand) String() string {
 func (*ScenarioCommand) ProtoMessage() {}
 
 func (x *ScenarioCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[11]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1510,7 +1623,7 @@ func (x *ScenarioCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScenarioCommand.ProtoReflect.Descriptor instead.
 func (*ScenarioCommand) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{11}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ScenarioCommand) GetCommand() isScenarioCommand_Command {
@@ -1627,7 +1740,7 @@ type StartScenario struct {
 
 func (x *StartScenario) Reset() {
 	*x = StartScenario{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[12]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1639,7 +1752,7 @@ func (x *StartScenario) String() string {
 func (*StartScenario) ProtoMessage() {}
 
 func (x *StartScenario) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[12]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1652,7 +1765,7 @@ func (x *StartScenario) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartScenario.ProtoReflect.Descriptor instead.
 func (*StartScenario) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{12}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *StartScenario) GetScenarioIndex() uint32 {
@@ -1702,7 +1815,7 @@ type PauseScenario struct {
 
 func (x *PauseScenario) Reset() {
 	*x = PauseScenario{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[13]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1714,7 +1827,7 @@ func (x *PauseScenario) String() string {
 func (*PauseScenario) ProtoMessage() {}
 
 func (x *PauseScenario) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[13]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1727,7 +1840,7 @@ func (x *PauseScenario) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PauseScenario.ProtoReflect.Descriptor instead.
 func (*PauseScenario) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{13}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PauseScenario) GetReason() string {
@@ -1746,7 +1859,7 @@ type ResumeScenario struct {
 
 func (x *ResumeScenario) Reset() {
 	*x = ResumeScenario{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[14]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1758,7 +1871,7 @@ func (x *ResumeScenario) String() string {
 func (*ResumeScenario) ProtoMessage() {}
 
 func (x *ResumeScenario) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[14]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1771,7 +1884,7 @@ func (x *ResumeScenario) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeScenario.ProtoReflect.Descriptor instead.
 func (*ResumeScenario) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{14}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{15}
 }
 
 // AbortScenario stops load before the hard end.
@@ -1785,7 +1898,7 @@ type AbortScenario struct {
 
 func (x *AbortScenario) Reset() {
 	*x = AbortScenario{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[15]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1797,7 +1910,7 @@ func (x *AbortScenario) String() string {
 func (*AbortScenario) ProtoMessage() {}
 
 func (x *AbortScenario) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[15]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1810,7 +1923,7 @@ func (x *AbortScenario) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbortScenario.ProtoReflect.Descriptor instead.
 func (*AbortScenario) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{15}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AbortScenario) GetReason() string {
@@ -1837,7 +1950,7 @@ type ScenarioStatus struct {
 
 func (x *ScenarioStatus) Reset() {
 	*x = ScenarioStatus{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[16]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1849,7 +1962,7 @@ func (x *ScenarioStatus) String() string {
 func (*ScenarioStatus) ProtoMessage() {}
 
 func (x *ScenarioStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[16]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1862,7 +1975,7 @@ func (x *ScenarioStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScenarioStatus.ProtoReflect.Descriptor instead.
 func (*ScenarioStatus) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{16}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ScenarioStatus) GetScenarioIndex() uint32 {
@@ -1907,7 +2020,7 @@ type StopWorker struct {
 
 func (x *StopWorker) Reset() {
 	*x = StopWorker{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[17]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1919,7 +2032,7 @@ func (x *StopWorker) String() string {
 func (*StopWorker) ProtoMessage() {}
 
 func (x *StopWorker) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[17]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1932,7 +2045,7 @@ func (x *StopWorker) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopWorker.ProtoReflect.Descriptor instead.
 func (*StopWorker) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{17}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *StopWorker) GetReason() string {
@@ -1962,7 +2075,7 @@ type WorkerStopped struct {
 
 func (x *WorkerStopped) Reset() {
 	*x = WorkerStopped{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[18]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1974,7 +2087,7 @@ func (x *WorkerStopped) String() string {
 func (*WorkerStopped) ProtoMessage() {}
 
 func (x *WorkerStopped) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[18]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1987,7 +2100,7 @@ func (x *WorkerStopped) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerStopped.ProtoReflect.Descriptor instead.
 func (*WorkerStopped) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{18}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *WorkerStopped) GetReason() string {
@@ -2028,13 +2141,17 @@ type ProgressUpdate struct {
 	WindowNano int64 `protobuf:"varint,9,opt,name=window_nano,json=windowNano,proto3" json:"window_nano,omitempty"`
 	// The p95 latency of the last window's operations. Zero when it had none.
 	WindowP95Nano int64 `protobuf:"varint,10,opt,name=window_p95_nano,json=windowP95Nano,proto3" json:"window_p95_nano,omitempty"`
+	// The latency histogram of the last window's operations, so the
+	// controller can merge true fleet percentiles. Unset from older workers
+	// and when the window had no operations.
+	WindowLatency *LatencyBuckets `protobuf:"bytes,11,opt,name=window_latency,json=windowLatency,proto3" json:"window_latency,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProgressUpdate) Reset() {
 	*x = ProgressUpdate{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[19]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2046,7 +2163,7 @@ func (x *ProgressUpdate) String() string {
 func (*ProgressUpdate) ProtoMessage() {}
 
 func (x *ProgressUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[19]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2059,7 +2176,7 @@ func (x *ProgressUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProgressUpdate.ProtoReflect.Descriptor instead.
 func (*ProgressUpdate) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{19}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ProgressUpdate) GetScheduledOps() uint64 {
@@ -2132,6 +2249,13 @@ func (x *ProgressUpdate) GetWindowP95Nano() int64 {
 	return 0
 }
 
+func (x *ProgressUpdate) GetWindowLatency() *LatencyBuckets {
+	if x != nil {
+		return x.WindowLatency
+	}
+	return nil
+}
+
 // UploadEvidenceRequest carries one worker's evidence bundle.
 type UploadEvidenceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2157,7 +2281,7 @@ type UploadEvidenceRequest struct {
 
 func (x *UploadEvidenceRequest) Reset() {
 	*x = UploadEvidenceRequest{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[20]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2169,7 +2293,7 @@ func (x *UploadEvidenceRequest) String() string {
 func (*UploadEvidenceRequest) ProtoMessage() {}
 
 func (x *UploadEvidenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[20]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2182,7 +2306,7 @@ func (x *UploadEvidenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadEvidenceRequest.ProtoReflect.Descriptor instead.
 func (*UploadEvidenceRequest) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{20}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *UploadEvidenceRequest) GetRunId() string {
@@ -2274,7 +2398,7 @@ type UploadEvidenceResponse struct {
 
 func (x *UploadEvidenceResponse) Reset() {
 	*x = UploadEvidenceResponse{}
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[21]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2286,7 +2410,7 @@ func (x *UploadEvidenceResponse) String() string {
 func (*UploadEvidenceResponse) ProtoMessage() {}
 
 func (x *UploadEvidenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_contracts_worker_v0_worker_proto_msgTypes[21]
+	mi := &file_contracts_worker_v0_worker_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2299,7 +2423,7 @@ func (x *UploadEvidenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadEvidenceResponse.ProtoReflect.Descriptor instead.
 func (*UploadEvidenceResponse) Descriptor() ([]byte, []int) {
-	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{21}
+	return file_contracts_worker_v0_worker_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *UploadEvidenceResponse) GetAccepted() bool {
@@ -2343,7 +2467,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\texit_code\x18\n" +
 	" \x01(\x05R\bexitCode\x125\n" +
 	"\x05fleet\x18\v \x01(\v2\x1f.typhon.worker.v0.FleetProgressR\x05fleet\x12%\n" +
-	"\x0eslots_prepared\x18\f \x01(\rR\rslotsPrepared\"\xe1\x02\n" +
+	"\x0eslots_prepared\x18\f \x01(\rR\rslotsPrepared\"\x8b\x04\n" +
 	"\rFleetProgress\x12\x1a\n" +
 	"\brequests\x18\x01 \x01(\x04R\brequests\x12\x16\n" +
 	"\x06errors\x18\x02 \x01(\x04R\x06errors\x12.\n" +
@@ -2356,7 +2480,15 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x06missed\x18\b \x01(\x04R\x06missed\x12+\n" +
 	"\x11reporting_workers\x18\t \x01(\rR\x10reportingWorkers\x12*\n" +
 	"\x11updated_unix_nano\x18\n" +
-	" \x01(\x03R\x0fupdatedUnixNano\"\xc2\x05\n" +
+	" \x01(\x03R\x0fupdatedUnixNano\x12\x19\n" +
+	"\bp50_nano\x18\v \x01(\x03R\ap50Nano\x12\x19\n" +
+	"\bp95_nano\x18\f \x01(\x03R\ap95Nano\x12\x19\n" +
+	"\bp99_nano\x18\r \x01(\x03R\ap99Nano\x12.\n" +
+	"\x13latency_window_nano\x18\x0e \x01(\x03R\x11latencyWindowNano\x12'\n" +
+	"\x0flatency_samples\x18\x0f \x01(\x04R\x0elatencySamples\"K\n" +
+	"\x0eLatencyBuckets\x12!\n" +
+	"\findex_deltas\x18\x01 \x03(\rR\vindexDeltas\x12\x16\n" +
+	"\x06counts\x18\x02 \x03(\x04R\x06counts\"\xc2\x05\n" +
 	"\fWorkerStatus\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x12\n" +
 	"\x04slot\x18\x02 \x01(\x05R\x04slot\x12%\n" +
@@ -2478,7 +2610,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"grace_nano\x18\x02 \x01(\x03R\tgraceNano\"_\n" +
 	"\rWorkerStopped\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x126\n" +
-	"\x17partial_manifest_digest\x18\x02 \x01(\fR\x15partialManifestDigest\"\xc6\x02\n" +
+	"\x17partial_manifest_digest\x18\x02 \x01(\fR\x15partialManifestDigest\"\x8f\x03\n" +
 	"\x0eProgressUpdate\x12#\n" +
 	"\rscheduled_ops\x18\x01 \x01(\x04R\fscheduledOps\x12#\n" +
 	"\rcompleted_ops\x18\x02 \x01(\x04R\fcompletedOps\x12\x16\n" +
@@ -2492,7 +2624,8 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\vwindow_nano\x18\t \x01(\x03R\n" +
 	"windowNano\x12&\n" +
 	"\x0fwindow_p95_nano\x18\n" +
-	" \x01(\x03R\rwindowP95Nano\"\xea\x01\n" +
+	" \x01(\x03R\rwindowP95Nano\x12G\n" +
+	"\x0ewindow_latency\x18\v \x01(\v2 .typhon.worker.v0.LatencyBucketsR\rwindowLatency\"\xea\x01\n" +
 	"\x15UploadEvidenceRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12'\n" +
@@ -2524,64 +2657,66 @@ func file_contracts_worker_v0_worker_proto_rawDescGZIP() []byte {
 	return file_contracts_worker_v0_worker_proto_rawDescData
 }
 
-var file_contracts_worker_v0_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_contracts_worker_v0_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_contracts_worker_v0_worker_proto_goTypes = []any{
 	(*WatchRequest)(nil),           // 0: typhon.worker.v0.WatchRequest
 	(*RunStatus)(nil),              // 1: typhon.worker.v0.RunStatus
 	(*FleetProgress)(nil),          // 2: typhon.worker.v0.FleetProgress
-	(*WorkerStatus)(nil),           // 3: typhon.worker.v0.WorkerStatus
-	(*RegisterRequest)(nil),        // 4: typhon.worker.v0.RegisterRequest
-	(*WorkerResources)(nil),        // 5: typhon.worker.v0.WorkerResources
-	(*RegisterResponse)(nil),       // 6: typhon.worker.v0.RegisterResponse
-	(*RunBinding)(nil),             // 7: typhon.worker.v0.RunBinding
-	(*SessionFrame)(nil),           // 8: typhon.worker.v0.SessionFrame
-	(*WorkerHeartbeat)(nil),        // 9: typhon.worker.v0.WorkerHeartbeat
-	(*HeartbeatAck)(nil),           // 10: typhon.worker.v0.HeartbeatAck
-	(*ScenarioCommand)(nil),        // 11: typhon.worker.v0.ScenarioCommand
-	(*StartScenario)(nil),          // 12: typhon.worker.v0.StartScenario
-	(*PauseScenario)(nil),          // 13: typhon.worker.v0.PauseScenario
-	(*ResumeScenario)(nil),         // 14: typhon.worker.v0.ResumeScenario
-	(*AbortScenario)(nil),          // 15: typhon.worker.v0.AbortScenario
-	(*ScenarioStatus)(nil),         // 16: typhon.worker.v0.ScenarioStatus
-	(*StopWorker)(nil),             // 17: typhon.worker.v0.StopWorker
-	(*WorkerStopped)(nil),          // 18: typhon.worker.v0.WorkerStopped
-	(*ProgressUpdate)(nil),         // 19: typhon.worker.v0.ProgressUpdate
-	(*UploadEvidenceRequest)(nil),  // 20: typhon.worker.v0.UploadEvidenceRequest
-	(*UploadEvidenceResponse)(nil), // 21: typhon.worker.v0.UploadEvidenceResponse
+	(*LatencyBuckets)(nil),         // 3: typhon.worker.v0.LatencyBuckets
+	(*WorkerStatus)(nil),           // 4: typhon.worker.v0.WorkerStatus
+	(*RegisterRequest)(nil),        // 5: typhon.worker.v0.RegisterRequest
+	(*WorkerResources)(nil),        // 6: typhon.worker.v0.WorkerResources
+	(*RegisterResponse)(nil),       // 7: typhon.worker.v0.RegisterResponse
+	(*RunBinding)(nil),             // 8: typhon.worker.v0.RunBinding
+	(*SessionFrame)(nil),           // 9: typhon.worker.v0.SessionFrame
+	(*WorkerHeartbeat)(nil),        // 10: typhon.worker.v0.WorkerHeartbeat
+	(*HeartbeatAck)(nil),           // 11: typhon.worker.v0.HeartbeatAck
+	(*ScenarioCommand)(nil),        // 12: typhon.worker.v0.ScenarioCommand
+	(*StartScenario)(nil),          // 13: typhon.worker.v0.StartScenario
+	(*PauseScenario)(nil),          // 14: typhon.worker.v0.PauseScenario
+	(*ResumeScenario)(nil),         // 15: typhon.worker.v0.ResumeScenario
+	(*AbortScenario)(nil),          // 16: typhon.worker.v0.AbortScenario
+	(*ScenarioStatus)(nil),         // 17: typhon.worker.v0.ScenarioStatus
+	(*StopWorker)(nil),             // 18: typhon.worker.v0.StopWorker
+	(*WorkerStopped)(nil),          // 19: typhon.worker.v0.WorkerStopped
+	(*ProgressUpdate)(nil),         // 20: typhon.worker.v0.ProgressUpdate
+	(*UploadEvidenceRequest)(nil),  // 21: typhon.worker.v0.UploadEvidenceRequest
+	(*UploadEvidenceResponse)(nil), // 22: typhon.worker.v0.UploadEvidenceResponse
 }
 var file_contracts_worker_v0_worker_proto_depIdxs = []int32{
-	3,  // 0: typhon.worker.v0.RunStatus.workers:type_name -> typhon.worker.v0.WorkerStatus
+	4,  // 0: typhon.worker.v0.RunStatus.workers:type_name -> typhon.worker.v0.WorkerStatus
 	2,  // 1: typhon.worker.v0.RunStatus.fleet:type_name -> typhon.worker.v0.FleetProgress
-	19, // 2: typhon.worker.v0.WorkerStatus.progress:type_name -> typhon.worker.v0.ProgressUpdate
-	5,  // 3: typhon.worker.v0.RegisterRequest.resources:type_name -> typhon.worker.v0.WorkerResources
-	7,  // 4: typhon.worker.v0.RegisterResponse.binding:type_name -> typhon.worker.v0.RunBinding
-	9,  // 5: typhon.worker.v0.SessionFrame.heartbeat:type_name -> typhon.worker.v0.WorkerHeartbeat
-	10, // 6: typhon.worker.v0.SessionFrame.heartbeat_ack:type_name -> typhon.worker.v0.HeartbeatAck
-	11, // 7: typhon.worker.v0.SessionFrame.scenario_command:type_name -> typhon.worker.v0.ScenarioCommand
-	16, // 8: typhon.worker.v0.SessionFrame.scenario_status:type_name -> typhon.worker.v0.ScenarioStatus
-	17, // 9: typhon.worker.v0.SessionFrame.stop:type_name -> typhon.worker.v0.StopWorker
-	18, // 10: typhon.worker.v0.SessionFrame.stopped:type_name -> typhon.worker.v0.WorkerStopped
-	19, // 11: typhon.worker.v0.SessionFrame.progress:type_name -> typhon.worker.v0.ProgressUpdate
-	19, // 12: typhon.worker.v0.WorkerHeartbeat.progress:type_name -> typhon.worker.v0.ProgressUpdate
-	12, // 13: typhon.worker.v0.HeartbeatAck.start:type_name -> typhon.worker.v0.StartScenario
-	12, // 14: typhon.worker.v0.ScenarioCommand.start:type_name -> typhon.worker.v0.StartScenario
-	13, // 15: typhon.worker.v0.ScenarioCommand.pause:type_name -> typhon.worker.v0.PauseScenario
-	14, // 16: typhon.worker.v0.ScenarioCommand.resume:type_name -> typhon.worker.v0.ResumeScenario
-	15, // 17: typhon.worker.v0.ScenarioCommand.abort:type_name -> typhon.worker.v0.AbortScenario
-	7,  // 18: typhon.worker.v0.StartScenario.binding:type_name -> typhon.worker.v0.RunBinding
-	4,  // 19: typhon.worker.v0.WorkerControl.Register:input_type -> typhon.worker.v0.RegisterRequest
-	8,  // 20: typhon.worker.v0.WorkerControl.Session:input_type -> typhon.worker.v0.SessionFrame
-	20, // 21: typhon.worker.v0.WorkerControl.UploadEvidence:input_type -> typhon.worker.v0.UploadEvidenceRequest
-	0,  // 22: typhon.worker.v0.WorkerControl.Watch:input_type -> typhon.worker.v0.WatchRequest
-	6,  // 23: typhon.worker.v0.WorkerControl.Register:output_type -> typhon.worker.v0.RegisterResponse
-	8,  // 24: typhon.worker.v0.WorkerControl.Session:output_type -> typhon.worker.v0.SessionFrame
-	21, // 25: typhon.worker.v0.WorkerControl.UploadEvidence:output_type -> typhon.worker.v0.UploadEvidenceResponse
-	1,  // 26: typhon.worker.v0.WorkerControl.Watch:output_type -> typhon.worker.v0.RunStatus
-	23, // [23:27] is the sub-list for method output_type
-	19, // [19:23] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	20, // 2: typhon.worker.v0.WorkerStatus.progress:type_name -> typhon.worker.v0.ProgressUpdate
+	6,  // 3: typhon.worker.v0.RegisterRequest.resources:type_name -> typhon.worker.v0.WorkerResources
+	8,  // 4: typhon.worker.v0.RegisterResponse.binding:type_name -> typhon.worker.v0.RunBinding
+	10, // 5: typhon.worker.v0.SessionFrame.heartbeat:type_name -> typhon.worker.v0.WorkerHeartbeat
+	11, // 6: typhon.worker.v0.SessionFrame.heartbeat_ack:type_name -> typhon.worker.v0.HeartbeatAck
+	12, // 7: typhon.worker.v0.SessionFrame.scenario_command:type_name -> typhon.worker.v0.ScenarioCommand
+	17, // 8: typhon.worker.v0.SessionFrame.scenario_status:type_name -> typhon.worker.v0.ScenarioStatus
+	18, // 9: typhon.worker.v0.SessionFrame.stop:type_name -> typhon.worker.v0.StopWorker
+	19, // 10: typhon.worker.v0.SessionFrame.stopped:type_name -> typhon.worker.v0.WorkerStopped
+	20, // 11: typhon.worker.v0.SessionFrame.progress:type_name -> typhon.worker.v0.ProgressUpdate
+	20, // 12: typhon.worker.v0.WorkerHeartbeat.progress:type_name -> typhon.worker.v0.ProgressUpdate
+	13, // 13: typhon.worker.v0.HeartbeatAck.start:type_name -> typhon.worker.v0.StartScenario
+	13, // 14: typhon.worker.v0.ScenarioCommand.start:type_name -> typhon.worker.v0.StartScenario
+	14, // 15: typhon.worker.v0.ScenarioCommand.pause:type_name -> typhon.worker.v0.PauseScenario
+	15, // 16: typhon.worker.v0.ScenarioCommand.resume:type_name -> typhon.worker.v0.ResumeScenario
+	16, // 17: typhon.worker.v0.ScenarioCommand.abort:type_name -> typhon.worker.v0.AbortScenario
+	8,  // 18: typhon.worker.v0.StartScenario.binding:type_name -> typhon.worker.v0.RunBinding
+	3,  // 19: typhon.worker.v0.ProgressUpdate.window_latency:type_name -> typhon.worker.v0.LatencyBuckets
+	5,  // 20: typhon.worker.v0.WorkerControl.Register:input_type -> typhon.worker.v0.RegisterRequest
+	9,  // 21: typhon.worker.v0.WorkerControl.Session:input_type -> typhon.worker.v0.SessionFrame
+	21, // 22: typhon.worker.v0.WorkerControl.UploadEvidence:input_type -> typhon.worker.v0.UploadEvidenceRequest
+	0,  // 23: typhon.worker.v0.WorkerControl.Watch:input_type -> typhon.worker.v0.WatchRequest
+	7,  // 24: typhon.worker.v0.WorkerControl.Register:output_type -> typhon.worker.v0.RegisterResponse
+	9,  // 25: typhon.worker.v0.WorkerControl.Session:output_type -> typhon.worker.v0.SessionFrame
+	22, // 26: typhon.worker.v0.WorkerControl.UploadEvidence:output_type -> typhon.worker.v0.UploadEvidenceResponse
+	1,  // 27: typhon.worker.v0.WorkerControl.Watch:output_type -> typhon.worker.v0.RunStatus
+	24, // [24:28] is the sub-list for method output_type
+	20, // [20:24] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_contracts_worker_v0_worker_proto_init() }
@@ -2589,7 +2724,7 @@ func file_contracts_worker_v0_worker_proto_init() {
 	if File_contracts_worker_v0_worker_proto != nil {
 		return
 	}
-	file_contracts_worker_v0_worker_proto_msgTypes[8].OneofWrappers = []any{
+	file_contracts_worker_v0_worker_proto_msgTypes[9].OneofWrappers = []any{
 		(*SessionFrame_Heartbeat)(nil),
 		(*SessionFrame_HeartbeatAck)(nil),
 		(*SessionFrame_ScenarioCommand)(nil),
@@ -2598,13 +2733,13 @@ func file_contracts_worker_v0_worker_proto_init() {
 		(*SessionFrame_Stopped)(nil),
 		(*SessionFrame_Progress)(nil),
 	}
-	file_contracts_worker_v0_worker_proto_msgTypes[11].OneofWrappers = []any{
+	file_contracts_worker_v0_worker_proto_msgTypes[12].OneofWrappers = []any{
 		(*ScenarioCommand_Start)(nil),
 		(*ScenarioCommand_Pause)(nil),
 		(*ScenarioCommand_Resume)(nil),
 		(*ScenarioCommand_Abort)(nil),
 	}
-	file_contracts_worker_v0_worker_proto_msgTypes[20].OneofWrappers = []any{
+	file_contracts_worker_v0_worker_proto_msgTypes[21].OneofWrappers = []any{
 		(*UploadEvidenceRequest_BundleBytes)(nil),
 		(*UploadEvidenceRequest_BundleUri)(nil),
 	}
@@ -2614,7 +2749,7 @@ func file_contracts_worker_v0_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_contracts_worker_v0_worker_proto_rawDesc), len(file_contracts_worker_v0_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   22,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
