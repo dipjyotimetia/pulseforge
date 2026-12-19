@@ -79,7 +79,11 @@ func (r *runner) startStatus() (stop func()) {
 // snapshot cuts the interval from the last snapshot to now.
 func (r *runner) snapshot(now int64) {
 	snap := r.rec.SnapshotWith(r.lastSnap, now, r.sampleGauges())
-	r.intervals = append(r.intervals, snap)
-	r.partial.add(snap)
+	// A snapshot streamed to the partial directory is read back from
+	// there into the bundle; only those that could not be saved stay in
+	// memory, so a long run does not hold every interval.
+	if !r.partial.add(snap) {
+		r.intervals = append(r.intervals, snap)
+	}
 	r.lastSnap = now
 }

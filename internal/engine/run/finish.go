@@ -77,7 +77,7 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	r.partial.done()
 	writeSummaryJSON(cfg.OutDir, cfg.Status)
 	return Summary{
-		RunID:       cfg.RunID,
+		RunID: cfg.RunID,
 		// Dense copies, so not the per-step phase series (seven a step):
 		// the summary and history never read them, and the bundle has them.
 		Histograms:  rec.HistogramsOf(summarySeries),
@@ -221,6 +221,7 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) (bundle.Files
 		Plan:          cfg.Plan,
 		StartUnixNano: r.wallStart.UnixNano(),
 		EndUnixNano:   endUnix,
+		IntervalFiles: r.partial.files(),
 		Intervals:     r.intervals,
 		RunInfo: map[string]any{
 			"exit_code":          report.ExitCode,
@@ -242,9 +243,9 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) (bundle.Files
 			"journeys_interrupted": r.interrupted.Load(),
 			"typhon_version":       cfg.Observe.Version,
 		},
-		WorkerIDs:  []string{"local"},
-		Counters:   rec.Counters(),
-		Encoded:    encoded,
+		WorkerIDs: []string{"local"},
+		Counters:  rec.Counters(),
+		Encoded:   encoded,
 		Journeys: &evidencev0.JourneyOutcomes{
 			JourneysStarted:     r.started.Load(),
 			JourneysCompleted:   r.done.Load(),

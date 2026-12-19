@@ -49,20 +49,39 @@ func newPartialWriter(out string, warn io.Writer) *partialWriter {
 }
 
 // add writes one snapshot as intervals/NNN.pb, through a temporary file
-// and a rename so a crash mid-write leaves no torn file.
-func (p *partialWriter) add(snap *evidencev0.IntervalSnapshot) {
+// and a rename so a crash mid-write leaves no torn file. It reports
+// whether the snapshot is on disk: the run keeps only the ones that are
+// not in memory, and builds the bundle from the files.
+func (p *partialWriter) add(snap *evidencev0.IntervalSnapshot) bool {
 	if p == nil || p.failed {
-		return
+		return false
 	}
 	err := p.write(snap)
 	if err != nil {
 		p.failed = true
 		if p.warn != nil {
-			fmt.Fprintf(p.warn, "warning: interval snapshots are not being saved during the run (%v); they are still written to the evidence when it ends\n", err)
+			fmt.Fprintf(p.warn, "warning: interval snapshots are not being saved during the run (%v); they are kept in memory and written to the evidence when it ends\n", err)
 		}
-		return
+		return false
 	}
 	p.n++
+	return true
+}
+
+// files are the snapshot files written so far, oldest first.
+func (p *partialWriter) files() []string {
+	if p == nil {
+		return nil
+	}
+	out := make([]string, p.n)
+	for i := range out {
+		out[i] = p.path(i)
+	}
+	return out
+}
+
+func (p *partialWriter) path(i int) string {
+	return filepath.Join(p.dir, "intervals", fmt.Sprintf("%03d.pb", i))
 }
 
 func (p *partialWriter) write(snap *evidencev0.IntervalSnapshot) error {
@@ -74,7 +93,7 @@ func (p *partialWriter) write(snap *evidencev0.IntervalSnapshot) error {
 	if err != nil {
 		return err
 	}
-	name := filepath.Join(dir, fmt.Sprintf("%03d.pb", p.n))
+	name := p.path(p.n)
 	tmp := name + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
