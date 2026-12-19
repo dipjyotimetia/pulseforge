@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
@@ -18,8 +17,7 @@ func TestPeakGaugeTakesMaxWhenMerging(t *testing.T) {
 	for i := range 6 {
 		ivs = append(ivs, Interval{
 			Start: start.Add(time.Duration(i) * time.Second), End: start.Add(time.Duration(i+1) * time.Second),
-			Counters:   map[string]uint64{"in_flight": 2, iev.InFlightPeak: uint64(10 * (i%3 + 1)), "ops.total": 1},
-			Histograms: map[string]*hdr.Histogram{},
+			Counters: map[string]uint64{"in_flight": 2, iev.InFlightPeak: uint64(10 * (i%3 + 1)), "ops.total": 1},
 		})
 	}
 	ivs[1].Counters[iev.InFlightPeak] = 90

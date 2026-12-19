@@ -42,3 +42,20 @@ func PackedToProto(seriesKey string, p *hdr.PackedHistogram) (*evidencev0.Histog
 	}
 	return &evidencev0.Histogram{Config: DefaultConfig(), HdrCompressed: b, SeriesKey: seriesKey}, nil
 }
+
+// DecompressPacked decodes an HDR V2 payload into a sparse histogram, with
+// the checks Decompress makes. Its counts, and so every statistic read from
+// it, equal the dense decode's.
+func DecompressPacked(data []byte) (*hdr.PackedHistogram, error) {
+	if lo, hi, sig, ok := peekGeometry(data); ok && !defaultGeometry(lo, hi, sig) {
+		return nil, geometryError(lo, hi, sig)
+	}
+	p, err := hdr.DecodePacked(data)
+	if err != nil {
+		return nil, err
+	}
+	if !defaultGeometry(p.LowestTrackableValue(), p.HighestTrackableValue(), p.SignificantFigures()) {
+		return nil, geometryError(p.LowestTrackableValue(), p.HighestTrackableValue(), p.SignificantFigures())
+	}
+	return p, nil
+}

@@ -45,6 +45,9 @@ func phaseBreakdown(ev *Evidence, steps []stepStat) phases.Breakdown {
 	for _, s := range steps {
 		n.Steps = append(n.Steps, [2]string{s.scenario, s.step})
 	}
+	if len(ev.Phases) > 0 {
+		return phases.Collect(ev.Phases, n)
+	}
 	return phases.Collect(ev.Histograms, n)
 }
 

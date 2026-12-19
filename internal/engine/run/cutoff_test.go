@@ -145,7 +145,7 @@ func TestLongJourneyOpsRecordedLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ivs, err := iev.ReadIntervals(filepath.Join(sum.BundleDir, "intervals"))
+	ivs, err := iev.ReadIntervals(filepath.Join(sum.BundleDir, "intervals"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

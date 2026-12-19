@@ -63,7 +63,7 @@ func TestRunStreamsIntervalsWhileRunning(t *testing.T) {
 	// The bundle's intervals were read back from the streamed files (the
 	// run keeps none in memory): all of them, in order, summing to the
 	// totals.
-	ivs, err := iev.ReadIntervals(filepath.Join(out, "intervals"))
+	ivs, err := iev.ReadIntervals(filepath.Join(out, "intervals"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestPartialWriteFailureKeepsIntervalsInMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ivs, err := iev.ReadIntervals(filepath.Join(out, "intervals"))
+	ivs, err := iev.ReadIntervals(filepath.Join(out, "intervals"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

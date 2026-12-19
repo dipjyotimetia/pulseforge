@@ -30,7 +30,7 @@ func timeCharts(ev *Evidence, tl *timeline, cs *chartSet, steps []stepStat, all 
 		}})})
 	if all != nil {
 		ss := seriesOf(steps)
-		overall := func(b bucket) *hdr.Histogram { return mergeSteps(b.hists, ss) }
+		overall := tl.overall(ss)
 		// With one step, "all requests" is that step: draw its objectives.
 		var refs []refLine
 		if len(steps) == 1 {
@@ -174,7 +174,7 @@ func loadStack(ev *Evidence, tl *timeline, cs *chartSet, steps []stepStat) ([]ch
 		return nil, "Concurrency (in-flight journeys and VUs) is not in this evidence; engines from this version record it."
 	}
 	ss := seriesOf(steps)
-	overall := func(b bucket) *hdr.Histogram { return mergeSteps(b.hists, ss) }
+	overall := tl.overall(ss)
 	rows := []struct {
 		id, title string
 		kind      yKind

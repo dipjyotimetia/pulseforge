@@ -55,3 +55,39 @@ func TestPackedEncodesLikeDense(t *testing.T) {
 		}
 	}
 }
+
+// A payload decoded sparse reads the same statistics as decoded dense, so
+// the report and summary.json may hold either.
+func TestDecompressPackedReadsLikeDense(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	for _, n := range []int{1, 5, 1000, 50_000} {
+		d := NewLatencyHistogram()
+		for range n {
+			_ = d.RecordValue(LowestTrackableNano + int64(rng.ExpFloat64()*3e6))
+		}
+		raw, err := Compress(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dd, err := Decompress(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := DecompressPacked(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []float64{0, 1, 50, 90, 95, 99, 99.9, 100} {
+			if a, b := dd.ValueAtPercentile(q), p.ValueAtPercentile(q); a != b {
+				t.Fatalf("n=%d p%v: dense %d, packed %d", n, q, a, b)
+			}
+		}
+		if dd.TotalCount() != p.TotalCount() || dd.Max() != p.Max() || dd.Min() != p.Min() || dd.Mean() != p.Mean() {
+			t.Fatalf("n=%d: count/min/max/mean differ: dense %d %d %d %v, packed %d %d %d %v", n,
+				dd.TotalCount(), dd.Min(), dd.Max(), dd.Mean(), p.TotalCount(), p.Min(), p.Max(), p.Mean())
+		}
+	}
+	if _, err := DecompressPacked([]byte("junk")); err == nil {
+		t.Error("junk payload decoded")
+	}
+}

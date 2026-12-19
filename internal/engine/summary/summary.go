@@ -208,6 +208,10 @@ type Input struct {
 	SendWindow, Drain time.Duration
 	Counters          map[string]uint64
 	Histograms        map[string]*hdr.Histogram
+	// Phases are the phase_nano:* series, sparse; FromEvidenceDir puts
+	// them here rather than in Histograms (seven or more per step, too
+	// many to hold dense on a run of many steps).
+	Phases map[string]*hdr.PackedHistogram
 	// Precomputed digests for series without a histogram (latency.json).
 	Digests    map[string]Metric
 	Objectives []evidencev0.ObjectiveRecord
@@ -262,6 +266,11 @@ func Build(in Input) *Summary {
 		}
 		s.Metrics[k] = digest(h)
 	}
+	for k, h := range in.Phases {
+		if h != nil {
+			s.Metrics[k] = digest(h)
+		}
+	}
 	// Requests that failed before producing timing samples still count.
 	for key := range CounterMetrics(in.Counters) {
 		if m := s.Metrics[key]; m.Count == 0 {
@@ -292,7 +301,11 @@ func Build(in Input) *Summary {
 	s.Scenarios = scenarios(in.Counters, in.Histograms, secs)
 	s.Checks = checks(in.Counters)
 	s.Data = data(in.Counters, secs)
-	s.Phases = phaseDigest(in.Histograms, scenarioNames(s))
+	if len(in.Phases) > 0 {
+		s.Phases = phaseDigest(in.Phases, scenarioNames(s))
+	} else {
+		s.Phases = phaseDigest(in.Histograms, scenarioNames(s))
+	}
 	s.SLOs = slo.Evaluate(in.Objectives, slo.Source{Counters: in.Counters, Histograms: in.Histograms}, in.Intervals)
 	return s
 }
@@ -371,7 +384,7 @@ func data(c map[string]uint64, secs float64) *Data {
 
 // phaseDigest reads the phase_nano:<phase> and
 // phase_nano:<phase>:<scenario>.<step> histograms.
-func phaseDigest(hists map[string]*hdr.Histogram, scenarios []string) *Phases {
+func phaseDigest[H phases.Hist](hists map[string]H, scenarios []string) *Phases {
 	b := phases.Collect(hists, phases.Names{Scenarios: scenarios})
 	if b.Empty() {
 		return nil
@@ -473,7 +486,7 @@ func checks(c map[string]uint64) []Check {
 	return out
 }
 
-func digest(h *hdr.Histogram) Metric {
+func digest(h phases.Hist) Metric {
 	if h.TotalCount() == 0 {
 		return Metric{}
 	}
@@ -533,7 +546,7 @@ func Read(path string) (*Summary, error) {
 // FromEvidenceDir builds the summary of a single-run bundle or a merged
 // fleet directory.
 func FromEvidenceDir(dir string) (*Summary, error) {
-	in := Input{Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{}}
+	in := Input{Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{}, Phases: map[string]*hdr.PackedHistogram{}}
 	if err := readMetadata(dir, &in); err != nil {
 		return nil, err
 	}
@@ -570,18 +583,26 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		if err := proto.Unmarshal(raw, &msg); err != nil {
 			return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
 		}
-		h, err := iev.Decompress(msg.GetHdrCompressed())
-		if err != nil {
-			return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
-		}
 		// The series key inside the file is authoritative: a file name
 		// cannot hold every key (phase_nano:<phase>:<scenario>.<step>).
 		if k := msg.GetSeriesKey(); k != "" {
 			name = k
 		}
+		if strings.HasPrefix(name, phases.Prefix) {
+			p, err := iev.DecompressPacked(msg.GetHdrCompressed())
+			if err != nil {
+				return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
+			}
+			in.Phases[name] = p
+			continue
+		}
+		h, err := iev.Decompress(msg.GetHdrCompressed())
+		if err != nil {
+			return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
+		}
 		in.Histograms[name] = h
 	}
-	if len(in.Histograms) == 0 {
+	if len(in.Histograms) == 0 && len(in.Phases) == 0 {
 		if d, err := latencyJSON(filepath.Join(dir, "latency.json")); err != nil {
 			return nil, err
 		} else {
@@ -591,7 +612,7 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 
 	// The time series is only read for SLO burn rates.
 	if hasSLO(in.Objectives) {
-		ivs, err := iev.ReadIntervals(filepath.Join(dir, "intervals"))
+		ivs, err := iev.ReadIntervals(filepath.Join(dir, "intervals"), slo.IntervalSeries(in.Objectives))
 		if err != nil {
 			return nil, err
 		}

@@ -411,7 +411,7 @@ func kpis(ev *Evidence, tl *timeline, all *hdr.Histogram, steps []stepStat, apde
 		}
 	}
 	out = append(out, kpi{Label: "Error rate", Value: pctOrDash(failed, total), Note: fmtCount(failed) + " of " + fmtCount(total), Class: errClass(failed, total), Spark: sparkline(errPct, "error rate")})
-	overall := func(b bucket) *hdr.Histogram { return mergeSteps(b.hists, seriesOf(steps)) }
+	overall := tl.overall(seriesOf(steps))
 	for _, p := range []float64{50, 95, 99} {
 		name := "p" + strconv.FormatFloat(p, 'f', -1, 64)
 		out = append(out, kpi{Label: name + " latency", Value: pctl(all, p), Note: "all requests", Spark: sparkline(tl.pct(overall, p), name+" latency")})
