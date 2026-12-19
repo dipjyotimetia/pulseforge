@@ -215,6 +215,7 @@ func (a *Adapter) dialContext(ctx context.Context, network, addr string) (net.Co
 		d := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 		if la := pol.local.pick(ip); la != nil {
 			d.LocalAddr = la
+			d.Control = bindNoPort
 		}
 		c, err := d.DialContext(ctx, netw, net.JoinHostPort(ip.String(), port))
 		if err == nil {
