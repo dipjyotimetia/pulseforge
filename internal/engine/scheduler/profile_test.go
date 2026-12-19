@@ -219,3 +219,24 @@ func TestArrivalsBeyondCountsTheCut(t *testing.T) {
 		}
 	}
 }
+
+func TestParseVUsIterations(t *testing.T) {
+	v, ok, err := ParseVUs("vus:3,iterations=5")
+	if !ok || err != nil || v.Iterations != 5 || v.Users != 3 {
+		t.Fatalf("vus = %+v %v %v", v, ok, err)
+	}
+	if v, _, err := ParseVUs("vus:3,think=1s,rampUp=2s,iterations=7"); err != nil || v.Iterations != 7 || len(v.Stages) != 1 {
+		t.Fatalf("with options: %+v %v", v, err)
+	}
+	if v, _, err := ParseVUs("vus:3"); err != nil || v.Iterations != 0 {
+		t.Fatalf("no cap: %+v %v", v, err)
+	}
+	for _, bad := range []string{"vus:3,iterations=0", "vus:3,iterations=-1", "vus:3,iterations=x", "vus:3,iterations=", "vustages:0,1s:2,iterations=3"} {
+		if _, _, err := ParseVUs(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+	if err := ValidateWorkload("vus:3,iterations=5,gracefulStop=1s"); err != nil {
+		t.Fatalf("with gracefulStop: %v", err)
+	}
+}

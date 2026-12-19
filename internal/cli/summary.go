@@ -49,6 +49,9 @@ func writeHuman(w io.Writer, s run.Summary) {
 	if c["missed"] > 0 || c["arrivals.truncated"] > 0 {
 		fmt.Fprintf(w, "arrivals     %d scheduled, %d missed, %d never scheduled (budget)\n", c["scheduled"], c["missed"], c["arrivals.truncated"])
 	}
+	if planned := c["vu_iterations_planned"]; planned > 0 {
+		fmt.Fprintf(w, "iterations   %d of %d planned (%d not run before the run ended)\n", c["vu_iterations"], planned, c["vu_iterations_not_run"])
+	}
 	if v := c["arrivals.beyond_end"]; v > 0 {
 		fmt.Fprintf(w, "profile      cut short by the run's end: %d designed arrivals never scheduled\n", v)
 	}

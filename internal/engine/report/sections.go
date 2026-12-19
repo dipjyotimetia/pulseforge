@@ -584,6 +584,13 @@ func arrivalRows(c map[string]uint64) []barRow {
 	if v := c["vu_iterations"]; v > 0 {
 		out = append(out, barRow{Name: "Closed-loop iterations", Count: fmtCount(v), Plain: true})
 	}
+	if v := c["vu_iterations_planned"]; v > 0 {
+		out = append(out, barRow{Name: "Closed-loop iterations planned", Count: fmtCount(v), Plain: true})
+	}
+	// Not a share of scheduled arrivals: users schedule none.
+	if v := c["vu_iterations_not_run"]; v > 0 {
+		out = append(out, barRow{Name: "Closed-loop iterations not run (run ended first)", Count: fmtCount(v), Class: "bad", Plain: true})
+	}
 	return out
 }
 

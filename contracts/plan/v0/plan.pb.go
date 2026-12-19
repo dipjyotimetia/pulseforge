@@ -469,7 +469,9 @@ type Scenario struct {
 	EntryStep uint32 `protobuf:"varint,1,opt,name=entry_step,json=entryStep,proto3" json:"entry_step,omitempty"`
 	// The arrival model as a token, such as constant:50/s, poisson:20/s,
 	// ramp:10-100/s, closed:20, stages:..., vus:... or vustages:..., with
-	// options such as ,weight=N and the graceful stop appended.
+	// options such as ,weight=N and the graceful stop appended. vus: takes
+	// ,think=, ,rampUp= and ,iterations=K (each user runs at most K
+	// iterations; ADR-021).
 	WorkloadModel string `protobuf:"bytes,2,opt,name=workload_model,json=workloadModel,proto3" json:"workload_model,omitempty"`
 	// What happens to an arrival that cannot start: Drop (count it missed),
 	// Queue (wait for room; latency is still measured from when it was due)

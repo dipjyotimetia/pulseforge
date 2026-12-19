@@ -25,6 +25,10 @@ First public release candidate.
   `capabilities:` entry.
 - `make adapters` builds the Pub/Sub and Temporal sidecars; the demo image
   (`docker build --target demo`) carries them.
+- `users: {count: N, iterations: K}` (`vus:N,iterations=K`): each user
+  runs the journey at most K times, and the run ends when every user is
+  done or at `hardEnd`. Iterations left undone are counted as
+  `vu_iterations_not_run` ([ADR-021](docs/adr/ADR-021.md)).
 - A warning when a scenario's `stages:` or user ramp last longer than the
   run, and the `arrivals.beyond_end` counter for the designed arrivals the
   run's end cuts, in the evidence, the summary, the HTML report and as a

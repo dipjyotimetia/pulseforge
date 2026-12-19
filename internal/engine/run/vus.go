@@ -76,12 +76,25 @@ func planVUs(cfg Config) []vuUser {
 }
 
 // startVUs starts every closed-loop user: each runs the journey back to
-// back (with its think time between iterations) until the schedule ends.
+// back (with its think time between iterations) until the schedule ends,
+// or until it has run its iterations when the workload caps them.
 // User i records into lane i of the recorder's lanes, round robin. Wait on
 // the returned group.
 func (r *runner) startVUs() *sync.WaitGroup {
 	var wg sync.WaitGroup
-	for i, u := range planVUs(r.cfg) {
+	users := planVUs(r.cfg)
+	if !r.cfg.Debug {
+		// The iterations this shard's capped users are to run, so finish
+		// can count the ones the run's end left undone.
+		var planned uint64
+		for _, u := range users {
+			planned += u.vus.Iterations
+		}
+		if planned > 0 {
+			r.rec.Add("vu_iterations_planned", planned)
+		}
+	}
+	for i, u := range users {
 		rec := r.lane(i)
 		wg.Go(func() { r.runVU(rec, u) })
 	}
@@ -113,6 +126,10 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 	// Users stop starting iterations when the schedule ends; an iteration
 	// in flight then has the graceful stop to finish.
 	for iter := uint64(0); !r.scheduleEnded(); {
+		if u.vus.Iterations > 0 && iter >= u.vus.Iterations {
+			// The user has run its iterations and is done for good.
+			return
+		}
 		if cfg.Pause != nil && cfg.Pause() {
 			// A paused user runs no iterations: count the time, so a
 			// closed-loop run shows (and the controller can judge) the

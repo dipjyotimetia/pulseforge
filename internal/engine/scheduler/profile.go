@@ -157,6 +157,11 @@ type VUs struct {
 	ThinkMax time.Duration
 	Start    int
 	Stages   []VUStage
+	// Iterations caps how many times each user runs the journey; 0 is no
+	// cap. A capped user stops for good after its last iteration, so the
+	// run ends when every user is done or at the hard end, whichever is
+	// first.
+	Iterations uint64
 }
 
 // VUStage moves the user target linearly to Target over Dur.
@@ -167,7 +172,7 @@ type VUStage struct {
 
 // ParseVUs reads the closed-loop forms:
 //
-//	vus:N[,think=DUR][,rampUp=DUR]          N users, optionally started evenly over rampUp
+//	vus:N[,think=DUR][,rampUp=DUR][,iterations=K]  N users, optionally started evenly over rampUp, each running at most K iterations
 //	vustages:START,DUR:N[,DUR:N...][,think=DUR]  user target following stages
 //
 // think may be a range, "think=1s-3s": each pause is drawn uniformly from
@@ -209,6 +214,12 @@ func ParseVUs(workload string) (VUs, bool, error) {
 				v.Start = 0
 				v.Stages = []VUStage{{Dur: d, Target: n}}
 			}
+		case "iterations":
+			k, err := strconv.ParseUint(val, 10, 64)
+			if err != nil || k == 0 {
+				return VUs{}, true, fmt.Errorf("scheduler: bad iterations in %q: want a positive whole number", workload)
+			}
+			v.Iterations = k
 		default:
 			return VUs{}, true, fmt.Errorf("scheduler: unknown vus option in %q", workload)
 		}

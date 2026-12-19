@@ -309,8 +309,15 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 	if v := c["arrivals.beyond_end"]; v > 0 {
 		gen = append(gen, []string{"profile cut", p.red(fmtCount(v) + " designed after the run's end, never sent")})
 	}
-	if v := c["vu_iterations"]; v > 0 {
-		gen = append(gen, []string{"iterations", fmtCount(v) + " closed-loop"})
+	if v := c["vu_iterations"]; v > 0 || c["vu_iterations_planned"] > 0 {
+		line := []string{"iterations", fmtCount(v) + " closed-loop"}
+		if planned := c["vu_iterations_planned"]; planned > 0 {
+			line[1] += " of " + fmtCount(planned) + " planned"
+			if left := c["vu_iterations_not_run"]; left > 0 {
+				line = append(line, p.red(fmtCount(left)+" not run before the end"))
+			}
+		}
+		gen = append(gen, line)
 	}
 	if h := ev.Histograms[schedulerLag]; h != nil && h.TotalCount() > 0 {
 		line := []string{"scheduler lag", "p99 " + pctl(h, 99), "max " + fmtMs(float64(h.Max()))}

@@ -153,7 +153,7 @@ type Scenario struct {
 }
 
 // Workload sets the load model token: constant:N/s, poisson:N/s,
-// ramp:A-B/s, vus:N[,think=DUR][,rampUp=DUR], closed:N, ...
+// ramp:A-B/s, vus:N[,think=DUR][,rampUp=DUR][,iterations=K], closed:N, ...
 func (s *Scenario) Workload(token string) *Scenario { s.workload = token; return s }
 
 // Overload sets the overload policy: Drop, Queue or Abort.

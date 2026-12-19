@@ -346,7 +346,7 @@ func KnownSignal(sig string) bool {
 // gateCounters are counters a validity gate may name.
 var gateCounters = []string{
 	"in_flight_ceiling_hit", "credit_starvation", "socket_errors", "missed", "missed_arrival",
-	"dropped", "paused", "interrupted", "started", "arrivals.truncated", "arrivals.beyond_end", "ops.failed", "ops.errors",
+	"dropped", "paused", "interrupted", "started", "arrivals.truncated", "arrivals.beyond_end", "vu_iterations_not_run", "ops.failed", "ops.errors",
 	"scheduled", "dispatched", "completed",
 }
 

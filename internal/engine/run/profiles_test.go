@@ -132,3 +132,70 @@ func TestVirtualUsersCountPausedTime(t *testing.T) {
 		t.Fatalf("vu_paused_nano %s, want about 1s (2 users x 0.5s)", got)
 	}
 }
+
+// Each capped user runs its iterations and stops; the run ends once every
+// user is done, long before the hard end.
+func TestVirtualUsersStopAfterIterations(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 30s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    users: {count: 4, iterations: 3}\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n        timeout: 2s\n"+
+		"      - end: true\n")
+	t0 := time.Now()
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	took := time.Since(t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Completed != 12 || sum.Counters["vu_iterations"] != 12 || sum.Counters["vu_iterations_planned"] != 12 {
+		t.Fatalf("completed %d, counters %v", sum.Completed, sum.Counters)
+	}
+	if _, ok := sum.Counters["vu_iterations_not_run"]; ok {
+		t.Fatalf("every iteration ran, yet not_run = %d", sum.Counters["vu_iterations_not_run"])
+	}
+	if took > 10*time.Second {
+		t.Fatalf("the run took %s; it should end when the users are done", took)
+	}
+}
+
+// A hard end before the users finish leaves the rest counted as not run.
+func TestVirtualUsersIterationsCutByHardEnd(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    users: {count: 4, iterations: 1000}\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/slow\n        timeout: 2s\n"+
+		"      - end: true\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := sum.Counters
+	if c["vu_iterations_planned"] != 4000 || c["vu_iterations_not_run"] == 0 || c["vu_iterations"]+c["vu_iterations_not_run"] != 4000 {
+		t.Fatalf("counters %v", c)
+	}
+}
+
+// Each shard caps its own users, so two shards of 4 users with 2
+// iterations each run 8 journeys between them and plan 8.
+func TestVUShardsSplitIterations(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 10s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    users: {count: 4, iterations: 2}\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n        timeout: 2s\n"+
+		"      - end: true\n")
+	var done, planned uint64
+	for id := range uint32(2) {
+		sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+			AllowHosts: []string{"127.0.0.1"}, ShardID: id, ShardCount: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done += sum.Counters["vu_iterations"]
+		planned += sum.Counters["vu_iterations_planned"]
+	}
+	if done != 8 || planned != 8 {
+		t.Fatalf("shards ran %d of %d planned, want 8 of 8", done, planned)
+	}
+}
