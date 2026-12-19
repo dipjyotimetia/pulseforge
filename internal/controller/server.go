@@ -644,9 +644,16 @@ func (m *Manager) logHeartbeat(workerID string, hb *workerv0.WorkerHeartbeat, fi
 func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
 	began := time.Now()
 	res, err := m.uploadEvidence(ctx, req)
+	m.logUpload(began, req, len(req.GetBundleBytes()), res, err)
+	return res, err
+}
+
+// logUpload records an upload's answer: upload.received or
+// upload.refused, with the bundle's size in bytes.
+func (m *Manager) logUpload(began time.Time, req *workerv0.UploadEvidenceRequest, size int, res *workerv0.UploadEvidenceResponse, err error) {
 	attrs := []slog.Attr{
 		workerAttr(req.GetWorkerId()),
-		slog.Int("bytes", len(req.GetBundleBytes())),
+		slog.Int("bytes", size),
 		slog.Uint64("fence", req.GetFencingToken()),
 	}
 	switch {
@@ -660,7 +667,6 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 			slog.String("sha256", hex.EncodeToString(res.GetStoredManifestDigest())),
 			sinceMs("store_ms", began))...)
 	}
-	return res, err
 }
 
 func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
@@ -741,6 +747,13 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
+	return m.commitUpload(req, runID, tmp.Name(), path, ev, sha256.Sum256(body))
+}
+
+// commitUpload makes a checked bundle, written to tmpName beside path, the
+// worker's stored upload: the lease is checked again, the file renamed
+// into place and the bundle counted. sum is the bundle's SHA-256.
+func (m *Manager) commitUpload(req *workerv0.UploadEvidenceRequest, runID, tmpName, path string, ev storedEvidence, sum [sha256.Size]byte) (*workerv0.UploadEvidenceResponse, error) {
 	// commitMu orders the commit with Finish (beginFinish takes it) and
 	// with another upload's commit. The rename runs without mu, so a slow
 	// evidence volume stalls neither heartbeats nor lease renewals: a
@@ -763,7 +776,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		m.slots[slot].committing = true
 	}
 	m.unlock()
-	renameErr := renameFile(tmp.Name(), path)
+	renameErr := renameFile(tmpName, path)
 	m.mu.Lock()
 	defer m.unlock()
 	if slot >= 0 {
@@ -780,7 +793,6 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if slot >= 0 && m.slots[slot].holder == req.GetWorkerId() {
 		m.slots[slot].uploaded = true
 	}
-	sum := sha256.Sum256(body)
 	digest := append([]byte(nil), sum[:]...)
 	return &workerv0.UploadEvidenceResponse{
 		Accepted:             true,

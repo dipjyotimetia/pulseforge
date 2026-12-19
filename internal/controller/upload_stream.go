@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	"google.golang.org/grpc/codes"
@@ -21,17 +22,24 @@ import (
 // uploadChunkBytes is the most data one UploadEvidenceChunk carries.
 const uploadChunkBytes = 4 << 20
 
-// uploadEvidenceStream assembles a chunked upload (UploadEvidenceStream):
+// uploadEvidenceStream receives a chunked upload (UploadEvidenceStream):
 // every chunk in order with a matching SHA-256, the declared size within
-// the upload limit, and the whole bundle's SHA-256 on the last chunk. The
-// assembled bundle then goes through UploadEvidence unchanged, so a
-// streamed bundle is checked, stored and answered exactly as a unary one.
+// the upload limit, and the whole bundle's SHA-256 on the last chunk.
+//
+// A legacy run's bundle goes to a temporary file in the evidence
+// directory chunk by chunk, so the controller holds one chunk of it in
+// memory, not the bundle: its SHA-256 is checked again from the file, the
+// file inspected and committed as a unary upload's bytes would be. A
+// strict execution's bundle is assembled in memory and goes through
+// UploadEvidence unchanged.
 func (m *Manager) uploadEvidenceStream(ctx context.Context, recv func() (*workerv0.UploadEvidenceChunk, error)) (*workerv0.UploadEvidenceResponse, error) {
-	if _, err := m.authorizeCtx(ctx, ActionUpload); err != nil {
+	id, err := m.authorizeCtx(ctx, ActionUpload)
+	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	maxUp := m.maxUploadLocked()
+	strict := m.execID != ""
 	m.unlock()
 	first, err := recv()
 	if err != nil {
@@ -41,11 +49,98 @@ func (m *Manager) uploadEvidenceStream(ctx context.Context, recv func() (*worker
 	if total == 0 || total > uint64(maxUp) {
 		return nil, status.Errorf(codes.ResourceExhausted, "controller: evidence bundle is %d bytes, outside 1 to the %d byte upload limit", total, maxUp)
 	}
-	buf := make([]byte, 0, total)
+	req := &workerv0.UploadEvidenceRequest{
+		RunId:        first.GetRunId(),
+		WorkerId:     first.GetWorkerId(),
+		FencingToken: first.GetFencingToken(),
+	}
+	if strict {
+		buf := make([]byte, 0, total)
+		if _, err := receiveChunks(first, recv, total, func(p []byte) error {
+			buf = append(buf, p...)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		req.Payload = &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: buf}
+		return m.UploadEvidence(ctx, req)
+	}
+	began := time.Now()
+	res, err := m.uploadStreamToFile(id, req, first, recv, total)
+	m.logUpload(began, req, int(total), res, err)
+	return res, err
+}
+
+// uploadStreamToFile is uploadEvidenceStream for a legacy run: the lease
+// is checked before any byte is written, the chunks go to a temporary
+// file beside the worker's stored bundle, and the stored file is checked
+// (SHA-256, then the bundle's contents) before it is committed.
+func (m *Manager) uploadStreamToFile(id Identity, req *workerv0.UploadEvidenceRequest, first *workerv0.UploadEvidenceChunk, recv func() (*workerv0.UploadEvidenceChunk, error), total uint64) (*workerv0.UploadEvidenceResponse, error) {
+	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	runID, evID := m.runID, m.evidenceID
+	reason := m.uploadRejectionLocked(req)
+	m.unlock()
+	if reason != "" {
+		return rejected(reason)
+	}
+	path := m.bundlePath(evID, req.GetWorkerId())
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".upload-*")
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	want, err := receiveChunks(first, recv, total, func(p []byte) error {
+		if _, err := tmp.Write(p); err != nil {
+			return status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// The digest is checked again from what reached the disk, then the
+	// bundle is inspected from the same file.
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, tmp); err != nil || uint64(n) != total {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: read back %d of %d bytes: %v", n, total, err)
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	if !bytes.Equal(sum[:], want) {
+		return nil, status.Error(codes.DataLoss, "controller: upload stream: stored bundle fails its checksum")
+	}
+	ev, err := inspectBundleAt(tmp, int64(total), m.bundleLimits)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	return m.commitUpload(req, runID, tmp.Name(), path, ev, sum)
+}
+
+// receiveChunks reads an upload's chunks from first on, checks each one's
+// order, size and SHA-256, hands its data to put, and returns the bundle
+// SHA-256 the last chunk declares once the data hashed so far matches it.
+func receiveChunks(first *workerv0.UploadEvidenceChunk, recv func() (*workerv0.UploadEvidenceChunk, error), total uint64, put func([]byte) error) ([]byte, error) {
 	whole := sha256.New()
+	var got uint64
 	for c := first; ; {
 		data := c.GetData()
-		if c.GetOffset() != uint64(len(buf)) || len(data) > uploadChunkBytes || uint64(len(buf)+len(data)) > total {
+		if c.GetOffset() != got || len(data) > uploadChunkBytes || got+uint64(len(data)) > total {
 			return nil, status.Error(codes.InvalidArgument, "controller: upload stream: chunk out of order or past the declared size")
 		}
 		if len(data) > 0 {
@@ -53,17 +148,20 @@ func (m *Manager) uploadEvidenceStream(ctx context.Context, recv func() (*worker
 			if !bytes.Equal(sum[:], c.GetDataSha256()) {
 				return nil, status.Errorf(codes.DataLoss, "controller: upload stream: chunk at %d fails its checksum", c.GetOffset())
 			}
-			buf = append(buf, data...)
+			if err := put(data); err != nil {
+				return nil, err
+			}
+			got += uint64(len(data))
 			whole.Write(data)
 		}
 		if final := c.GetBundleSha256(); len(final) > 0 {
-			if uint64(len(buf)) != total {
+			if got != total {
 				return nil, status.Error(codes.InvalidArgument, "controller: upload stream: ended before the declared size")
 			}
 			if !bytes.Equal(whole.Sum(nil), final) {
 				return nil, status.Error(codes.DataLoss, "controller: upload stream: bundle fails its checksum")
 			}
-			break
+			return final, nil
 		}
 		if len(data) == 0 {
 			return nil, status.Error(codes.InvalidArgument, "controller: upload stream: empty chunk")
@@ -77,12 +175,6 @@ func (m *Manager) uploadEvidenceStream(ctx context.Context, recv func() (*worker
 		}
 		c = next
 	}
-	return m.UploadEvidence(ctx, &workerv0.UploadEvidenceRequest{
-		RunId:        first.GetRunId(),
-		WorkerId:     first.GetWorkerId(),
-		FencingToken: first.GetFencingToken(),
-		Payload:      &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: buf},
-	})
 }
 
 // resolveBundleURI turns a file:// upload into a bytes upload: the path

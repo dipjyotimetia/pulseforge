@@ -107,6 +107,12 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 // digest from a worker zip, and indexes its intervals. A payload that is
 // not a zip has no counters and no files.
 func inspectBundleLimits(body []byte, lim bundleLimits) (storedEvidence, error) {
+	return inspectBundleAt(bytes.NewReader(body), int64(len(body)), lim)
+}
+
+// inspectBundleAt is inspectBundleLimits over a bundle of size bytes read
+// through r: a stored file as well as bytes in memory.
+func inspectBundleAt(r io.ReaderAt, size int64, lim bundleLimits) (storedEvidence, error) {
 	lim = lim.orDefault()
 	out := storedEvidence{counters: map[string]uint64{}, histograms: map[string][]byte{}}
 	// latency sums the worker's op latency series for its p99; check
@@ -116,10 +122,14 @@ func inspectBundleLimits(body []byte, lim bundleLimits) (storedEvidence, error) 
 	latency.Reset()
 	defer accumulators.Put(latency)
 	defer accumulators.Put(check)
-	if len(body) < 4 || body[0] != 'P' || body[1] != 'K' {
+	var magic [2]byte
+	if size < 4 {
 		return storedEvidence{}, errors.New("bundle is not a zip archive")
 	}
-	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if _, err := r.ReadAt(magic[:], 0); err != nil || magic[0] != 'P' || magic[1] != 'K' {
+		return storedEvidence{}, errors.New("bundle is not a zip archive")
+	}
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return storedEvidence{}, fmt.Errorf("zip: %w", err)
 	}

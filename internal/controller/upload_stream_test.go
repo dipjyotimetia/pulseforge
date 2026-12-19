@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,4 +202,44 @@ func TestWorkerUploadsThroughSharedDir(t *testing.T) {
 	if len(left) != 0 {
 		t.Fatalf("shared dir not cleaned: %v", left)
 	}
+}
+
+// A streamed bundle reaches the evidence directory chunk by chunk (L2):
+// the stored file is the bundle, and neither a good nor a failed stream
+// leaves a temporary file behind. A stale fence writes nothing.
+func TestUploadStreamGoesToDisk(t *testing.T) {
+	ctx := incomingAuth(IssueToken(testSecret, RoleWorker, "w"))
+	body := minimalBundle(t)
+	leftovers := func(t *testing.T, m *Manager) {
+		t.Helper()
+		_ = filepath.WalkDir(m.dir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && strings.HasPrefix(d.Name(), ".upload-") {
+				t.Errorf("temporary upload left behind: %s", p)
+			}
+			return nil
+		})
+	}
+	m, fence := uploadFleet(t, "")
+	bad := chunksOf(body, 100, fence)
+	bad[2].DataSha256 = make([]byte, 32)
+	if _, err := m.uploadEvidenceStream(ctx, feed(bad)); err == nil {
+		t.Fatal("bad chunk accepted")
+	}
+	leftovers(t, m)
+	if res, err := m.uploadEvidenceStream(ctx, feed(chunksOf(body, 100, fence+99))); err == nil && res.GetAccepted() {
+		t.Fatal("stale fence accepted")
+	}
+	leftovers(t, m)
+	res, err := m.uploadEvidenceStream(ctx, feed(chunksOf(body, 100, fence)))
+	if err != nil || !res.GetAccepted() {
+		t.Fatalf("good stream: %+v %v", res, err)
+	}
+	stored, err := os.ReadFile(m.bundlePath(m.evidenceID, "w"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stored, body) {
+		t.Fatalf("stored bundle differs from the upload (%d vs %d bytes)", len(stored), len(body))
+	}
+	leftovers(t, m)
 }
