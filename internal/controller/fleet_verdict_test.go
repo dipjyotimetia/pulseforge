@@ -120,8 +120,8 @@ func TestFleetNoLoadOffered(t *testing.T) {
 }
 
 func hasPassed(recs []evidencev0.ValidityRecord, sig string) bool {
-	for _, r := range recs {
-		if r.Signal == sig && r.Passed {
+	for i := range recs {
+		if r := &recs[i]; r.Signal == sig && r.Passed {
 			return true
 		}
 	}

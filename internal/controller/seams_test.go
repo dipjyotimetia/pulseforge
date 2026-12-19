@@ -181,7 +181,7 @@ func TestEngineVersionReachesRegisterAndRunJSON(t *testing.T) {
 	if err := m.Finish(op, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "demo", "merged", "run.json"))
+	raw, err := os.ReadFile(filepath.Join(m.MergedDir(), "run.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

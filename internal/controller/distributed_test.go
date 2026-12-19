@@ -267,7 +267,7 @@ func TestFinishMergesHistograms(t *testing.T) {
 	if !near(got.P50, int64(time.Millisecond)) || !near(got.P99, int64(100*time.Millisecond)) {
 		t.Fatalf("merged %+v", got)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "demo", "merged", "latency.json"))
+	raw, err := os.ReadFile(filepath.Join(m.MergedDir(), "latency.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestFinishMergesHistograms(t *testing.T) {
 	if err := json.Unmarshal(raw, &disk); err != nil || disk["op.latency"].Count != 200 {
 		t.Fatalf("disk %s %v", raw, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "demo", "merged", "histograms", "op.latency.pb")); err != nil {
+	if _, err := os.Stat(filepath.Join(m.MergedDir(), "histograms", "op.latency.pb")); err != nil {
 		t.Fatal(err)
 	}
 }

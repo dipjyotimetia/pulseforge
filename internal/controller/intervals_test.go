@@ -178,7 +178,7 @@ func TestFinishWritesMergedTimeSeries(t *testing.T) {
 	if err := m.Finish(op, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	merged := filepath.Join(dir, "demo", "merged")
+	merged := m.MergedDir()
 	entries, err := os.ReadDir(filepath.Join(merged, "intervals"))
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestFinishWritesMergedTimeSeries(t *testing.T) {
 		t.Fatalf("per_worker b = %+v", w)
 	}
 	// Both the run directory and the merged directory render.
-	for _, d := range []string{filepath.Join(dir, "demo"), merged} {
+	for _, d := range []string{filepath.Dir(merged), merged} {
 		var html bytes.Buffer
 		if err := report.WriteHTML(d, &html, report.Options{}); err != nil {
 			t.Fatalf("report on %s: %v", d, err)

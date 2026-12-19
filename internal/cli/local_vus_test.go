@@ -40,14 +40,14 @@ func TestLocalSpreadsVirtualUsersOverWorkers(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("local exit %d", code)
 	}
-	workers, err := os.ReadDir(filepath.Join(evidence, "shop", "workers"))
+	workers, err := os.ReadDir(filepath.Join(runDir(t, evidence, "shop"), "workers"))
 	if err != nil || len(workers) != 3 {
 		t.Fatalf("worker uploads %v %v", workers, err)
 	}
 	per := map[string]int64{}
 	var total int64
 	for _, w := range workers {
-		n := seriesCount(t, filepath.Join(evidence, "shop", "workers", w.Name(), "bundle.bin"), "checkout.buy.latency_nano")
+		n := seriesCount(t, filepath.Join(runDir(t, evidence, "shop"), "workers", w.Name(), "bundle.bin"), "checkout.buy.latency_nano")
 		per[w.Name()] = n
 		total += n
 	}

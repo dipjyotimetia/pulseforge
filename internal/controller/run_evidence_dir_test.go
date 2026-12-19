@@ -3,42 +3,52 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
-// Opening a run clears the merged/ and workers/ evidence an earlier run of
-// the same id left behind, so the new merged summary never mixes in old
-// histograms. Anything else under the run's directory is left alone.
-func TestOpenClearsStaleRunEvidence(t *testing.T) {
+// Two runs of the same plan keep separate evidence: each gets its own
+// evidence id (plan name, UTC time, random suffix) and directory, and an
+// earlier run's directory is never touched. The run id on the wire stays
+// the plan name.
+func TestRunsOfOnePlanKeepSeparateEvidence(t *testing.T) {
 	dir := t.TempDir()
-	stale := []string{
-		filepath.Join(dir, "demo", "merged", "histograms", "ping.old.latency_nano.pb"),
-		filepath.Join(dir, "demo", "workers", "old-pod", "bundle.bin"),
-	}
-	keep := filepath.Join(dir, "demo", "notes.txt")
-	other := filepath.Join(dir, "other", "merged", "summary.json")
-	for _, p := range append(stale, keep, other) {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m := New(Options{Secret: testSecret, Dir: dir, ExpectedWorkers: 1})
-	if err := m.Open(operator(), testPlan("demo", int64(time.Minute), 1)); err != nil {
+	old := filepath.Join(dir, "demo", "merged", "summary.json")
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, sub := range []string{"merged", "workers"} {
-		if _, err := os.Stat(filepath.Join(dir, "demo", sub)); !os.IsNotExist(err) {
-			t.Errorf("%s/ of the earlier run survived Open: %v", sub, err)
+	if err := os.WriteFile(old, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for range 3 {
+		m := New(Options{Secret: testSecret, Dir: dir, ExpectedWorkers: 1})
+		if err := m.Open(operator(), testPlan("demo", int64(time.Minute), 1)); err != nil {
+			t.Fatal(err)
+		}
+		id := m.EvidenceID()
+		if !strings.HasPrefix(id, "demo-") || seen[id] {
+			t.Fatalf("evidence id %q (seen %v)", id, seen)
+		}
+		seen[id] = true
+		if want := filepath.Join(dir, id, "merged"); m.MergedDir() != want {
+			t.Fatalf("merged dir %s, want %s", m.MergedDir(), want)
+		}
+		if ph := phaseOf(t, m, "demo"); ph != PhaseValidated {
+			t.Fatalf("run id on the wire is not the plan name: phase %s", ph)
+		}
+		if err := os.MkdirAll(m.MergedDir(), 0o755); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for _, p := range []string{keep, other} {
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("Open removed %s, which is not the run's merged/ or workers/: %v", p, err)
-		}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("an earlier run's evidence was removed: %v", err)
+	}
+	// An explicit evidence id that exists is refused, never overwritten.
+	m := New(Options{Secret: testSecret, Dir: dir, ExpectedWorkers: 1, EvidenceID: "demo"})
+	if err := m.Open(operator(), testPlan("demo", int64(time.Minute), 1)); err == nil {
+		t.Fatal("opened over an existing evidence directory")
 	}
 }
 

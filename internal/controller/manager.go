@@ -3,7 +3,9 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -169,6 +171,10 @@ type Options struct {
 	// Owner names the controller in the admission record. Empty uses the
 	// host name and process id.
 	Owner string
+	// EvidenceID names the run's evidence directory and merged run_id.
+	// Empty generates one (NewEvidenceID). Strict executions use
+	// ExecutionID and ignore it.
+	EvidenceID string
 	// Logger receives the run's lifecycle events (worker registered, run
 	// started, verdict and so on; see docs/logging.md). Records carry
 	// component=controller and, once a plan is open, run_id. Nil logs
@@ -215,10 +221,11 @@ type Manager struct {
 	fenceMargin time.Duration
 	joinNonce   string
 	// Strict profile (Options.ExecutionID); execID is empty otherwise.
-	execID     string
-	image      string
-	dataDigest []byte
-	owner      string
+	execID        string
+	evidenceIDOpt string
+	image         string
+	dataDigest    []byte
+	owner         string
 	// receipts are the strict slots' committed uploads, by slot.
 	receipts   map[int]*uploadReceipt
 	allowPause bool
@@ -239,11 +246,18 @@ type Manager struct {
 	// carry it so a worker can tell new state from old.
 	stateVersion uint64
 
-	runID    string
-	phase    Phase
-	plan     *planv0.Plan
-	digest   []byte
-	openedAt time.Time
+	runID string
+	// evidenceID names the run's evidence directory under dir and the
+	// merged run.json's run_id: the run id plus a UTC timestamp and a short
+	// random suffix, so a second run of the same plan never overwrites the
+	// first's evidence and history ids never repeat. The run id itself,
+	// the plan name on the wire and in join tokens, is unchanged. Strict
+	// executions use their execution id for both.
+	evidenceID string
+	phase      Phase
+	plan       *planv0.Plan
+	digest     []byte
+	openedAt   time.Time
 	// startAt is the scheduled start instant sent to workers. The hard end
 	// deadline counts from it, not from Open.
 	startAt time.Time
@@ -414,6 +428,7 @@ func New(opts Options) *Manager {
 		maxSkew:       opts.MaxClockSkew,
 		joinNonce:     opts.JoinNonce,
 		execID:        opts.ExecutionID,
+		evidenceIDOpt: opts.EvidenceID,
 		image:         opts.Image,
 		dataDigest:    bytes.Clone(opts.DataDigest),
 		owner:         opts.Owner,
@@ -503,12 +518,22 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		if err := m.admit(plan, sum, hard); err != nil {
 			return err
 		}
-	} else {
+	}
+	evidenceID := runID
+	if m.execID == "" {
 		if err := checkRunID(runID); err != nil {
 			return err
 		}
-		if err := m.clearRunEvidence(runID); err != nil {
+		evidenceID = m.evidenceIDOpt
+		if evidenceID == "" {
+			evidenceID = NewEvidenceID(runID, m.now())
+		} else if err := checkRunID(evidenceID); err != nil {
 			return err
+		}
+		if m.dir != "" {
+			if _, err := os.Stat(filepath.Join(m.dir, evidenceID)); err == nil {
+				return fmt.Errorf("controller: evidence for run %q already exists under %s; it is never overwritten", evidenceID, m.dir)
+			}
 		}
 	}
 	if plan.Header == nil {
@@ -524,6 +549,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.plan = cloned
 	m.digest = append([]byte(nil), sum[:]...)
 	m.runID = runID
+	m.evidenceID = evidenceID
 	m.openedAt = m.now()
 	m.startAt = time.Time{}
 	m.hardEnd = hard
@@ -899,10 +925,10 @@ func (m *Manager) Fail(id Identity, runID string) error {
 func (m *Manager) MergedDir() string {
 	m.mu.Lock()
 	defer m.unlock()
-	if m.dir == "" || m.runID == "" {
+	if m.dir == "" || m.evidenceID == "" {
 		return ""
 	}
-	return filepath.Join(m.dir, m.runID, "merged")
+	return filepath.Join(m.dir, m.evidenceID, "merged")
 }
 
 // MergedCounters is the counter map written by the last successful Finish.
@@ -1271,26 +1297,21 @@ func checkRunID(runID string) error {
 	return nil
 }
 
-// clearRunEvidence removes the merged/ and workers/ directories an earlier
-// run of the same id left under the evidence root, so the new run's merged
-// evidence never mixes with old histograms or bundles. Nothing else under
-// dir/runID is touched.
-func (m *Manager) clearRunEvidence(runID string) error {
-	if m.dir == "" {
-		return nil
-	}
-	runDir := filepath.Join(m.dir, runID)
-	if fi, err := os.Stat(runDir); err != nil || !fi.IsDir() {
-		// No run directory (or the evidence root is unusable, which the
-		// first write reports): nothing stale to clear.
-		return nil
-	}
-	for _, sub := range []string{"merged", "workers"} {
-		if err := os.RemoveAll(filepath.Join(runDir, sub)); err != nil {
-			return fmt.Errorf("controller: clear earlier evidence for run %q: %w", runID, err)
-		}
-	}
-	return nil
+// NewEvidenceID is a run's evidence id: the run id, the UTC time and a
+// short random suffix, as in checkout-20261219T053800Z-3f9a. It names the
+// run's directory under the evidence root and the merged run.json's
+// run_id, so every run of a plan keeps its own evidence and history id.
+func NewEvidenceID(runID string, now time.Time) string {
+	var b [2]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s-%s-%s", runID, now.UTC().Format("20060102T150405Z"), hex.EncodeToString(b[:]))
+}
+
+// EvidenceID is the open run's evidence id (see NewEvidenceID), or "".
+func (m *Manager) EvidenceID() string {
+	m.mu.Lock()
+	defer m.unlock()
+	return m.evidenceID
 }
 
 // hardEndDuration reads Header.HardEndUnixNano as a duration when it is at

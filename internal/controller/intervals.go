@@ -173,6 +173,7 @@ func writeMergedBundle(dir string, in *finishInput, counters map[string]uint64, 
 	}
 	info := map[string]any{
 		"run_id":     in.runID,
+		"run_name":   in.runName,
 		"exit_code":  report.ExitCode,
 		"worker_ids": in.ids,
 	}

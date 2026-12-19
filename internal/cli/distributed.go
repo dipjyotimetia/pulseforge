@@ -127,6 +127,11 @@ within the grace (at most 30s) and exits 2: an interrupted run is invalid.
 A second signal quits at once. Interactive input that ends (EOF) while the
 run could still send load aborts it.
 
+Each run keeps its evidence under <evidence-dir>/<plan>-<UTC time>-<suffix>/
+(workers/ and merged/): a second run of the same plan never overwrites the
+first, and the merged run.json carries that id as run_id and the plan name as
+run_name. The run id workers and join tokens use is still the plan name.
+
 --out copies the merged evidence to a directory that, as in ` + "`run`" + `, must be
 empty or new unless --force replaces an earlier run's evidence there; it is
 checked before the run starts.
@@ -330,7 +335,7 @@ keeps what was committed, and the execution is never run again.`,
 	}
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:9090", "worker gRPC listen address")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret used to check bearer tokens (or set "+secretEnv+")")
-	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and merged evidence")
+	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and merged evidence; each run gets its own <plan>-<UTC time>-<suffix> directory under it")
 	cmd.Flags().IntVar(&workers, "workers", 1, "expected worker count for shard assignment (at least 1)")
 	cmd.Flags().IntVar(&maxWorkers, "max-workers", 0, "cap on active workers (0 is unset)")
 	cmd.Flags().Uint64Var(&maxVU, "max-vu", 0, "cap on summed in-flight ceilings")

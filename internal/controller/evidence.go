@@ -351,15 +351,18 @@ func summarize(h *hdr.Histogram) SeriesSummary {
 // finishInput is everything one Finish merges and writes, copied under
 // m.mu so that the merge and the disk writes run without it.
 type finishInput struct {
-	plan          *planv0.Plan
-	gates         map[string]verdict.Gate
-	allowPause    bool
-	wasPaused     bool
-	workerLost    bool
-	interrupted   bool
-	maxSkew       time.Duration
-	hardEnd       time.Duration
+	plan        *planv0.Plan
+	gates       map[string]verdict.Gate
+	allowPause  bool
+	wasPaused   bool
+	workerLost  bool
+	interrupted bool
+	maxSkew     time.Duration
+	hardEnd     time.Duration
+	// runID is the evidence id (merged run_id); runName the run id on the
+	// wire, the plan name.
 	runID         string
+	runName       string
 	engineVersion string
 	// dir is the merged evidence directory; empty writes nothing.
 	dir string
@@ -422,7 +425,8 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		interrupted:   m.interrupted,
 		maxSkew:       m.maxSkew,
 		hardEnd:       m.hardEnd,
-		runID:         m.runID,
+		runID:         m.evidenceID,
+		runName:       m.runID,
 		engineVersion: m.engineVersion,
 		ids:           ids,
 		bundles:       make([]storedEvidence, len(ids)),
@@ -434,8 +438,8 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		span:          m.mergedSpan,
 		strict:        m.strictInputLocked(partial),
 	}
-	if m.dir != "" && m.runID != "" {
-		in.dir = filepath.Join(m.dir, m.runID, "merged")
+	if m.dir != "" && m.evidenceID != "" {
+		in.dir = filepath.Join(m.dir, m.evidenceID, "merged")
 	}
 	for i, id := range ids {
 		in.bundles[i] = m.bundles[id]
@@ -577,10 +581,14 @@ func workerHealthValidity(report *verdict.Report, gates map[string]verdict.Gate,
 			hists[series] = h
 		}
 		r := verdict.Evaluate(verdict.Input{Counters: b.counters, Histograms: hists, Gates: sub})
-		for _, rec := range r.Validity {
-			if !rec.Passed {
-				rec.Signal = workerSignal(ids[i], rec.Signal)
-				failed = append(failed, rec)
+		for j := range r.Validity {
+			if rec := &r.Validity[j]; !rec.Passed {
+				failed = append(failed, evidencev0.ValidityRecord{
+					Signal:     workerSignal(ids[i], rec.Signal),
+					Observed:   rec.Observed,
+					Limit:      rec.Limit,
+					Comparison: rec.Comparison,
+				})
 			}
 		}
 	}
@@ -685,6 +693,7 @@ func writeMerged(in *finishInput, run *mergedRun) error {
 		"journeys_interrupted": journeys.GetJourneysInterrupted(),
 		"clock":                in.clocks,
 		"run_id":               in.runID,
+		"run_name":             in.runName,
 		"start_unix_nano":      in.window[0],
 		"end_unix_nano":        in.window[1],
 		"per_worker":           in.perWorker,

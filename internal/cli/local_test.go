@@ -60,11 +60,11 @@ func TestLocalShardsAcrossWorkerProcesses(t *testing.T) {
 	if n := hits.Load(); n < 80 || n > 100 {
 		t.Fatalf("target saw %d requests, want about 90", n)
 	}
-	workers, err := os.ReadDir(filepath.Join(evidence, "local", "workers"))
+	workers, err := os.ReadDir(filepath.Join(runDir(t, evidence, "local"), "workers"))
 	if err != nil || len(workers) != 3 {
 		t.Fatalf("worker uploads %v %v", workers, err)
 	}
-	raw, err := os.ReadFile(filepath.Join(evidence, "local", "merged", "counters.json"))
+	raw, err := os.ReadFile(filepath.Join(runDir(t, evidence, "local"), "merged", "counters.json"))
 	if err != nil || !bytes.Contains(raw, []byte(`"ops.total"`)) {
 		t.Fatalf("merged counters %s %v", raw, err)
 	}

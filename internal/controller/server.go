@@ -665,6 +665,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	// lease is checked again before the bundle counts.
 	m.mu.Lock()
 	runID := m.runID
+	evID := m.evidenceID
 	maxUp := m.maxUploadLocked()
 	if reason := m.uploadRejectionLocked(req); reason != "" {
 		m.unlock()
@@ -689,7 +690,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if ierr != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
 	}
-	path := m.bundlePath(runID, req.GetWorkerId())
+	path := m.bundlePath(evID, req.GetWorkerId())
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
@@ -1001,8 +1002,8 @@ func validWorkerID(s string) bool {
 	return true
 }
 
-func (m *Manager) bundlePath(runID, workerID string) string {
-	return filepath.Join(m.dir, runID, "workers", workerID, "bundle.bin")
+func (m *Manager) bundlePath(evidenceID, workerID string) string {
+	return filepath.Join(m.dir, evidenceID, "workers", workerID, "bundle.bin")
 }
 
 func rejected(reason string) (*workerv0.UploadEvidenceResponse, error) {
