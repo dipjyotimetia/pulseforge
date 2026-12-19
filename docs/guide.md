@@ -1290,7 +1290,12 @@ reserves its upload buffers (`--max-concurrent-uploads`, default 2, times
 times `--max-upload-mib` of evidence. Finished runs stay listed for
 `--retain-for` (24h), at most `--retain-finished` (100); their evidence
 stays on disk. `/metrics` has `typhon_serve_*` gauges and each listed run's
-controller gauges with a `run` label. SIGTERM cancels the runs in progress
+controller gauges with a `run` label; because it names every team's runs
+it needs a bearer token, the admin token or `--metrics-token` (or
+`TYPHON_METRICS_TOKEN`) for a Prometheus scrape. A run's
+`/runs/<run-id>/metrics` and `/runs/<run-id>/api/status` need that run's
+viewer or operator token (or the admin token); an unknown run gets the
+same 401 as a bad token, so run ids cannot be probed. SIGTERM cancels the runs in progress
 (a started run is finished partially, invalid). `serve` does not resume
 runs after a restart.
 

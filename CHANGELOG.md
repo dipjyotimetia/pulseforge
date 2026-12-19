@@ -94,6 +94,10 @@ Behaviour changes that can change a verdict or a script that reads one:
 - Chunked evidence uploads with per-chunk SHA-256, and `--shared-upload-dir`
   on `controller` and `worker` to upload a `file://` reference on a shared
   volume instead of the bytes ([ADR-028](docs/adr/ADR-028.md)).
+- `controller serve --metrics-token` (or `TYPHON_METRICS_TOKEN`): a bearer
+  token for scraping its `/metrics`, which otherwise needs the admin
+  token. A run's `/runs/<run-id>/metrics` and `/api/status` need a token
+  of that run.
 - `controller --max-concurrent-uploads`, `--max-upload-mib`,
   `--max-bundle-mib` and `--max-bundle-series`.
 - HTTP adapter options `transportShards`, `connectionMode: shared|perUser`

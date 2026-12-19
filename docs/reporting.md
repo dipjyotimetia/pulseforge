@@ -337,7 +337,9 @@ The status is built at most every 250 ms, so it may be that old.
 id>/`, lists runs at `GET /api/runs` (admin token), and adds `typhon_serve_*`
 gauges (runs in progress, budgets and reservations, runs admitted and
 refused) to `/metrics`, with each listed run's controller gauges labelled
-`run="..."`.
+`run="..."`. That `/metrics` needs the admin token or `--metrics-token` as
+a bearer token (Prometheus `authorization: {credentials: ...}`), and a
+run's `/runs/<run id>/metrics` needs a token of that run.
 
 ## Prometheus and Grafana
 

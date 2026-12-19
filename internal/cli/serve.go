@@ -35,7 +35,7 @@ func newControllerServe() *cobra.Command {
 	var memMiB, evMiB uint64
 	var retainFor, leaseTTL, maxSkew, maxDur time.Duration
 	var maxVU uint64
-	var sharedUploads string
+	var sharedUploads, metricsToken string
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Host many runs, for many teams, behind one controller",
@@ -80,7 +80,11 @@ them; older ones are dropped from memory (their evidence stays on disk).
 
 /metrics has the controller's own gauges (typhon_serve_*) and every listed
 run's controller gauges with a run label, so the label's cardinality is
-bounded by --max-runs plus --retain-finished.
+bounded by --max-runs plus --retain-finished. It names every team's runs,
+so it needs the admin token or --metrics-token (or ` + metricsTokenEnv + `) as a
+bearer token. /runs/<run>/metrics and /runs/<run>/api/status need that
+run's viewer or operator token (or the admin token); an unknown run and a
+bad token get the same 401.
 
 SIGINT or SIGTERM cancels every run in progress (a started run stops its
 load and is finished partially, invalid) and exits.`,
@@ -89,6 +93,9 @@ load and is finished partially, invalid) and exits.`,
 			secret = resolveSecret(secret)
 			if secret == "" {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller serve: --secret or %s is required", secretEnv)}
+			}
+			if metricsToken == "" {
+				metricsToken = os.Getenv(metricsTokenEnv)
 			}
 			if maxUploads < 0 || maxUploadMiB < 1 || maxUploadMiB > 2047 || maxBundleMiB < 1 || maxBundleSeries < 1 {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller serve: --max-concurrent-uploads must be 0 or more, --max-upload-mib 1 to 2047, --max-bundle-mib and --max-bundle-series at least 1")}
@@ -112,6 +119,7 @@ load and is finished partially, invalid) and exits.`,
 			}
 			host, err := controller.NewHost(controller.HostOptions{
 				Secret:               secret,
+				MetricsToken:         metricsToken,
 				Dir:                  evidenceDir,
 				StateDir:             stateDir,
 				MaxRuns:              maxRuns,
@@ -197,9 +205,13 @@ load and is finished partially, invalid) and exits.`,
 	f.Uint64Var(&maxVU, "max-vu", 0, "cap on one run's summed in-flight ceilings (0 is unset)")
 	f.DurationVar(&maxDur, "max-duration", 0, "cap on one run's hard-end duration (0 is unset)")
 	f.IntVar(&liveSteps, "live-steps", controller.DefaultLiveSteps, liveStepsHelp)
+	f.StringVar(&metricsToken, "metrics-token", "", "bearer token that may scrape /metrics besides the admin token (or set "+metricsTokenEnv+")")
 	f.StringVar(&sharedUploads, "shared-upload-dir", "", "absolute path of a volume the workers mount at the same path (as controller --shared-upload-dir)")
 	return cmd
 }
+
+// metricsTokenEnv holds controller serve's --metrics-token.
+const metricsTokenEnv = "TYPHON_METRICS_TOKEN"
 
 // compileHostedPlan compiles a submitted plan for serve, and for a strict
 // run digests its data as the workers will read it (next to the first

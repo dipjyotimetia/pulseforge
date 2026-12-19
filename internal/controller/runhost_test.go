@@ -257,7 +257,7 @@ func TestHostTwoConcurrentRunsAreIsolated(t *testing.T) {
 	if len(dirs) != 2 {
 		t.Fatalf("runs share an evidence dir: %v", dirs)
 	}
-	body := getBody(t, th.addr+"/metrics")
+	body := getBody(t, th.addr+"/metrics", IssueToken(hostAdminSecret, RoleOperator, "admin"))
 	for _, want := range []string{`typhon_controller_slots{run="alpha"} 2`, `typhon_controller_slots{run="beta"} 1`, `typhon_serve_runs{phase="completed"} 2`, `typhon_serve_runs_refused_total{reason="runs"} 1`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("metrics lack %q:\n%s", want, body)
@@ -425,9 +425,11 @@ func getStatus(t *testing.T, url, token string) int {
 	return res.StatusCode
 }
 
-func getBody(t *testing.T, url string) string {
+func getBody(t *testing.T, url, token string) string {
 	t.Helper()
-	res, err := http.Get("http://" + url)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+url, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,8 +12,9 @@ import (
 // serveMetrics writes the Host's own gauges and, for every run it lists
 // (in progress or retained), that run's controller gauges with a run
 // label. The label's cardinality is bounded by --max-runs plus
-// --retain-finished. Like a single-run controller's /metrics it carries
-// counts only, no worker identities or tokens, so it needs no token.
+// --retain-finished. It carries counts only, no worker identities or
+// tokens, but it names every team's runs, so Handler serves it only to
+// the admin token or HostOptions.MetricsToken.
 func (h *Host) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 	var b strings.Builder
 	gauge := func(name, help string, v float64) {

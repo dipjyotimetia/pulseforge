@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
@@ -114,6 +115,10 @@ type HostOptions struct {
 	MaxPlanBytes int
 	// TLS serves HTTPS; nil serves plaintext (HTTP/1.1 and h2c).
 	TLS *tls.Config
+	// MetricsToken, when set, is a bearer token that may scrape GET
+	// /metrics besides the admin token. /metrics names every team's runs,
+	// so it is never open.
+	MetricsToken string
 	// Per-run settings, as on a single-run controller.
 	EngineVersion        string
 	MaxUploadBytes       int
@@ -952,9 +957,12 @@ func headerToken(h http.Header) string {
 //	GET /api/runs                       every run as JSON (admin token)
 //	GET /api/runs/{run}                 one run as JSON (admin or that run's token)
 //	GET /api/status                     the status of the run the token names
-//	GET /runs/{run}/                    that run's dashboard (and its /api/status)
+//	GET /runs/{run}/                    the dashboard page (the same for any id)
+//	/runs/{run}/*                       that run's /api/status, /metrics and API
+//	                                    (that run's viewer token or above, or admin)
 //	GET /metrics                        the Host's gauges and every listed run's
-//	                                    controller gauges with a run label
+//	                                    controller gauges with a run label (admin
+//	                                    token or MetricsToken)
 //	GET /healthz                        200 while serving
 //	GET /                               the dashboard (asks for a run token)
 func (h *Host) Handler() http.Handler {
@@ -998,23 +1006,54 @@ func (h *Host) Handler() http.Handler {
 	mux.HandleFunc("GET /api/status", byToken)
 	mux.HandleFunc("GET /api/runs", h.serveRuns)
 	mux.HandleFunc("GET /api/runs/{run}", h.serveRun)
-	mux.HandleFunc("GET /metrics", h.serveMetrics)
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, req *http.Request) {
+		if !h.metricsOK(headerToken(req.Header)) {
+			http.Error(w, "admin or metrics token required", http.StatusUnauthorized)
+			return
+		}
+		h.serveMetrics(w, req)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("/runs/{run}/", func(w http.ResponseWriter, req *http.Request) {
 		id := req.PathValue("run")
+		// The dashboard page is the same for every run and asks for the
+		// token in the browser, so it is served for any id: whether a run
+		// exists is not told to a caller without its token.
+		if req.Method == http.MethodGet && req.URL.Path == "/runs/"+id+"/" {
+			serveDashboard(w)
+			return
+		}
+		// Everything else (status, metrics, the run's API) needs a token
+		// that may read this run, or the admin token. An unknown run and
+		// a bad token get the same answer.
 		r := h.lookup(id)
-		if r == nil {
-			http.NotFound(w, req)
+		tok := headerToken(req.Header)
+		if r == nil || !h.adminOK(tok) && !runTokenOK(r, tok, ActionRead) {
+			http.Error(w, "unknown run or bad token", http.StatusUnauthorized)
 			return
 		}
 		http.StripPrefix("/runs/"+id, r.handler).ServeHTTP(w, req)
 	})
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
-		_, _ = io.WriteString(w, dashboardHTML)
-	})
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) { serveDashboard(w) })
 	return mux
+}
+
+func serveDashboard(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
+	_, _ = io.WriteString(w, dashboardHTML)
+}
+
+// metricsOK reports whether tok may scrape the Host's /metrics: the admin
+// token, or --metrics-token when one is set.
+func (h *Host) metricsOK(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	if m := h.opts.MetricsToken; m != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(m)) == 1 {
+		return true
+	}
+	return h.adminOK(tok)
 }
 
 func writeConnectError(w http.ResponseWriter, status int, code, msg string) {
