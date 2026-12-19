@@ -381,9 +381,11 @@ const CutOffEdgeKey = "ops.cut_off"
 // failed request of class cut_off (a request the target left hanging), or
 // is an edge effect of how the run ended. It counts only when the run
 // ended at its hard end, not stopped early, and the op was outstanding
-// through the whole graceful stop.
+// through the whole graceful stop. A run its caller stopped (SIGINT, a
+// fleet worker's lost lease) was stopped early too: the cut was the
+// caller's, not the target's.
 func (r *runner) cutOffCounts(op *interp.OpSample, cut int64) bool {
-	if r.abortReason() != "" || r.aborted.Load() {
+	if r.abortReason() != "" || r.aborted.Load() || r.parent.Err() != nil {
 		return false
 	}
 	// Without a graceful stop every request in flight at the hard end is

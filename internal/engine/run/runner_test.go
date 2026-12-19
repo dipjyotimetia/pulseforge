@@ -498,3 +498,22 @@ func TestPlanBudget(t *testing.T) {
 		})
 	}
 }
+
+// A request cut by the run's end counts as a cut_off failure only when the
+// run reached its hard end: a run its caller stopped (SIGINT, a lost
+// lease) was stopped early, like an abort, and the cut is not the
+// target's.
+func TestCutOffCountsOnlyAtTheHardEnd(t *testing.T) {
+	op := &interp.OpSample{Dispatched: 1}
+	cut := int64(5 * time.Second)
+	r := &runner{parent: context.Background(), grace: time.Second}
+	if !r.cutOffCounts(op, cut) {
+		t.Fatal("a request outstanding through the graceful stop at the hard end did not count")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r = &runner{parent: ctx, grace: time.Second}
+	if r.cutOffCounts(op, cut) {
+		t.Fatal("a run its caller stopped counted the cut against the target")
+	}
+}
