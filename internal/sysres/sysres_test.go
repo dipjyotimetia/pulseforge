@@ -49,6 +49,19 @@ func TestCgroupMemoryLimit(t *testing.T) {
 	if _, ok := CgroupMemoryLimit(); ok {
 		t.Fatal("v2 max read as a limit")
 	}
+	// The process's group is "max" but an ancestor (the pod) has a
+	// limit: that limit applies.
+	write(procSelfCgroup, "0::/kubepods/pod1/ctr\n")
+	write(filepath.Join(root, "kubepods", "pod1", "ctr", "memory.max"), "max\n")
+	write(filepath.Join(root, "kubepods", "pod1", "memory.max"), "536870912\n")
+	if n, ok := CgroupMemoryLimit(); !ok || n != 512<<20 {
+		t.Fatalf("ancestor limit = %d %v, want 512 MiB", n, ok)
+	}
+	// The smallest level wins.
+	write(filepath.Join(root, "kubepods", "pod1", "ctr", "memory.max"), "1073741824\n")
+	if n, ok := CgroupMemoryLimit(); !ok || n != 512<<20 {
+		t.Fatalf("nested limits = %d %v, want the smaller 512 MiB", n, ok)
+	}
 }
 
 func TestApplyMemoryLimit(t *testing.T) {

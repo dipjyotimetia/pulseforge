@@ -21,23 +21,26 @@ var cgroupRoot = "/sys/fs/cgroup"
 var procSelfCgroup = "/proc/self/cgroup"
 
 // CgroupMemoryLimit is the memory limit of this process's cgroup (v2, then
-// v1) in bytes, and whether there is one.
+// v1) in bytes, and whether there is one. Under cgroup v2 a group's
+// effective limit is the smallest memory.max of it and its ancestors (a
+// pod's limit sits on the pod's group, above the container's own "max"),
+// so every level up to the root is read.
 func CgroupMemoryLimit() (int64, bool) {
-	// cgroup v2: the process's own group first (a container usually sees
-	// its group mounted at the root), then the root.
+	var best int64
+	v2 := false
 	for _, dir := range v2Dirs() {
 		raw, err := os.ReadFile(filepath.Join(dir, "memory.max"))
 		if err != nil {
 			continue
 		}
+		v2 = true
 		s := strings.TrimSpace(string(raw))
-		if s == "max" {
-			return 0, false
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 && n < noLimit && (best == 0 || n < best) {
+			best = n
 		}
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 && n < noLimit {
-			return n, true
-		}
-		return 0, false
+	}
+	if v2 {
+		return best, best > 0
 	}
 	raw, err := os.ReadFile(filepath.Join(cgroupRoot, "memory", "memory.limit_in_bytes"))
 	if err != nil {
@@ -50,8 +53,8 @@ func CgroupMemoryLimit() (int64, bool) {
 	return n, true
 }
 
-// v2Dirs are the cgroup v2 directories that may hold this process's
-// memory.max, most specific first.
+// v2Dirs are the cgroup v2 directories whose memory.max bounds this
+// process: its own group, then each ancestor up to the mount root.
 func v2Dirs() []string {
 	var dirs []string
 	if f, err := os.Open(procSelfCgroup); err == nil {
@@ -59,7 +62,7 @@ func v2Dirs() []string {
 		for sc.Scan() {
 			// cgroup v2 is the "0::/path" line.
 			if rest, ok := strings.CutPrefix(sc.Text(), "0::"); ok {
-				if p := filepath.Clean("/" + rest); p != "/" {
+				for p := filepath.Clean("/" + rest); p != "/"; p = filepath.Dir(p) {
 					dirs = append(dirs, filepath.Join(cgroupRoot, p))
 				}
 			}
