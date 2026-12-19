@@ -88,12 +88,13 @@ func judgeRun(report verdict.Report, aborted bool, failed uint64, interrupted bo
 		report.Validity = append(report.Validity, failedSignal("overload_abort"))
 	} else if report.ExitCode == 0 && failed > 0 {
 		report.ExitCode = 1
-		report.ObjectiveFail = true
+		report.JourneyFail = true
 	}
 	if interrupted {
 		report.Invalid = true
 		report.ExitCode = 2
 		report.ObjectiveFail = false
+		report.JourneyFail = false
 		report.Validity = append(report.Validity, failedSignal("run_interrupted"))
 	}
 	return report

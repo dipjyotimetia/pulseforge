@@ -222,7 +222,8 @@ func TestJudgeRun(t *testing.T) {
 		signals     []string
 	}{
 		{"pass", verdict.Report{}, false, 0, false, 0, false, false, nil},
-		{"failed journey fails", verdict.Report{}, false, 2, false, 1, false, true, nil},
+		// Failed journeys fail the run, but no objective failed.
+		{"failed journey fails", verdict.Report{}, false, 2, false, 1, false, false, nil},
 		{"gate failure kept", verdict.Report{ExitCode: 1, ObjectiveFail: true}, false, 2, false, 1, false, true, nil},
 		{"abort invalid", verdict.Report{}, true, 2, false, 2, true, false, []string{"overload_abort"}},
 		{"interrupted invalid", verdict.Report{}, false, 2, true, 2, true, false, []string{"run_interrupted"}},
@@ -238,6 +239,9 @@ func TestJudgeRun(t *testing.T) {
 				if v.Passed {
 					t.Fatalf("signal %s passed", v.Signal)
 				}
+			}
+			if tc.name == "failed journey fails" && !got.JourneyFail {
+				t.Fatal("journey_fail not set")
 			}
 			if got.ExitCode != tc.exit || got.Invalid != tc.invalid || got.ObjectiveFail != tc.objFail || !slices.Equal(signals, tc.signals) {
 				t.Fatalf("exit %d invalid %v objfail %v signals %v", got.ExitCode, got.Invalid, got.ObjectiveFail, signals)

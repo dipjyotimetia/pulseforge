@@ -28,6 +28,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/report/phases"
 	"github.com/dipjyotimetia/typhon/internal/engine/report/reasons"
 	"github.com/dipjyotimetia/typhon/internal/engine/slo"
@@ -628,14 +629,34 @@ func LoadVerdict(dir string) (verdict.Report, error) {
 	if err := readMetadata(dir, &in); err != nil {
 		return verdict.Report{}, err
 	}
-	rep := verdict.Report{ExitCode: in.ExitCode, Validity: in.Validity, Objectives: in.Objectives, Invalid: in.ExitCode == 2, ObjectiveFail: in.ExitCode == 1}
+	rep := verdict.Report{ExitCode: in.ExitCode, Validity: in.Validity, Objectives: in.Objectives, Invalid: in.ExitCode == 2}
 	for i := range rep.Validity {
 		rep.Invalid = rep.Invalid || !rep.Validity[i].Passed
 	}
 	for i := range rep.Objectives {
 		rep.ObjectiveFail = rep.ObjectiveFail || !rep.Objectives[i].Passed
 	}
+	if in.ExitCode == 1 && !rep.ObjectiveFail {
+		// Exit 1 with no failed objective record: failed journeys (or an
+		// abortOnFail threshold, which records no failed objective).
+		if hasThresholdAbort(in.Validity) {
+			rep.ObjectiveFail = true
+		} else {
+			rep.JourneyFail = true
+		}
+	}
 	return rep, nil
+}
+
+// hasThresholdAbort reports whether an abortOnFail threshold stopped the
+// run (its "threshold_abort" validity record).
+func hasThresholdAbort(val []evidencev0.ValidityRecord) bool {
+	for i := range val {
+		if val[i].GetSignal() == "threshold_abort" {
+			return true
+		}
+	}
+	return false
 }
 
 func readMetadata(dir string, in *Input) error {
@@ -727,16 +748,47 @@ func readMetadata(dir string, in *Input) error {
 	if !exitKnown {
 		// Fail closed: without a recorded exit code, derive it from the
 		// records, and with no records at all the run cannot vouch for
-		// itself.
+		// itself. Failed journeys then fail a passing run, except those a
+		// scenario's SLO judges by its error budget, as the run did.
 		in.ExitCode = exitFromRecords(in.Validity, in.Objectives, haveRecords)
+		if in.JourneysFailed > 0 && in.ExitCode == 0 && uncoveredFailures(dir, in.JourneysFailed) > 0 {
+			in.ExitCode = 1
+		}
 	} else if rec := exitFromRecords(in.Validity, in.Objectives, true); rec > in.ExitCode {
+		// The recorded exit code already holds the run's judgement of
+		// failed journeys (slo.UncoveredFailures); a failed record can
+		// only make it worse.
 		in.ExitCode = rec
 	}
-
-	if in.JourneysFailed > 0 && in.ExitCode == 0 {
-		in.ExitCode = 1
-	}
 	return nil
+}
+
+// uncoveredFailures is slo.UncoveredFailures over the bundle's plan and
+// counters. Without them every failed journey counts (fail closed).
+func uncoveredFailures(dir string, failed uint64) uint64 {
+	raw, err := os.ReadFile(filepath.Join(dir, "plan.pb"))
+	if err != nil {
+		return failed
+	}
+	var plan planv0.Plan
+	if proto.Unmarshal(raw, &plan) != nil {
+		return failed
+	}
+	counters := map[string]uint64{}
+	if raw, err := os.ReadFile(filepath.Join(dir, "counters.pb")); err == nil {
+		var c evidencev0.Counters
+		if proto.Unmarshal(raw, &c) != nil {
+			return failed
+		}
+		maps.Copy(counters, c.GetValues())
+	} else if raw, err := os.ReadFile(filepath.Join(dir, "counters.json")); err == nil {
+		if json.Unmarshal(raw, &counters) != nil {
+			return failed
+		}
+	} else {
+		return failed
+	}
+	return slo.UncoveredFailures(&plan, counters, failed)
 }
 
 func exitFromRecords(val []evidencev0.ValidityRecord, obj []evidencev0.ObjectiveRecord, have bool) int {

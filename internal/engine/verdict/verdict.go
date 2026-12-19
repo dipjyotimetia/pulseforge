@@ -35,8 +35,13 @@ type Report struct {
 	Validity      []evidencev0.ValidityRecord
 	Objectives    []evidencev0.ObjectiveRecord
 	ExitCode      int
-	Invalid       bool
+	Invalid bool
+	// ObjectiveFail is true when an objective (a threshold, an enforced
+	// SLO or an abortOnFail threshold) failed.
 	ObjectiveFail bool
+	// JourneyFail is true when failed journeys that no SLO covers failed
+	// an otherwise passing run (exit 1 with every objective met).
+	JourneyFail bool
 }
 
 // DefaultGates are the TIMING.md starting limits. Misses are per arrival,
@@ -545,6 +550,7 @@ type summaryDoc struct {
 	ExitCode      int             `json:"exit_code"`
 	Invalid       bool            `json:"invalid"`
 	ObjectiveFail bool            `json:"objective_fail"`
+	JourneyFail   bool            `json:"journey_fail"`
 	Validity      []ValidityJSON  `json:"validity"`
 	Objectives    []ObjectiveJSON `json:"objectives"`
 }
@@ -599,6 +605,7 @@ func (r Report) SummaryJSON() ([]byte, error) {
 		ExitCode:      r.ExitCode,
 		Invalid:       r.Invalid,
 		ObjectiveFail: r.ObjectiveFail,
+		JourneyFail:   r.JourneyFail,
 		Validity:      ValidityRecords(r.Validity),
 		Objectives:    ObjectiveRecords(r.Objectives),
 	}

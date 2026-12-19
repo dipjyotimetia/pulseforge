@@ -564,7 +564,9 @@ func LoadSummary(dir string) (verdict.Report, error) {
 		if json.Unmarshal(raw, &info) == nil && info.ExitCode != nil && *info.ExitCode > rep.ExitCode {
 			rep.ExitCode = *info.ExitCode
 			if rep.ExitCode == 1 {
-				rep.ObjectiveFail = true
+				// Exit 1 with every objective record passed: failed
+				// journeys failed the run, not an objective.
+				rep.JourneyFail = true
 			}
 		}
 	}
