@@ -1027,8 +1027,10 @@ worker; `local`: 1 minute plus 250 ms per worker), then finishes with what
 arrived and the verdict is invalid. It reads `--max-concurrent-uploads` at
 a time (default one per CPU, 4 to 16); the others queue and keep their
 place for up to 30 minutes while their workers keep their leases.
-Workers upload in 4 MiB chunks, each checked by SHA-256 (outside a
-strict execution the controller writes them to disk as they arrive). `--max-upload-mib` (256),
+Workers upload in 4 MiB chunks, each checked by SHA-256; the controller
+checks the worker's lease first and writes the chunks to disk as they
+arrive (a strict execution then reads the complete bundle back to check
+it). `--max-upload-mib` (256),
 `--max-bundle-mib` (1024, decompressed) and `--max-bundle-series` (4096)
 bound one worker's bundle. With `--shared-upload-dir DIR` on the
 controller and `worker --shared-upload-dir DIR` on workers that mount the

@@ -30,8 +30,9 @@ const uploadChunkBytes = 4 << 20
 // directory chunk by chunk, so the controller holds one chunk of it in
 // memory, not the bundle: its SHA-256 is checked again from the file, the
 // file inspected and committed as a unary upload's bytes would be. A
-// strict execution's bundle is assembled in memory and goes through
-// UploadEvidence unchanged.
+// strict execution's bundle is checked against the slot's lease first,
+// written to a temporary file as it arrives, and read back (its SHA-256
+// checked again) for UploadEvidence once complete.
 func (m *Manager) uploadEvidenceStream(ctx context.Context, recv func() (*workerv0.UploadEvidenceChunk, error)) (*workerv0.UploadEvidenceResponse, error) {
 	id, err := m.authorizeCtx(ctx, ActionUpload)
 	if err != nil {
@@ -55,20 +56,68 @@ func (m *Manager) uploadEvidenceStream(ctx context.Context, recv func() (*worker
 		FencingToken: first.GetFencingToken(),
 	}
 	if strict {
-		buf := make([]byte, 0, total)
-		if _, err := receiveChunks(first, recv, total, func(p []byte) error {
-			buf = append(buf, p...)
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-		req.Payload = &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: buf}
-		return m.UploadEvidence(ctx, req)
+		return m.uploadStrictStream(ctx, id, req, first, recv, total)
 	}
 	began := time.Now()
 	res, err := m.uploadStreamToFile(id, req, first, recv, total)
 	m.logUpload(began, req, int(total), res, err)
 	return res, err
+}
+
+// uploadStrictStream is uploadEvidenceStream for a strict execution. The
+// worker's slot and lease are checked before a byte is received (a
+// retry for a slot with a receipt goes on, for uploadStrict to answer),
+// the chunks go to a temporary file in the evidence directory, and the
+// bundle is read back, its SHA-256 checked from the disk, only once it has
+// all arrived. The upload slot (guardBodies) is held throughout, so the
+// memory is the reservation's.
+func (m *Manager) uploadStrictStream(ctx context.Context, id Identity, req *workerv0.UploadEvidenceRequest, first *workerv0.UploadEvidenceChunk, recv func() (*workerv0.UploadEvidenceChunk, error), total uint64) (*workerv0.UploadEvidenceResponse, error) {
+	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	var reason string
+	switch w := m.workers[req.GetWorkerId()]; {
+	case m.runID == "" || req.GetRunId() != "" && req.GetRunId() != m.runID:
+		reason = "unknown run"
+	case w == nil || w.slot < 0 || w.slot >= len(m.slots):
+		reason = "unknown worker"
+	case m.receipts[w.slot] != nil:
+	default:
+		reason = m.uploadRejectionLocked(req)
+	}
+	dir := m.dir
+	m.unlock()
+	if reason != "" {
+		return rejected(reason)
+	}
+	tmp, err := os.CreateTemp(dir, ".upload-*")
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	want, err := receiveChunks(first, recv, total, func(p []byte) error {
+		if _, err := tmp.Write(p); err != nil {
+			return status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	}
+	buf := make([]byte, total)
+	if _, err := io.ReadFull(tmp, buf); err != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: read back: %v", err)
+	}
+	if sum := sha256.Sum256(buf); !bytes.Equal(sum[:], want) {
+		return nil, status.Error(codes.DataLoss, "controller: upload stream: stored bundle fails its checksum")
+	}
+	req.Payload = &workerv0.UploadEvidenceRequest_BundleBytes{BundleBytes: buf}
+	return m.UploadEvidence(ctx, req)
 }
 
 // uploadStreamToFile is uploadEvidenceStream for a legacy run: the lease

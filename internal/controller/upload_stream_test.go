@@ -243,3 +243,33 @@ func TestUploadStreamGoesToDisk(t *testing.T) {
 	}
 	leftovers(t, m)
 }
+
+// A strict execution checks the uploader's slot and lease on the first
+// chunk, before it receives (or holds) the rest of the bundle.
+func TestStrictUploadStreamChecksLeaseFirst(t *testing.T) {
+	r := newStrictRun(t, t.TempDir(), "xstream", 1)
+	r.register("w")
+	body := minimalBundle(t)
+	for name, c := range map[string]struct {
+		worker string
+		fence  uint64
+	}{
+		"unknown worker": {"intruder", 1},
+		"stale fence":    {"w", r.fence["w"] + 99},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chunks := chunksOf(body, 100, c.fence)
+			chunks[0].RunId, chunks[0].WorkerId = "xstream", c.worker
+			calls := 0
+			next := feed(chunks)
+			recv := func() (*workerv0.UploadEvidenceChunk, error) { calls++; return next() }
+			res, err := r.m.uploadEvidenceStream(incomingAuth(IssueToken(testSecret, RoleWorker, c.worker)), recv)
+			if err == nil && res.GetAccepted() {
+				t.Fatal("accepted")
+			}
+			if calls != 1 {
+				t.Fatalf("received %d chunks before refusing, want 1", calls)
+			}
+		})
+	}
+}
