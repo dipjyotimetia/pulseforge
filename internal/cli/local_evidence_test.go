@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -95,9 +96,9 @@ func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
 }
 
 // Rerunning `local` for a plan of the same name (the usual edit-and-rerun
-// loop) with the same --evidence-dir must not keep the previous run's
-// merged/ evidence: otherwise the earlier run's histograms stay and the new
-// merged/summary.json reports a step the new run does not have.
+// loop) with the same --evidence-dir must neither mix the previous run's
+// evidence into the new one nor overwrite it: each run gets its own
+// evidence id and directory.
 func TestLocalRerunKeepsStaleMergedEvidence(t *testing.T) {
 	restore := cli.SetWorkerExecutable(buildTyphon(t))
 	defer restore()
@@ -119,12 +120,48 @@ func TestLocalRerunKeepsStaleMergedEvidence(t *testing.T) {
 			t.Fatalf("%s run exit %d", step, code)
 		}
 	}
-	raw, err := os.ReadFile(filepath.Join(ev, "rerun", "merged", "summary.json"))
-	if err != nil {
-		t.Fatal(err)
+	// Each run keeps its own evidence directory: the second never mixes
+	// in the first's histograms, and the first is not overwritten.
+	dirs, err := filepath.Glob(filepath.Join(ev, "rerun-*"))
+	if err != nil || len(dirs) != 2 {
+		t.Fatalf("evidence dirs %v %v, want one per run", dirs, err)
 	}
-	if strings.Contains(string(raw), "ping.first.latency_nano") {
-		t.Fatalf("second run's merged/summary.json reports the first run's step ping.first:\n%.600s", raw)
+	var firsts, seconds int
+	ids := map[string]bool{}
+	for _, d := range dirs {
+		raw, err := os.ReadFile(filepath.Join(d, "merged", "summary.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasFirst := strings.Contains(string(raw), "ping.first.latency_nano")
+		hasSecond := strings.Contains(string(raw), "ping.second.latency_nano")
+		if hasFirst && hasSecond {
+			t.Fatalf("%s mixes both runs' steps:\n%.600s", d, raw)
+		}
+		if hasFirst {
+			firsts++
+		}
+		if hasSecond {
+			seconds++
+		}
+		run, err := os.ReadFile(filepath.Join(d, "merged", "run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info struct {
+			RunID   string `json:"run_id"`
+			RunName string `json:"run_name"`
+		}
+		if err := json.Unmarshal(run, &info); err != nil {
+			t.Fatal(err)
+		}
+		if info.RunName != "rerun" || info.RunID != filepath.Base(d) || ids[info.RunID] {
+			t.Fatalf("merged run.json run_id %q run_name %q in %s", info.RunID, info.RunName, d)
+		}
+		ids[info.RunID] = true
+	}
+	if firsts != 1 || seconds != 1 {
+		t.Fatalf("first run's evidence in %d dirs, second's in %d; want 1 and 1", firsts, seconds)
 	}
 }
 

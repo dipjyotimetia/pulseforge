@@ -98,7 +98,7 @@ func TestFleetMergesPhasesAndScenarioBytes(t *testing.T) {
 	if err := m.Finish(op, runID); err != nil {
 		t.Fatal(err)
 	}
-	merged := filepath.Join(dir, "ctl", runID, "merged")
+	merged := m.MergedDir()
 
 	// Per-scenario bytes are the workers' sums, and add up to the run-wide
 	// counters.

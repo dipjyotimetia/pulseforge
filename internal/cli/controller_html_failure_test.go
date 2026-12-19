@@ -71,7 +71,7 @@ func TestControllerHTMLWriteFailureExitsNonZero(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("controller timed out")
 	}
-	raw, err := os.ReadFile(filepath.Join(evidence, "htmlfleet", "merged", "summary.json"))
+	raw, err := os.ReadFile(filepath.Join(runDir(t, evidence, "htmlfleet"), "merged", "summary.json"))
 	if err != nil {
 		t.Fatalf("controller exit %d, no summary: %v", code, err)
 	}

@@ -57,17 +57,31 @@ func TestMergeIntervalsAlignsWorkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 5 {
-		t.Fatalf("buckets %d, want 5", len(got))
+	// a's intervals straddle the buckets (90% / 10%), so its counts are
+	// split in proportion and the series has a sixth, 100ms bucket for
+	// a's last 10%. Its histograms go whole to the bucket each overlaps
+	// most.
+	if len(got) != 6 {
+		t.Fatalf("buckets %d, want 6", len(got))
 	}
+	wantOps := []uint64{29, 30, 30, 30, 30, 1}
 	var sum uint64
 	for i, snap := range got {
-		if c := snap.GetCounters().GetValues()["ops.total"]; c != 30 {
-			t.Errorf("bucket %d ops.total %d, want 30 (10 + 20)", i, c)
+		if c := snap.GetCounters().GetValues()["ops.total"]; c != wantOps[i] {
+			t.Errorf("bucket %d ops.total %d, want %d", i, c, wantOps[i])
 		}
 		sum += snap.GetCounters().GetValues()["ops.total"]
 		if want := origin.Add(time.Duration(i) * time.Second).UnixNano(); snap.GetStartUnixNano() != want {
 			t.Errorf("bucket %d starts at %d, want %d", i, snap.GetStartUnixNano(), want)
+		}
+		if i == 5 {
+			if end := origin.Add(5100 * time.Millisecond).UnixNano(); snap.GetEndUnixNano() != end {
+				t.Errorf("last bucket ends at %d, want %d", snap.GetEndUnixNano(), end)
+			}
+			if len(snap.GetHistograms()) != 0 {
+				t.Errorf("last bucket has histograms")
+			}
+			continue
 		}
 		if len(snap.GetHistograms()) != 1 {
 			t.Fatalf("bucket %d histograms %d", i, len(snap.GetHistograms()))
@@ -164,7 +178,7 @@ func TestFinishWritesMergedTimeSeries(t *testing.T) {
 	if err := m.Finish(op, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	merged := filepath.Join(dir, "demo", "merged")
+	merged := m.MergedDir()
 	entries, err := os.ReadDir(filepath.Join(merged, "intervals"))
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +234,7 @@ func TestFinishWritesMergedTimeSeries(t *testing.T) {
 		t.Fatalf("per_worker b = %+v", w)
 	}
 	// Both the run directory and the merged directory render.
-	for _, d := range []string{filepath.Join(dir, "demo"), merged} {
+	for _, d := range []string{filepath.Dir(merged), merged} {
 		var html bytes.Buffer
 		if err := report.WriteHTML(d, &html, report.Options{}); err != nil {
 			t.Fatalf("report on %s: %v", d, err)

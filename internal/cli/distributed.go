@@ -108,6 +108,7 @@ func newController() *cobra.Command {
 	var executionID, image string
 	var gates []string
 	var allowPause, force bool
+	var maxUploads, maxUploadMiB, maxBundleMiB, maxBundleSeries int
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -126,6 +127,11 @@ SIGINT or SIGTERM stops the load, merges the evidence the workers upload
 within the grace (at most 30s) and exits 2: an interrupted run is invalid.
 A second signal quits at once. Interactive input that ends (EOF) while the
 run could still send load aborts it.
+
+Each run keeps its evidence under <evidence-dir>/<plan>-<UTC time>-<suffix>/
+(workers/ and merged/): a second run of the same plan never overwrites the
+first, and the merged run.json carries that id as run_id and the plan name as
+run_name. The run id workers and join tokens use is still the plan name.
 
 --out copies the merged evidence to a directory that, as in ` + "`run`" + `, must be
 empty or new unless --force replaces an earlier run's evidence there; it is
@@ -165,6 +171,12 @@ keeps what was committed, and the execution is never run again.`,
 				// Without an expected count every worker would run the whole
 				// plan as shard 0 of 1.
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --workers must be at least 1 (got %d); it sets how the plan is sharded", workers)}
+			}
+			if !cmd.Flags().Changed("finish-grace") {
+				finishGrace = controller.DefaultFinishGrace(finishGrace, workers)
+			}
+			if maxUploads < 0 || maxUploadMiB < 1 || maxUploadMiB > 2047 || maxBundleMiB < 1 || maxBundleSeries < 1 {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --max-concurrent-uploads must be 0 or more, --max-upload-mib 1 to 2047, --max-bundle-mib and --max-bundle-series at least 1")}
 			}
 			if err := checkLeaseTTL(leaseTTL); err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -233,21 +245,25 @@ keeps what was committed, and the execution is never run again.`,
 				warnPlaintext(cmd.ErrOrStderr(), "the controller", listen)
 			}
 			mgr := controller.New(controller.Options{
-				EngineVersion:   engineVersion(),
-				TLS:             tlsCfg,
-				Dir:             evidenceDir,
-				Secret:          secret,
-				ExpectedWorkers: workers,
-				MaxArrivals:     maxArrivals,
-				MaxClockSkew:    maxSkew,
-				LeaseTTL:        leaseTTL,
-				JoinNonce:       joinNonce,
-				ExecutionID:     executionID,
-				Image:           image,
-				DataDigest:      dataDigest,
-				AllowPausedLoad: allowPause,
-				Gates:           parsedGates,
-				Logger:          logging.FromContext(cmd.Context()),
+				EngineVersion:        engineVersion(),
+				TLS:                  tlsCfg,
+				Dir:                  evidenceDir,
+				Secret:               secret,
+				ExpectedWorkers:      workers,
+				MaxArrivals:          maxArrivals,
+				MaxClockSkew:         maxSkew,
+				LeaseTTL:             leaseTTL,
+				JoinNonce:            joinNonce,
+				ExecutionID:          executionID,
+				Image:                image,
+				DataDigest:           dataDigest,
+				AllowPausedLoad:      allowPause,
+				Gates:                parsedGates,
+				Logger:               logging.FromContext(cmd.Context()),
+				MaxConcurrentUploads: maxUploads,
+				MaxUploadBytes:       maxUploadMiB << 20,
+				MaxBundleBytes:       uint64(maxBundleMiB) << 20,
+				MaxBundleSeries:      maxBundleSeries,
 				Limits: controller.Limits{
 					MaxWorkers:      maxWorkers,
 					MaxVirtualUsers: maxVU,
@@ -330,14 +346,14 @@ keeps what was committed, and the execution is never run again.`,
 	}
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:9090", "worker gRPC listen address")
 	cmd.Flags().StringVar(&secret, "secret", "", "auth secret used to check bearer tokens (or set "+secretEnv+")")
-	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and merged evidence")
+	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and merged evidence; each run gets its own <plan>-<UTC time>-<suffix> directory under it")
 	cmd.Flags().IntVar(&workers, "workers", 1, "expected worker count for shard assignment (at least 1)")
 	cmd.Flags().IntVar(&maxWorkers, "max-workers", 0, "cap on active workers (0 is unset)")
 	cmd.Flags().Uint64Var(&maxVU, "max-vu", 0, "cap on summed in-flight ceilings")
 	cmd.Flags().DurationVar(&maxDur, "max-duration", 0, "cap on hard-end duration")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow --max-arrivals above 100,000,000")
-	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat before its slot fails over (0 is 3 heartbeats, at least 5s)")
+	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat before its slot fails over (0 is 3 heartbeats, at least 5s, plus 1s per 100 workers past 100, at most 15s)")
 	cmd.Flags().StringVar(&joinNonce, "join-nonce", "", "accept only join tokens minted with this nonce (or set "+joinNonceEnv+")")
 	cmd.Flags().BoolVar(&allowPause, "allow-pause", false, "let a run that was paused pass (by default skipped paused arrivals make it invalid)")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off; --gate ci loosens the timing gates for shared CI runners")
@@ -351,7 +367,11 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().StringVar(&tlsClientCA, "tls-client-ca", "", "require worker certificates signed by this PEM CA (mutual TLS)")
 	cmd.Flags().BoolVar(&auto, "auto", false, "run the lifecycle unattended and exit with the verdict code")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 5*time.Minute, "--auto: how long to wait for registration and strict worker preparation")
-	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads")
+	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 2*time.Minute, "--auto: how long after the hard end to wait for uploads (unset: 2m plus 250ms per worker)")
+	cmd.Flags().IntVar(&maxUploads, "max-concurrent-uploads", 0, "evidence uploads read and stored at once; the rest queue and keep their place (0 is one per CPU, 4 to 16)")
+	cmd.Flags().IntVar(&maxUploadMiB, "max-upload-mib", controller.DefaultMaxUploadBytes>>20, "largest worker evidence upload accepted, in MiB (workers are told the limit)")
+	cmd.Flags().IntVar(&maxBundleMiB, "max-bundle-mib", controller.DefaultMaxBundleBytes>>20, "largest decompressed size of one worker bundle, in MiB")
+	cmd.Flags().IntVar(&maxBundleSeries, "max-bundle-series", controller.DefaultMaxBundleSeries, "most run-total histogram series one worker bundle may carry")
 	cmd.Flags().DurationVar(&linger, "linger", 0, "stay up this long after the verdict (evidence can be copied; SIGTERM ends it early)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
 	cmd.Flags().StringVar(&image, "image", "", "strict profile: the container image, recorded in the admission record")
@@ -609,7 +629,7 @@ func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
 		return
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "verdict exit=%d invalid=%t objective_fail=%t\n", rep.ExitCode, rep.Invalid, rep.ObjectiveFail)
+	fmt.Fprintf(out, "verdict exit=%d invalid=%t objective_fail=%t journey_fail=%t\n", rep.ExitCode, rep.Invalid, rep.ObjectiveFail, rep.JourneyFail)
 	for i := range rep.Validity {
 		v := &rep.Validity[i]
 		if !v.Passed {

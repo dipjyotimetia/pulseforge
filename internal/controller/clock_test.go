@@ -173,7 +173,7 @@ func TestFleetClockSkewGate(t *testing.T) {
 			if rep.Invalid != tc.invalid || (tc.invalid && rep.ExitCode != 2) {
 				t.Fatalf("invalid %v exit %d", rep.Invalid, rep.ExitCode)
 			}
-			raw, err := os.ReadFile(filepath.Join(dir, "demo", "merged", "fleet.json"))
+			raw, err := os.ReadFile(filepath.Join(m.MergedDir(), "fleet.json"))
 			if err != nil {
 				t.Fatal(err)
 			}

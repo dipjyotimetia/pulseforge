@@ -18,6 +18,7 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/engine/slo"
 	runsummary "github.com/dipjyotimetia/typhon/internal/engine/summary"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
@@ -41,8 +42,17 @@ type storedEvidence struct {
 	journeys *evidencev0.JourneyOutcomes
 	// failedValidity holds the worker's own failed validity signals.
 	failedValidity []string
-	// intervals is the worker's time series (intervals/NNN.pb).
-	intervals []*evidencev0.IntervalSnapshot
+	// intervals indexes the worker's time series (intervals/NNN.pb) in
+	// its bundle on disk, at bundle. The snapshots themselves stay on
+	// disk until the fleet merges, a window of buckets at a time: held in
+	// memory from upload to finish they took ~500 bytes per histogram,
+	// 72 GB for 500 workers x 1,440 intervals x 100 series.
+	intervals []intervalRef
+	bundle    string
+	// sendEndUnixNano and drainNano are the worker's run.json
+	// send_end_unix_nano and drain_nano, zero when it has none.
+	sendEndUnixNano int64
+	drainNano       int64
 }
 
 // validityLine is one record of a worker's validity.json.
@@ -63,11 +73,49 @@ const (
 	maxBundleHistograms = 4096
 )
 
-// inspectBundle reads counters, latency histograms, and the plan digest from a
-// worker zip. A payload that is not a zip has no counters and no files.
+// bundleLimits bound what the controller reads from one uploaded bundle.
+type bundleLimits struct {
+	// totalBytes caps the decompressed bytes read; series the run-total
+	// histogram members.
+	totalBytes uint64
+	series     int
+}
+
+// DefaultMaxBundleBytes and DefaultMaxBundleSeries are the default caps on
+// one bundle's decompressed size and run-total histogram series.
+const (
+	DefaultMaxBundleBytes  = maxBundleTotalBytes
+	DefaultMaxBundleSeries = maxBundleHistograms
+)
+
+func (l bundleLimits) orDefault() bundleLimits {
+	if l.totalBytes == 0 {
+		l.totalBytes = maxBundleTotalBytes
+	}
+	if l.series <= 0 {
+		l.series = maxBundleHistograms
+	}
+	return l
+}
+
+// inspectBundle is inspectBundleLimits with the default limits.
 func inspectBundle(body []byte) (storedEvidence, error) {
+	return inspectBundleLimits(body, bundleLimits{})
+}
+
+// inspectBundleLimits reads counters, latency histograms, and the plan
+// digest from a worker zip, and indexes its intervals. A payload that is
+// not a zip has no counters and no files.
+func inspectBundleLimits(body []byte, lim bundleLimits) (storedEvidence, error) {
+	lim = lim.orDefault()
 	out := storedEvidence{counters: map[string]uint64{}, histograms: map[string][]byte{}}
-	var latency *hdr.Histogram
+	// latency sums the worker's op latency series for its p99; check
+	// validates every other histogram.
+	latency := accumulators.Get().(*iev.Accumulator)
+	check := accumulators.Get().(*iev.Accumulator)
+	latency.Reset()
+	defer accumulators.Put(latency)
+	defer accumulators.Put(check)
 	if len(body) < 4 || body[0] != 'P' || body[1] != 'K' {
 		return storedEvidence{}, errors.New("bundle is not a zip archive")
 	}
@@ -87,7 +135,7 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		return storedEvidence{}, errors.New("bundle has no counters.pb")
 	}
 	var total uint64
-	for _, f := range zr.File {
+	for member, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
@@ -97,23 +145,24 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		isHist := strings.HasPrefix(f.Name, "histograms/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "histograms/"), "/")
 		isJourneys := f.Name == "journeys.pb"
 		isValidity := f.Name == "validity.json"
-		isInterval := strings.HasPrefix(f.Name, "intervals/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "intervals/"), "/")
-		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity && !isInterval {
+		isRun := f.Name == "run.json"
+		isInterval := isIntervalMember(f.Name)
+		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity && !isInterval && !isRun {
 			continue
 		}
 		if isInterval && len(out.intervals) >= maxBundleIntervals {
 			return storedEvidence{}, fmt.Errorf("bundle has more than %d intervals", maxBundleIntervals)
 		}
-		if isHist && len(out.histograms) >= maxBundleHistograms {
-			return storedEvidence{}, fmt.Errorf("bundle has more than %d histograms", maxBundleHistograms)
+		if isHist && len(out.histograms) >= lim.series {
+			return storedEvidence{}, fmt.Errorf("bundle has more than %d histograms (controller --max-bundle-series)", lim.series)
 		}
 		buf, err := readZipEntry(f)
 		if err != nil {
 			return storedEvidence{}, err
 		}
 		total += uint64(len(buf))
-		if total > maxBundleTotalBytes {
-			return storedEvidence{}, fmt.Errorf("bundle decompresses to more than %d bytes", maxBundleTotalBytes)
+		if total > lim.totalBytes {
+			return storedEvidence{}, fmt.Errorf("bundle decompresses to more than %d bytes (controller --max-bundle-mib)", lim.totalBytes)
 		}
 		switch {
 		case isCounters:
@@ -140,6 +189,16 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 					out.failedValidity = append(out.failedValidity, l.Signal)
 				}
 			}
+		case isRun:
+			var info struct {
+				SendEnd int64 `json:"send_end_unix_nano"`
+				Drain   int64 `json:"drain_nano"`
+			}
+			// run.json is the worker's own record; a bundle without the
+			// fields (an older worker) leaves them zero.
+			if err := json.Unmarshal(buf, &info); err == nil {
+				out.sendEndUnixNano, out.drainNano = max(info.SendEnd, 0), max(info.Drain, 0)
+			}
 		case isInterval:
 			var msg evidencev0.IntervalSnapshot
 			if err := proto.Unmarshal(buf, &msg); err != nil {
@@ -150,17 +209,17 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 					return storedEvidence{}, fmt.Errorf("%s: invalid histogram series %q", f.Name, hm.GetSeriesKey())
 				}
 			}
-			out.intervals = append(out.intervals, &msg)
+			out.intervals = append(out.intervals, intervalRef{
+				member: member, name: f.Name,
+				start: msg.GetStartUnixNano(), end: msg.GetEndUnixNano(),
+				size: int64(len(buf)),
+			})
 		case isPlan:
 			sum := sha256.Sum256(buf)
 			out.files = append(out.files, FileDigest{Path: "plan.pb", Digest: hex.EncodeToString(sum[:])})
 		case isHist:
 			var msg evidencev0.Histogram
 			if err := proto.Unmarshal(buf, &msg); err != nil {
-				return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
-			}
-			h, err := iev.Decompress(msg.GetHdrCompressed())
-			if err != nil {
 				return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
 			}
 			series := msg.GetSeriesKey()
@@ -170,38 +229,78 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 			if !validSeries(series) {
 				return storedEvidence{}, fmt.Errorf("invalid histogram series %q", series)
 			}
-			out.histograms[series] = msg.GetHdrCompressed()
+			// Check the histogram without decoding it densely: the
+			// accumulator refuses exactly what a decode refuses.
 			if strings.HasSuffix(series, ".latency_nano") && !strings.Contains(series, "@") {
-				if latency == nil {
-					latency = h
-				} else {
-					latency.Merge(h)
+				if err := latency.Add(msg.GetHdrCompressed()); err != nil {
+					return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
+				}
+			} else {
+				check.Reset()
+				if err := check.Add(msg.GetHdrCompressed()); err != nil {
+					return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
 				}
 			}
+			out.histograms[series] = msg.GetHdrCompressed()
 		}
 	}
-	if latency != nil && latency.TotalCount() > 0 {
-		out.p99Nano = latency.ValueAtPercentile(99)
+	if latency.Count() > 0 {
+		b, err := latency.Encode()
+		if err != nil {
+			return storedEvidence{}, err
+		}
+		h, err := iev.Decompress(b)
+		if err != nil {
+			return storedEvidence{}, err
+		}
+		out.p99Nano = h.ValueAtPercentile(99)
 	}
 	return out, nil
 }
 
-// mergeStoredHistograms decodes each worker's run-total series and merges
-// them by series key, holding one decoded worker histogram at a time.
+// mergeStoredHistograms merges each worker's run-total series by series
+// key. Each series is merged from the encoded bytes (iev.Accumulator) and
+// decoded once, so a fleet costs one dense histogram per series, not one
+// per worker and series. Series merge in parallel.
 func mergeStoredHistograms(parts ...map[string][]byte) (map[string]*hdr.Histogram, error) {
-	out := make(map[string]*hdr.Histogram)
+	bySeries := map[string][][]byte{}
 	for _, part := range parts {
 		for k, raw := range part {
-			h, err := iev.Decompress(raw)
-			if err != nil {
-				return nil, fmt.Errorf("controller: histogram %q: %w", k, err)
-			}
-			if dst, ok := out[k]; ok {
-				dst.Merge(h)
-				continue
-			}
-			out[k] = h
+			bySeries[k] = append(bySeries[k], raw)
 		}
+	}
+	keys := make([]string, 0, len(bySeries))
+	for k := range bySeries {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	hists := make([]*hdr.Histogram, len(keys))
+	err := forEachParallel(len(keys), func(i int) error {
+		acc := accumulators.Get().(*iev.Accumulator)
+		defer accumulators.Put(acc)
+		acc.Reset()
+		for _, raw := range bySeries[keys[i]] {
+			if err := acc.Add(raw); err != nil {
+				return fmt.Errorf("controller: histogram %q: %w", keys[i], err)
+			}
+		}
+		b, err := acc.Encode()
+		if err != nil {
+			return err
+		}
+		h, err := iev.Decompress(b)
+		if err != nil {
+			return fmt.Errorf("controller: histogram %q: %w", keys[i], err)
+		}
+		hists[i] = h
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*hdr.Histogram, len(keys))
+	for i, k := range keys {
+		out[k] = hists[i]
 	}
 	return out, nil
 }
@@ -284,14 +383,18 @@ func summarize(h *hdr.Histogram) SeriesSummary {
 // finishInput is everything one Finish merges and writes, copied under
 // m.mu so that the merge and the disk writes run without it.
 type finishInput struct {
-	plan          *planv0.Plan
-	gates         map[string]verdict.Gate
-	allowPause    bool
-	wasPaused     bool
-	workerLost    bool
-	interrupted   bool
-	maxSkew       time.Duration
+	plan        *planv0.Plan
+	gates       map[string]verdict.Gate
+	allowPause  bool
+	wasPaused   bool
+	workerLost  bool
+	interrupted bool
+	maxSkew     time.Duration
+	hardEnd     time.Duration
+	// runID is the evidence id (merged run_id); runName the run id on the
+	// wire, the plan name.
 	runID         string
+	runName       string
 	engineVersion string
 	// dir is the merged evidence directory; empty writes nothing.
 	dir string
@@ -353,7 +456,9 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		workerLost:    m.workerLost,
 		interrupted:   m.interrupted,
 		maxSkew:       m.maxSkew,
-		runID:         m.runID,
+		hardEnd:       m.hardEnd,
+		runID:         m.evidenceID,
+		runName:       m.runID,
 		engineVersion: m.engineVersion,
 		ids:           ids,
 		bundles:       make([]storedEvidence, len(ids)),
@@ -365,8 +470,8 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		span:          m.mergedSpan,
 		strict:        m.strictInputLocked(partial),
 	}
-	if m.dir != "" && m.runID != "" {
-		in.dir = filepath.Join(m.dir, m.runID, "merged")
+	if m.dir != "" && m.evidenceID != "" {
+		in.dir = filepath.Join(m.dir, m.evidenceID, "merged")
 	}
 	for i, id := range ids {
 		in.bundles[i] = m.bundles[id]
@@ -420,6 +525,10 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		return nil, err
 	}
 	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers)
+	if err := workerHealthValidity(&report, in.gates, in.ids, in.bundles); err != nil {
+		return nil, err
+	}
+	noLoadValidity(&report, in.plan, in.hardEnd, merged)
 	pausedValidity(&report, merged, in.wasPaused, in.allowPause)
 	if in.interrupted {
 		if !hasSignal(report.Validity, "run_interrupted") {
@@ -427,9 +536,7 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 				Signal: "run_interrupted", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
 			})
 		}
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(&report)
 	}
 	if in.workerLost {
 		// A strict run stopped when a worker that was sending load was
@@ -437,12 +544,125 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
 			Signal: "worker_lost", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
 		})
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(&report)
 	}
 	clockSkewValidity(&report, in.maxSkew, in.worstClock, in.unmeasured)
 	return &mergedRun{counters: merged, hists: hists, journeys: journeys, report: report}, nil
+}
+
+// markInvalid makes a report invalid: exit 2, and neither an objective
+// nor a journey failure is what decides it.
+func markInvalid(report *verdict.Report) {
+	report.Invalid = true
+	report.ExitCode = 2
+	report.ObjectiveFail = false
+	report.JourneyFail = false
+}
+
+// generatorHealthGates are the default gates that judge the load
+// generator itself rather than the target: each worker must pass them on
+// its own. Merged, one saturated worker's lag, missed arrivals, queue
+// wait or backpressure is diluted by the healthy rest (one worker of 50
+// missing 5% of its arrivals is 0.1% of the fleet's), yet its share of
+// the load was not sent as planned.
+var generatorHealthGates = []string{
+	"missed_arrival_rate",
+	"p99_scheduler_lag",
+	"p99_queue_wait",
+	"in_flight_ceiling_hit",
+	"adapter_backpressure_time_fraction",
+}
+
+// workerSignal names one worker's failed gate in the fleet's validity
+// records: worker:<id>:<signal>.
+func workerSignal(worker, signal string) string {
+	return "worker:" + worker + ":" + signal
+}
+
+// workerHealthValidity judges each worker against the fleet's
+// generator-health gates (the operator's --gate values, or the defaults;
+// a gate turned off is skipped) over the worker's own counters and
+// histograms, and adds a failed record worker:<id>:<signal> for each
+// worker and gate that fails, which makes the fleet invalid. The merged
+// gates are judged as well, as before.
+func workerHealthValidity(report *verdict.Report, gates map[string]verdict.Gate, ids []string, bundles []storedEvidence) error {
+	if gates == nil {
+		gates = verdict.DefaultGates()
+	}
+	sub := map[string]verdict.Gate{}
+	for _, sig := range generatorHealthGates {
+		if g, ok := gates[sig]; ok {
+			sub[sig] = g
+		}
+	}
+	if len(sub) == 0 {
+		return nil
+	}
+	var failed []evidencev0.ValidityRecord
+	for i, b := range bundles {
+		hists := map[string]*hdr.Histogram{}
+		for _, series := range []string{"scheduler_lag_nano", verdict.QueueWaitSeries} {
+			raw, ok := b.histograms[series]
+			if !ok {
+				continue
+			}
+			h, err := iev.Decompress(raw)
+			if err != nil {
+				return fmt.Errorf("controller: worker %s histogram %q: %w", ids[i], series, err)
+			}
+			hists[series] = h
+		}
+		r := verdict.Evaluate(verdict.Input{Counters: b.counters, Histograms: hists, Gates: sub})
+		for j := range r.Validity {
+			if rec := &r.Validity[j]; !rec.Passed {
+				failed = append(failed, evidencev0.ValidityRecord{
+					Signal:     workerSignal(ids[i], rec.Signal),
+					Observed:   rec.Observed,
+					Limit:      rec.Limit,
+					Comparison: rec.Comparison,
+				})
+			}
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	report.Validity = append(report.Validity, failed...)
+	markInvalid(report)
+	return nil
+}
+
+// noLoadValidity raises no_load_offered on the merged counters: the plan
+// designs load (arrivals over the window, or closed-loop users) but the
+// fleet scheduled no arrival and started no iteration or journey. A
+// worker does not raise it itself, since its share can be empty.
+func noLoadValidity(report *verdict.Report, plan *planv0.Plan, hardEnd time.Duration, c map[string]uint64) {
+	if plan == nil || c["scheduled"]+c["vu_iterations"]+c["started"] > 0 {
+		return
+	}
+	if !planIntendsLoad(plan, hardEnd) || hasSignal(report.Validity, "no_load_offered") {
+		return
+	}
+	report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+		Signal: "no_load_offered", Observed: 1, Limit: 0, Comparison: "eq", Passed: false,
+	})
+	markInvalid(report)
+}
+
+// planIntendsLoad reports whether the plan designs any load over a window
+// of hardEnd: an expected arrival, or a closed-loop scenario.
+func planIntendsLoad(plan *planv0.Plan, hardEnd time.Duration) bool {
+	if hardEnd > 0 {
+		if total, _, err := scheduler.ExpectedArrivals(plan, hardEnd, nil); err == nil && total > 0 {
+			return true
+		}
+	}
+	for _, sc := range plan.GetScenarios() {
+		if _, vu, err := scheduler.ParseVUs(sc.GetWorkloadModel()); err == nil && vu {
+			return true
+		}
+	}
+	return false
 }
 
 // clockSkewValidity makes the report invalid when maxSkew is set and some
@@ -464,9 +684,7 @@ func clockSkewValidity(report *verdict.Report, maxSkew, worst time.Duration, unm
 		Passed:     passed,
 	})
 	if !passed {
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(report)
 	}
 }
 
@@ -507,6 +725,7 @@ func writeMerged(in *finishInput, run *mergedRun) error {
 		"journeys_interrupted": journeys.GetJourneysInterrupted(),
 		"clock":                in.clocks,
 		"run_id":               in.runID,
+		"run_name":             in.runName,
 		"start_unix_nano":      in.window[0],
 		"end_unix_nano":        in.window[1],
 		"per_worker":           in.perWorker,
@@ -628,8 +847,10 @@ func fleetVerdictGates(plan *planv0.Plan, gates map[string]verdict.Gate, counter
 	case report.Invalid:
 		report.ExitCode = 2
 	case report.ExitCode == 0 && slo.UncoveredFailures(plan, counters, journeys.GetJourneysFailed()) > 0:
+		// Failed journeys fail the run, but no objective did: read as
+		// journey_fail, as a standalone run reports it.
 		report.ExitCode = 1
-		report.ObjectiveFail = true
+		report.JourneyFail = true
 	}
 	return report
 }
@@ -707,9 +928,7 @@ func pausedValidity(report *verdict.Report, counters map[string]uint64, wasPause
 		Passed:     passed,
 	})
 	if !passed {
-		report.Invalid = true
-		report.ExitCode = 2
-		report.ObjectiveFail = false
+		markInvalid(report)
 	}
 }
 

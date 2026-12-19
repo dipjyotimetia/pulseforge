@@ -617,7 +617,7 @@ func TestUploadAndRevoke(t *testing.T) {
 	if !bytes.Equal(up.GetStoredManifestDigest(), digest[:]) {
 		t.Fatalf("digest %x", up.GetStoredManifestDigest())
 	}
-	path := filepath.Join(dir, "demo", "workers", "w1", "bundle.bin")
+	path := filepath.Join(filepath.Dir(m.MergedDir()), "workers", "w1", "bundle.bin")
 	disk, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(disk, payload) {
 		t.Fatalf("disk %q %v", disk, err)
@@ -733,7 +733,7 @@ func TestRunWorkerBufconn(t *testing.T) {
 	if saw.HardEnd != time.Hour {
 		t.Fatalf("hard end %s", saw.HardEnd)
 	}
-	path := filepath.Join(dir, "demo", "workers", subject, "bundle.bin")
+	path := filepath.Join(filepath.Dir(m.MergedDir()), "workers", subject, "bundle.bin")
 	body, err := os.ReadFile(path)
 	if err != nil || len(body) == 0 {
 		t.Fatalf("bundle %d %v", len(body), err)
@@ -968,7 +968,7 @@ func TestFinishMergesCounters(t *testing.T) {
 	if got["ops.completed"] != 3 {
 		t.Fatalf("merged %v", got)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "demo", "merged", "counters.json"))
+	raw, err := os.ReadFile(filepath.Join(m.MergedDir(), "counters.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

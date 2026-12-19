@@ -81,6 +81,9 @@ The dashboard is served on the controller address; paste the viewer token
 printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (cmdErr error) {
+			if !cmd.Flags().Changed("finish-grace") {
+				finishGrace = controller.DefaultFinishGrace(finishGrace, processes+remote)
+			}
 			if err := checkLocalFlags(processes, remote, maxArrivals, allowHigh, leaseTTL, joinTTL, duration); err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -390,7 +393,7 @@ printed at the start.`,
 	cmd.Flags().IntVar(&remote, "remote", 0, "extra worker slots for other machines to join")
 	cmd.Flags().StringVar(&listen, "listen", "", "controller address for the dashboard and remote workers (default: loopback only; 0.0.0.0:9090 with --remote)")
 	cmd.Flags().StringVar(&advertise, "advertise", "", "address remote workers dial, when it differs from --listen")
-	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence")
+	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence; each run gets its own <plan>-<UTC time>-<suffix> directory under it")
 	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")
 	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
 	cmd.Flags().IntVar(&executors, "executors", 0, "a fixed number of journeys each worker may run at once (0: an elastic pool up to the scenarios' inFlight ceilings or a memory-derived limit)")
@@ -407,7 +410,7 @@ printed at the start.`,
 	otel.register(cmd)
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not echo worker output or print the summary")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 2*time.Minute, "how long to wait for every worker to register")
-	cmd.Flags().DurationVar(&finishGrace, "finish-grace", time.Minute, "how long after the hard end to wait for uploads")
+	cmd.Flags().DurationVar(&finishGrace, "finish-grace", time.Minute, "how long after the hard end to wait for uploads (unset: 1m plus 250ms per worker)")
 	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat (0 is 3 heartbeats, at least 5s)")
 	cmd.Flags().DurationVar(&joinTTL, "join-ttl", controller.DefaultJoinTTL, "how long the printed remote join token stays good")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve the --listen address with TLS using this PEM certificate")

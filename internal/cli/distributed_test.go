@@ -163,7 +163,7 @@ func TestAutoDistributedRun(t *testing.T) {
 	// The process exit code is the fleet verdict in summary.json. A shared CI
 	// host can legitimately miss the open-loop timing gates (missed arrivals,
 	// scheduler lag) and be judged invalid; nothing else may fail.
-	rawSummary, err := os.ReadFile(filepath.Join(evidence, "fleet", "merged", "summary.json"))
+	rawSummary, err := os.ReadFile(filepath.Join(runDir(t, evidence, "fleet"), "merged", "summary.json"))
 	if err != nil {
 		t.Fatalf("controller exit %d, no summary: %v", code, err)
 	}
@@ -195,7 +195,7 @@ func TestAutoDistributedRun(t *testing.T) {
 	if len(summary.Objectives) != 1 || !summary.Objectives[0].Passed {
 		t.Fatalf("objectives\n%s", rawSummary)
 	}
-	raw, err := os.ReadFile(filepath.Join(evidence, "fleet", "merged", "latency.json"))
+	raw, err := os.ReadFile(filepath.Join(runDir(t, evidence, "fleet"), "merged", "latency.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

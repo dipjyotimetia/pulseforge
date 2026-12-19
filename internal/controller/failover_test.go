@@ -227,7 +227,7 @@ func TestFinishPartial(t *testing.T) {
 	if rep.ExitCode != 2 || !hasFailed(rep.Validity, "missing_worker_evidence") {
 		t.Fatalf("partial verdict %+v", rep)
 	}
-	raw, err := os.ReadFile(filepath.Join(f.m.dir, "demo", "merged", "summary.json"))
+	raw, err := os.ReadFile(filepath.Join(f.m.MergedDir(), "summary.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -111,11 +111,20 @@ type workerRetries struct {
 	session retryPolicy
 }
 
+// uploadGiveUp bounds one worker's upload, queueing included.
+const uploadGiveUp = 30 * time.Minute
+
 func defaultWorkerRetries() workerRetries {
 	return workerRetries{
 		register: retryPolicy{giveUpAfter: 2 * time.Minute, first: 250 * time.Millisecond, growBelow: 5 * time.Second},
-		upload:   retryPolicy{giveUpAfter: time.Minute, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
-		session:  retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
+		// A large fleet's uploads queue at the controller (it admits a
+		// few at a time) after the hard end; a worker at the back of the
+		// queue must keep its place, not give up after a minute and leave
+		// a missing upload. The lease bounds it in practice: the worker
+		// keeps heartbeating while it uploads, and once the controller
+		// finishes the run it stops renewing and refuses the upload.
+		upload:  retryPolicy{giveUpAfter: uploadGiveUp, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
+		session: retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
 	}
 }
 
@@ -1003,9 +1012,18 @@ func startDelay(scheduledUnixNano int64, now time.Time) time.Duration {
 	return d
 }
 
+// zipDir zips dir and returns the archive. It writes the archive to a
+// temporary file first and reads it back into one exactly sized slice:
+// zipping into a growing buffer held up to twice the bundle while the
+// buffer doubled, before the upload marshalled another copy.
 func zipDir(dir string) ([]byte, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	f, err := os.CreateTemp("", "typhon-bundle-*.zip")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	zw := zip.NewWriter(f)
 	if dir != "" {
 		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -1022,12 +1040,12 @@ func zipDir(dir string) ([]byte, error) {
 			if err != nil {
 				return err
 			}
-			f, err := os.Open(path)
+			src, err := os.Open(path)
 			if err != nil {
 				return err
 			}
-			defer f.Close()
-			_, err = io.Copy(w, f)
+			defer src.Close()
+			_, err = io.Copy(w, src)
 			return err
 		})
 		if err != nil {
@@ -1038,7 +1056,15 @@ func zipDir(dir string) ([]byte, error) {
 	if err := zw.Close(); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	size, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, size)
+	if _, err := f.ReadAt(buf, 0); err != nil {
+		return nil, err
+	}
+	return buf, nil
 }
 
 // runControl is the worker's view of the run state, fed by command frames
