@@ -50,9 +50,10 @@ kubectl create -f run.yaml                # create-only, never apply
 
 | | Legacy run | Strict execution |
 | --- | --- | --- |
-| Run id (wire, labels, object names, evidence directory) | the scenario `name:` | an opaque execution id, `x` + 24 random base32 characters, or `--execution-id` |
+| Run id (wire, labels, object names) | the scenario `name:` | an opaque execution id, `x` + 24 random base32 characters, or `--execution-id` |
+| Evidence directory | `<plan>-<UTC time>-<4 hex>/` under the evidence volume, new for every run | the execution id |
 | Plan and its digest | unchanged | unchanged: the id is never written into the plan |
-| Same scenario run again | clears the earlier `merged/` and `workers/` | a new execution id and directory; nothing is cleared |
+| Same scenario run again | a new `<plan>-<time>-<suffix>` directory; nothing is cleared | a new execution id and directory; nothing is cleared |
 | Evidence volume | `emptyDir`, or `--evidence-claim` / `--evidence-size` | a claim of its own (`--evidence-size` required, `--evidence-claim` refused) |
 | Submit | `kubectl apply --server-side` | `kubectl create` (create-only) |
 | Cleanup | deletes every object, the claim included | deletes compute only; the claim is purged by name after export |
@@ -216,3 +217,14 @@ intent comes from an older build (no scheduled start), or that already has
   Verify cold-worker prep, controller loss after start and after commit,
   duplicate delivery, and evidence export independent of the launch job.
   Repeat the same cases on each provider before claiming serverless support.
+
+## Evidence directories are never removed
+
+Neither a legacy run nor a strict execution deletes an earlier run's
+evidence: every run adds a directory of its own (its worker bundles under
+`workers/` and the merged evidence under `merged/`) to the evidence volume,
+and the controller never prunes them. A long-lived evidence claim
+(`--evidence-claim`) therefore grows with every run, by about the sum of
+the worker bundles plus the merged evidence. Size it for the runs it will
+keep, and export and delete old directories yourself (or give each run its
+own claim, as strict executions do).

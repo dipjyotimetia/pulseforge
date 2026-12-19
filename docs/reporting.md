@@ -69,7 +69,8 @@ HTML report and in `summary.json` as `reasons`.
 ```bash
 typhon run scenario.yaml --html report.html
 typhon local scenario.yaml --processes 4 --html report.html
-typhon report evidence/<run> --html report.html   # rebuild from evidence
+typhon report evidence --html report.html         # rebuild from a run's --out
+typhon report evidence/<plan>-<time>-<id>/merged --html report.html   # a fleet's merged evidence
 ```
 
 The report is one self-contained file. Its Content-Security-Policy
