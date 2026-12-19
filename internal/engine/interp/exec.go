@@ -89,6 +89,7 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	s.shard = req.Shard
 	s.arrival = req.ArrivalIndex
 	s.debug = req.Debug
+	s.onOp, s.onCheck = req.OnOp, req.OnCheck
 	s.intended = req.IntendedMono
 	s.limit = limit
 	s.ensureCapture(limit)
@@ -443,9 +444,9 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		case completedOK(out, err):
 			// The answer arrived as the run ended: it is a measured
 			// request like any other, not a cut-off one.
-			s.samples = append(s.samples, s.okSample(opIntended, out, meta, step))
+			s.emit(s.okSample(opIntended, out, meta, step))
 		case sentAt > 0 && s.runCtx != nil && s.runCtx.Err() != nil:
-			s.samples = append(s.samples, cutOffSample(opIntended, sentAt, s.clock.Mono(), s.firstSample(), out, step))
+			s.emit(cutOffSample(opIntended, sentAt, s.clock.Mono(), s.firstSample(), out, step))
 		}
 		res, aerr := s.abort()
 		return res, aerr, true
@@ -462,7 +463,7 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		out = okOutcome
 	}
 	s.outcome = out
-	s.samples = append(s.samples, OpSample{
+	sample := OpSample{
 		Intended:       opIntended,
 		FirstOfJourney: s.firstSample(),
 		Dispatched:     out.DispatchedMonoNano,
@@ -474,12 +475,12 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		NativeCode:     out.NativeCode,
 		MetricID:       step.MetricId,
 		PlanStep:       step,
-	})
-	sample := &s.samples[len(s.samples)-1]
+	}
 	sample.BytesSent, sample.BytesRecv = opBytes(meta, out)
 	if len(out.PhasesNano) > 0 {
 		sample.Phases = opmeta.PhasesFrom(out.PhasesNano)
 	}
+	s.emit(sample)
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
 		return res, ferr, true
@@ -564,6 +565,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.arrival = s.arrival
 	child.limit = s.limit
 	child.debug = s.debug
+	child.onOp, child.onCheck = s.onOp, s.onCheck
 	// A branch's ops are due when the fork starts them.
 	if s.clock != nil {
 		child.intended = s.clock.Mono()
@@ -669,17 +671,24 @@ func (s *Session) waitForks() (aborted bool, failed bool, class uint32, saved ui
 }
 
 // firstSample reports whether the op being recorded is the one the scheduler
-// dispatched: the first op of a journey that is not a forked branch.
+// dispatched: the first op of a journey that is not a forked branch. It is
+// true once per journey.
 func (s *Session) firstSample() bool {
-	if s.forked {
+	if s.forked || s.firstDone {
 		return false
 	}
-	for i := range s.samples {
-		if s.samples[i].FirstOfJourney {
-			return false
-		}
-	}
+	s.firstDone = true
 	return true
+}
+
+// emit hands an op's sample to the run as it completes (Request.OnOp), or
+// keeps it for the Result.
+func (s *Session) emit(op OpSample) {
+	if s.onOp != nil {
+		s.onOp(op)
+		return
+	}
+	s.samples = append(s.samples, op)
 }
 
 func (s *Session) pushTrace(pc uint32, step *planv0.Step) {
@@ -720,7 +729,12 @@ func (s *Session) check(name string, step *planv0.Step) {
 			pass = truthy(val)
 		}
 	}
-	s.checks = append(s.checks, CheckSample{Name: name, Pass: pass})
+	c := CheckSample{Name: name, Pass: pass}
+	if s.onCheck != nil {
+		s.onCheck(c)
+		return
+	}
+	s.checks = append(s.checks, c)
 }
 
 func (s *Session) fail(class uint32, detail string) (Result, error) {

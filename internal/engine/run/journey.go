@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/dipjyotimetia/typhon/internal/engine/interp"
@@ -48,6 +49,12 @@ func (r *runner) runJourney(ctx context.Context, rec *record.Recorder, scenario 
 	if r.closeJourney != nil {
 		defer r.closeJourney(key)
 	}
+	// Each op is recorded as it completes, so a long journey holds none
+	// of its samples and live progress, intervals, /metrics and
+	// abortOnFail see its requests when they happen; the tally keeps only
+	// what classifying the journey needs.
+	jt := &journeyTally{}
+	offset := time.Duration(intended - r.start)
 	res, err := interp.Execute(sctx, interp.Request{
 		Plan:              cfg.Plan,
 		Scenario:          scenario,
@@ -65,16 +72,21 @@ func (r *runner) runJourney(ctx context.Context, rec *record.Recorder, scenario 
 		Secrets:           r.secrets,
 		OpTimeout:         cfg.OpTimeout,
 		AdapterOpTimeouts: r.adapterTimeouts,
+		OnOp: func(op interp.OpSample) {
+			jt.op(&op, r.recordOp(rec, sctx, scenario, index, op))
+		},
+		OnCheck: func(c interp.CheckSample) {
+			rec.Update(func(tx record.Tx) { r.recordChecks(tx, []interp.CheckSample{c}, offset) })
+			r.obs.check(scenario, c)
+		},
 	})
 	r.started.Add(1)
-	ok, interrupted := classifyJourney(res, err, ctx.Err() != nil, r.cutAt)
-	hung := false
+	// Samples a sink did not take (none, with OnOp set) are recorded here.
 	for _, op := range res.Ops {
-		if r.recordOp(rec, sctx, scenario, index, op) {
-			hung = true
-		}
+		jt.op(&op, r.recordOp(rec, sctx, scenario, index, op))
 	}
-	r.recordJourney(rec, ctx, scenario, res, err, ok, interrupted && hung, interrupted, intended)
+	ok, interrupted := jt.classify(res, err, ctx.Err() != nil, r.cutAt)
+	r.recordJourney(rec, ctx, scenario, res, err, ok, interrupted && jt.hung, interrupted, intended)
 	if cfg.Debug && len(res.Trace) > 0 {
 		r.mu.Lock()
 		r.traces = append(r.traces, res.Trace...)
@@ -157,6 +169,49 @@ func (r *runner) dataExhausted(rec *record.Recorder, scenario uint32) {
 	r.obs.journey(r.ctx, scenario, journeyOutcome(false, false), 0)
 }
 
+// journeyTally is what classifying a journey needs from its ops, kept as
+// they are recorded rather than by holding them: whether one failed the
+// journey, when the earliest failure that was not the cut's completed, and
+// whether one was a request left hanging (a counted cut-off). Forked
+// branches record from their own goroutines.
+type journeyTally struct {
+	mu        sync.Mutex
+	failed    bool
+	firstFail int64
+	hung      bool
+}
+
+func (t *journeyTally) op(op *interp.OpSample, hung bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !op.OK && !op.Tolerated {
+		t.failed = true
+	}
+	if !op.OK && op.ErrorClass != interp.CutOffClass && op.Completed > 0 && (t.firstFail == 0 || op.Completed < t.firstFail) {
+		t.firstFail = op.Completed
+	}
+	if hung {
+		t.hung = true
+	}
+}
+
+// classify is classifyJourney over the tallied ops.
+func (t *journeyTally) classify(res interp.Result, err error, cancelled bool, cutAt func() int64) (ok, interrupted bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ok = err == nil && res.Status == interp.StatusCompleted && !t.failed
+	if ok || !cancelled {
+		return ok, false
+	}
+	// A failure that completed before the cut is the target's, not the
+	// cut's.
+	cut := cutAt()
+	if t.firstFail > 0 && t.firstFail < cut {
+		return false, false
+	}
+	return false, true
+}
+
 // classifyJourney decides whether a journey completed and, if not, whether
 // the hard end cut it off rather than the target failing it. A journey is
 // ok when it completed and every op passed or was tolerated. A journey
@@ -164,24 +219,11 @@ func (r *runner) dataExhausted(rec *record.Recorder, scenario uint32) {
 // interrupted, unless one of its ops had already failed before the cut
 // (cutAt, called only then): that failure is the target's.
 func classifyJourney(res interp.Result, err error, cancelled bool, cutAt func() int64) (ok, interrupted bool) {
-	ok = err == nil && res.Status == interp.StatusCompleted
-	for _, op := range res.Ops {
-		if !op.OK && !op.Tolerated {
-			ok = false
-		}
+	var t journeyTally
+	for i := range res.Ops {
+		t.op(&res.Ops[i], false)
 	}
-	if ok || !cancelled {
-		return ok, false
-	}
-	cut := cutAt()
-	for _, op := range res.Ops {
-		// An op the cut reached is the cut's doing, whatever its clock
-		// reading says.
-		if !op.OK && op.ErrorClass != interp.CutOffClass && op.Completed > 0 && op.Completed < cut {
-			return false, false
-		}
-	}
-	return false, true
+	return t.classify(res, err, cancelled, cutAt)
 }
 
 // recordJourney counts the journey's outcome, its end-to-end time and its

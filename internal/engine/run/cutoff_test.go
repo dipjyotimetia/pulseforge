@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // Requests the hard end cuts off after they were sent count: in ops.total
@@ -88,9 +89,10 @@ func TestNoGraceCutOffsAreNotErrors(t *testing.T) {
 	if c[CutOffEdgeKey] == 0 {
 		t.Fatal("the requests in flight at the hard end are reported apart (ops.cut_off)")
 	}
-	if got := c["ops.total"]; got != uint64(answered.Load()) && got+1 != uint64(answered.Load()) {
-		// A request answered as the cut landed may be either side.
-		t.Fatalf("ops.total %d, the target answered %d", got, answered.Load())
+	// A request the target answered as the cut landed may not have
+	// reached the client: it is then one of the cut-off ones.
+	if got, n := c["ops.total"], uint64(answered.Load()); got > n || got+c[CutOffEdgeKey] < n {
+		t.Fatalf("ops.total %d cut off %d, the target answered %d", got, c[CutOffEdgeKey], n)
 	}
 	if h := sum.Histograms["s.get.latency_nano"]; h == nil || time.Duration(h.Min()) < 25*time.Millisecond {
 		t.Fatalf("latency min %v: censored samples must stay out of the latency series", time.Duration(h.Min()))
@@ -124,5 +126,39 @@ func TestFinalWindowCountsOnlyHungJourneys(t *testing.T) {
 	}
 	if c["ops.failed"] != 0 {
 		t.Fatalf("ops.failed %d on a healthy target", c["ops.failed"])
+	}
+}
+
+// A long journey's requests are recorded as they complete, not when the
+// journey ends: two users looping far past the run's length used to show
+// no requests until the hard end cut them, then every request at once.
+func TestLongJourneyOpsRecordedLive(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	plan := compileYAML(t, "name: loop\nseed: 1\nhardEnd: 2s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    workload: vus:2\n    steps:\n"+
+		"      - name: many\n        loop:\n          count: 1000000\n          steps:\n"+
+		"            - {name: get, op: http, kind: get, url: '"+srv.URL+"/x'}\n"+
+		"            - pause: 5ms\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"},
+		Gates: sloTestGates(), Interval: 500 * time.Millisecond, GracefulStop: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ivs, err := iev.ReadIntervals(filepath.Join(sum.BundleDir, "intervals"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withOps := 0
+	for _, iv := range ivs {
+		if iv.Counters["ops.total"] > 0 {
+			withOps++
+		}
+	}
+	if withOps < 3 {
+		t.Fatalf("%d of %d intervals have requests: they must be recorded as they complete", withOps, len(ivs))
+	}
+	if sum.Counters["ops.total"] < 100 {
+		t.Fatalf("ops.total %d", sum.Counters["ops.total"])
 	}
 }

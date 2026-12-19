@@ -251,6 +251,14 @@ func (o *observer) checks(scenario uint32, checks []interp.CheckSample) {
 	}
 }
 
+// check counts one soft check outcome as the journey evaluates it.
+func (o *observer) check(scenario uint32, c interp.CheckSample) {
+	if o == nil {
+		return
+	}
+	o.reg.Check(o.scenario(scenario), c.Name, c.Pass)
+}
+
 // op feeds one finished op to the registry, OTLP and the raw output. An op
 // the hard end cut off after it was sent arrives with error class cut_off
 // and its censored latency, as it is counted in ops.total.

@@ -55,7 +55,14 @@ type Session struct {
 	// opsStarted is set once the journey has issued its first op.
 	opsStarted bool
 	// forked marks a branch session started by FORK.
-	forked  bool
+	forked bool
+	// firstDone is set once the journey's first op (the one the
+	// scheduler dispatched) has been recorded.
+	firstDone bool
+	// onOp and onCheck are Request.OnOp and OnCheck; without them samples
+	// and checks are kept for the Result.
+	onOp    func(OpSample)
+	onCheck func(CheckSample)
 	samples []OpSample
 	// checks are the soft checks evaluated so far; failPC is the step a
 	// failed journey stopped at.
@@ -156,10 +163,33 @@ func (s *Session) reset() {
 	s.intended = 0
 	s.opsStarted = false
 	s.forked = false
-	s.samples = s.samples[:0]
-	s.checks = s.checks[:0]
+	s.firstDone = false
+	s.onOp, s.onCheck = nil, nil
+	// A pooled session keeps small buffers for the next journey, but not
+	// one a long journey grew: that memory would stay with the pool.
+	s.samples = trimmed(s.samples, maxPooledSamples)
+	s.checks = trimmed(s.checks, maxPooledSamples)
+	if cap(s.trace) > maxPooledTrace {
+		s.trace = nil
+	}
 	s.failPC = 0
 	s.detach()
+}
+
+// maxPooledSamples and maxPooledTrace cap the buffers a pooled session
+// keeps between journeys.
+const (
+	maxPooledSamples = 64
+	maxPooledTrace   = 1024
+)
+
+// trimmed empties buf for reuse, or drops it when it grew past keep.
+func trimmed[T any](buf []T, keep int) []T {
+	if cap(buf) > keep {
+		return nil
+	}
+	clear(buf)
+	return buf[:0]
 }
 
 func (s *Session) detach() {
