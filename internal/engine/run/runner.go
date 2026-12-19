@@ -118,6 +118,8 @@ type runner struct {
 	// abortOn holds the plan's abortOnFail thresholds, nil without any.
 	abortOn   *planv0.Plan
 	scenNames []string
+	// jkeys are each scenario's precomputed journey keys.
+	jkeys []journeyKeys
 	// active counts journeys in progress per scenario.
 	active []atomic.Int64
 
@@ -313,6 +315,7 @@ func (r *runner) setup() error {
 	r.releaseFiles = holdFiles(fdReserve)
 	r.onClose(r.releaseFiles)
 	r.scenNames = scenarioNames(cfg.Plan)
+	r.jkeys = newJourneyKeys(cfg.RunID, r.scenNames)
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
 	r.labels = newLabelBounds()
 	r.adapterTimeouts = adapterOpTimeouts(cfg.Plan)

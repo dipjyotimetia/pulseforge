@@ -263,9 +263,10 @@ type result struct {
 func waitForWaiters(t *testing.T, e *Engine, key string, n int) {
 	t.Helper()
 	synctest.Wait()
-	e.mu.Lock()
-	got := len(e.waiters[key])
-	e.mu.Unlock()
+	sh := e.shard(key)
+	sh.mu.Lock()
+	got := len(sh.waiters[key])
+	sh.mu.Unlock()
 	if got != n {
 		t.Fatalf("%d waiters parked on %q, want %d", got, key, n)
 	}

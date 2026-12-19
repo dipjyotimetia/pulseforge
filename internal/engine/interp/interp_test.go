@@ -304,8 +304,8 @@ func testFORKJOINOK(t *testing.T) {
 	if res.Slots[0] != "parent" {
 		t.Fatalf("parent slot changed to %q", res.Slots[0])
 	}
-	if len(pool.free) != 2 {
-		t.Fatalf("pool free = %d, want 2", len(pool.free))
+	if pool.free() != 2 {
+		t.Fatalf("pool free = %d, want 2", pool.free())
 	}
 }
 
@@ -323,8 +323,8 @@ func testFORKJOINFail(t *testing.T) {
 	if res.Status != StatusFailed || res.FailureClass != 4 {
 		t.Fatalf("status %s class %d", res.Status, res.FailureClass)
 	}
-	if len(pool.free) != 2 {
-		t.Fatalf("pool free = %d, want 2", len(pool.free))
+	if pool.free() != 2 {
+		t.Fatalf("pool free = %d, want 2", pool.free())
 	}
 }
 

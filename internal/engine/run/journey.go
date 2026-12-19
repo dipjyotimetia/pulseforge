@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/dipjyotimetia/typhon/internal/engine/interp"
@@ -41,9 +42,13 @@ func (r *runner) runJourney(ctx context.Context, rec *record.Recorder, scenario 
 		r.dataExhausted(rec, scenario)
 		return true
 	}
-	sctx, endSpan := r.pipe.StartSession(ctx, "journey", r.obs.journeyAttrs(scenario, index)...)
-	defer endSpan()
-	key := sessionKey(cfg.RunID, scenario, index)
+	sctx := ctx
+	if r.pipe.Tracing() {
+		var endSpan func()
+		sctx, endSpan = r.pipe.StartSession(ctx, "journey", r.obs.journeyAttrs(scenario, index)...)
+		defer endSpan()
+	}
+	key := r.sessionKey(scenario, index)
 	if r.closeJourney != nil {
 		defer r.closeJourney(key)
 	}
@@ -80,9 +85,61 @@ func (r *runner) runJourney(ctx context.Context, rec *record.Recorder, scenario 
 }
 
 // sessionKey names a journey's adapter session, unique per run, scenario
-// and journey index.
+// and journey index: "<run>-<scenario>-<index>".
 func sessionKey(runID string, scenario uint32, index uint64) string {
 	return fmt.Sprintf("%s-%d-%d", runID, scenario, index)
+}
+
+// sessionKey is sessionKey(runID, scenario, index) from the scenario's
+// precomputed prefix, in one allocation.
+func (r *runner) sessionKey(scenario uint32, index uint64) string {
+	if int(scenario) >= len(r.jkeys) {
+		return sessionKey(r.cfg.RunID, scenario, index)
+	}
+	prefix := r.jkeys[scenario].session
+	buf := make([]byte, 0, len(prefix)+20)
+	buf = append(buf, prefix...)
+	buf = strconv.AppendUint(buf, index, 10)
+	return string(buf)
+}
+
+// journeyKeys are one scenario's evidence keys, built once at setup so a
+// journey does not concatenate them.
+type journeyKeys struct {
+	// session is the session key prefix "<run>-<scenario>-".
+	session string
+	// outcome holds journeys.<name>.<outcome> for completed,
+	// interrupted and failed; nanos is journey_nano:<name>.
+	completed, interrupted, failed, nanos string
+}
+
+func newJourneyKeys(runID string, names []string) []journeyKeys {
+	out := make([]journeyKeys, len(names))
+	for i, name := range names {
+		out[i] = journeyKeys{
+			session:     runID + "-" + strconv.Itoa(i) + "-",
+			completed:   "journeys." + name + "." + journeyOutcome(true, false),
+			interrupted: "journeys." + name + "." + journeyOutcome(false, true),
+			failed:      "journeys." + name + "." + journeyOutcome(false, false),
+			nanos:       "journey_nano:" + name,
+		}
+	}
+	return out
+}
+
+// outcomeKey is the journeys.<scenario>.<outcome> counter.
+func (r *runner) outcomeKey(scenario uint32, ok, interrupted bool) string {
+	if int(scenario) >= len(r.jkeys) {
+		return "journeys." + r.scenNames[scenario] + "." + journeyOutcome(ok, interrupted)
+	}
+	k := &r.jkeys[scenario]
+	switch {
+	case ok:
+		return k.completed
+	case interrupted:
+		return k.interrupted
+	}
+	return k.failed
 }
 
 // dataExhausted records a journey that could not start because a
@@ -96,7 +153,7 @@ func (r *runner) dataExhausted(rec *record.Recorder, scenario uint32) {
 		tx.Add("ops.errors", 1)
 		tx.Add("data_exhausted", 1)
 		tx.Add(FailureCounter("data_exhausted", ""), 1)
-		tx.Add("journeys."+r.scenNames[scenario]+"."+journeyOutcome(false, false), 1)
+		tx.Add(r.outcomeKey(scenario, false, false), 1)
 	})
 	r.obs.journey(r.ctx, scenario, journeyOutcome(false, false), 0)
 }
@@ -144,7 +201,10 @@ func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenar
 	if !interrupted {
 		journeyNanos = max(r.clock.Mono()-intended, 0)
 	}
-	name := r.scenNames[scenario]
+	nanosKey := "journey_nano:" + r.scenNames[scenario]
+	if int(scenario) < len(r.jkeys) {
+		nanosKey = r.jkeys[scenario].nanos
+	}
 	// One lock round trip per journey, on the caller's lane: at thousands
 	// of journeys a second every extra acquisition adds to the convoy the
 	// executors sharing that lock form on it.
@@ -160,7 +220,7 @@ func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenar
 			tx.Add("ops.errors", 1)
 			recordFailure(tx, r.cfg.Plan, res, err)
 		}
-		tx.Add("journeys."+name+"."+outcome, 1)
+		tx.Add(r.outcomeKey(scenario, ok, interrupted), 1)
 		if fw := r.finalWindowMono; fw > 0 {
 			// Both keys exist once the window is on, so the gate reads
 			// the windowed rate (verdict.interruptedRate).
@@ -175,7 +235,7 @@ func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenar
 			tx.Add(verdict.InterruptedFinalWindow, cut)
 		}
 		if !interrupted {
-			tx.Observe("journey_nano:"+name, journeyNanos)
+			tx.Observe(nanosKey, journeyNanos)
 		}
 		r.recordChecks(tx, res.Checks, time.Duration(intended-r.start))
 	})

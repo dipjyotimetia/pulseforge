@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
@@ -30,12 +31,14 @@ var ErrClosed = errors.New("data: closed")
 
 // Set is the shard-local view of a plan's data sources.
 type Set struct {
-	mu         sync.Mutex
 	shardID    uint32
 	shardCount uint32
 	sources    []source
-	closed     bool
-	warnings   []string
+	// locks[i] guards sources[i]'s cursor, rng and rows: journeys
+	// drawing from different sources do not wait on each other.
+	locks    []sync.Mutex
+	closed   atomic.Bool
+	warnings []string
 }
 
 // Partitions lists the partition rules a data source may use:
@@ -157,6 +160,7 @@ func Load(plan *planv0.Plan, baseDir string, shardID, shardCount uint32, seed ui
 		}
 		s.sources = append(s.sources, src)
 	}
+	s.locks = make([]sync.Mutex, len(s.sources))
 	return s, nil
 }
 
@@ -250,14 +254,15 @@ func (s *Set) Next(sourceIndex int) (map[string]string, error) {
 	if s == nil {
 		return nil, fmt.Errorf("data: nil set")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed.Load() {
 		return nil, ErrClosed
 	}
 	if sourceIndex < 0 || sourceIndex >= len(s.sources) {
 		return nil, fmt.Errorf("data: source index %d out of range", sourceIndex)
 	}
+	mu := &s.locks[sourceIndex]
+	mu.Lock()
+	defer mu.Unlock()
 	src := &s.sources[sourceIndex]
 	n := src.len()
 	if src.mode == "cycle" && n > 0 && src.cursor >= n {
@@ -284,18 +289,17 @@ func (s *Set) Reload() error {
 	// without it so Next is not held up by disk I/O, then swap the rows in
 	// under it. Copying a whole source outside the lock would read the
 	// cursor while Next moves it.
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	if s.closed.Load() {
 		return ErrClosed
 	}
 	files := make([]sourceFile, len(s.sources))
 	for i := range s.sources {
 		if s.sources[i].gen == nil {
+			s.locks[i].Lock()
 			files[i] = s.sources[i].file()
+			s.locks[i].Unlock()
 		}
 	}
-	s.mu.Unlock()
 	next := make([][]map[string]string, len(files))
 	for i, f := range files {
 		if f.format == "" {
@@ -307,14 +311,14 @@ func (s *Set) Reload() error {
 		}
 		next[i] = rows
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed.Load() {
 		return ErrClosed
 	}
 	for i := range s.sources {
 		if s.sources[i].gen == nil {
+			s.locks[i].Lock()
 			s.sources[i].rows = next[i]
+			s.locks[i].Unlock()
 		}
 	}
 	return nil
@@ -325,9 +329,7 @@ func (s *Set) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
+	s.closed.Store(true)
 	return nil
 }
 
