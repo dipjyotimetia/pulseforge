@@ -41,6 +41,15 @@ in place; otherwise it prints every 5 seconds. `--quiet` turns it off.
   JOURNEY FAILURES, CHECKS, GENERATOR (arrivals, scheduler lag, queue wait), WORKERS
 ```
 
+The header's duration is the send window, from the start to the hard end
+(or the natural finish); a graceful drain after it shows as `+ 2s drain`
+and is in no rate. Under a step with errors, `LATENCY` adds a
+`└ succeeded only` row with the successful requests' count and
+percentiles (`└ succeeded only: none` when every request failed). When
+requests were in flight at the end but not counted (see the guide's
+[Concurrency](guide.md#concurrency)), `TRAFFIC` has a line
+`cut off .. N  in flight at the end, not counted as requests`.
+
 When the adapters report request phases, `REQUEST PHASES` has one line per
 phase over every request of the run, in k6's order of figures:
 
@@ -86,11 +95,14 @@ theme until you pick one).
 It holds:
 
 - **Verdict**: PASS, FAIL, INVALID or ERROR, a one-line headline, and the
-  ordered reasons; plan, scenarios, start and end, duration, workers,
-  typhon version and exit code.
-- **Key figures** with sparklines: requests, throughput (mean and peak),
-  error rate, p50/p95/p99, journeys, data received and sent, peak in-flight
-  journeys and VUs, checks pass rate, APDEX.
+  ordered reasons; plan, scenarios, start and end, duration (the send
+  window), the drain after the hard end, workers, typhon version and exit
+  code. A fleet worker's own validity record reads "Worker <id>: <signal>".
+- **Key figures** with sparklines: requests, throughput (mean and peak,
+  over the send window), error rate, p50/p95/p99, journeys, data received
+  and sent, peak in-flight journeys and VUs (high-water marks within each
+  interval, so a burst between two readings still counts), checks pass
+  rate, APDEX.
 - **Objectives and validity** with observed value, limit and pass or fail.
 - **Service level objectives** (when the plan has `slos:`): for each SLO,
   met or missed (or "no data" for a report-only SLO without events), SLA or
@@ -111,17 +123,19 @@ It holds:
 - **Scenarios**: journeys, failure rate, journey duration p50/p90/p95/p99/max,
   and bytes received and sent per scenario when the adapters report them.
   **Steps**: every step's count, rate, errors, min/mean/p50/p90/p95/p99/
-  p99.9/max, APDEX and a p95 trend.
+  p99.9/max, `p95 ok` and `p99 ok` (successful requests only; "none" when
+  every request failed), APDEX and a p95 trend.
 - **Errors**: by class, by status code, by step; journey failures by reason
   and step; checks.
 - **Correctness**: whether the results can be trusted, how latency is
   measured (from each request's intended send time, so there is no
   coordinated omission), scheduled vs dispatched vs missed vs dropped
-  arrivals, scheduler lag against its gate, queue wait, missed-arrival
-  causes, and their charts over time.
+  arrivals, scheduler lag against its gate, queue wait against its gate,
+  missed-arrival causes, and their charts over time.
 - **Workers** (distributed runs): load balance bar, per-worker requests,
   share, errors, p99, clock offset and RTT, state, and throughput by worker
-  over time.
+  over time (for fleets of up to 32 workers; `merged/worker_intervals.json`
+  has every worker's counts per bucket).
 
 ![Throughput, latency percentiles, errors, journeys and data over time](images/report-over-time.png)
 
@@ -190,18 +204,25 @@ going, each interval is also written to `<out>.partial/intervals/NNN.pb` as
 it is cut, so a process that dies before the end still leaves its time
 series; the directory is removed once the evidence is written (an earlier
 unfinished run's is kept as `<out>.partial.prev`).
+Only the current interval is held in memory: the others are read back
+from those files when the evidence is written, and `report` reads them
+one at a time with sparse histograms, so a long run's report stays small.
 Distributed runs merge every worker's intervals by time, after correcting
-each worker's clock offset.
+each worker's clock offset: a worker's counters are split across the merged
+buckets its interval overlaps, so workers whose timers are not aligned do
+not make a flat rate look jagged. A bucket's latency can differ from its
+request count by up to one worker interval at the edges; run totals agree
+exactly.
 
 ## Machine-readable output
 
 | Output | Flag | Contents |
 | --- | --- | --- |
-| `summary.json` | always, in the evidence dir | `summary/v1`: verdict, exit code, per-metric percentiles in ms, counters, status codes, error classes, thresholds, validity, and (added fields) `reasons` for the verdict, `scenarios` (journeys and journey duration percentiles), `checks`, `data` (bytes sent and received, and per scenario), `phases` (request timing phases, run-wide and per step) and `slos` (below). Single runs and fleet `merged/` dirs use the same schema. |
+| `summary.json` | always, in the evidence dir | `summary/v1`: verdict, exit code, `send_window_s` and `drain_s` (rates are over the send window), per-metric percentiles in ms, counters, status codes, error classes, thresholds, validity, and (added fields) `reasons` for the verdict, `scenarios` (journeys and journey duration percentiles), `checks`, `data` (bytes sent and received, and per scenario), `phases` (request timing phases, run-wide and per step) and `slos` (below). Single runs and fleet `merged/` dirs use the same schema. |
 | JUnit XML | `--junit FILE` | One testcase per threshold and validity signal, and a verdict testcase whose failure message gives the reasons |
 | Per-request rows | `--out-requests FILE.csv\|.jsonl`, `--sample-rate` | ts, scenario, step, vu, status, error class, latency, bytes, worker, and one `<phase>_ms` column per canonical phase |
-| History | `--history DIR`, `history list DIR` | Per-metric p50/p95/p99, rate and errors per run |
-| Compare | `compare BASE CANDIDATE` | Per-metric regressions with tolerances |
+| History | `--history DIR`, `history list DIR` | Per-metric p50/p95/p99, rate and errors per run; `RateWindow: "send"` on records whose rates are over the send window (older ones include the drain, and `history list` says so) |
+| Compare | `compare BASE CANDIDATE` | Per-metric latency regressions, error rate run-wide and per step (absolute and relative tolerance), throughput over each run's send window (both collection windows when one run predates send windows) |
 
 ### Missing samples and verdict recovery
 
@@ -290,10 +311,33 @@ that succeeded within the threshold).
 `controller` and `local` serve a dashboard and `/api/status` (viewer token
 required; `local` prints one). The status API includes a `fleet` block with
 fleet-wide requests, errors and rates, and per-worker progress from
-heartbeats. The dashboard charts RPS, errors/s and p95 live next to the
-worker table. Fleet p95 there is the slowest worker's last-second p95, an
-upper bound, since percentiles can't be merged; the HTML report uses exact
-merged histograms.
+heartbeats. The dashboard charts RPS, errors/s and latency live next to the
+worker table.
+
+Fleet latency is merged, not guessed: each worker sends the latency
+histogram of every heartbeat window, and the controller merges the last 10
+seconds of them into true fleet percentiles, within 1.6% of the exact
+value. The tiles are "Fleet p95 (last 10s)", "Fleet p99 (last 10s)" and
+"Worst worker p95" (the slowest worker's last window), and the latency
+chart draws fleet p95 and worst worker p95. The table "Steps: fleet
+latency (last 10s)" does the same for the `--live-steps` steps (default
+10) with the most requests since the start; "(partial)" marks a step a
+worker left out of its heartbeat. Workers of an older build send no
+histogram, and the fleet percentiles show `-`. The HTML report and the
+verdict use the exact merged evidence.
+
+| Where | Fields |
+| --- | --- |
+| `/api/status`, Watch | `fleet.p50Nano`, `p95Nano`, `p99Nano`, `latencyWindowNano`, `latencySamples`; `fleet.steps[]` with `scenario`, `step`, `p50Nano`, `p95Nano`, `p99Nano`, `samples`, `partial`, `totalSamples` |
+| `/metrics` | `typhon_controller_fleet_latency_seconds{quantile="0.5\|0.95\|0.99"}`, `typhon_controller_fleet_latency_samples`, `typhon_controller_worst_worker_p95_seconds`, `typhon_controller_fleet_step_latency_seconds{scenario,step,quantile}`, `typhon_controller_fleet_step_latency_samples{scenario,step}` |
+
+The status is built at most every 250 ms, so it may be that old.
+
+`typhon controller serve` serves one dashboard per run at `/runs/<run
+id>/`, lists runs at `GET /api/runs` (admin token), and adds `typhon_serve_*`
+gauges (runs in progress, budgets and reservations, runs admitted and
+refused) to `/metrics`, with each listed run's controller gauges labelled
+`run="..."`.
 
 ## Prometheus and Grafana
 

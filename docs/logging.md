@@ -144,7 +144,7 @@ Every record carries `run_id` and `worker_id`.
 | `worker.lease_lost` | error | The lease ran out during the run; load stopped, nothing uploaded | `reason` |
 | `run.shard_finished` | info | The engine finished the shard | `duration_ms`, `exit_code` |
 | `upload.retry` | warn | An upload failed in transit; retrying | `code`, `reason`, `backoff_ms` |
-| `upload.sent` | info | Evidence accepted by the controller | `bytes`, `duration_ms` |
+| `upload.sent` | info | Evidence accepted by the controller | `bytes`, `mode` (`bytes`, `stream` or `file`), `duration_ms` |
 | `upload.rejected` | error | The controller refused the evidence | `reason` |
 
 ## Secrets

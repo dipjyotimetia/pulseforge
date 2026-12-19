@@ -64,6 +64,7 @@ kubectl create -f run.yaml                # create-only, never apply
 | Correlator Deployment | `--correlator` | refused for now: workers use a local correlator, so external callbacks cannot reach them |
 | Common start | registration is sufficient; engine setup follows Start | all slots acknowledge setup for their current lease, then receive one future start |
 | Worker lost after start | its slot fails over to a replacement; the verdict is invalid (`worker_failover`), unless `--max-lost-share` tolerates its share (ADR-024) | no replacement: the controller stops every other worker at once, stops waiting for the lost slot and commits an invalid verdict (`worker_lost`); with `--max-lost-share` the rest keep running and the verdict judges `lost_load_share` against the tolerance bound in `admission.json` |
+| Quorum start, spare workers | `--min-workers`, `--spare-workers` (`worker --spare`) | refused: the admitted slot count and prepared roster are sealed before the start (ADR-025) |
 | Controller restart | the run is lost | with `--resume` the new controller resumes the execution from its journal (ADR-026); without it the execution is never run again |
 | Worker Job retries | a retry per replica, and pods lost to a node drain are replaced | none (`backoffLimit: 0`, no disruption exception) |
 
