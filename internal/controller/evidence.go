@@ -73,9 +73,41 @@ const (
 	maxBundleHistograms = 4096
 )
 
-// inspectBundle reads counters, latency histograms, and the plan digest from a
-// worker zip. A payload that is not a zip has no counters and no files.
+// bundleLimits bound what the controller reads from one uploaded bundle.
+type bundleLimits struct {
+	// totalBytes caps the decompressed bytes read; series the run-total
+	// histogram members.
+	totalBytes uint64
+	series     int
+}
+
+// DefaultMaxBundleBytes and DefaultMaxBundleSeries are the default caps on
+// one bundle's decompressed size and run-total histogram series.
+const (
+	DefaultMaxBundleBytes  = maxBundleTotalBytes
+	DefaultMaxBundleSeries = maxBundleHistograms
+)
+
+func (l bundleLimits) orDefault() bundleLimits {
+	if l.totalBytes == 0 {
+		l.totalBytes = maxBundleTotalBytes
+	}
+	if l.series <= 0 {
+		l.series = maxBundleHistograms
+	}
+	return l
+}
+
+// inspectBundle is inspectBundleLimits with the default limits.
 func inspectBundle(body []byte) (storedEvidence, error) {
+	return inspectBundleLimits(body, bundleLimits{})
+}
+
+// inspectBundleLimits reads counters, latency histograms, and the plan
+// digest from a worker zip, and indexes its intervals. A payload that is
+// not a zip has no counters and no files.
+func inspectBundleLimits(body []byte, lim bundleLimits) (storedEvidence, error) {
+	lim = lim.orDefault()
 	out := storedEvidence{counters: map[string]uint64{}, histograms: map[string][]byte{}}
 	// latency sums the worker's op latency series for its p99; check
 	// validates every other histogram.
@@ -121,16 +153,16 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		if isInterval && len(out.intervals) >= maxBundleIntervals {
 			return storedEvidence{}, fmt.Errorf("bundle has more than %d intervals", maxBundleIntervals)
 		}
-		if isHist && len(out.histograms) >= maxBundleHistograms {
-			return storedEvidence{}, fmt.Errorf("bundle has more than %d histograms", maxBundleHistograms)
+		if isHist && len(out.histograms) >= lim.series {
+			return storedEvidence{}, fmt.Errorf("bundle has more than %d histograms (controller --max-bundle-series)", lim.series)
 		}
 		buf, err := readZipEntry(f)
 		if err != nil {
 			return storedEvidence{}, err
 		}
 		total += uint64(len(buf))
-		if total > maxBundleTotalBytes {
-			return storedEvidence{}, fmt.Errorf("bundle decompresses to more than %d bytes", maxBundleTotalBytes)
+		if total > lim.totalBytes {
+			return storedEvidence{}, fmt.Errorf("bundle decompresses to more than %d bytes (controller --max-bundle-mib)", lim.totalBytes)
 		}
 		switch {
 		case isCounters:

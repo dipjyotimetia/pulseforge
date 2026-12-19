@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -40,12 +41,13 @@ const (
 	// minLeaseTTL is the floor on any lease TTL. Under it a GC pause or a
 	// short network blip would fail a healthy worker's slot over.
 	minLeaseTTL = 2 * time.Second
-	// defaultUploadConcurrency bounds how many evidence uploads the
-	// controller reads and stores at once.
-	defaultUploadConcurrency = 4
-	defaultHardEnd           = 30 * time.Second
-	minHardEndNanos          = int64(time.Second)
-	inboxDepth               = 32
+	// minUploadConcurrency and maxUploadConcurrency bound the default
+	// number of evidence uploads the controller reads and stores at once.
+	minUploadConcurrency = 4
+	maxUploadConcurrency = 16
+	defaultHardEnd       = 30 * time.Second
+	minHardEndNanos      = int64(time.Second)
+	inboxDepth           = 32
 	// defaultStartLead is how far ahead of Start a multi-worker run schedules
 	// its common start instant, so every worker begins its arrival process
 	// together instead of whenever its StartScenario frame happens to arrive.
@@ -69,6 +71,23 @@ var (
 	ErrIllegalTransition = errors.New("controller: illegal transition")
 )
 
+// DefaultUploadConcurrency is how many evidence uploads a controller reads
+// and stores at once by default: one per CPU, at least 4 and at most 16.
+// Each upload in flight holds its bundle in memory; the rest wait their
+// turn before their bodies are read, and their workers keep their place
+// (they retry while their lease lives).
+func DefaultUploadConcurrency() int {
+	return min(max(runtime.GOMAXPROCS(0), minUploadConcurrency), maxUploadConcurrency)
+}
+
+// DefaultFinishGrace is how long `controller --auto` and `local` wait after
+// the hard end for uploads when --finish-grace is not set: base, plus a
+// quarter second per worker, since a large fleet's uploads queue at the
+// controller (DefaultUploadConcurrency at a time) after the hard end.
+func DefaultFinishGrace(base time.Duration, workers int) time.Duration {
+	return base + time.Duration(max(workers, 0))*250*time.Millisecond
+}
+
 // DefaultLeaseTTL is the lease TTL for a heartbeat interval: three missed
 // heartbeats, and never under 5s, so one late heartbeat does not cost a
 // healthy worker its slot while a dead worker's slot fails over in seconds.
@@ -77,6 +96,20 @@ func DefaultLeaseTTL(heartbeat time.Duration) time.Duration {
 		heartbeat = defaultHeartbeat
 	}
 	return max(3*heartbeat, 5*time.Second)
+}
+
+// FleetLeaseTTL is the default lease TTL for a fleet of workers:
+// DefaultLeaseTTL up to 100 workers, then one more second per 100 workers,
+// at most 15s. A large fleet's heartbeats and uploads share the
+// controller's CPU and disk at the hard end, so a renewal can run late
+// without the worker being gone; failing its slot over for that would
+// make the run invalid. A dead worker's slot still fails over in seconds.
+func FleetLeaseTTL(heartbeat time.Duration, workers int) time.Duration {
+	ttl := DefaultLeaseTTL(heartbeat)
+	if workers > 100 {
+		ttl = min(ttl+time.Duration((workers-1)/100)*time.Second, max(ttl, 15*time.Second))
+	}
+	return ttl
 }
 
 // CheckLeaseTTL rejects a lease TTL a worker could not keep renewed: it
@@ -124,7 +157,7 @@ type Options struct {
 	// (paused_arrival_rate), since the target saw less load than planned.
 	AllowPausedLoad bool
 	// MaxConcurrentUploads bounds evidence uploads read and stored at
-	// once. Zero uses 4.
+	// once. Zero uses DefaultUploadConcurrency.
 	MaxConcurrentUploads int
 	// Gates replaces the default validity gates of the fleet verdict
 	// (controller/local --gate). Nil uses verdict.DefaultGates.
@@ -142,6 +175,11 @@ type Options struct {
 	// MaxUploadBytes bounds one evidence upload. Zero uses
 	// DefaultMaxUploadBytes.
 	MaxUploadBytes int
+	// MaxBundleBytes bounds the decompressed bytes read from one upload,
+	// and MaxBundleSeries its run-total histogram series. Zero uses
+	// DefaultMaxBundleBytes and DefaultMaxBundleSeries.
+	MaxBundleBytes  uint64
+	MaxBundleSeries int
 	// MaxClockSkew makes the fleet verdict invalid when any worker's clock
 	// offset from the controller cannot be pinned down tighter than this
 	// (half its best heartbeat round trip), or was never measured. Workers
@@ -211,6 +249,7 @@ type Manager struct {
 	budget        uint64
 	tlsCfg        *tls.Config
 	maxUp         int
+	bundleLimits  bundleLimits
 	// fleetVersion and fleetData are the engine build and data digest the
 	// first registered worker reported; later workers must match.
 	fleetVersion string
@@ -388,14 +427,14 @@ const (
 func New(opts Options) *Manager {
 	ttl := opts.LeaseTTL
 	if ttl <= 0 {
-		ttl = DefaultLeaseTTL(defaultHeartbeat)
+		ttl = FleetLeaseTTL(defaultHeartbeat, opts.ExpectedWorkers)
 	}
 	if CheckLeaseTTL(ttl, defaultHeartbeat) != nil {
 		ttl = max(minLeaseTTL, 2*defaultHeartbeat)
 	}
 	upN := opts.MaxConcurrentUploads
 	if upN <= 0 {
-		upN = defaultUploadConcurrency
+		upN = DefaultUploadConcurrency()
 	}
 	lead := opts.StartLead
 	switch {
@@ -427,6 +466,7 @@ func New(opts Options) *Manager {
 		budget:        opts.MaxArrivals,
 		tlsCfg:        opts.TLS,
 		maxUp:         opts.MaxUploadBytes,
+		bundleLimits:  bundleLimits{totalBytes: opts.MaxBundleBytes, series: opts.MaxBundleSeries},
 		maxSkew:       opts.MaxClockSkew,
 		joinNonce:     opts.JoinNonce,
 		execID:        opts.ExecutionID,

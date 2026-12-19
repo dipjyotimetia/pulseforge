@@ -686,7 +686,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	}
 	body := req.GetBundleBytes()
 	// Inspect before writing so a malformed bundle never replaces a good one on disk.
-	ev, ierr := inspectBundle(body)
+	ev, ierr := inspectBundleLimits(body, m.bundleLimits)
 	if ierr != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
 	}

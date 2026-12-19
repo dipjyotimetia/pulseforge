@@ -297,7 +297,7 @@ func (m *Manager) uploadStrict(req *workerv0.UploadEvidenceRequest) (*workerv0.U
 		}
 		return rejected("missing bundle bytes")
 	}
-	ev, err := inspectBundle(body)
+	ev, err := inspectBundleLimits(body, m.bundleLimits)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", err)
 	}
