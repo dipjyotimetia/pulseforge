@@ -19,6 +19,12 @@ type Run struct {
 	Counters   map[string]uint64
 	Histograms map[string]*hdr.Histogram
 	Duration   time.Duration
+	// SendWindow is set when Duration is the run's send window rather
+	// than its collection window; Collection is the collection window
+	// (zero when unknown). Throughput is compared over the same kind of
+	// window for both runs.
+	SendWindow bool
+	Collection time.Duration
 }
 
 // Options tunes what counts as a regression.
@@ -33,7 +39,21 @@ type Options struct {
 	// ErrorTolerance is how far the error rate may rise, in absolute
 	// terms: 0.01 allows one more percentage point. Zero means 0.01.
 	ErrorTolerance float64
+	// ErrorRelTolerance is how far the error rate may rise relative to
+	// the baseline's: 1 lets it double. A rise past it is a regression
+	// even inside ErrorTolerance, once it is at least MinErrorRise and
+	// the candidate failed at least MinErrors ops, so 0.01% -> 0.9% is a
+	// regression while a couple of stray errors are not. Zero means 1.
+	ErrorRelTolerance float64
 }
+
+// MinErrorRise is the smallest absolute error-rate rise (0.1 percentage
+// point) the relative error tolerance can flag.
+const MinErrorRise = 0.001
+
+// MinErrors is how many failed ops a candidate needs before a relative
+// error-rate rise is a regression.
+const MinErrors = 5
 
 // Comparison is the outcome of comparing a candidate run with a baseline.
 type Comparison struct {
@@ -93,6 +113,9 @@ func (o Options) withDefaults() Options {
 	if o.ErrorTolerance <= 0 {
 		o.ErrorTolerance = 0.01
 	}
+	if o.ErrorRelTolerance <= 0 {
+		o.ErrorRelTolerance = 1
+	}
 	return o
 }
 
@@ -150,21 +173,91 @@ func (c *Comparison) compareLatency(baseline, candidate map[string]*hdr.Histogra
 	}
 }
 
+// compareErrorRate compares the run's error rate and each plan metric's
+// (step's) error rate.
 func (c *Comparison) compareErrorRate(baseline, candidate map[string]uint64, opt Options) {
 	bRate, bOK := errorRate(baseline)
 	cRate, cOK := errorRate(candidate)
 	if bOK && cOK {
-		c.add(cRate > bRate+opt.ErrorTolerance, "error rate %.2f%% -> %.2f%%", 100*bRate, 100*cRate)
+		c.add(errorRegression(bRate, cRate, candidate["ops.failed"], opt), "error rate %s -> %s", fmtErrPct(bRate), fmtErrPct(cRate))
+	}
+	// Every measure of a step (latency_nano, ttfb_nano, ...) counts the
+	// same ops, so the step's error rate is read once, from its first
+	// measure in key order, and named by the step.
+	var keys []string
+	steps := map[string]bool{}
+	for k, n := range baseline {
+		if s, ok := strings.CutSuffix(k, ".total"); ok && n > 0 && strings.Contains(s, "_nano") && !strings.Contains(s, "@") && candidate[k] > 0 {
+			keys = append(keys, s)
+		}
+	}
+	slices.Sort(keys)
+	for _, s := range keys {
+		step := s
+		if i := strings.LastIndexByte(s, '.'); i > 0 {
+			step = s[:i]
+		}
+		if steps[step] {
+			continue
+		}
+		steps[step] = true
+		b := float64(baseline[s+".errors"]) / float64(baseline[s+".total"])
+		cr := float64(candidate[s+".errors"]) / float64(candidate[s+".total"])
+		if b == cr {
+			continue
+		}
+		c.add(errorRegression(b, cr, candidate[s+".errors"], opt), "%s error rate %s -> %s", step, fmtErrPct(b), fmtErrPct(cr))
 	}
 }
 
+// errorRegression reports whether an error rate rising from b to cr is a
+// regression: by more than the absolute tolerance, or by more than the
+// relative tolerance once the rise is at least MinErrorRise and the
+// candidate had at least MinErrors failures.
+func errorRegression(b, cr float64, failed uint64, opt Options) bool {
+	if cr > b+opt.ErrorTolerance {
+		return true
+	}
+	return failed >= MinErrors && cr-b >= MinErrorRise && cr > b*(1+opt.ErrorRelTolerance)
+}
+
+// fmtErrPct prints an error rate with enough digits to show small rates
+// (0.01%) rather than rounding them to 0.00%.
+func fmtErrPct(r float64) string {
+	if r > 0 && r < 0.001 {
+		return fmt.Sprintf("%.3f%%", 100*r)
+	}
+	return fmt.Sprintf("%.2f%%", 100*r)
+}
+
+// compareThroughput compares requests per second over the same kind of
+// window for both runs: the send window when both record it, else the
+// collection window (which holds the graceful drain), said in the line.
+// Mixing them would show a rise or fall that is only the drain.
 func (c *Comparison) compareThroughput(baseline, candidate Run, opt Options) {
-	if baseline.Duration <= 0 || candidate.Duration <= 0 || baseline.Counters["ops.total"] == 0 {
+	bd, cd, note := baseline.Duration, candidate.Duration, ""
+	if baseline.SendWindow != candidate.SendWindow {
+		bd, cd = windowOf(baseline), windowOf(candidate)
+		note = " over collection windows (one run predates send windows)"
+	}
+	if bd <= 0 || cd <= 0 || baseline.Counters["ops.total"] == 0 {
 		return
 	}
-	bt := float64(baseline.Counters["ops.total"]) / baseline.Duration.Seconds()
-	ct := float64(candidate.Counters["ops.total"]) / candidate.Duration.Seconds()
-	c.add(ct < bt*(1-opt.Tolerance), "throughput %.1f/s -> %.1f/s (%+.1f%%)", bt, ct, 100*(ct-bt)/bt)
+	bt := float64(baseline.Counters["ops.total"]) / bd.Seconds()
+	ct := float64(candidate.Counters["ops.total"]) / cd.Seconds()
+	c.add(ct < bt*(1-opt.Tolerance), "throughput %.1f/s -> %.1f/s (%+.1f%%)%s", bt, ct, 100*(ct-bt)/bt, note)
+}
+
+// windowOf is a run's collection window, or Duration when only that is
+// known (it is the collection window then).
+func windowOf(r Run) time.Duration {
+	if r.Collection > 0 {
+		return r.Collection
+	}
+	if r.SendWindow {
+		return 0
+	}
+	return r.Duration
 }
 
 // compareObjectives flags each objective the baseline passed and the

@@ -41,9 +41,13 @@ type model struct {
 }
 
 // generator is one scenario cursor. next walks arrival indexes in order and
-// yields only this shard's arrivals. Poisson and ramp state advances for
-// every index, including ones another shard owns, so an index keeps the
-// same intended time on every shard.
+// yields only this shard's arrivals. Ramp state advances for every index,
+// including ones another shard owns, so an index keeps the same intended
+// time on every shard. A sharded Poisson scenario is the exception
+// (ADR-029): each shard draws its own Poisson stream at rate/ShardCount,
+// seeded from (seed, scenario, shard), and numbers its arrivals
+// local*ShardCount+shard, so a worker's cost is O(its own arrivals). The
+// superposition of the shard streams is a Poisson stream at the full rate.
 type generator struct {
 	scenario   uint32
 	pol        policy
@@ -57,6 +61,13 @@ type generator struct {
 	index   uint64
 	limit   uint64
 	stopped bool
+	// perShard marks a sharded Poisson scenario: index and limit count
+	// this shard's own arrivals, not global indexes.
+	perShard bool
+	// blocks, when set, draws a sharded Poisson stream in fixed time
+	// blocks, each reseeded from (seed, scenario, shard, block), so a late
+	// joiner seeks to its block in O(1) (see nextBlock).
+	blocks *poissonBlocks
 
 	kind    modelKind
 	rate    float64
@@ -67,6 +78,9 @@ type generator struct {
 	think   int64
 	ceiling uint32
 	prof    profile
+	// firstDone is set once shard 0's arrival at the start was yielded in
+	// block mode.
+	firstDone bool
 }
 
 func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
@@ -113,7 +127,19 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 		if cfg.MaxArrivals > 1 {
 			denom = cfg.MaxArrivals - 1
 		}
+		rate := m.rate
+		state := deriveState(cfg.Seed, uint32(i))
+		perShard := m.kind == modelPoisson && cfg.ShardCount > 1
+		var blocks *poissonBlocks
+		if perShard {
+			var unbound bool
+			rate, state, limit, unbound = shardPoisson(m.rate, cfg, uint32(i), limit)
+			if unbound {
+				blocks = newPoissonBlocks(rate, state, cfg)
+			}
+		}
 		gens = append(gens, &generator{
+			blocks:     blocks,
 			scenario:   uint32(i),
 			pol:        pol,
 			shardID:    cfg.ShardID,
@@ -124,8 +150,9 @@ func compile(plan *planv0.Plan, cfg Config) ([]*generator, error) {
 			endOpen:    cfg.EndMono > cfg.StartMono,
 			limit:      limit,
 			kind:       m.kind,
-			rate:       m.rate,
-			state:      deriveState(cfg.Seed, uint32(i)),
+			rate:       rate,
+			state:      state,
+			perShard:   perShard,
 			a:          m.a,
 			b:          m.b,
 			denom:      float64(denom),
@@ -387,6 +414,182 @@ func constantOffset(idx uint64, rate float64) int64 {
 
 // deriveState mixes the run seed with the scenario index. Shard id is not
 // part of the mix: index i has one intended time, and shards only filter.
+// shardPoisson sets up shard cfg.ShardID's own Poisson stream for a
+// scenario at fleet rate: its rate is rate/ShardCount, its state is seeded
+// from (seed, scenario, shard), and its limit counts its own arrivals.
+//
+// The limit is the shard's share of the fleet limit. When the fleet limit
+// already covers the fleet's six-sigma Poisson headroom over a known
+// window (the default budget, which ExpectedArrivals sizes that way), the
+// share is raised to the shard's own six-sigma headroom: a share of the
+// fleet's headroom is only 6/sqrt(ShardCount) of a shard's standard
+// deviation, which would cut a shard short silently. A smaller, explicit
+// cap is split exactly, so the fleet never exceeds it.
+//
+// unbound reports that the window is known and the limit covers the
+// shard's own six-sigma headroom, so the budget does not shape the
+// stream and it may be drawn in time blocks (newPoissonBlocks).
+func shardPoisson(rate float64, cfg Config, scenario uint32, limit uint64) (float64, uint64, uint64, bool) {
+	n := cfg.ShardCount
+	local := ShardOwned(limit, cfg.ShardID, n)
+	unbound := false
+	if cfg.EndMono > cfg.StartMono {
+		sec := float64(cfg.EndMono-cfg.StartMono) / 1e9
+		fleet := sec * rate
+		need := math.Ceil(fleet+6*math.Sqrt(fleet)) + 1
+		mean := fleet / float64(n)
+		own := math.Ceil(mean+6*math.Sqrt(mean)) + 1
+		if float64(limit) >= need && own > float64(local) && own < float64(math.MaxUint64/uint64(n)) {
+			local = uint64(own)
+		}
+		unbound = float64(local) >= own
+	}
+	// local*n+shard must not wrap.
+	if most := (math.MaxUint64 - uint64(cfg.ShardID)) / uint64(n); local > most {
+		local = most
+	}
+	return rate / float64(n), deriveShardState(cfg.Seed, scenario, cfg.ShardID), local, unbound
+}
+
+// Time blocks of a sharded Poisson stream (ADR-029 addendum). A Poisson
+// process restricted to disjoint intervals is independent Poisson
+// processes on them, and the process is memoryless, so drawing each block
+// [k*B, (k+1)*B) from its own seed, restarting at the block's start and
+// discarding the gap that overshoots its end, is again a Poisson process
+// at the same rate. A late joiner (SkipBeforeMono) then starts at its
+// block in O(1) instead of drawing every arrival of the stream since the
+// start, and walks at most one block's arrivals before its first own.
+//
+// Indexes stay unique across the fleet: block k's j-th arrival is local
+// arrival k*slots+j, index local*ShardCount+shard. slots is a power of two
+// at least the block's mean plus 40 standard deviations plus 64, so a
+// block never has that many arrivals in practice. The indexes therefore
+// have gaps between blocks; the sequence tracker follows the dense
+// position (Arrival.seq) instead.
+//
+// Blocks are used only when the shard's limit does not bind
+// (shardPoisson's unbound): the arrival budget counts the stream's own
+// arrivals, which a joiner that skipped blocks cannot count. A replacement
+// counts the blocks it skipped at their mean. An explicit --max-arrivals
+// below the need keeps the walked stream.
+type poissonBlocks struct {
+	base  uint64 // the shard's stream state; each block mixes its number in
+	span  int64  // block length, ns
+	slots uint64 // index room per block
+	// cursor: the current block, its arrivals so far, and its end.
+	block    uint64
+	inBlock  uint64
+	blockEnd int64
+	started  bool
+	// walked counts the stream's arrivals so far, skipped ones included,
+	// for the limit and the dense sequence.
+	walked uint64
+	// mean is the shard's arrivals per block.
+	mean float64
+}
+
+// poissonBlockMean is the mean arrivals per block a shard aims for.
+const poissonBlockMean = 1024
+
+// newPoissonBlocks sizes the blocks for a shard's rate (per second) and
+// window, or returns nil when the indexes could not fit.
+func newPoissonBlocks(rate float64, state uint64, cfg Config) *poissonBlocks {
+	if !(rate > 0) || cfg.EndMono <= cfg.StartMono {
+		return nil
+	}
+	span := math.Ceil(poissonBlockMean / rate * 1e9)
+	span = min(max(span, float64(time.Millisecond)), float64(time.Minute))
+	mean := rate * span / 1e9
+	room := mean + 40*math.Sqrt(mean) + 64
+	slots := uint64(1)
+	for float64(slots) < room {
+		slots <<= 1
+	}
+	blocks := uint64((cfg.EndMono-cfg.StartMono)/int64(span)) + 2
+	n := uint64(max(cfg.ShardCount, 1))
+	if blocks > math.MaxUint64/slots/n/2 {
+		return nil
+	}
+	b := &poissonBlocks{base: state, span: int64(span), slots: slots, mean: mean}
+	if cfg.SkipBeforeMono > cfg.StartMono {
+		// Seek: start at the block that holds SkipBeforeMono, and count
+		// the blocks before it at their mean.
+		b.block = uint64((cfg.SkipBeforeMono - cfg.StartMono) / int64(span))
+		b.walked = uint64(float64(b.block) * mean)
+	}
+	return b
+}
+
+// blockState seeds block k of a shard's stream.
+func blockState(base, k uint64) uint64 {
+	z := base ^ ((k + 1) * 0xc2b2ae3d27d4eb4f)
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+
+// nextBlock yields the next arrival of a sharded Poisson stream drawn in
+// time blocks. Shard 0's first arrival is at the start, as in nextOwn;
+// every other arrival follows an exponential gap within its block.
+func (g *generator) nextBlock() (Arrival, bool) {
+	b := g.blocks
+	n := uint64(g.shardCount)
+	for b.walked < g.limit {
+		if !b.started {
+			from := satAdd(g.start, int64(b.block)*b.span)
+			if g.endOpen && from >= g.end {
+				break
+			}
+			g.state = blockState(b.base, b.block)
+			g.prev = from
+			b.blockEnd = satAdd(from, b.span)
+			b.inBlock = 0
+			b.started = true
+		}
+		var intended int64
+		if b.block == 0 && b.inBlock == 0 && g.shardID == 0 && !g.firstDone {
+			intended = g.start
+			g.firstDone = true
+		} else {
+			t := satAdd(g.prev, poissonGap(&g.state, g.rate))
+			if t >= b.blockEnd && !(g.endOpen && b.blockEnd >= g.end) {
+				// Memoryless: the next block starts afresh at its own
+				// start; this overshooting gap is discarded. In the block
+				// that holds the end, t is the arrival past the end.
+				b.block++
+				b.started = false
+				continue
+			}
+			g.prev = t
+			intended = t
+		}
+		local := b.block*b.slots + b.inBlock
+		pos := b.walked
+		b.inBlock++
+		b.walked++
+		past := g.endOpen && intended >= g.end
+		if past {
+			g.stopped = true
+		}
+		if !past && intended < g.skipBefore {
+			continue
+		}
+		return Arrival{Scenario: g.scenario, Index: local*n + uint64(g.shardID), IntendedMono: intended, seq: pos*n + uint64(g.shardID) + 1}, true
+	}
+	g.stopped = true
+	return Arrival{}, false
+}
+
+// deriveShardState seeds a shard's own Poisson stream. It mixes the shard
+// into the scenario state, so streams of different shards are independent
+// splitmix64 sequences.
+func deriveShardState(seed uint64, scenario, shard uint32) uint64 {
+	z := deriveState(seed, scenario) ^ (uint64(shard+1) * 0xd1b54a32d192ed03)
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+
 func deriveState(seed uint64, scenario uint32) uint64 {
 	z := seed ^ (uint64(scenario+1) * 0x9e3779b97f4a7c15)
 	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
@@ -445,18 +648,7 @@ func (g *generator) intend(idx uint64) int64 {
 			g.prev = g.start
 			return g.start
 		}
-		u := nextU(&g.state)
-		raw := -math.Log(u) / g.rate * 1e9
-		var gap int64
-		if raw >= float64(math.MaxInt64) {
-			gap = math.MaxInt64
-		} else {
-			gap = int64(raw)
-		}
-		if gap < 1 {
-			gap = 1
-		}
-		g.prev = satAdd(g.prev, gap)
+		g.prev = satAdd(g.prev, poissonGap(&g.state, g.rate))
 		return g.prev
 	case modelStages:
 		return g.start + g.prof.offset(idx)
@@ -486,6 +678,12 @@ func (g *generator) next() (Arrival, bool) {
 	if g.stopped {
 		return Arrival{}, false
 	}
+	if g.blocks != nil {
+		return g.nextBlock()
+	}
+	if g.perShard {
+		return g.nextOwn()
+	}
 	for g.index < g.limit {
 		idx := g.index
 		// Constant and stages times are a pure function of the index, so
@@ -514,6 +712,56 @@ func (g *generator) next() (Arrival, bool) {
 	}
 	g.stopped = true
 	return Arrival{}, false
+}
+
+// nextOwn yields the next arrival of a shard's own Poisson stream. Local
+// arrival 0 of shard 0 is at the start, as in an unsharded run; every
+// other arrival, and the first of the other shards, follows an
+// exponential gap, so the shards together do not burst at the start.
+func (g *generator) nextOwn() (Arrival, bool) {
+	n := uint64(g.shardCount)
+	for g.index < g.limit {
+		local := g.index
+		var intended int64
+		if local == 0 && g.shardID == 0 {
+			g.prev = g.start
+			intended = g.start
+		} else {
+			if local == 0 {
+				g.prev = g.start
+			}
+			g.prev = satAdd(g.prev, poissonGap(&g.state, g.rate))
+			intended = g.prev
+		}
+		g.index++
+		past := g.endOpen && intended >= g.end
+		if past {
+			g.stopped = true
+		}
+		if !past && intended < g.skipBefore {
+			continue
+		}
+		return Arrival{Scenario: g.scenario, Index: local*n + uint64(g.shardID), IntendedMono: intended}, true
+	}
+	g.stopped = true
+	return Arrival{}, false
+}
+
+// poissonGap is one exponential gap in nanoseconds at rate per second,
+// at least 1.
+func poissonGap(state *uint64, rate float64) int64 {
+	u := nextU(state)
+	raw := -math.Log(u) / rate * 1e9
+	var gap int64
+	if raw >= float64(math.MaxInt64) {
+		gap = math.MaxInt64
+	} else {
+		gap = int64(raw)
+	}
+	if gap < 1 {
+		gap = 1
+	}
+	return gap
 }
 
 // merger is a k-way merge of scenario cursors, ordered by intended time,

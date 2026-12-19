@@ -80,7 +80,7 @@ const (
 
 func signalUnitOf(sig string) valueUnit {
 	switch {
-	case sig == "p99_scheduler_lag", strings.HasSuffix(sig, "_nano"):
+	case sig == "p99_scheduler_lag", sig == "p99_queue_wait", strings.HasSuffix(sig, "_nano"):
 		return unitNanos
 	case strings.HasSuffix(sig, "_rate"), strings.HasSuffix(sig, "_fraction"):
 		return unitFraction

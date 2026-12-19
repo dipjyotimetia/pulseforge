@@ -133,7 +133,22 @@ type Request struct {
 	// for op steps of that capability without a timeout of their own: an
 	// adapter's defaultTimeout option. Zero entries keep OpTimeout.
 	AdapterOpTimeouts []time.Duration
+	// OnOp, when set, receives each op's sample as the op completes (or
+	// is cut off), instead of the sample being kept for Result.Ops: a
+	// long journey (a loop of a million requests) then holds none of
+	// them, and the run sees its requests as they happen. Forked
+	// branches call it from their own goroutines, so it must be safe for
+	// concurrent use. OnCheck does the same for soft checks
+	// (Result.Checks).
+	OnOp    func(OpSample)
+	OnCheck func(CheckSample)
 }
+
+// CutOffClass is the error class of an op that the run's hard end (or the
+// run's cancellation) cut off after it was handed to the adapter. Its
+// Completed is when the cut reached it, so its latency is a lower bound
+// (a censored sample).
+const CutOffClass = "cut_off"
 
 // DefaultOpTimeout is the per-op timeout for op steps without one.
 const DefaultOpTimeout = 60 * time.Second

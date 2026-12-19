@@ -115,7 +115,7 @@ func TestLocalSIGTERMStopsWorkersAndFinishesInvalid(t *testing.T) {
 		t.Fatal("local did not exit after SIGTERM")
 	}
 	waitNoProcs(t, scenario)
-	raw, err := os.ReadFile(filepath.Join(evidence, "sig", "merged", "summary.json"))
+	raw, err := os.ReadFile(filepath.Join(runDir(t, evidence, "sig"), "merged", "summary.json"))
 	if err != nil {
 		t.Fatalf("no merged summary after SIGTERM: %v", err)
 	}

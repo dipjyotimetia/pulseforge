@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,9 +121,13 @@ func fleetSummary(mgr *controller.Manager, runID string) (run.Summary, bool) {
 		Interrupted: interrupted,
 		Counters:    mgr.MergedCounters(),
 		Histograms:  mgr.MergedHistograms(),
-		Duration:    span,
-		RunID:       runID,
-		BundleDir:   mgr.MergedDir(),
+		// Rates read the send window, as a standalone run's do.
+		Duration:         cmp.Or(mgr.MergedSendWindow(), span),
+		CollectionWindow: mgr.MergedSendWindow() <= 0,
+		// The evidence id, unique per run; runID (the plan name) is
+		// shared by every run of the plan.
+		RunID:     cmp.Or(mgr.EvidenceID(), runID),
+		BundleDir: mgr.MergedDir(),
 	}, true
 }
 
@@ -167,7 +172,7 @@ func fleetOutput(dir string) bool {
 			return fs.ErrInvalid
 		}
 		switch name {
-		case "fleet.json", "run.json", "counters.pb", "counters.json", "latency.json", "validity.json", "objectives.json", "summary.json":
+		case "fleet.json", "run.json", "counters.pb", "counters.json", "latency.json", "validity.json", "objectives.json", "summary.json", "worker_intervals.json":
 			return nil
 		}
 		if (strings.HasPrefix(name, "intervals/") || strings.HasPrefix(name, "histograms/")) && strings.HasSuffix(name, ".pb") {

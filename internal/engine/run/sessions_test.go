@@ -62,3 +62,20 @@ func TestJourneyClosesHTTPSession(t *testing.T) {
 		}
 	}
 }
+
+// The precomputed journey keys spell the same keys as before.
+func TestJourneyKeysMatch(t *testing.T) {
+	r := &runner{cfg: Config{RunID: "run-7"}, scenNames: []string{"a", "b"}}
+	r.jkeys = newJourneyKeys("run-7", r.scenNames)
+	if got, want := r.sessionKey(1, 12345), sessionKey("run-7", 1, 12345); got != want {
+		t.Fatalf("session key %q, want %q", got, want)
+	}
+	for _, c := range []struct{ ok, interrupted bool }{{true, false}, {false, true}, {false, false}} {
+		if got, want := r.outcomeKey(0, c.ok, c.interrupted), "journeys.a."+journeyOutcome(c.ok, c.interrupted); got != want {
+			t.Fatalf("outcome key %q, want %q", got, want)
+		}
+	}
+	if r.jkeys[1].nanos != "journey_nano:b" {
+		t.Fatalf("nanos key %q", r.jkeys[1].nanos)
+	}
+}

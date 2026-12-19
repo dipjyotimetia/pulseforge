@@ -123,8 +123,9 @@ func TestIsGeneratorFault(t *testing.T) {
 		{"emfile", fmt.Errorf("dial: %w", syscall.EMFILE), true},
 		{"enfile", syscall.ENFILE, true},
 		{"eaddrnotavail", syscall.EADDRNOTAVAIL, true},
-		{"text open files", errors.New("accept: too many open files"), true},
-		{"text assign", errors.New("Cannot assign requested address"), true},
+		// Text alone (a proxy or server message) is not our errno (H1).
+		{"text open files", errors.New("accept: too many open files"), false},
+		{"text assign", errors.New("Cannot assign requested address"), false},
 		{"refused", syscall.ECONNREFUSED, false},
 	}
 	for _, tt := range tests {

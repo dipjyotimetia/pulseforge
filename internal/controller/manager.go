@@ -3,14 +3,18 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -38,16 +42,21 @@ const (
 	// minLeaseTTL is the floor on any lease TTL. Under it a GC pause or a
 	// short network blip would fail a healthy worker's slot over.
 	minLeaseTTL = 2 * time.Second
-	// defaultUploadConcurrency bounds how many evidence uploads the
-	// controller reads and stores at once.
-	defaultUploadConcurrency = 4
-	defaultHardEnd           = 30 * time.Second
-	minHardEndNanos          = int64(time.Second)
-	inboxDepth               = 32
+	// minUploadConcurrency and maxUploadConcurrency bound the default
+	// number of evidence uploads the controller reads and stores at once.
+	minUploadConcurrency = 4
+	maxUploadConcurrency = 16
+	defaultHardEnd       = 30 * time.Second
+	minHardEndNanos      = int64(time.Second)
+	inboxDepth           = 32
 	// defaultStartLead is how far ahead of Start a multi-worker run schedules
 	// its common start instant, so every worker begins its arrival process
 	// together instead of whenever its StartScenario frame happens to arrive.
 	defaultStartLead = 2 * time.Second
+	// singleStartLead is a one-worker run's default lead: the worker loads
+	// its data and starts its adapters in it, so that setup does not
+	// make it start late against the run's absolute hard end.
+	singleStartLead = 500 * time.Millisecond
 	// maxStartWait bounds how long a worker sleeps for a scheduled start, so a
 	// skewed controller clock cannot park a worker indefinitely.
 	maxStartWait = time.Minute
@@ -67,6 +76,23 @@ var (
 	ErrIllegalTransition = errors.New("controller: illegal transition")
 )
 
+// DefaultUploadConcurrency is how many evidence uploads a controller reads
+// and stores at once by default: one per CPU, at least 4 and at most 16.
+// Each upload in flight holds its bundle in memory; the rest wait their
+// turn before their bodies are read, and their workers keep their place
+// (they retry while their lease lives).
+func DefaultUploadConcurrency() int {
+	return min(max(runtime.GOMAXPROCS(0), minUploadConcurrency), maxUploadConcurrency)
+}
+
+// DefaultFinishGrace is how long `controller --auto` and `local` wait after
+// the hard end for uploads when --finish-grace is not set: base, plus a
+// quarter second per worker, since a large fleet's uploads queue at the
+// controller (DefaultUploadConcurrency at a time) after the hard end.
+func DefaultFinishGrace(base time.Duration, workers int) time.Duration {
+	return base + time.Duration(max(workers, 0))*250*time.Millisecond
+}
+
 // DefaultLeaseTTL is the lease TTL for a heartbeat interval: three missed
 // heartbeats, and never under 5s, so one late heartbeat does not cost a
 // healthy worker its slot while a dead worker's slot fails over in seconds.
@@ -75,6 +101,20 @@ func DefaultLeaseTTL(heartbeat time.Duration) time.Duration {
 		heartbeat = defaultHeartbeat
 	}
 	return max(3*heartbeat, 5*time.Second)
+}
+
+// FleetLeaseTTL is the default lease TTL for a fleet of workers:
+// DefaultLeaseTTL up to 100 workers, then one more second per 100 workers,
+// at most 15s. A large fleet's heartbeats and uploads share the
+// controller's CPU and disk at the hard end, so a renewal can run late
+// without the worker being gone; failing its slot over for that would
+// make the run invalid. A dead worker's slot still fails over in seconds.
+func FleetLeaseTTL(heartbeat time.Duration, workers int) time.Duration {
+	ttl := DefaultLeaseTTL(heartbeat)
+	if workers > 100 {
+		ttl = min(ttl+time.Duration((workers-1)/100)*time.Second, max(ttl, 15*time.Second))
+	}
+	return ttl
 }
 
 // CheckLeaseTTL rejects a lease TTL a worker could not keep renewed: it
@@ -122,13 +162,14 @@ type Options struct {
 	// (paused_arrival_rate), since the target saw less load than planned.
 	AllowPausedLoad bool
 	// MaxConcurrentUploads bounds evidence uploads read and stored at
-	// once. Zero uses 4.
+	// once. Zero uses DefaultUploadConcurrency.
 	MaxConcurrentUploads int
 	// Gates replaces the default validity gates of the fleet verdict
 	// (controller/local --gate). Nil uses verdict.DefaultGates.
 	Gates map[string]verdict.Gate
-	// StartLead delays the scheduled start sent with StartScenario. Zero uses
-	// 2s when more than one worker is expected and no delay otherwise. A
+	// StartLead delays the scheduled start sent with StartScenario; workers
+	// set up (data, adapters) during it. Zero uses 2s when more than one
+	// worker is expected and 500ms otherwise. A
 	// negative value disables the delay outside strict mode. Strict runs
 	// always keep at least the default lead for the prepared barrier.
 	StartLead time.Duration
@@ -140,12 +181,48 @@ type Options struct {
 	// MaxUploadBytes bounds one evidence upload. Zero uses
 	// DefaultMaxUploadBytes.
 	MaxUploadBytes int
+	// MaxBundleBytes bounds the decompressed bytes read from one upload,
+	// and MaxBundleSeries its run-total histogram series. Zero uses
+	// DefaultMaxBundleBytes and DefaultMaxBundleSeries.
+	MaxBundleBytes  uint64
+	MaxBundleSeries int
 	// MaxClockSkew makes the fleet verdict invalid when any worker's clock
 	// offset from the controller cannot be pinned down tighter than this
 	// (half its best heartbeat round trip), or was never measured. Workers
 	// already shift the scheduled start by the measured offset; this bound
 	// is on what remains. Zero only records the measurements.
 	MaxClockSkew time.Duration
+	// MaxLostShare tolerates lost workers: a worker slot that failed over
+	// or never uploaded no longer makes the fleet invalid by itself;
+	// instead the share of the plan's load those slots owned over the
+	// windows with no evidence (lost_load_share) must not exceed it. A
+	// strict run keeps running when a worker is lost. Zero (the default)
+	// keeps the fail-closed behaviour: any loss is invalid.
+	MaxLostShare float64
+	// SharedUploadDir is an absolute directory, on a volume the workers
+	// mount at the same path, that workers may write their bundles to and
+	// upload as file:// URIs (see CheckSharedUploadDir). Empty refuses URI
+	// uploads.
+	SharedUploadDir string
+	// Resume makes a strict execution survive a controller restart: Open
+	// with the same ExecutionID and Dir resumes an execution admitted
+	// there before (roster, fences, start, committed uploads) instead of
+	// refusing it, workers are granted autonomy until the hard end, and
+	// the controller journals its liveness. Strict only.
+	Resume bool
+	// MinWorkers enables a quorum start: when fewer than ExpectedWorkers
+	// hold a live slot at Start but at least MinWorkers do, Start re-shards
+	// the plan over the workers that registered and sends each its new
+	// binding with StartScenario. Zero (or ExpectedWorkers) needs every
+	// slot. Workers that cannot apply a start binding are refused at
+	// Register while a quorum start is possible. Not with ExecutionID.
+	MinWorkers int
+	// LiveSteps is how many steps the live view (Watch, /api/status,
+	// /metrics, dashboard) shows fleet percentiles for: those with the
+	// most operations since the start. Zero uses DefaultLiveSteps; a
+	// negative value shows none and asks workers for no per-step
+	// histograms. At most 100.
+	LiveSteps int
 	// EngineVersion names this build in the merged run.json
 	// (typhon_version). Empty leaves it out.
 	EngineVersion string
@@ -169,6 +246,16 @@ type Options struct {
 	// Owner names the controller in the admission record. Empty uses the
 	// host name and process id.
 	Owner string
+	// RunID, when set, names a legacy (non-strict) run on the wire and in
+	// its tokens instead of the plan name. A multi-run controller (Host)
+	// sets it so that two runs of one plan can be in progress at once;
+	// workers then take the run id from their run-scoped join token.
+	// Strict executions use ExecutionID and ignore it.
+	RunID string
+	// EvidenceID names the run's evidence directory and merged run_id.
+	// Empty generates one (NewEvidenceID). Strict executions use
+	// ExecutionID and ignore it.
+	EvidenceID string
 	// Logger receives the run's lifecycle events (worker registered, run
 	// started, verdict and so on; see docs/logging.md). Records carry
 	// component=controller and, once a plan is open, run_id. Nil logs
@@ -189,6 +276,10 @@ type Manager struct {
 	// changes wait for it as they did when the write held mu, while
 	// heartbeats, uploads and status do not.
 	lifeMu sync.Mutex
+	// statusMu serializes building the shared status snapshot, held in
+	// statusCache (see sharedStatus). Never taken under mu.
+	statusMu    sync.Mutex
+	statusCache atomic.Pointer[statusSnap]
 	// finishing is set while Finish works without mu: Register then
 	// treats the run as finalizing.
 	finishing bool
@@ -205,6 +296,7 @@ type Manager struct {
 	budget        uint64
 	tlsCfg        *tls.Config
 	maxUp         int
+	bundleLimits  bundleLimits
 	// fleetVersion and fleetData are the engine build and data digest the
 	// first registered worker reported; later workers must match.
 	fleetVersion string
@@ -215,13 +307,30 @@ type Manager struct {
 	fenceMargin time.Duration
 	joinNonce   string
 	// Strict profile (Options.ExecutionID); execID is empty otherwise.
-	execID     string
-	image      string
-	dataDigest []byte
-	owner      string
+	execID        string
+	runIDOpt      string
+	evidenceIDOpt string
+	image         string
+	dataDigest    []byte
+	owner         string
 	// receipts are the strict slots' committed uploads, by slot.
 	receipts   map[int]*uploadReceipt
 	allowPause bool
+	// maxLost is Options.MaxLostShare.
+	maxLost float64
+	// minWorkers is Options.MinWorkers; planned the expected worker count
+	// before a quorum start, and rebound is set once Start re-sharded the
+	// plan over fewer workers (start frames then carry each binding).
+	minWorkers int
+	planned    int
+	rebound    bool
+	// resume is Options.Resume; outages are the controller outages this
+	// execution survived, and lastAlive when liveness was last journaled.
+	resume  bool
+	outages []resumeRecord
+	// sharedUploadDir is Options.SharedUploadDir, cleaned.
+	sharedUploadDir string
+	lastAlive       time.Time
 	// wasPaused records that the run was paused at least once. The
 	// verdict judges it even when no worker counted a paused arrival: a
 	// closed-loop (vus) shard skips iterations, not arrivals.
@@ -239,11 +348,18 @@ type Manager struct {
 	// carry it so a worker can tell new state from old.
 	stateVersion uint64
 
-	runID    string
-	phase    Phase
-	plan     *planv0.Plan
-	digest   []byte
-	openedAt time.Time
+	runID string
+	// evidenceID names the run's evidence directory under dir and the
+	// merged run.json's run_id: the run id plus a UTC timestamp and a short
+	// random suffix, so a second run of the same plan never overwrites the
+	// first's evidence and history ids never repeat. The run id itself,
+	// the plan name on the wire and in join tokens, is unchanged. Strict
+	// executions use their execution id for both.
+	evidenceID string
+	phase      Phase
+	plan       *planv0.Plan
+	digest     []byte
+	openedAt   time.Time
 	// startAt is the scheduled start instant sent to workers. The hard end
 	// deadline counts from it, not from Open.
 	startAt time.Time
@@ -275,7 +391,16 @@ type Manager struct {
 	// the length of its collection window, from the last Finish.
 	mergedJourneys *evidencev0.JourneyOutcomes
 	mergedSpan     time.Duration
-	report         *verdict.Report
+	// mergedSend is the fleet's send window (see fleetSendWindow).
+	mergedSend time.Duration
+	report     *verdict.Report
+
+	// liveLat is the fleet's rolling live latency from the heartbeats.
+	liveLat liveLatency
+	// liveSteps is the per-step rolling latency, and liveStepsN how many
+	// steps the live view shows (0: none).
+	liveSteps  liveSteps
+	liveStepsN int
 
 	// baseLog is Options.Logger with component=controller; log adds the
 	// run id once a plan is open.
@@ -297,6 +422,10 @@ type slotState struct {
 	// with the lock released. The lease may run out meanwhile; the
 	// evidence is arriving, so that is not a loss.
 	committing bool
+	// takeoverAt is when the slot last failed over to a replacement after
+	// the start; zero when it never did. The slot's evidence covers only
+	// what its final holder ran from then on.
+	takeoverAt time.Time
 }
 
 type workerState struct {
@@ -372,14 +501,14 @@ const (
 func New(opts Options) *Manager {
 	ttl := opts.LeaseTTL
 	if ttl <= 0 {
-		ttl = DefaultLeaseTTL(defaultHeartbeat)
+		ttl = FleetLeaseTTL(defaultHeartbeat, opts.ExpectedWorkers)
 	}
 	if CheckLeaseTTL(ttl, defaultHeartbeat) != nil {
 		ttl = max(minLeaseTTL, 2*defaultHeartbeat)
 	}
 	upN := opts.MaxConcurrentUploads
 	if upN <= 0 {
-		upN = defaultUploadConcurrency
+		upN = DefaultUploadConcurrency()
 	}
 	lead := opts.StartLead
 	switch {
@@ -387,6 +516,8 @@ func New(opts Options) *Manager {
 		lead = 0
 	case lead == 0 && opts.ExpectedWorkers > 1:
 		lead = defaultStartLead
+	case lead == 0:
+		lead = singleStartLead
 	}
 	if opts.ExecutionID != "" {
 		// The prepared fleet needs a future barrier even with one slot.
@@ -411,22 +542,44 @@ func New(opts Options) *Manager {
 		budget:        opts.MaxArrivals,
 		tlsCfg:        opts.TLS,
 		maxUp:         opts.MaxUploadBytes,
+		bundleLimits:  bundleLimits{totalBytes: opts.MaxBundleBytes, series: opts.MaxBundleSeries},
 		maxSkew:       opts.MaxClockSkew,
 		joinNonce:     opts.JoinNonce,
 		execID:        opts.ExecutionID,
+		runIDOpt:      opts.RunID,
+		evidenceIDOpt: opts.EvidenceID,
 		image:         opts.Image,
 		dataDigest:    bytes.Clone(opts.DataDigest),
 		owner:         opts.Owner,
 		allowPause:    opts.AllowPausedLoad,
-		gates:         opts.Gates,
-		uploads:       make(chan struct{}, upN),
-		phase:         PhaseCreated,
-		workers:       make(map[string]*workerState),
-		bySubject:     make(map[string]string),
-		leases:        make(map[string]*lease),
-		fence:         make(map[shardKey]uint64),
-		bundles:       make(map[string]storedEvidence),
-		stopping:      make(chan struct{}),
+		maxLost:       max(opts.MaxLostShare, 0),
+		minWorkers:    max(opts.MinWorkers, 0),
+		resume:        opts.Resume && opts.ExecutionID != "",
+		sharedUploadDir: func() string {
+			if opts.SharedUploadDir == "" {
+				return ""
+			}
+			return filepath.Clean(opts.SharedUploadDir)
+		}(),
+		planned: opts.ExpectedWorkers,
+		liveStepsN: func() int {
+			switch {
+			case opts.LiveSteps < 0:
+				return 0
+			case opts.LiveSteps == 0:
+				return DefaultLiveSteps
+			}
+			return min(opts.LiveSteps, maxLiveSteps)
+		}(),
+		gates:     opts.Gates,
+		uploads:   make(chan struct{}, upN),
+		phase:     PhaseCreated,
+		workers:   make(map[string]*workerState),
+		bySubject: make(map[string]string),
+		leases:    make(map[string]*lease),
+		fence:     make(map[shardKey]uint64),
+		bundles:   make(map[string]storedEvidence),
+		stopping:  make(chan struct{}),
 	}
 	// A worker compares its lease with the clock every leaseCheckEvery of
 	// its heartbeat, its clock may be off from ours by up to the skew bound
@@ -465,6 +618,10 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	if err := CheckSecret(m.secret); err != nil {
 		return fmt.Errorf("controller: %w", err)
 	}
+	if m.execID != "" && m.minWorkers > 0 && m.minWorkers < m.expected {
+		// A strict execution binds its roster and shards at admission.
+		return errors.New("controller: a strict execution starts with every slot; --min-workers is not supported with --execution-id")
+	}
 	sum, err := canonical.Digest(plan)
 	if err != nil {
 		return fmt.Errorf("controller: plan digest: %w", err)
@@ -496,19 +653,47 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		}
 	}
 	runID := planRunID(plan)
+	if m.runIDOpt != "" {
+		runID = m.runIDOpt
+	}
+	var resumed *journal
 	if m.execID != "" {
 		// Strict: the execution id names the run, and the claim replaces
 		// the legacy clearing of an earlier run's evidence.
 		runID = m.execID
-		if err := m.admit(plan, sum, hard); err != nil {
+		if m.resumable() {
+			// Resume: the execution was admitted here by a controller
+			// that is gone; pick it up from its journal.
+			if resumed, err = m.loadJournal(sum, hard); err != nil {
+				return err
+			}
+		} else if err := m.admit(plan, sum, hard); err != nil {
 			return err
 		}
-	} else {
+	}
+	evidenceID := runID
+	if m.execID == "" {
 		if err := checkRunID(runID); err != nil {
 			return err
 		}
-		if err := m.clearRunEvidence(runID); err != nil {
-			return err
+		evidenceID = m.evidenceIDOpt
+		if evidenceID != "" {
+			if err := checkRunID(evidenceID); err != nil {
+				return err
+			}
+		}
+		if m.dir != "" {
+			// The run's directory is claimed now with Mkdir, which fails
+			// if it exists, so two controllers sharing the evidence root
+			// can never pick the same one; a generated id that collides
+			// is drawn again.
+			id, err := claimEvidenceDir(m.dir, evidenceID, func() string { return NewEvidenceID(runID, m.now()) })
+			if err != nil {
+				return err
+			}
+			evidenceID = id
+		} else if evidenceID == "" {
+			evidenceID = NewEvidenceID(runID, m.now())
 		}
 	}
 	if plan.Header == nil {
@@ -524,6 +709,7 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.plan = cloned
 	m.digest = append([]byte(nil), sum[:]...)
 	m.runID = runID
+	m.evidenceID = evidenceID
 	m.openedAt = m.now()
 	m.startAt = time.Time{}
 	m.hardEnd = hard
@@ -538,6 +724,9 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.phase = PhaseValidated
 	m.stateVersion++
 	m.log.Store(m.baseLog.With(logging.KeyRunID, m.runID))
+	if resumed != nil {
+		return m.rehydrateLocked(resumed)
+	}
 	m.eventLocked(slog.LevelInfo, evRunOpened, "run opened",
 		slog.Int("expected_workers", m.expected),
 		logging.Millis("hard_end_ms", hard),
@@ -566,11 +755,13 @@ func (m *Manager) Start(id Identity, runID string) error {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	var check func() error
+	var intentAt time.Time
 	if m.execID != "" {
-		roster, err := m.writeStartIntent(runID)
+		roster, at, err := m.writeStartIntent(runID)
 		if err != nil {
 			return err
 		}
+		intentAt = at
 		check = func() error {
 			current, err := m.preparedRosterLocked(m.now())
 			if err != nil {
@@ -582,10 +773,20 @@ func (m *Manager) Start(id Identity, runID string) error {
 			return nil
 		}
 	}
+	if m.execID == "" {
+		if err := m.quorumRebind(runID); err != nil {
+			return err
+		}
+	}
 	var at time.Time
 	var workers int
 	err := m.mutateLife(runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = m.now().Add(m.lead)
+		if !intentAt.IsZero() {
+			// The journaled start instant, so a resumed controller
+			// knows it.
+			at = intentAt
+		}
 		var ds []delivery
 		if m.execID != "" {
 			// mutateLife just checked each holder under mu. Use the checked
@@ -593,11 +794,11 @@ func (m *Manager) Start(id Identity, runID string) error {
 			ds = make([]delivery, 0, len(m.slots))
 			for _, slot := range m.slots {
 				w := m.workers[slot.holder]
-				ds = append(ds, delivery{inbox: w.inbox, id: w.id, frame: startFrame(w.scenario, at, m.hardEnd, m.budget)})
+				ds = append(ds, delivery{inbox: w.inbox, id: w.id, frame: m.startFrameLocked(w, at)})
 			}
 		} else {
 			ds = m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-				return startFrame(w.scenario, at, m.hardEnd, m.budget)
+				return m.startFrameLocked(w, at)
 			})
 		}
 		workers = len(ds)
@@ -759,6 +960,10 @@ func (m *Manager) stopOnWorkerLossLocked(now time.Time) {
 	if len(lost) == 0 {
 		return
 	}
+	if m.maxLost > 0 {
+		m.tolerateLossLocked(lost)
+		return
+	}
 	m.workerLost = true
 	n, err := m.stopLoadLocked("worker_lost")
 	attrs := []slog.Attr{slog.Any("lost_slots", lost), slog.Int("workers", n)}
@@ -877,6 +1082,10 @@ func (m *Manager) completeLocked(in *finishInput, run *mergedRun) ([]delivery, e
 		return nil, err
 	}
 	m.mergedSpan = in.span
+	if in.window[0] > 0 {
+		send, _ := fleetSendWindow(in)
+		m.mergedSend = time.Duration(send)
+	}
 	m.merged = run.counters
 	m.mergedHists = run.hists
 	m.mergedJourneys = run.journeys
@@ -899,10 +1108,10 @@ func (m *Manager) Fail(id Identity, runID string) error {
 func (m *Manager) MergedDir() string {
 	m.mu.Lock()
 	defer m.unlock()
-	if m.dir == "" || m.runID == "" {
+	if m.dir == "" || m.evidenceID == "" {
 		return ""
 	}
-	return filepath.Join(m.dir, m.runID, "merged")
+	return filepath.Join(m.dir, m.evidenceID, "merged")
 }
 
 // MergedCounters is the counter map written by the last successful Finish.
@@ -933,6 +1142,15 @@ func (m *Manager) MergedJourneys() (started, completed, failed, interrupted uint
 	defer m.unlock()
 	j := m.mergedJourneys
 	return j.GetJourneysStarted(), j.GetJourneysCompleted(), j.GetJourneysFailed(), j.GetJourneysInterrupted(), m.mergedSpan
+}
+
+// MergedSendWindow is the fleet's send window from the last Finish: the
+// shared start to the hard end, or to the last worker's natural send end.
+// Rates are read over it. Zero before then.
+func (m *Manager) MergedSendWindow() time.Duration {
+	m.mu.Lock()
+	defer m.unlock()
+	return m.mergedSend
 }
 
 // Report is the fleet verdict computed by the last successful Finish.
@@ -1000,6 +1218,7 @@ func (m *Manager) Progress(now time.Time) Progress {
 // Tick expires due leases, then moves running or paused to finalizing once now
 // is past the hard end, counted from the scheduled start.
 func (m *Manager) Tick(now time.Time) error {
+	m.journalAlive(now)
 	m.mu.Lock()
 	defer m.unlock()
 	m.expireDueLocked(now)
@@ -1134,7 +1353,7 @@ func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck)
 	switch m.phase {
 	case PhaseRunning, PhasePaused, PhaseFinalizing:
 		if !m.startAt.IsZero() && w.bound && !w.evicted {
-			ack.Start = startFrame(w.scenario, m.startAt, m.hardEnd, m.budget).GetScenarioCommand().GetStart()
+			ack.Start = m.startFrameLocked(w, m.startAt).GetScenarioCommand().GetStart()
 		}
 		ack.Paused = m.phase == PhasePaused
 	case PhaseAborted, PhaseFailed, PhaseCompleted:
@@ -1271,26 +1490,47 @@ func checkRunID(runID string) error {
 	return nil
 }
 
-// clearRunEvidence removes the merged/ and workers/ directories an earlier
-// run of the same id left under the evidence root, so the new run's merged
-// evidence never mixes with old histograms or bundles. Nothing else under
-// dir/runID is touched.
-func (m *Manager) clearRunEvidence(runID string) error {
-	if m.dir == "" {
-		return nil
+// NewEvidenceID is a run's evidence id: the run id, the UTC time and a
+// random suffix, as in checkout-20261219T053800Z-3f9a0c41. It names the
+// run's directory under the evidence root and the merged run.json's
+// run_id, so every run of a plan keeps its own evidence and history id.
+func NewEvidenceID(runID string, now time.Time) string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s-%s-%s", runID, now.UTC().Format("20060102T150405Z"), hex.EncodeToString(b[:]))
+}
+
+// claimEvidenceDir creates <dir>/<id> and returns id. A given id that
+// exists is refused (evidence is never overwritten); with none given, ids
+// from gen are tried until one is new.
+func claimEvidenceDir(dir, id string, gen func() string) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("controller: evidence dir: %w", err)
 	}
-	runDir := filepath.Join(m.dir, runID)
-	if fi, err := os.Stat(runDir); err != nil || !fi.IsDir() {
-		// No run directory (or the evidence root is unusable, which the
-		// first write reports): nothing stale to clear.
-		return nil
-	}
-	for _, sub := range []string{"merged", "workers"} {
-		if err := os.RemoveAll(filepath.Join(runDir, sub)); err != nil {
-			return fmt.Errorf("controller: clear earlier evidence for run %q: %w", runID, err)
+	for range 16 {
+		try := id
+		if try == "" {
+			try = gen()
+		}
+		err := os.Mkdir(filepath.Join(dir, try), 0o755)
+		if err == nil {
+			return try, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("controller: evidence dir: %w", err)
+		}
+		if id != "" {
+			return "", fmt.Errorf("controller: evidence for run %q already exists under %s; it is never overwritten", id, dir)
 		}
 	}
-	return nil
+	return "", fmt.Errorf("controller: no free evidence id under %s", dir)
+}
+
+// EvidenceID is the open run's evidence id (see NewEvidenceID), or "".
+func (m *Manager) EvidenceID() string {
+	m.mu.Lock()
+	defer m.unlock()
+	return m.evidenceID
 }
 
 // hardEndDuration reads Header.HardEndUnixNano as a duration when it is at

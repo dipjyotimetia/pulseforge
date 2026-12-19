@@ -175,6 +175,7 @@ func TestClassifyJourney(t *testing.T) {
 		{"cut off", interp.Result{Ops: []interp.OpSample{ok, unfinished}}, nil, true, false, true, true},
 		{"failed before cut", interp.Result{Ops: []interp.OpSample{failedEarly}}, nil, true, false, false, true},
 		{"failed after cut", interp.Result{Ops: []interp.OpSample{failedLate}}, nil, true, false, true, true},
+		{"tolerated failure then cut", interp.Result{Ops: []interp.OpSample{tolerated, unfinished}}, nil, true, false, true, true},
 		{"ok despite cancel", interp.Result{Status: done, Ops: []interp.OpSample{ok}}, nil, true, true, false, false},
 	}
 	for _, tc := range tests {
@@ -222,7 +223,8 @@ func TestJudgeRun(t *testing.T) {
 		signals     []string
 	}{
 		{"pass", verdict.Report{}, false, 0, false, 0, false, false, nil},
-		{"failed journey fails", verdict.Report{}, false, 2, false, 1, false, true, nil},
+		// Failed journeys fail the run, but no objective failed.
+		{"failed journey fails", verdict.Report{}, false, 2, false, 1, false, false, nil},
 		{"gate failure kept", verdict.Report{ExitCode: 1, ObjectiveFail: true}, false, 2, false, 1, false, true, nil},
 		{"abort invalid", verdict.Report{}, true, 2, false, 2, true, false, []string{"overload_abort"}},
 		{"interrupted invalid", verdict.Report{}, false, 2, true, 2, true, false, []string{"run_interrupted"}},
@@ -238,6 +240,9 @@ func TestJudgeRun(t *testing.T) {
 				if v.Passed {
 					t.Fatalf("signal %s passed", v.Signal)
 				}
+			}
+			if tc.name == "failed journey fails" && !got.JourneyFail {
+				t.Fatal("journey_fail not set")
 			}
 			if got.ExitCode != tc.exit || got.Invalid != tc.invalid || got.ObjectiveFail != tc.objFail || !slices.Equal(signals, tc.signals) {
 				t.Fatalf("exit %d invalid %v objfail %v signals %v", got.ExitCode, got.Invalid, got.ObjectiveFail, signals)
@@ -491,5 +496,24 @@ func TestPlanBudget(t *testing.T) {
 				t.Fatalf("got %+v", b)
 			}
 		})
+	}
+}
+
+// A request cut by the run's end counts as a cut_off failure only when the
+// run reached its hard end: a run its caller stopped (SIGINT, a lost
+// lease) was stopped early, like an abort, and the cut is not the
+// target's.
+func TestCutOffCountsOnlyAtTheHardEnd(t *testing.T) {
+	op := &interp.OpSample{Dispatched: 1}
+	cut := int64(5 * time.Second)
+	r := &runner{parent: context.Background(), grace: time.Second}
+	if !r.cutOffCounts(op, cut) {
+		t.Fatal("a request outstanding through the graceful stop at the hard end did not count")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r = &runner{parent: ctx, grace: time.Second}
+	if r.cutOffCounts(op, cut) {
+		t.Fatal("a run its caller stopped counted the cut against the target")
 	}
 }

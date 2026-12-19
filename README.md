@@ -219,7 +219,7 @@ change. Known gaps, so you can decide before you invest:
   profile (`provision --strict`). They are labelled in `typhon --help`.
 - **Hooks are shell commands** run by `typhon run` and `typhon local`
   before and after the load; distributed controllers only warn about them.
-- **The local arrival cap** is 1,000,000 arrivals per run without
+- **The arrival cap** is 100,000,000 arrivals per run without
   `--allow-high-load`, so a mistyped rate cannot flood a service.
 
 ## Repository layout

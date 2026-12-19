@@ -67,6 +67,94 @@ func planUsesBind(plan *planv0.Plan) bool {
 	return false
 }
 
+// unboundOutcomes lists the op steps whose outcome no bind step can read,
+// in a plan that has bind steps (nil otherwise: without one, adapters build
+// capture JSON only for ops with capture rules anyway). A bind reads the
+// outcome of the last op, stream op or await its journey ran, so an op's
+// outcome is read when some path from it reaches a bind before another of
+// those. Paths follow jumps, both arms of a conditional jump and of a loop;
+// a fork's branch starts with no outcome. An adapter may skip building the
+// response capture for these steps. Anything the walk cannot follow (a
+// step or target out of range, an opcode it does not know) counts as read.
+func unboundOutcomes(plan *planv0.Plan) map[*planv0.Step]bool {
+	steps := plan.GetSteps()
+	if !planUsesBind(plan) {
+		return nil
+	}
+	n := uint32(len(steps))
+	produces := func(st *planv0.Step) bool {
+		switch st.GetOpcode() {
+		case planv0.Opcode_OP, planv0.Opcode_STREAM_OPEN, planv0.Opcode_STREAM_SEND,
+			planv0.Opcode_STREAM_RECV, planv0.Opcode_STREAM_CLOSE, planv0.Opcode_AWAIT:
+			return true
+		}
+		return false
+	}
+	// next lists pc's successors; ok is false when the walk cannot tell.
+	next := func(pc uint32) (succ []uint32, ok bool) {
+		st := steps[pc]
+		switch st.GetOpcode() {
+		case planv0.Opcode_END:
+			return nil, true
+		case planv0.Opcode_JUMP:
+			return []uint32{st.GetTargetStep()}, true
+		case planv0.Opcode_JUMP_IF:
+			return []uint32{pc + 1, st.GetTargetStep()}, true
+		case planv0.Opcode_LOOP:
+			return []uint32{st.GetBodyStart(), st.GetBodyEnd() + 1}, true
+		case planv0.Opcode_OP, planv0.Opcode_STREAM_OPEN, planv0.Opcode_STREAM_SEND,
+			planv0.Opcode_STREAM_RECV, planv0.Opcode_STREAM_CLOSE, planv0.Opcode_AWAIT,
+			planv0.Opcode_BIND, planv0.Opcode_SET, planv0.Opcode_ASSERT, planv0.Opcode_FORK,
+			planv0.Opcode_JOIN, planv0.Opcode_PAUSE, planv0.Opcode_AWAIT_REG,
+			planv0.Opcode_TXN_BEGIN, planv0.Opcode_TXN_END:
+			return []uint32{pc + 1}, true
+		}
+		return nil, false
+	}
+	// read reports whether the outcome of the producer at pc can reach a bind.
+	read := func(pc uint32) bool {
+		seen := make([]bool, n)
+		stack, ok := next(pc)
+		if !ok {
+			return true
+		}
+		for len(stack) > 0 {
+			at := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if at >= n || steps[at] == nil {
+				return true
+			}
+			if seen[at] {
+				continue
+			}
+			seen[at] = true
+			st := steps[at]
+			if st.GetOpcode() == planv0.Opcode_BIND {
+				return true
+			}
+			if produces(st) {
+				continue // replaces the outcome
+			}
+			succ, ok := next(at)
+			if !ok {
+				return true
+			}
+			stack = append(stack, succ...)
+		}
+		return false
+	}
+	out := map[*planv0.Step]bool{}
+	for pc, st := range steps {
+		if st == nil || !produces(st) || st.GetOpcode() == planv0.Opcode_AWAIT || len(st.GetCaptureIds()) > 0 {
+			continue
+		}
+		if !read(uint32(pc)) {
+			out[st] = true
+		}
+	}
+	return out
+}
+
 // adapterOptions returns the plan's options for one adapter: file paths
 // made absolute against the scenario directory and secret:// values
 // resolved into secrets (never into config).

@@ -323,23 +323,26 @@ func TestLanesMergeLikeOneRecorder(t *testing.T) {
 	}
 }
 
-// A series only a lane records is merged into one of the recorder's own
-// histograms at a snapshot, and the lane gets its histogram back to reuse:
-// adopting it left the lane allocating a fresh one every interval.
+// A lane keeps only its current interval: a snapshot folds it into the
+// recorder's run totals, and the lane gets its histogram back, reset, to
+// reuse next interval.
 func TestSnapshotReturnsLaneHistograms(t *testing.T) {
 	r := New()
 	l := r.Lane()
 	l.Observe("lat", 10_000)
 	lh := l.intervalHistograms["lat"]
+	if len(l.histograms) != 0 {
+		t.Fatal("a lane keeps no run totals")
+	}
 	snap := r.Snapshot(0, 1)
 	if len(snap.GetHistograms()) != 1 {
 		t.Fatalf("snapshot has %d histograms", len(snap.GetHistograms()))
 	}
-	if len(l.spare) != 1 || l.spare[0] != lh || lh.TotalCount() != 0 {
-		t.Fatalf("lane spares %d, want its reset histogram back", len(l.spare))
+	if l.spare["lat"] != lh || lh.TotalCount() != 0 {
+		t.Fatal("the lane did not get its reset histogram back")
 	}
-	if len(r.spare) != 1 || r.spare[0] == lh {
-		t.Fatal("the recorder kept the lane's histogram instead of its own")
+	if r.histograms["lat"].TotalCount() != 1 {
+		t.Fatal("the snapshot did not fold the lane into the run totals")
 	}
 	l.Observe("lat", 20_000)
 	if l.intervalHistograms["lat"] != lh {
@@ -347,5 +350,8 @@ func TestSnapshotReturnsLaneHistograms(t *testing.T) {
 	}
 	if q := r.Quantiles(100)["lat"]; q.Count != 2 {
 		t.Fatalf("run total count %d, want 2", q.Count)
+	}
+	if h := r.Histograms()["lat"]; h.TotalCount() != 2 {
+		t.Fatalf("dense run total count %d, want 2", h.TotalCount())
 	}
 }

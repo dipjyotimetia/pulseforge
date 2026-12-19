@@ -12,18 +12,25 @@ func TestDefaultExecutors(t *testing.T) {
 	plan := &planv0.Plan{Scenarios: []*planv0.Scenario{
 		{InFlightCeiling: 10}, {InFlightCeiling: 0}, {InFlightCeiling: 5},
 	}}
-	if got := DefaultExecutors(plan, nil); got != 10+unboundedScenarioExecutors+5 {
+	if got := ExecutorCeiling(plan, nil); got != 10+memoryExecutorLimit()+5 {
 		t.Fatalf("all scenarios: %d", got)
 	}
-	if got := DefaultExecutors(plan, []uint32{0, 2}); got != 15 {
+	if got := DefaultExecutors(plan, nil); got != initialExecutors {
+		t.Fatalf("initial pool: %d", got)
+	}
+	if got := ExecutorCeiling(plan, []uint32{0, 2}); got != 15 {
 		t.Fatalf("listed scenarios: %d", got)
 	}
-	if got := DefaultExecutors(&planv0.Plan{}, nil); got != 1 {
+	if got := DefaultExecutors(plan, []uint32{0, 2}); got != 15 {
+		t.Fatalf("listed scenarios start: %d", got)
+	}
+	if got := ExecutorCeiling(&planv0.Plan{}, nil); got != 1 {
 		t.Fatalf("empty plan: %d", got)
 	}
-	big := &planv0.Plan{Scenarios: []*planv0.Scenario{{InFlightCeiling: 5000}}}
-	if got := DefaultExecutors(big, nil); got != maxDefaultExecutors {
-		t.Fatalf("cap: %d", got)
+	// No 4,096 cap: a scenario's own ceiling is the limit.
+	big := &planv0.Plan{Scenarios: []*planv0.Scenario{{InFlightCeiling: 50_000}}}
+	if got := ExecutorCeiling(big, nil); got != 50_000 {
+		t.Fatalf("ceiling: %d", got)
 	}
 }
 

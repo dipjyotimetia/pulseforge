@@ -25,7 +25,7 @@ func TestCalibrateCeilings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.CPUMillis != 350 || got.MemoryMi != 192 || got.Replicas != 3 { // 250 + 50*ceil(6/3)
+	if got.CPUMillis != 254 || got.MemoryMi != 192 || got.Replicas != 3 { // 250 + 2*ceil(6/3)
 		t.Fatalf("resources %+v", got)
 	}
 	zero, err := Calibrate(plan, 0)
@@ -48,7 +48,7 @@ func TestCalibrateClamp(t *testing.T) {
 	if empty.CPUMillis != 250 || empty.MemoryMi != 128 {
 		t.Fatalf("floor %+v", empty)
 	}
-	hot := &planv0.Plan{Scenarios: []*planv0.Scenario{{InFlightCeiling: 1000}}}
+	hot := &planv0.Plan{Scenarios: []*planv0.Scenario{{InFlightCeiling: 1_000_000}}}
 	for range 99 {
 		hot.Scenarios = append(hot.Scenarios, &planv0.Scenario{})
 	}
@@ -56,8 +56,34 @@ func TestCalibrateClamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if capped.CPUMillis != 4000 || capped.MemoryMi != 2048 {
+	if capped.CPUMillis != 8000 || capped.MemoryMi != 8192 {
 		t.Fatalf("cap %+v", capped)
+	}
+}
+
+// Worker memory follows what the worker holds: closed-loop users, its
+// share of the arrival rate and a long run's interval histograms, not
+// only the scenario count.
+func TestCalibrateSizesForLoad(t *testing.T) {
+	small, err := Calibrate(&planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: "constant:10/s"}}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, _ := Calibrate(&planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: "vus:40000"}}}, 4)
+	if users.MemoryMi < small.MemoryMi+200 || users.CPUMillis <= small.CPUMillis { // 10,000 users x 25 KiB each
+		t.Fatalf("40,000 users on 4 workers: %+v (10/s: %+v)", users, small)
+	}
+	hot, _ := Calibrate(&planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: "constant:200000/s"}}}, 2)
+	if hot.MemoryMi < small.MemoryMi+150 || hot.CPUMillis < small.CPUMillis+15000/5 {
+		t.Fatalf("200,000/s on 2 workers: %+v", hot)
+	}
+	long := &planv0.Plan{Header: &planv0.Header{HardEndUnixNano: int64(4 * time.Hour)}, Scenarios: []*planv0.Scenario{{WorkloadModel: "constant:10/s"}}}
+	for range 50 {
+		long.Metrics = append(long.Metrics, &planv0.MetricDef{})
+	}
+	lr, _ := Calibrate(long, 1)
+	if lr.MemoryMi < small.MemoryMi+150 { // 158 series x 1,441 intervals x 1 KiB
+		t.Fatalf("4h with 50 metrics: %+v", lr)
 	}
 }
 
@@ -67,8 +93,29 @@ func TestCalibrateSpreadsAcrossReplicas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.CPUMillis != 400 {
-		t.Fatalf("per-replica cpu %d, want 250+50*3", got.CPUMillis)
+	if got.CPUMillis != 256 {
+		t.Fatalf("per-replica cpu %d, want 250+2*3", got.CPUMillis)
+	}
+}
+
+// A 200-user worker asks for well under one CPU (2,000 users measured
+// about 1.4 cores), while a high request rate still scales its CPU up
+// (H4).
+func TestCalibrateUsersAreCheap(t *testing.T) {
+	users, err := Calibrate(&planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: "vus:200"}}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users.CPUMillis >= 1000 {
+		t.Fatalf("200 users: %dm CPU, want under 1 CPU", users.CPUMillis)
+	}
+	thinking, _ := Calibrate(&planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: "vus:2000,think=1s"}}}, 1)
+	if thinking.CPUMillis != 250+2*2000+2000/5 {
+		t.Fatalf("2,000 users at up to 2,000 iterations/s: %dm", thinking.CPUMillis)
+	}
+	hot, _ := Calibrate(&planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: "constant:20000/s"}}}, 1)
+	if hot.CPUMillis < 4000 {
+		t.Fatalf("20,000/s: %dm CPU, want at least 4 CPUs", hot.CPUMillis)
 	}
 }
 
@@ -219,7 +266,7 @@ func TestRender(t *testing.T) {
 	if !subject || !join {
 		t.Fatalf("worker env %+v", w.Env)
 	}
-	if w.Resources.Requests.CPU != "400m" || w.Resources.Requests.Memory != "192Mi" {
+	if w.Resources.Requests.CPU != "256m" || w.Resources.Requests.Memory != "192Mi" {
 		t.Fatalf("worker requests %+v", w.Resources.Requests)
 	}
 }

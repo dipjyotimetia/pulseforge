@@ -28,9 +28,12 @@ func TestUnmatchedDeliveriesExpire(t *testing.T) {
 	// Past it, the next delivery sweeps the rest out.
 	now = now.Add(2 * time.Minute)
 	e.Deliver("fresh", []byte("x"))
-	e.mu.Lock()
-	keys, queued := len(e.queues), e.queued
-	e.mu.Unlock()
+	keys, queued := 0, e.queued.Load()
+	for i := range e.shards {
+		e.shards[i].mu.Lock()
+		keys += len(e.shards[i].queues)
+		e.shards[i].mu.Unlock()
+	}
 	if keys != 1 || queued != cost([]byte("x")) {
 		t.Fatalf("after ttl: %d keys, %d bytes queued", keys, queued)
 	}

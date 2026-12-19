@@ -30,6 +30,18 @@ type Progress struct {
 	WindowRequests, WindowErrors uint64
 	Window                       time.Duration
 	WindowP95                    time.Duration
+	// WindowLatency is the window's latency as counts in iev.LiveBucket
+	// buckets, for a fleet worker to send so the controller can merge
+	// fleet percentiles. Set only on OnProgress, and nil when the window
+	// had no ops. It is kept sparse as ops are observed, so taking it is a
+	// map swap: no histogram copy or scan on the status goroutine, and no
+	// work under the lock every op takes beyond the swap.
+	WindowLatency map[int]uint64
+	// StepLatency is the window's latency per step, by the step's plan
+	// metric id, as counts in iev.LiveBucket buckets. Set only on
+	// OnProgress with Config.LiveStepLatency, and nil when the window had
+	// no ops of a step with a metric id.
+	StepLatency map[uint32]map[int]uint64
 }
 
 // IntervalFor is the default evidence interval for a run of length hard:
@@ -68,8 +80,50 @@ type liveWindow struct {
 	hs   [2]*hdr.Histogram
 	errs [2]uint64
 	ops  [2]uint64
+	// spare holds each window's other histogram: take swaps it in under
+	// the lock and reads and resets the one taken out after releasing
+	// it. Only the status goroutine takes windows, so spare needs no
+	// lock.
+	spare [2]*hdr.Histogram
+	// win, when not nil (OnProgress is set), is the OnProgress window's
+	// latency in live buckets (Progress.WindowLatency).
+	win map[int]uint64
 	// active journeys and active closed-loop users.
 	inFlight, vus atomic.Int64
+	// inFlightPeak and vusPeak are their high-water marks since the last
+	// interval snapshot (sampleGauges resets them).
+	inFlightPeak, vusPeak atomic.Int64
+	// steps, when not nil (Config.LiveStepLatency), is the OnProgress
+	// window's latency per step metric id, as sparse live-bucket counts:
+	// at most a few hundred buckets per step, not an HDR histogram each.
+	steps map[uint32]map[int]uint64
+}
+
+// enter adds one to a live gauge and raises its high-water mark.
+func enter(gauge, peak *atomic.Int64) {
+	raise(peak, gauge.Add(1))
+}
+
+// raise lifts peak to at least n.
+func raise(peak *atomic.Int64, n int64) {
+	for {
+		cur := peak.Load()
+		if n <= cur || peak.CompareAndSwap(cur, n) {
+			return
+		}
+	}
+}
+
+// takePeak reads a gauge's high-water mark for the interval just ended
+// and starts the next interval's at the gauge's current level. A journey
+// that enters between reading the gauge and resetting the mark raised the
+// old mark, not the new one: the second raise gives the new interval that
+// unit back.
+func takePeak(gauge, peak *atomic.Int64) uint64 {
+	cur := gauge.Load()
+	p := peak.Swap(cur)
+	raise(peak, gauge.Load())
+	return uint64(max(p, cur, 0))
 }
 
 const (
@@ -78,16 +132,30 @@ const (
 )
 
 func newLiveWindow() *liveWindow {
-	return &liveWindow{hs: [2]*hdr.Histogram{iev.NewLatencyHistogram(), iev.NewLatencyHistogram()}}
+	return &liveWindow{
+		hs:    [2]*hdr.Histogram{iev.NewLatencyHistogram(), iev.NewLatencyHistogram()},
+		spare: [2]*hdr.Histogram{iev.NewLatencyHistogram(), iev.NewLatencyHistogram()},
+	}
 }
 
-func (l *liveWindow) observe(nanos int64, ok bool) {
+func (l *liveWindow) observe(nanos int64, ok bool, metricID uint32) {
 	if nanos < iev.LowestTrackableNano {
 		nanos = iev.LowestTrackableNano
 	} else if nanos > iev.HighestTrackableNano {
 		nanos = iev.HighestTrackableNano
 	}
 	l.mu.Lock()
+	if l.win != nil {
+		l.win[iev.LiveBucket(nanos)]++
+	}
+	if l.steps != nil && metricID != 0 {
+		b := l.steps[metricID]
+		if b == nil {
+			b = make(map[int]uint64)
+			l.steps[metricID] = b
+		}
+		b[iev.LiveBucket(nanos)]++
+	}
 	for i := range l.hs {
 		_ = l.hs[i].RecordValue(nanos)
 		l.ops[i]++
@@ -98,18 +166,49 @@ func (l *liveWindow) observe(nanos int64, ok bool) {
 	l.mu.Unlock()
 }
 
-// take returns window i's op count, errors and p95, and resets it.
+// take returns window i's op count, errors and p95, and resets it. Only
+// the swap happens under the lock; the p95 is read, and the histogram
+// reset, after it.
 func (l *liveWindow) take(i int) (ops, errs uint64, p95 time.Duration) {
+	next := l.spare[i]
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	h := l.hs[i]
+	l.hs[i] = next
+	ops, errs = l.ops[i], l.errs[i]
+	l.ops[i], l.errs[i] = 0, 0
+	l.mu.Unlock()
 	if h.TotalCount() > 0 {
 		p95 = time.Duration(h.ValueAtPercentile(95))
 	}
-	ops, errs = l.ops[i], l.errs[i]
 	h.Reset()
-	l.ops[i], l.errs[i] = 0, 0
+	l.spare[i] = h
 	return ops, errs, p95
+}
+
+// takeWindow returns the OnProgress window's live-bucket latency and
+// starts a new one; nil when it is off or the window had no ops.
+func (l *liveWindow) takeWindow() map[int]uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.win) == 0 {
+		return nil
+	}
+	out := l.win
+	l.win = make(map[int]uint64, len(out))
+	return out
+}
+
+// takeSteps returns the per-step window and starts a new one; nil when
+// per-step latency is off or no step had ops.
+func (l *liveWindow) takeSteps() map[uint32]map[int]uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.steps) == 0 {
+		return nil
+	}
+	out := l.steps
+	l.steps = make(map[uint32]map[int]uint64, len(out))
+	return out
 }
 
 // console prints the live progress line: one refreshed line on a

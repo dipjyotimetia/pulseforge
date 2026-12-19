@@ -352,12 +352,12 @@ func TestFleetHonorsDisabledWorkerGates(t *testing.T) {
 	gates := verdict.DefaultGates()
 	delete(gates, "p99_scheduler_lag")
 	failed := map[string]int{"p99_scheduler_lag": 2}
-	report := fleetVerdictGates(nil, gates, nil, nil, nil, failed, 0, 0)
+	report := fleetVerdictGates(nil, gates, nil, nil, nil, failed, 0, 0, fleetTolerance{})
 	if report.ExitCode != 0 || hasSignal(report.Validity, "p99_scheduler_lag") {
 		t.Fatalf("disabled gate returned: %v", report.Validity)
 	}
 	failed["overload_abort"] = 1
-	report = fleetVerdictGates(nil, gates, nil, nil, nil, failed, 0, 0)
+	report = fleetVerdictGates(nil, gates, nil, nil, nil, failed, 0, 0, fleetTolerance{})
 	if report.ExitCode != 2 || !hasSignal(report.Validity, "overload_abort") {
 		t.Fatal("lost worker abort")
 	}

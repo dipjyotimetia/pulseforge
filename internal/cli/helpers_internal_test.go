@@ -245,8 +245,8 @@ func TestCheckCapacityRange(t *testing.T) {
 		{"negative low", -1, 100, time.Second, false, "need 0 <= --low < --high"},
 		{"high not above low", 5, 5, time.Second, false, "need 0 <= --low < --high"},
 		{"zero window", 1, 10, 0, false, "--window must be positive"},
-		{"high load refused", 1, 20000, time.Minute, false, "schedules up to 1200000 arrivals"},
-		{"high load allowed", 1, 20000, time.Minute, true, ""},
+		{"high load refused", 1, 2000000, time.Minute, false, "schedules up to 120000000 arrivals"},
+		{"high load allowed", 1, 2000000, time.Minute, true, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

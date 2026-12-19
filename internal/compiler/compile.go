@@ -19,6 +19,11 @@ type Options struct {
 	// inputs and includes alike, in read order. A file included twice is
 	// reported twice.
 	Visit func(path string)
+	// DataRoot, when set, confines data files to it, as a hosted
+	// controller does for a submitted plan: a dataSources location that
+	// is absolute or resolves outside DataRoot is a diagnostic, and the
+	// compiler reads data headers only through an os.Root on it.
+	DataRoot string
 }
 
 // Compile merges paths[0] with overlay paths, lowers the document to a Plan,
@@ -57,7 +62,7 @@ func compile(paths []string, opt Options) (*planv0.Plan, []Diagnostic, error) {
 	if err != nil {
 		return nil, diags, err
 	}
-	plan, more := build(doc, env)
+	plan, more := build(doc, env, opt.DataRoot)
 	diags = append(diags, more...)
 	if len(diags) > 0 {
 		return nil, diags, nil

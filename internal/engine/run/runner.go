@@ -28,6 +28,7 @@ import (
 	pfotel "github.com/dipjyotimetia/typhon/internal/engine/otel"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // runner holds one Execute call's state. Execute builds it phase by phase:
@@ -59,6 +60,14 @@ type runner struct {
 	hard        time.Duration
 	hardEndUnix int64
 	grace       time.Duration
+	// sendEndUnix ends the send window (finish sets it); drainNano is how
+	// long journeys in flight ran on after it.
+	sendEndUnix int64
+	drainNano   int64
+	// setupCtx bounds setup hooks when the clock starts after setup;
+	// setupNano is how long setup took.
+	setupCtx  context.Context
+	setupNano int64
 
 	hooks   data.Lifecycle
 	tables  *data.Set
@@ -88,9 +97,19 @@ type runner struct {
 	// caps the distinct phase names of the run.
 	opKeys     *opKeyTable
 	phaseNames opmeta.PhaseNames
-	pool       *interp.Pool
-	queueCap   int
-	jobs       chan queuedArrival
+	// labels bounds the error classes and native codes adapters report.
+	labels   *labelBounds
+	pool     *interp.Pool
+	queueCap int
+	jobs     chan queuedArrival
+	// execs is the executor pool (startExecutors).
+	execs *executorPool
+	// pause broadcasts Config.Pause to closed-loop users.
+	pause *pauseGate
+	// gen samples the generator's own health into each interval.
+	gen *genSampler
+	// releaseFiles lets go of the descriptors held back for the bundle.
+	releaseFiles func()
 
 	timeline
 	tally
@@ -99,6 +118,8 @@ type runner struct {
 	// abortOn holds the plan's abortOnFail thresholds, nil without any.
 	abortOn   *planv0.Plan
 	scenNames []string
+	// jkeys are each scenario's precomputed journey keys.
+	jkeys []journeyKeys
 	// active counts journeys in progress per scenario.
 	active []atomic.Int64
 
@@ -128,6 +149,10 @@ type timeline struct {
 	endMono int64
 	// deadlineMono is the hard cancellation, or zero without a deadline.
 	deadlineMono int64
+	// finalWindowMono starts the window interrupted_journey_rate is
+	// judged over (journeys started within the last op timeout plus
+	// graceful stop before the hard end); zero judges every journey.
+	finalWindowMono int64
 	// cutMono is when the run's context ended (hard end or cancel), so a
 	// journey that failed before then is a real failure, not a casualty
 	// of the cut. Zero until it ends.
@@ -210,13 +235,26 @@ func (r *runner) startClock() {
 	r.onClose(schedCancel)
 }
 
+// setupBound is the context setup's handshakes and calls run under: the
+// setup bound (the run's length, hard end plus graceful stop) when the
+// clock starts after setup or the run is a fleet worker's, else the run's
+// own context, which has that deadline already. Nothing opened under it
+// may keep it: processes, connections and servers live on the run's
+// context and are closed by the run's closers.
+func (r *runner) setupBound() context.Context {
+	if r.setupCtx != nil {
+		return r.setupCtx
+	}
+	return r.ctx
+}
+
 // setup runs the plan's setup hooks and loads everything a journey needs:
 // data, secrets, the recorder, the observer, the adapters and telemetry.
 // Every failure here is a configuration error (exit 3).
 func (r *runner) setup() error {
 	cfg := r.cfg
 	r.hooks = hooksFrom(cfg.Plan, cfg.Hook)
-	if err := r.hooks.SetupAll(r.ctx); err != nil {
+	if err := r.hooks.SetupAll(r.setupBound()); err != nil {
 		return err
 	}
 	r.onTeardown(func(ctx context.Context) { r.teardownErr = r.hooks.TeardownAll(ctx) })
@@ -233,7 +271,7 @@ func (r *runner) setup() error {
 	warnAll(cfg.Status, tables.Warnings())
 	r.onClose(func() { tables.Close() })
 
-	if r.secrets, err = resolveSecrets(r.ctx, cfg); err != nil {
+	if r.secrets, err = resolveSecrets(r.setupBound(), cfg); err != nil {
 		return err
 	}
 
@@ -278,19 +316,43 @@ func (r *runner) setup() error {
 	// bounds admission per lane (QueueCap) and per scenario (in-flight
 	// ceiling), so the queue never holds more than Executors*QueueCap.
 	r.jobs = make(chan queuedArrival, cfg.Executors*r.queueCap)
-	r.pool = interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
+	// Sessions are preallocated for the start-up concurrency only; the
+	// pool grows with use.
+	r.pool = interp.NewPool(min(r.concurrency(), initialExecutors), sessionSlots(cfg.Plan), 0)
 	r.live = newLiveWindow()
+	if cfg.OnProgress != nil {
+		r.live.win = make(map[int]uint64)
+	}
+	if cfg.LiveStepLatency && cfg.OnProgress != nil {
+		r.live.steps = make(map[uint32]map[int]uint64)
+	}
+	r.gen = newGenSampler()
+	r.releaseFiles = holdFiles(fdReserve)
+	r.onClose(r.releaseFiles)
 	r.scenNames = scenarioNames(cfg.Plan)
+	r.jkeys = newJourneyKeys(cfg.RunID, r.scenNames)
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
+	r.labels = newLabelBounds()
 	r.adapterTimeouts = adapterOpTimeouts(cfg.Plan)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil
 }
 
+// maxSidecarConcurrency caps the concurrency a sidecar's credit window is
+// sized for: a sidecar is another process with its own limits.
+const maxSidecarConcurrency = 4096
+
+// concurrency is how many journeys this shard can have in flight at once:
+// the executor pool's ceiling plus its closed-loop users at their peak.
+func (r *runner) concurrency() int {
+	return max(r.cfg.Executors, r.cfg.executorMax) + plannedVUs(r.cfg)
+}
+
 // maxRecorderLanes caps the recorder lanes the executors and users share.
-// Each lane holds its own copy of every latency histogram it records
-// (about 200 KB a series), so lanes beyond the point where the lock stops
-// being contended only cost memory.
+// A lane holds only its current interval's histograms, sparse (a few KB a
+// series), and the run totals exist once in the recorder; lanes beyond the
+// point where the lock stops being contended still cost a little memory
+// and a merge at every snapshot.
 const maxRecorderLanes = 8
 
 // recorderLanes is how many lanes executors and users spread their
@@ -321,9 +383,11 @@ func (r *runner) startAdapters() error {
 	cfg := r.cfg
 	rec := r.rec
 	h := host.New(host.Options{
-		// Each executor can have an op in flight per adapter, and forks add
-		// more: the credit window must not be the run's concurrency limit.
-		CreditWindow:   max(256, 4*cfg.Executors),
+		// The credit window bounds sidecars only (built-ins run inline).
+		// Each executor or user can have an op in flight per adapter, and
+		// forks add more: the window must not be the run's concurrency
+		// limit.
+		CreditWindow:   max(256, 4*min(r.concurrency(), maxSidecarConcurrency)),
 		ChildEnv:       sidecarEnv(),
 		Clock:          r.clock,
 		OnCreditResume: func() { r.pressure.change(-1, r.clock.Mono) },
@@ -332,15 +396,15 @@ func (r *runner) startAdapters() error {
 	httpAd := httpadapter.New()
 	setHTTPDebug(httpAd, cfg, r.secrets)
 	httpAd.SetClock(r.clock)
-	h.Register("http", httpAd)
-	h.Register("grpc", grpcadapter.New())
-	h.Register("grpcstream", grpcstream.New())
-	h.Register("websocket", ws.New())
+	h.RegisterInline("http", httpAd)
+	h.RegisterInline("grpc", grpcadapter.New())
+	h.RegisterInline("grpcstream", grpcstream.New())
+	h.RegisterInline("websocket", ws.New())
 	kinds := planKinds(cfg.Plan)
 	if err := refuseMovedKinds(kinds); err != nil {
 		return err
 	}
-	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
+	h.RegisterInline("driver", driver.New(func(context.Context, string, string) (string, error) {
 		return "", errors.New("driver: no step handler configured")
 	}))
 	// Shut the host down before the in-process Kafka server stops, so the
@@ -368,7 +432,7 @@ func (r *runner) startAdapters() error {
 	}
 	// Adapters the plan declares (adapters.<name>.sidecar), started before
 	// any load so a missing binary or kind stops the run up front.
-	started, err := startSidecars(r.ctx, cfg, h)
+	started, err := startSidecars(r.setupBound(), cfg, h)
 	if err != nil {
 		return err
 	}
@@ -378,15 +442,18 @@ func (r *runner) startAdapters() error {
 		"allow_hosts": strings.Join(allowList(r.allow), ","),
 		"lab":         fmt.Sprintf("%t", cfg.Lab),
 		"synthetic":   "true",
-		// Keep an idle connection per executor so connections are reused.
-		"max_idle_per_host": strconv.Itoa(max(cfg.Executors, 32)),
+		// Keep an idle connection per journey that can be in flight
+		// (executors and this shard's users) so connections are reused,
+		// not closed and redialled; adapters.http.maxIdleConnsPerHost
+		// overrides it.
+		"max_idle_per_host": strconv.Itoa(max(r.concurrency(), 32)),
 	}
 	extraPrep := map[string]map[string]string{}
 	var kafkaPort port.AdapterPort
 	if usesAny(kinds, "produce", "consume") {
 		// Kafka runs in this process behind the adapter contract; without
 		// it produce would fall through to the HTTP adapter.
-		kp, kprep, stop, kerr := startKafka(r.ctx, cfg, h, r.allow, cfg.Status)
+		kp, kprep, stop, kerr := startKafka(r.setupBound(), cfg, h, r.allow, cfg.Status)
 		if kerr != nil {
 			return kerr
 		}
@@ -396,6 +463,7 @@ func (r *runner) startAdapters() error {
 	}
 	r.adapter = newMarkingPort(cfg.RunID, ports, kafkaPort)
 	r.adapter.byAdapter = sidecars.byID
+	r.adapter.unbound = unboundOutcomes(cfg.Plan)
 	// A journey's per-session state ends with the journey: the HTTP
 	// adapter's cookie jar and any WebSocket connections. Without this the
 	// HTTP adapter kept one cookie jar per journey for the life of the run,
@@ -416,7 +484,7 @@ func (r *runner) startAdapters() error {
 	// options (TLS, HTTP/2, timeouts, limits, brokers).
 	ports["kafka"] = kafkaPort
 	maps.Copy(ports, sidecars.ports)
-	return prepareAdapters(r.ctx, cfg, ports, prep, extraPrep)
+	return prepareAdapters(r.setupBound(), cfg, ports, prep, extraPrep)
 }
 
 // newMarkingPort routes each op kind to its adapter: HTTP and gRPC by
@@ -448,7 +516,7 @@ func newMarkingPort(runID string, ports map[string]port.AdapterPort, kafka port.
 // startTelemetry starts the OTel pipeline and attaches the observer to it.
 func (r *runner) startTelemetry() error {
 	cfg := r.cfg
-	pipe, err := pfotel.NewPipeline(r.ctx, pfotel.Config{
+	pipe, err := pfotel.NewPipeline(r.setupBound(), pfotel.Config{
 		ServiceName: "typhon",
 		Endpoint:    cfg.OTELEndpoint,
 		Insecure:    cfg.OTELInsecure,
@@ -475,15 +543,26 @@ func (r *runner) startTelemetry() error {
 
 // startTimeline fixes the run's schedule on the monotonic clock.
 func (r *runner) startTimeline() {
+	// GC pauses during setup are not the load's.
+	r.gen.baseline()
 	now := r.clock.Mono()
 	r.start = now
-	// A worker that joins a distributed run late (a failover replacement)
-	// picks the profile up where the fleet is: its timeline starts at the
-	// run's scheduled start, and the arrivals already due are skipped, not
-	// fired in a burst or replayed from the beginning.
+	// A fleet worker's timeline starts at the run's scheduled start, where
+	// the other workers' does, whenever it begins: the hard end is
+	// absolute, so a timeline anchored later would plan arrivals past it
+	// that are never offered or counted. A worker a little late (setup
+	// overran the start lead) sends the arrivals already due at once, each
+	// with its lag from its intended time measured. One that joins more
+	// than lateJoin late (a failover replacement) picks the profile up
+	// where the fleet is: the arrivals already due are skipped, not fired
+	// in a burst, and the skipped span is counted
+	// (late_join_skipped_nano), which the controller reports.
 	if r.cfg.StartUnixNano > 0 {
-		if late := time.Since(time.Unix(0, r.cfg.StartUnixNano)); late > lateJoin {
+		late := time.Since(time.Unix(0, r.cfg.StartUnixNano))
+		if late > 0 {
 			r.start = now - int64(late)
+		}
+		if late > lateJoin {
 			r.skipBefore = now
 			r.rec.Add("late_join_skipped_nano", uint64(late))
 		}
@@ -496,23 +575,60 @@ func (r *runner) startTimeline() {
 	if d, ok := r.ctx.Deadline(); ok {
 		r.deadlineMono = now + int64(time.Until(d))
 	}
-	// The hard end was fixed before setup hooks, data loading and adapter
-	// start-up, so the time they took comes out of the schedule: planning
+	// With an absolute deadline (or a fleet worker's window) the hard end
+	// was fixed before setup hooks, data loading and adapter start-up, so
+	// the time they took comes out of the schedule: planning
 	// a full hard end from here would plan arrivals past the deadline that
 	// are then never offered or counted.
 	r.endMono = now + int64(r.hard)
+	// A fleet worker's schedule is the shared window exactly, measured
+	// from the anchored start: two clock readings a few microseconds
+	// apart must not let the arrival due at the hard end in.
+	if r.cfg.StartUnixNano > 0 && r.cfg.HardEndUnix > r.cfg.StartUnixNano {
+		r.endMono = min(r.endMono, r.start+(r.cfg.HardEndUnix-r.cfg.StartUnixNano))
+	}
 	if d, ok := r.schedCtx.Deadline(); ok {
 		if schedMono := now + int64(time.Until(d)); schedMono < r.endMono {
 			r.endMono = schedMono
 		}
 	}
+	r.finalWindowMono = finalWindowStart(r.cfg, r.adapterTimeouts, r.start, r.endMono, r.grace)
 	r.recordBeyondEnd()
+}
+
+// finalWindowStart is where the interrupted-journey window starts: the
+// op timeout plus the graceful stop before the schedule's end. Only a
+// journey started after it can still be in flight when the run is cut,
+// so interrupted_journey_rate is judged over those journeys rather than
+// over every journey of a long run, which would hide a target that left
+// many of its last requests hanging. It is zero (every journey) without
+// a graceful stop, where every journey in flight at the hard end is cut
+// as an edge effect, and when ops have no timeout.
+func finalWindowStart(cfg Config, adapterTimeouts []time.Duration, start, endMono int64, grace time.Duration) int64 {
+	if grace <= 0 || cfg.OpTimeout < 0 {
+		return 0
+	}
+	span := interp.DefaultOpTimeout
+	if cfg.OpTimeout > 0 {
+		span = cfg.OpTimeout
+	}
+	for _, d := range adapterTimeouts {
+		span = max(span, d)
+	}
+	for _, st := range cfg.Plan.GetSteps() {
+		span = max(span, time.Duration(st.GetTimeoutNano()))
+	}
+	from := endMono - int64(span+grace)
+	if from <= start {
+		return 0
+	}
+	return from
 }
 
 // recordBeyondEnd counts the arrivals of a stages: profile designed after
 // the schedule's end, which are never scheduled. It uses the timeline the
-// profile really gets (setup time comes out of a standalone run's
-// schedule), so scheduled, past_end and beyond_end account for every
+// profile really gets (setup time comes out of the schedule of a run
+// with an absolute deadline), so scheduled, past_end and beyond_end account for every
 // designed arrival once. Each shard records its own share, so a fleet's
 // merged counter is the whole cut.
 func (r *runner) recordBeyondEnd() {
@@ -544,12 +660,15 @@ func (r *runner) cutAt() int64 {
 // closed-loop users.
 func (r *runner) sampleGauges() map[string]uint64 {
 	g := map[string]uint64{
-		"in_flight": uint64(max(r.live.inFlight.Load(), 0)),
-		"vus":       uint64(max(r.live.vus.Load(), 0)),
+		"in_flight":      uint64(max(r.live.inFlight.Load(), 0)),
+		"vus":            uint64(max(r.live.vus.Load(), 0)),
+		iev.InFlightPeak: takePeak(&r.live.inFlight, &r.live.inFlightPeak),
+		iev.VUsPeak:      takePeak(&r.live.vus, &r.live.vusPeak),
 	}
 	for i := range r.active {
 		g["active."+r.scenNames[i]] = uint64(max(r.active[i].Load(), 0))
 	}
+	r.gen.sample(g)
 	return g
 }
 

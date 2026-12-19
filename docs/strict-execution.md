@@ -50,9 +50,10 @@ kubectl create -f run.yaml                # create-only, never apply
 
 | | Legacy run | Strict execution |
 | --- | --- | --- |
-| Run id (wire, labels, object names, evidence directory) | the scenario `name:` | an opaque execution id, `x` + 24 random base32 characters, or `--execution-id` |
+| Run id (wire, labels, object names) | the scenario `name:` | an opaque execution id, `x` + 24 random base32 characters, or `--execution-id` |
+| Evidence directory | `<plan>-<UTC time>-<4 hex>/` under the evidence volume, new for every run | the execution id |
 | Plan and its digest | unchanged | unchanged: the id is never written into the plan |
-| Same scenario run again | clears the earlier `merged/` and `workers/` | a new execution id and directory; nothing is cleared |
+| Same scenario run again | a new `<plan>-<time>-<suffix>` directory; nothing is cleared | a new execution id and directory; nothing is cleared |
 | Evidence volume | `emptyDir`, or `--evidence-claim` / `--evidence-size` | a claim of its own (`--evidence-size` required, `--evidence-claim` refused) |
 | Submit | `kubectl apply --server-side` | `kubectl create` (create-only) |
 | Cleanup | deletes every object, the claim included | deletes compute only; the claim is purged by name after export |
@@ -62,7 +63,9 @@ kubectl create -f run.yaml                # create-only, never apply
 | Result | the controller's exit code and `merged/summary.json` | `final.json`, verified by `typhon collect` |
 | Correlator Deployment | `--correlator` | refused for now: workers use a local correlator, so external callbacks cannot reach them |
 | Common start | registration is sufficient; engine setup follows Start | all slots acknowledge setup for their current lease, then receive one future start |
-| Worker lost after start | its slot fails over to a replacement; the verdict is invalid (`worker_failover`) | no replacement: the controller stops every other worker at once, stops waiting for the lost slot and commits an invalid verdict (`worker_lost`) |
+| Worker lost after start | its slot fails over to a replacement; the verdict is invalid (`worker_failover`), unless `--max-lost-share` tolerates its share (ADR-024) | no replacement: the controller stops every other worker at once, stops waiting for the lost slot and commits an invalid verdict (`worker_lost`); with `--max-lost-share` the rest keep running and the verdict judges `lost_load_share` against the tolerance bound in `admission.json` |
+| Quorum start, spare workers | `--min-workers`, `--spare-workers` (`worker --spare`) | refused: the admitted slot count and prepared roster are sealed before the start (ADR-025) |
+| Controller restart | the run is lost | with `--resume` the new controller resumes the execution from its journal (ADR-026); without it the execution is never run again |
 | Worker Job retries | a retry per replica, and pods lost to a node drain are replaced | none (`backoffLimit: 0`, no disruption exception) |
 
 The controller notices a lost worker from its lease alone, when it runs out
@@ -93,7 +96,9 @@ from a synced staging file linked into place, and never overwritten:
 | --- | --- | --- |
 | (the directory itself) | first thing at `Open`, with one `mkdir` | the claim. A second controller, a retried pod or a rerun of the same id finds it and refuses to admit the execution. It is never released. |
 | `admission.json` | at `Open` | execution id, plan name and digest, data digest, image, engine version, slots, owner (pod name/pid), admission time, hard end |
-| `start-intent.json` | at `Start`, before any StartScenario frame or heartbeat start is visible | from here on the execution may have sent load |
+| `start-intent.json` | at `Start`, before any StartScenario frame or heartbeat start is visible | from here on the execution may have sent load; it records the prepared roster (worker, fence per slot) and the scheduled start |
+| `controller-alive.json` | with `--resume`, rewritten every 2 s while the run is under way | when the controller was last up (the start of an outage); the one file that is replaced |
+| `resume-NNN.json` | with `--resume`, when a restarted controller resumes the execution | the outage: last alive, resumed at, length |
 | `workers/slot-NNN.zip`, `workers/slot-NNN.receipt.json` | at each slot's first accepted upload | the bundle, then its receipt (worker, fence, sha256, size). The bundle must carry the admitted plan and name the execution in `run.json`. |
 | `merged/` | at `Finish` | the merged evidence, the same layout as a legacy run |
 | `final.json` | last, after every merged file was synced and checksummed | the commit point: verdict, coverage, receipts and the checksum of every merged file |
@@ -167,6 +172,38 @@ The verifier checks new slot receipts against that recorded roster.
   plan: use a relative duration, or run the plan standalone. Standalone
   keeps its existing wall-deadline behavior.
 
+## Controller restart (`--resume`)
+
+With `controller --resume` (and `provision --strict --resume`, which also
+lets the controller Job start a new pod after a crash, never after a
+verdict exit code), a controller started again with the same execution id,
+evidence directory, plan, data, build, worker count and `--max-lost-share`
+resumes the execution instead of refusing it:
+
+- it reads `admission.json` (and checks all of the above against it),
+  `start-intent.json` (the roster with its fences and the scheduled start)
+  and every committed receipt with its bundle (checksums verified);
+- it gives each roster worker a live lease with its recorded fence for the
+  lease TTL plus 10 s, so the workers' sessions reconnect and renew; its
+  command state version starts past the old controller's;
+- the outage, from the last `controller-alive.json` to the resume, is
+  journaled in `resume-NNN.json`, listed in fleet.json
+  (`controller_outages`) and recorded in the verdict as
+  `controller_outage_seconds` (it fails only when it outlasted the hard
+  end, the graceful stop and the workers' 10-minute upload window).
+
+Workers of a `--resume` execution are told (RegisterResponse
+`autonomous_until_hard_end`) that once started they keep their load until
+the hard end even when their lease cannot be renewed, keep reconnecting,
+and retry their upload until 10 minutes after the hard end and graceful
+stop. That is safe only because a strict slot is never handed to another
+worker. The live view has a gap during the outage; the evidence does not.
+A worker whose evidence never arrives is a missing slot as usual.
+
+An execution that was admitted but never wrote its start intent, or whose
+intent comes from an older build (no scheduled start), or that already has
+`final.json`, is not resumed: collect it.
+
 ## Not in this slice
 
 - **Provider-neutral execution and evidence.** A strict PVC and an in-memory
@@ -181,3 +218,14 @@ The verifier checks new slot receipts against that recorded roster.
   Verify cold-worker prep, controller loss after start and after commit,
   duplicate delivery, and evidence export independent of the launch job.
   Repeat the same cases on each provider before claiming serverless support.
+
+## Evidence directories are never removed
+
+Neither a legacy run nor a strict execution deletes an earlier run's
+evidence: every run adds a directory of its own (its worker bundles under
+`workers/` and the merged evidence under `merged/`) to the evidence volume,
+and the controller never prunes them. A long-lived evidence claim
+(`--evidence-claim`) therefore grows with every run, by about the sum of
+the worker bundles plus the merged evidence. Size it for the runs it will
+keep, and export and delete old directories yourself (or give each run its
+own claim, as strict executions do).

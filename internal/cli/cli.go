@@ -25,6 +25,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 	"github.com/dipjyotimetia/typhon/internal/history"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 	"google.golang.org/protobuf/proto"
@@ -54,9 +55,21 @@ func (e *ExitError) ExitCode() int {
 
 // Execute runs the CLI with args (not including argv0) and returns the status code.
 func Execute(args []string) int {
+	tuneProcess()
 	ctx, stop := signalContext(context.Background())
 	defer stop()
 	return execute(ctx, args, os.Stdout, os.Stderr)
+}
+
+// tuneProcess raises the soft open-files limit to the hard limit and, in
+// a container with a memory limit and no GOMEMLIMIT, gives the Go runtime
+// a soft memory limit of 90% of it, so a run with thousands of
+// connections does not fail on "too many open files" at the default
+// 1,024, and the GC works harder near the limit instead of the process
+// being OOM-killed with no evidence. Both are best effort and silent.
+func tuneProcess() {
+	sysres.ApplyMemoryLimit()
+	_, _ = sysres.RaiseNoFile()
 }
 
 // execute runs the command tree with args and returns the status code. An
@@ -84,6 +97,9 @@ func exitCode(w io.Writer, err error) int {
 	fmt.Fprintln(w, err.Error())
 	return 3
 }
+
+// allowLowFDHelp is the --allow-low-fd-limit flag's help.
+const allowLowFDHelp = "run even when the users or inFlight journeys that each hold a connection (HTTP/1.1, WebSocket, connectionMode perUser) cannot fit under this process's open-files limit (ulimit -n), instead of refusing before the load; requests that hit the limit are generator_resource_faults and make the run invalid"
 
 // Command groups in typhon --help.
 const (
@@ -256,6 +272,7 @@ type runFlags struct {
 	metricsAt string
 	lab       bool
 	high      bool
+	lowFD     bool
 	gates     []string
 	htmlPath  string
 	otelEP    string
@@ -282,10 +299,11 @@ func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringSliceVar(&f.allows, "allow", nil, "extra allowlisted host (repeatable)")
 	cmd.Flags().Uint64Var(&f.maxN, "max-arrivals", 0, "cap arrivals per scenario (0 schedules what the profile needs)")
 	cmd.Flags().StringVar(&f.metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
-	cmd.Flags().IntVar(&f.executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
+	cmd.Flags().IntVar(&f.executors, "executors", 0, "a fixed number of journeys that may run at once; 0 (the default) is an elastic pool that grows while arrivals queue, up to the scenarios' inFlight ceilings or, for a scenario without one, a limit from the memory limit (100,000 when none is set); a fixed pool too small makes arrivals queue and fails the p99_queue_wait gate")
 	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
-	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals")
-	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
+	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals")
+	cmd.Flags().BoolVar(&f.lowFD, "allow-low-fd-limit", false, allowLowFDHelp)
+	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners. no_load_offered is not a gate and cannot be turned off")
 	cmd.Flags().StringVar(&f.htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().DurationVar(&f.apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
 	cmd.Flags().StringVar(&f.otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")
@@ -303,7 +321,14 @@ scenario whose stages or user ramp last longer is cut there, with a
 warning, and the arrivals cut are counted as arrivals.beyond_end.
 
 Exit codes: 0 pass, 1 objective failure, 2 invalid run, 3 tool or
-configuration error. A failed setup hook stops the run with 3. Every
+configuration error. A run is invalid when the generator did not deliver
+the plan's load: missed arrivals, scheduler lag or executor queue wait
+(p99_queue_wait, 5 ms) over their gates, requests that failed because this
+machine ran out of open files or local ports (generator_resource_faults),
+or no load offered at all. The executor pool grows with the load unless
+--executors fixes its size; when arrivals still queue for an executor, the
+pool reached the scenario's inFlight or the memory-derived limit, or the
+generator is short of CPU. --gate overrides one gate. A failed setup hook stops the run with 3. Every
 teardown hook runs even when one fails; a failed one turns a run that
 would exit 0 into 3, and a run that already failed keeps its code.`
 	if debug {
@@ -407,26 +432,27 @@ func (f *runFlags) config(cmd *cobra.Command, firstScenario string) (run.Config,
 		return run.Config{}, &ExitError{Code: 3, Err: err}
 	}
 	return run.Config{
-		Observe:       observe,
-		AllowHosts:    append(readAllowFile(allowFile), f.allows...),
-		Lab:           f.lab,
-		MaxArrivals:   f.maxN,
-		Executors:     f.executors,
-		MetricsListen: f.metricsAt,
-		OutDir:        f.outDir,
-		BaseDir:       base,
-		AllowHighLoad: f.high,
-		Gates:         parsed,
-		Status:        cmd.ErrOrStderr(),
-		NoProgress:    f.quiet,
-		Prompt:        hostPrompt(cmd.InOrStdin(), rawStderr(cmd)),
-		AllowFile:     allowFile,
-		OTELEndpoint:  f.otelEP,
-		OTELInsecure:  f.otelInsec,
-		HardEnd:       f.duration,
-		GracefulStop:  f.graceful,
-		HTTPDebug:     cmd.ErrOrStderr(),
-		HTTPDebugN:    f.httpDebug,
+		Observe:         observe,
+		AllowHosts:      append(readAllowFile(allowFile), f.allows...),
+		Lab:             f.lab,
+		MaxArrivals:     f.maxN,
+		Executors:       f.executors,
+		MetricsListen:   f.metricsAt,
+		OutDir:          f.outDir,
+		BaseDir:         base,
+		AllowHighLoad:   f.high,
+		AllowLowFDLimit: f.lowFD,
+		Gates:           parsed,
+		Status:          cmd.ErrOrStderr(),
+		NoProgress:      f.quiet,
+		Prompt:          hostPrompt(cmd.InOrStdin(), rawStderr(cmd)),
+		AllowFile:       allowFile,
+		OTELEndpoint:    f.otelEP,
+		OTELInsecure:    f.otelInsec,
+		HardEnd:         f.duration,
+		GracefulStop:    f.graceful,
+		HTTPDebug:       cmd.ErrOrStderr(),
+		HTTPDebugN:      f.httpDebug,
 	}, nil
 }
 
@@ -547,18 +573,19 @@ func writeHTMLReportOpts(dir, path string, opts report.Options) error {
 }
 
 func newCompare() *cobra.Command {
-	var tol, errTol float64
+	var tol, errTol, errRel float64
 	var minDelta time.Duration
 	cmd := &cobra.Command{
 		Use:   "compare <baseline> <candidate>",
 		Short: "Compare a run with a baseline run and flag regressions",
 		Long: `Compare two evidence directories: latency percentiles per metric, error
-rate, throughput and objective verdicts. Exit 1 on a regression, 2 when
+rate (run-wide and per step, with an absolute and a relative tolerance),
+throughput (over each run's send window) and objective verdicts. Exit 1 on a regression, 2 when
 either run is invalid, 0 otherwise. Differences inside the tolerances are
 listed but do not fail the comparison.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := compareBundles(args[0], args[1], history.Options{Tolerance: tol, MinDelta: minDelta, ErrorTolerance: errTol})
+			res, err := compareBundles(args[0], args[1], history.Options{Tolerance: tol, MinDelta: minDelta, ErrorTolerance: errTol, ErrorRelTolerance: errRel})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -576,7 +603,8 @@ listed but do not fail the comparison.`,
 	}
 	cmd.Flags().Float64Var(&tol, "tolerance", 0.10, "relative slack on latency and throughput (0.10 = 10%)")
 	cmd.Flags().DurationVar(&minDelta, "min-delta", time.Millisecond, "latency changes smaller than this are never regressions")
-	cmd.Flags().Float64Var(&errTol, "error-tolerance", 0.01, "how far the error rate may rise, absolute (0.01 = one point)")
+	cmd.Flags().Float64Var(&errTol, "error-tolerance", 0.01, "how far the error rate (run-wide and per step) may rise, absolute (0.01 = one point)")
+	cmd.Flags().Float64Var(&errRel, "error-relative-tolerance", 1, "how far the error rate may rise relative to the baseline (1 = it may double); applies once the rise is at least 0.1 point and the candidate has 5 or more errors")
 	return cmd
 }
 
@@ -595,7 +623,7 @@ func compareBundles(baseline, candidate string, opt history.Options) (history.Co
 }
 
 func bundleRun(b run.Bundle) history.Run {
-	return history.Run{Report: b.Report, Counters: b.Counters, Histograms: b.Histograms, Duration: b.Duration}
+	return history.Run{Report: b.Report, Counters: b.Counters, Histograms: b.Histograms, Duration: b.Duration, SendWindow: b.SendWindow, Collection: b.Collection}
 }
 
 func newAdapters() *cobra.Command {

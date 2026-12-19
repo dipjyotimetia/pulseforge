@@ -33,13 +33,23 @@ const mediaType = "application/octet-stream"
 
 // Files is the run output written into one evidence bundle.
 type Files struct {
-	RunID                         string
-	Plan                          *planv0.Plan
-	StartUnixNano, EndUnixNano    int64
-	WorkerIDs                     []string
-	Counters                      map[string]uint64
-	Intervals                     []*evidencev0.IntervalSnapshot
-	Histograms                    map[string]*hdr.Histogram
+	RunID                      string
+	Plan                       *planv0.Plan
+	StartUnixNano, EndUnixNano int64
+	WorkerIDs                  []string
+	Counters                   map[string]uint64
+	Intervals                  []*evidencev0.IntervalSnapshot
+	// IntervalFiles are interval snapshots already on disk (one
+	// serialized evidence.v0.IntervalSnapshot a file, as a run streams them
+	// while it goes), oldest first. They come before Intervals and are
+	// read one at a time, so a long run need not hold its snapshots in
+	// memory.
+	IntervalFiles []string
+	Histograms    map[string]*hdr.Histogram
+	// Encoded holds run-total histograms already encoded (from sparse
+	// histograms), by series, written as they are. A series must not be
+	// in both Histograms and Encoded.
+	Encoded                       map[string]*evidencev0.Histogram
 	Journeys                      *evidencev0.JourneyOutcomes
 	Validity                      []evidencev0.ValidityRecord
 	Objectives                    []evidencev0.ObjectiveRecord
@@ -222,14 +232,14 @@ func prepare(f Files) (Files, error) {
 	} else {
 		f.Counters = copyU64(f.Counters)
 	}
-	if len(f.Intervals) == 0 {
+	if len(f.Intervals) == 0 && len(f.IntervalFiles) == 0 {
 		f.Intervals = []*evidencev0.IntervalSnapshot{{
 			StartUnixNano: f.StartUnixNano,
 			EndUnixNano:   f.EndUnixNano,
 			Counters:      &evidencev0.Counters{Values: copyU64(f.Counters)},
 		}}
 	}
-	if err := intervalSumsMatch(f.Counters, f.Intervals); err != nil {
+	if err := intervalSumsMatch(f.Counters, f.IntervalFiles, f.Intervals); err != nil {
 		return Files{}, err
 	}
 	if f.WorkerIDs == nil {
@@ -307,10 +317,10 @@ func writeTree(root string, f Files) error {
 	if err := t.addProto("journeys.pb", f.Journeys); err != nil {
 		return err
 	}
-	if err := t.addHistograms(f.Histograms); err != nil {
+	if err := t.addHistograms(f.Histograms, f.Encoded); err != nil {
 		return err
 	}
-	if err := t.addIntervals(f.Intervals); err != nil {
+	if err := t.addIntervals(f.IntervalFiles, f.Intervals); err != nil {
 		return err
 	}
 	return t.writeManifest(f)
@@ -348,23 +358,33 @@ func (t *tree) addDocuments(f Files) error {
 
 // addHistograms writes one histograms/<series>.pb per series, in series
 // order.
-func (t *tree) addHistograms(hists map[string]*hdr.Histogram) error {
-	series := make([]string, 0, len(hists))
+func (t *tree) addHistograms(hists map[string]*hdr.Histogram, encoded map[string]*evidencev0.Histogram) error {
+	series := make([]string, 0, len(hists)+len(encoded))
 	for k := range hists {
+		series = append(series, k)
+	}
+	for k := range encoded {
+		if _, dup := hists[k]; dup {
+			return fmt.Errorf("bundle: histogram series %q given twice", k)
+		}
 		series = append(series, k)
 	}
 	slices.Sort(series)
 	for _, k := range series {
-		h := hists[k]
-		if h == nil {
-			return fmt.Errorf("bundle: nil histogram %q", k)
-		}
 		if stringsHasPath(k) {
 			return fmt.Errorf("bundle: invalid histogram series %q", k)
 		}
-		msg, err := iev.ToProto(k, h)
-		if err != nil {
-			return err
+		msg := encoded[k]
+		if h, ok := hists[k]; ok {
+			if h == nil {
+				return fmt.Errorf("bundle: nil histogram %q", k)
+			}
+			var err error
+			if msg, err = iev.ToProto(k, h); err != nil {
+				return err
+			}
+		} else if msg == nil {
+			return fmt.Errorf("bundle: nil histogram %q", k)
 		}
 		if err := t.addProto("histograms/"+k+".pb", msg); err != nil {
 			return err
@@ -373,13 +393,43 @@ func (t *tree) addHistograms(hists map[string]*hdr.Histogram) error {
 	return nil
 }
 
-// addIntervals writes intervals/NNN.pb for each snapshot.
-func (t *tree) addIntervals(intervals []*evidencev0.IntervalSnapshot) error {
+// addIntervals writes intervals/NNN.pb for each snapshot: those in files
+// first, read one at a time, then those in memory.
+func (t *tree) addIntervals(files []string, intervals []*evidencev0.IntervalSnapshot) error {
+	n := 0
+	err := eachFileInterval(files, func(snap *evidencev0.IntervalSnapshot) error {
+		err := t.addProto(fmt.Sprintf("intervals/%03d.pb", n), snap)
+		n++
+		return err
+	})
+	if err != nil {
+		return err
+	}
 	for i, snap := range intervals {
 		if snap == nil {
 			return fmt.Errorf("bundle: nil interval %d", i)
 		}
-		if err := t.addProto(fmt.Sprintf("intervals/%03d.pb", i), snap); err != nil {
+		if err := t.addProto(fmt.Sprintf("intervals/%03d.pb", n), snap); err != nil {
+			return err
+		}
+		n++
+	}
+	return nil
+}
+
+// eachFileInterval reads each interval snapshot file in turn and calls fn
+// with it.
+func eachFileInterval(files []string, fn func(*evidencev0.IntervalSnapshot) error) error {
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("bundle: interval snapshot: %w", err)
+		}
+		var snap evidencev0.IntervalSnapshot
+		if err := proto.Unmarshal(raw, &snap); err != nil {
+			return fmt.Errorf("bundle: interval snapshot %s: %w", path, err)
+		}
+		if err := fn(&snap); err != nil {
 			return err
 		}
 	}
@@ -436,19 +486,25 @@ func planDigestHex(p *planv0.Plan) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func intervalSumsMatch(totals map[string]uint64, intervals []*evidencev0.IntervalSnapshot) error {
+func intervalSumsMatch(totals map[string]uint64, files []string, intervals []*evidencev0.IntervalSnapshot) error {
 	sum := map[string]uint64{}
-	for _, snap := range intervals {
+	add := func(snap *evidencev0.IntervalSnapshot) error {
 		if snap == nil {
 			return fmt.Errorf("bundle: nil interval snapshot")
-		}
-		if snap.GetCounters() == nil {
-			continue
 		}
 		for k, v := range snap.GetCounters().GetValues() {
 			if !iev.IntervalOnly(k) {
 				sum[k] += v
 			}
+		}
+		return nil
+	}
+	if err := eachFileInterval(files, add); err != nil {
+		return err
+	}
+	for _, snap := range intervals {
+		if err := add(snap); err != nil {
+			return err
 		}
 	}
 	for k, v := range totals {

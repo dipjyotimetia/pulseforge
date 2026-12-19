@@ -26,6 +26,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 )
 
 const defaultHardEnd = 30 * time.Second
@@ -60,10 +61,13 @@ func scenarioSelected(only []uint32, i uint32) bool {
 }
 
 // SafetyCap is the arrival count above which a run needs an explicit
-// high-load opt-in.
+// high-load opt-in. It guards against typos (a rate or a run length with
+// a few zeros too many), not against load a plan means: 100 million is
+// about 17 minutes at 100,000/s, or a day at 1,000/s. It was 1,000,000,
+// which refused a one-hour soak at 300/s and ten seconds at 100,000/s.
 const SafetyCap = safetyCap
 
-const safetyCap = 1_000_000
+const safetyCap = 100_000_000
 
 // Config is one standalone run.
 type Config struct {
@@ -81,9 +85,14 @@ type Config struct {
 	// Interval is how often a counter and latency snapshot is cut for the
 	// bundle's time series. Zero means 10s.
 	Interval time.Duration
-	// Executors is how many journeys may run at once. Non-positive sizes the
-	// pool from the active scenarios' in-flight ceilings (see DefaultExecutors).
-	Executors   int
+	// Executors is how many journeys may run at once: a fixed pool. Non-
+	// positive makes the pool elastic: it starts at DefaultExecutors and
+	// grows while arrivals queue, up to ExecutorCeiling, and shrinks when
+	// executors sit idle.
+	Executors int
+	// executorMax is an elastic pool's ceiling (withDefaults sets it); 0
+	// is a fixed pool of Executors.
+	executorMax int
 	MaxArrivals uint64
 	HardEnd     time.Duration
 	OutDir      string
@@ -115,8 +124,13 @@ type Config struct {
 	// Tests use it to keep the admission queue full.
 	Hold          func(context.Context)
 	AllowHighLoad bool
-	Gates         map[string]verdict.Gate
-	Status        io.Writer
+	// AllowLowFDLimit runs a plan whose connections certainly do not fit
+	// under the process's open-files limit, instead of refusing it before
+	// the load. Requests that hit the limit are generator faults and make
+	// the run invalid.
+	AllowLowFDLimit bool
+	Gates           map[string]verdict.Gate
+	Status          io.Writer
 	// Prompt is asked once per statically known host that is not allowlisted.
 	// A nil Prompt fails closed. A true answer adds the host for this run.
 	Prompt func(host string) (bool, error)
@@ -166,6 +180,11 @@ type Config struct {
 	NoProgress bool
 	// OnProgress, when set, receives a live Progress about once a second.
 	OnProgress func(Progress)
+	// LiveStepLatency makes OnProgress also carry each step's latency over
+	// the window (Progress.StepLatency), for a fleet worker whose
+	// controller shows live per-step percentiles. Off, nothing per step is
+	// kept.
+	LiveStepLatency bool
 
 	// replacePorts, when set, may swap adapter ports (by adapter name)
 	// before they are prepared. Tests use it to put a fake adapter behind
@@ -180,19 +199,32 @@ type Summary struct {
 	BundleDir  string
 	Dispatched uint64
 	Misses     int
-	Failed     uint64
+	// ExecutorsPeak is the most executors the pool ran at once.
+	ExecutorsPeak int
+	Failed        uint64
 	// Completed counts journeys that finished with every op OK.
 	Completed uint64
 	// Interrupted counts journeys the hard end cut off.
 	Interrupted uint64
 	// Counters is the run's counter table, as written to the bundle.
 	Counters map[string]uint64
-	// Histograms are the run-total latency series, as written to the bundle.
+	// Histograms are the run-total latency series, as written to the
+	// bundle, except the per-step phase series
+	// (phase_nano:<phase>:<scenario>.<step>): read those from the bundle
+	// (BundleDir), where every series is.
 	Histograms map[string]*hdr.Histogram
-	// Duration is the collection window, start to end.
+	// Duration is the send window: the run's start to its hard end, or to
+	// its natural finish before it. Rates are computed over it.
 	Duration time.Duration
-	RunID    string
-	Trace    []interp.StepTrace
+	// Drain is how long journeys in flight at the hard end ran on after
+	// it (the graceful stop actually used).
+	Drain time.Duration
+	// CollectionWindow is set when Duration is the collection window
+	// (start to end, the graceful drain included) because no send
+	// window is known, as for a fleet whose merge recorded none.
+	CollectionWindow bool
+	RunID            string
+	Trace            []interp.StepTrace
 	// StartedAt is when collection began.
 	StartedAt time.Time
 	// MetricsDone closes once /metrics has stopped serving (after
@@ -232,6 +264,9 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 	if err := budget.check(cfg); err != nil {
 		return Summary{ExitCode: 3}, err
 	}
+	if err := preflightResources(cfg); err != nil {
+		return Summary{ExitCode: 3}, err
+	}
 	allow := allowSet(cfg.Plan, cfg.AllowHosts)
 	if err := resolveAllow(ctx, cfg, allow); err != nil {
 		return Summary{ExitCode: 3}, err
@@ -246,16 +281,44 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 		r.close()
 		sum.TeardownErr = r.teardownErr
 	}()
-	if cfg.AwaitStart == nil {
-		r.startClock()
-	} else {
-		// Resources opened during preparation use the worker lifetime;
-		// do not cancel them when the schedule clock starts.
+	// A standalone run with a relative hard end starts its clock after
+	// setup, so setup hooks and data loading do not eat into the load
+	// (ADR-022). A run with an absolute deadline, or a fleet worker that
+	// was given its window, keeps the clock it was given.
+	clockAfterSetup := cfg.AwaitStart == nil && relativeDeadline(cfg)
+	setupStart := time.Now()
+	switch {
+	case clockAfterSetup:
+		// Setup gets the run's length (hard end plus graceful stop) as
+		// its own bound, as it did when it came out of the run; the
+		// resources it opens live for the run, not for that bound.
 		r.ctx = ctx
 		r.grace = graceFor(cfg)
+		setupCtx, cancel := context.WithTimeout(ctx, r.budget.hard+r.grace)
+		r.setupCtx = setupCtx
+		r.onClose(cancel)
+	case cfg.AwaitStart == nil:
+		r.startClock()
+	default:
+		// Resources opened during preparation use the worker lifetime;
+		// do not cancel them when the schedule clock starts. Setup's
+		// handshakes are still bounded by the run's length.
+		r.ctx = ctx
+		r.grace = graceFor(cfg)
+		setupCtx, cancel := context.WithTimeout(ctx, r.budget.hard+r.grace)
+		r.setupCtx = setupCtx
+		r.onClose(cancel)
 	}
+	r.onClose(holdGCFloor())
 	if err := r.setup(); err != nil {
 		return Summary{ExitCode: 3}, err
+	}
+	r.setupNano = int64(time.Since(setupStart))
+	if clockAfterSetup {
+		if err := ctx.Err(); err != nil {
+			return Summary{ExitCode: 3}, fmt.Errorf("run: cancelled during setup: %w", err)
+		}
+		r.startClock()
 	}
 	if cfg.AwaitStart != nil {
 		window, err := cfg.AwaitStart(ctx)
@@ -278,30 +341,56 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 	stopStatus := r.startStatus()
 	schedErr := r.schedule()
 	close(r.jobs)
+	r.execs.close()
 	executors.Wait()
 	users.Wait()
 	stopStatus()
 	return r.finish(schedErr)
 }
 
-// Executor pool bounds for DefaultExecutors.
+// relativeDeadline reports whether the run's hard end is a length from
+// its start rather than a fixed wall-clock deadline (a worker's
+// HardEndUnix, a late joiner's scheduled start, an absolute plan
+// hardEnd).
+func relativeDeadline(cfg Config) bool {
+	return cfg.HardEndUnix == 0 && cfg.StartUnixNano == 0 && !PlanHasAbsoluteHardEnd(cfg.Plan)
+}
+
+// Executor pool bounds.
 const (
-	// unboundedScenarioExecutors sizes a scenario that sets no in-flight
-	// ceiling.
-	unboundedScenarioExecutors = 256
-	maxDefaultExecutors        = 4096
+	// initialExecutors is how many executors an elastic pool starts with
+	// (fewer when the plan's ceilings need fewer); it grows from there.
+	initialExecutors = 256
+	// defaultExecutorLimit bounds an elastic pool for a scenario with no
+	// in-flight ceiling when no memory limit is known.
+	defaultExecutorLimit = 100_000
+	// minExecutorLimit is the floor of a memory-derived limit.
+	minExecutorLimit = 1024
+	// journeyMemory is the memory one journey in flight is budgeted:
+	// its goroutine stack, session, and a connection's buffers.
+	journeyMemory = 64 << 10
 )
 
-// DefaultExecutors sizes the executor pool so every active scenario can
-// reach its in-flight ceiling: the sum of the ceilings, with 256 for a
-// scenario that sets none, capped at 4096. Only listed scenarios count when
-// only is non-empty. Closed-loop (vus) scenarios do not use the pool.
+// DefaultExecutors is how many executors a run's pool starts with when
+// --executors is not set: enough for every active scenario's in-flight
+// ceiling, 256 for a scenario without one, at most 256 in all. The pool
+// then grows on demand up to ExecutorCeiling. Only listed scenarios count
+// when only is non-empty. Closed-loop (vus) scenarios do not use the pool.
 func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
+	return min(ExecutorCeiling(plan, only), initialExecutors)
+}
+
+// ExecutorCeiling is how far an elastic executor pool may grow: the sum of
+// the active open-loop scenarios' in-flight ceilings, plus, when any sets
+// none, a limit derived from the memory the process may use (the Go
+// runtime's soft limit, 64 KiB a journey, between 1,024 and 100,000), or
+// 100,000 when none is known. At least 1.
+func ExecutorCeiling(plan *planv0.Plan, only []uint32) int {
 	want := make(map[uint32]bool, len(only))
 	for _, s := range only {
 		want[s] = true
 	}
-	n := 0
+	n, unbounded := 0, false
 	for i, sc := range plan.GetScenarios() {
 		if sc == nil || (len(want) > 0 && !want[uint32(i)]) {
 			continue
@@ -310,19 +399,26 @@ func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
 		if _, vu, _ := scheduler.ParseVUs(sc.GetWorkloadModel()); vu {
 			continue
 		}
-		c := int(sc.GetInFlightCeiling())
-		if c <= 0 {
-			c = unboundedScenarioExecutors
-		}
-		n += c
-		if n >= maxDefaultExecutors {
-			return maxDefaultExecutors
+		if c := int(sc.GetInFlightCeiling()); c > 0 {
+			n += c
+		} else {
+			unbounded = true
 		}
 	}
-	if n < 1 {
-		n = 1
+	if unbounded {
+		n += memoryExecutorLimit()
 	}
-	return n
+	return max(n, 1)
+}
+
+// memoryExecutorLimit is how many journeys the process's memory limit
+// allows in flight, between minExecutorLimit and defaultExecutorLimit.
+func memoryExecutorLimit() int {
+	lim, ok := sysres.MemoryLimit()
+	if !ok {
+		return defaultExecutorLimit
+	}
+	return int(min(max(lim/journeyMemory, minExecutorLimit), defaultExecutorLimit))
 }
 
 func scenarioActive(only []uint32, index uint32) bool {
@@ -421,19 +517,9 @@ func rowSlots(set *data.Set) ([]string, error) {
 	}
 	var out []string
 	for i := 0; i < set.Len(); i++ {
-		row, err := set.Next(i)
-		if err != nil {
+		var err error
+		if out, err = set.AppendNext(out, i); err != nil {
 			return nil, err
-		}
-		cols := set.Columns(i)
-		if len(cols) == 0 {
-			for k := range row {
-				cols = append(cols, k)
-			}
-			slices.Sort(cols)
-		}
-		for _, c := range cols {
-			out = append(out, row[c])
 		}
 	}
 	return out, nil
@@ -536,39 +622,19 @@ func LoadSummary(dir string) (verdict.Report, error) {
 	if err := json.Unmarshal(o, &rep.Objectives); err != nil {
 		return rep, err
 	}
-	for i := range rep.Validity {
-		if !rep.Validity[i].GetPassed() {
-			rep.Invalid = true
-		}
-	}
-	for i := range rep.Objectives {
-		if !rep.Objectives[i].GetPassed() {
-			rep.ObjectiveFail = true
-		}
-	}
-	switch {
-	case rep.Invalid:
-		rep.ExitCode = 2
-	case rep.ObjectiveFail:
-		rep.ExitCode = 1
-	default:
-		rep.ExitCode = 0
-	}
 	// The run's own exit code also covers what the records do not show:
 	// failed journeys (1) and tool errors (3). Bundles written before it
 	// was recorded fall back to the records.
+	var recorded *int
 	if raw, err := os.ReadFile(dir + "/run.json"); err == nil {
 		var info struct {
 			ExitCode *int `json:"exit_code"`
 		}
-		if json.Unmarshal(raw, &info) == nil && info.ExitCode != nil && *info.ExitCode > rep.ExitCode {
-			rep.ExitCode = *info.ExitCode
-			if rep.ExitCode == 1 {
-				rep.ObjectiveFail = true
-			}
+		if json.Unmarshal(raw, &info) == nil {
+			recorded = info.ExitCode
 		}
 	}
-	return rep, nil
+	return verdict.FromRecords(rep.Validity, rep.Objectives, recorded), nil
 }
 
 // movedKinds are the kinds of the Pub/Sub and Temporal adapters, which

@@ -22,6 +22,16 @@ type Op struct {
 
 	sent atomic.Int64
 	recv atomic.Int64
+
+	// Unbound is set when nothing in the plan reads this op's response
+	// beyond its status, timing and bytes: it has no capture rules and no
+	// bind step can see its outcome. An adapter may then skip building the
+	// response capture (headers and body). Unset means build it as usual.
+	Unbound bool
+
+	// idem is the run's idempotency key for the call (see
+	// WithIdempotencyKey). Set before the call starts and read only by it.
+	idem string
 }
 
 type ctxKey struct{}
@@ -41,6 +51,48 @@ func From(ctx context.Context) *Op {
 	}
 	op, _ := ctx.Value(ctxKey{}).(*Op)
 	return op
+}
+
+// WithIdempotencyKey returns ctx carrying key as the call's idempotency
+// key. It reuses the operation already attached to ctx, so the common path
+// adds no context.
+func WithIdempotencyKey(ctx context.Context, key string) context.Context {
+	if op := From(ctx); op != nil {
+		op.idem = key
+		return ctx
+	}
+	return With(ctx, &Op{idem: key})
+}
+
+// IdempotencyKey is the call's idempotency key from ctx, or "".
+func IdempotencyKey(ctx context.Context) string {
+	if op := From(ctx); op != nil {
+		return op.idem
+	}
+	return ""
+}
+
+type connGroupKey struct{}
+
+// WithConnGroup returns ctx naming the connection group of the calls made
+// under it: a closed-loop user's iterations share one, so an adapter that
+// keeps connections per user (the HTTP adapter's connectionMode: perUser)
+// or spreads users over connection pools keeps a user on the same ones.
+func WithConnGroup(ctx context.Context, group string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, connGroupKey{}, group)
+}
+
+// ConnGroup is the connection group from ctx, or "" when the caller set
+// none (each journey is its own).
+func ConnGroup(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	g, _ := ctx.Value(connGroupKey{}).(string)
+	return g
 }
 
 // AddBytes adds request and response bytes to the operation in ctx. It is a
@@ -241,4 +293,11 @@ func (n *PhaseNames) Filter(s *PhaseSet) {
 		kept = nil
 	}
 	s.Extra = kept
+}
+
+// Unbound reports whether ctx's operation has a response nothing reads
+// (Op.Unbound).
+func Unbound(ctx context.Context) bool {
+	op := From(ctx)
+	return op != nil && op.Unbound
 }

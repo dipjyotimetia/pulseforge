@@ -22,6 +22,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/netguard"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 	"github.com/dipjyotimetia/typhon/internal/tlsconf"
 	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 )
@@ -111,7 +112,7 @@ type captured struct {
 // session is one persistent connection and its reader.
 type session struct {
 	c     *websocket.Conn
-	inbox chan inbound
+	inbox *inbox
 	done  chan struct{}
 	err   error // reader's end, valid once done is closed
 	stop  context.CancelFunc
@@ -289,7 +290,12 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	var payload requestPayload
 	if len(op.GetPayload()) > 0 {
 		if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
-			return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "invalid payload"), nil
+			// A step that sets only a url compiles to the bare URL.
+			raw := strings.TrimSpace(string(op.GetPayload()))
+			if !strings.Contains(raw, "://") {
+				return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "invalid payload"), nil
+			}
+			payload.URL = raw
 		}
 	}
 	a.mu.Lock()
@@ -328,6 +334,10 @@ func (a *Adapter) open(ctx context.Context, payload requestPayload, tr *httpobs.
 	hdr := http.Header{}
 	for k, v := range payload.Headers {
 		hdr.Set(k, v)
+	}
+	// The run's idempotency key, unless the step set its own.
+	if key := opmeta.IdempotencyKey(ctx); key != "" && hdr.Get("Idempotency-Key") == "" {
+		hdr.Set("Idempotency-Key", key)
 	}
 	a.mu.Lock()
 	client := a.dial
@@ -471,7 +481,7 @@ func (a *Adapter) connect(ctx context.Context, key string, op *adapterv0.Operati
 	// The reader outlives this op: it belongs to the session and stops
 	// in session.close, so it does not derive from ctx.
 	rctx, stop := context.WithCancel(context.Background())
-	s := &session{c: conn, inbox: make(chan inbound, inboxSize), done: make(chan struct{}), stop: stop}
+	s := &session{c: conn, inbox: newInbox(), done: make(chan struct{}), stop: stop}
 	go s.read(rctx)
 	a.mu.Lock()
 	if a.shut {
@@ -600,22 +610,23 @@ func (a *Adapter) receive(ctx context.Context, key string, op *adapterv0.Operati
 		return out
 	}
 	for len(msgs) < want {
-		var m inbound
-		select {
-		case m = <-s.inbox:
-		case <-ctx.Done():
-			st, class, msg := classify(ctx, ctx.Err())
-			return measured(finish(op, dispatched, st, mustJSON(captured{Messages: msgs, Count: len(msgs)}), class, fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want)))
-		case <-s.done:
-			// Deliver what the reader queued before it stopped.
+		m, ok := s.inbox.pop()
+		for !ok {
 			select {
-			case m = <-s.inbox:
-			default:
-				msg := "connection closed"
-				if s.err != nil {
-					msg = s.err.Error()
+			case <-s.inbox.ready:
+				m, ok = s.inbox.pop()
+			case <-ctx.Done():
+				st, class, msg := classify(ctx, ctx.Err())
+				return measured(finish(op, dispatched, st, mustJSON(captured{Messages: msgs, Count: len(msgs)}), class, fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want)))
+			case <-s.done:
+				// Deliver what the reader queued before it stopped.
+				if m, ok = s.inbox.pop(); !ok {
+					msg := "connection closed"
+					if s.err != nil {
+						msg = s.err.Error()
+					}
+					return measured(finish(op, dispatched, adapterv0.Status_ERROR, mustJSON(captured{Messages: msgs, Count: len(msgs)}), "closed", fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want)))
 				}
-				return measured(finish(op, dispatched, adapterv0.Status_ERROR, mustJSON(captured{Messages: msgs, Count: len(msgs)}), "closed", fmt.Sprintf("%s after %d of %d messages", msg, len(msgs), want)))
 			}
 		}
 		recv += int64(len(m.data))
@@ -665,12 +676,79 @@ func (s *session) read(ctx context.Context) {
 			s.err = err
 			return
 		}
-		select {
-		case s.inbox <- inbound{typ: typ, data: data, at: adaptersdk.MonoNano()}:
-		case <-ctx.Done():
+		if !s.inbox.push(ctx, inbound{typ: typ, data: data, at: adaptersdk.MonoNano()}) {
 			s.err = ctx.Err()
 			return
 		}
+	}
+}
+
+// inbox holds messages read but not yet received by an op, up to
+// inboxSize; a full inbox stops the reader, so the server sees
+// backpressure. It starts empty and grows with what is queued: a
+// preallocated channel of 1,024 slots cost each connection about 41 KB
+// whether it ever queued a message or not.
+type inbox struct {
+	mu   sync.Mutex
+	q    []inbound
+	head int
+	// ready signals that a message was queued; space that one was taken.
+	ready chan struct{}
+	space chan struct{}
+}
+
+func newInbox() *inbox {
+	return &inbox{ready: make(chan struct{}, 1), space: make(chan struct{}, 1)}
+}
+
+// push queues m, waiting while the inbox is full. It reports false when
+// ctx ended first.
+func (b *inbox) push(ctx context.Context, m inbound) bool {
+	for {
+		b.mu.Lock()
+		if len(b.q)-b.head < inboxSize {
+			if b.head > 0 && b.head == len(b.q) {
+				b.q, b.head = b.q[:0], 0
+			} else if b.head >= inboxSize/2 {
+				// Slide the queued messages down instead of growing.
+				n := copy(b.q, b.q[b.head:])
+				clear(b.q[n:])
+				b.q, b.head = b.q[:n], 0
+			}
+			b.q = append(b.q, m)
+			b.mu.Unlock()
+			signal(b.ready)
+			return true
+		}
+		b.mu.Unlock()
+		select {
+		case <-b.space:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+// pop takes the oldest queued message, if any.
+func (b *inbox) pop() (inbound, bool) {
+	b.mu.Lock()
+	if b.head == len(b.q) {
+		b.mu.Unlock()
+		return inbound{}, false
+	}
+	m := b.q[b.head]
+	b.q[b.head] = inbound{}
+	b.head++
+	b.mu.Unlock()
+	signal(b.space)
+	return m, true
+}
+
+// signal sets a one-slot signal channel without blocking.
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
 	}
 }
 
@@ -798,6 +876,12 @@ func hostOfURL(raw string) (string, error) {
 func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {
 	if err == nil {
 		return adapterv0.Status_OK, "", ""
+	}
+	// Out of file descriptors or local ports is the generator's limit,
+	// not the target's error, but only on an errno from our own dial: a
+	// close frame's reason is the server's text, whatever it says.
+	if _, closed := errors.AsType[websocket.CloseError](err); !closed && sysres.IsResourceExhausted(err) {
+		return adapterv0.Status_GENERATOR_FAULT, "generator_fault", err.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return adapterv0.Status_TIMEOUT, "timeout", err.Error()

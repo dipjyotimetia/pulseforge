@@ -108,3 +108,23 @@ func TestTopFailure(t *testing.T) {
 		t.Error("top failure of nothing")
 	}
 }
+
+// A latency objective that failed because every request failed says so,
+// and a queue-wait failure names the fix.
+func TestReasonTextNamesTheCause(t *testing.T) {
+	key := "s.get.latency_nano"
+	rs := Compute(Input{ExitCode: 2,
+		Validity:   []evidencev0.ValidityRecord{{Signal: "p99_queue_wait", Observed: 3e9, Limit: 2e6, Comparison: "lte"}},
+		Objectives: []evidencev0.ObjectiveRecord{{MetricKey: key, Statistic: "p95", Observed: 400_000, Limit: 50e6, Comparison: "lt"}},
+		Counters:   map[string]uint64{key + ".total": 10, key + ".errors": 10},
+	})
+	if len(rs) != 2 {
+		t.Fatalf("reasons %+v", rs)
+	}
+	if !strings.Contains(rs[0].Message, "--executors") || !strings.Contains(rs[0].Message, "inFlight") {
+		t.Fatalf("queue wait reason %q does not name the fix", rs[0].Message)
+	}
+	if !strings.Contains(rs[1].Message, "every request failed") {
+		t.Fatalf("objective reason %q does not say every request failed", rs[1].Message)
+	}
+}

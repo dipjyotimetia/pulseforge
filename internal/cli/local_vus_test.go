@@ -36,18 +36,19 @@ func TestLocalSpreadsVirtualUsersOverWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	evidence := filepath.Join(dir, "evidence")
-	code := cli.Execute([]string{"local", "--processes", "3", "--quiet", "--gate", "p99_scheduler_lag=lte:50000000", "--evidence-dir", evidence, scenario})
+	// Sharding, not generator timing: the timing gates are off.
+	code := cli.Execute([]string{"local", "--processes", "3", "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off", "--gate", "missed_arrival_rate=off", "--evidence-dir", evidence, scenario})
 	if code != 0 {
 		t.Fatalf("local exit %d", code)
 	}
-	workers, err := os.ReadDir(filepath.Join(evidence, "shop", "workers"))
+	workers, err := os.ReadDir(filepath.Join(runDir(t, evidence, "shop"), "workers"))
 	if err != nil || len(workers) != 3 {
 		t.Fatalf("worker uploads %v %v", workers, err)
 	}
 	per := map[string]int64{}
 	var total int64
 	for _, w := range workers {
-		n := seriesCount(t, filepath.Join(evidence, "shop", "workers", w.Name(), "bundle.bin"), "checkout.buy.latency_nano")
+		n := seriesCount(t, filepath.Join(runDir(t, evidence, "shop"), "workers", w.Name(), "bundle.bin"), "checkout.buy.latency_nano")
 		per[w.Name()] = n
 		total += n
 	}

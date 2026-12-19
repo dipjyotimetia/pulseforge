@@ -221,7 +221,7 @@ func TestTimelineCapsPoints(t *testing.T) {
 	ev := &Evidence{Start: start}
 	for i := range 1000 {
 		ev.Intervals = append(ev.Intervals, Interval{Start: start.Add(time.Duration(i) * time.Second), End: start.Add(time.Duration(i+1) * time.Second),
-			Counters: map[string]uint64{"ops.total": 10, "in_flight": uint64(i)}, Histograms: map[string]*hdr.Histogram{"a.b.latency_nano": hist(1e6)}})
+			Counters: map[string]uint64{"ops.total": 10, "in_flight": uint64(i)}, Histograms: map[string]*hdr.PackedHistogram{"a.b.latency_nano": packedHist(1e6)}})
 	}
 	tl := newTimeline(ev, 300)
 	if tl.len() > 300 || tl.len() < 200 {

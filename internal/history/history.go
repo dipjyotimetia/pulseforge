@@ -30,7 +30,15 @@ type Record struct {
 	Verdict  string `json:",omitempty"`
 	// Metrics holds each plan metric's latency and rate.
 	Metrics map[string]MetricStats `json:",omitempty"`
+	// RateWindow names the window the metrics' RatePerS are over: "send"
+	// (start to the hard end) or "" for records written before send
+	// windows, or whose run knew only its collection window (the
+	// graceful drain included, so their rates read lower).
+	RateWindow string `json:",omitempty"`
 }
+
+// RateWindowSend is Record.RateWindow for rates over the send window.
+const RateWindowSend = "send"
 
 // MetricStats is one metric series in a history record.
 type MetricStats struct {

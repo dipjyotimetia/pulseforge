@@ -41,6 +41,14 @@ service WorkerControl {
   // Watch streams the run's status to an operator: once straight away, then
   // at most every interval while it changes, until the run ends.
   rpc Watch(WatchRequest) returns (stream RunStatus);
+  // UploadEvidenceStream is UploadEvidence in chunks, each with its own
+  // SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+  // is not one large message. The controller checks every chunk and the
+  // whole, then stores the bundle exactly as UploadEvidence would and
+  // answers the same way. Workers use it when RunBinding.upload_stream is
+  // set; older controllers do not serve it, and their workers use
+  // UploadEvidence.
+  rpc UploadEvidenceStream(stream UploadEvidenceChunk) returns (UploadEvidenceResponse);
 }
 
 // WatchRequest opens a Watch stream.
@@ -48,6 +56,11 @@ message WatchRequest {
   // Minimum gap between updates. Zero or negative uses one second; values
   // under 50ms are raised to 50ms.
   int64 interval_nano = 1;
+  // The run to watch. Empty watches the run the controller (or, on a
+  // multi-run controller, the caller's run-scoped token) names, which is
+  // what older clients mean. A run id that differs from that run is
+  // refused (NotFound), so a token for one run never reads another.
+  string run_id = 2;
 }
 
 // RunStatus is the controller's view of the run: its phase, its slots and
@@ -86,7 +99,9 @@ message RunStatus {
 
 // FleetProgress sums the workers' latest ProgressUpdate. p95 cannot be
 // merged from per-worker percentiles, so p95_max_nano is the slowest
-// worker's last-window p95: an upper bound on the fleet's.
+// worker's last-window p95 (the worst worker's p95, not the fleet's);
+// p50_nano, p95_nano and p99_nano are the fleet's, merged from the
+// workers' histograms.
 message FleetProgress {
   // Operations sent so far across the fleet.
   uint64 requests = 1;
@@ -96,7 +111,8 @@ message FleetProgress {
   double requests_per_second = 3;
   // Sum of the workers' last-window failure rates.
   double errors_per_second = 4;
-  // The largest last-window p95 latency any worker reported.
+  // The largest last-window p95 latency any worker reported: the worst
+  // worker's p95, not the fleet's p95 (see p95_nano).
   int64 p95_max_nano = 5;
   // Journeys running now across the fleet.
   uint32 in_flight = 6;
@@ -108,6 +124,68 @@ message FleetProgress {
   uint32 reporting_workers = 9;
   // When the controller computed this sum.
   int64 updated_unix_nano = 10;
+  // Fleet latency percentiles over the last latency_window_nano, merged
+  // from the workers' ProgressUpdate.window_latency histograms (not from
+  // their percentiles), to within LatencyBuckets' bucket width (3.2%).
+  // Zero when no worker sent a histogram in the window (older workers).
+  int64 p50_nano = 11;
+  // The fleet's p95 latency over the window; see p50_nano.
+  int64 p95_nano = 12;
+  // The fleet's p99 latency over the window; see p50_nano.
+  int64 p99_nano = 13;
+  // How far back p50_nano, p95_nano and p99_nano reach.
+  int64 latency_window_nano = 14;
+  // How many operations the window's percentiles are over.
+  uint64 latency_samples = 15;
+  // Per-step fleet percentiles over the same window, for at most the
+  // controller's --live-steps steps: those with the most operations since
+  // the start, ordered by that volume (so the set changes only when one
+  // step overtakes another over the whole run, not from second to second).
+  // Empty when the limit is zero or no worker sent per-step histograms
+  // (older workers).
+  repeated FleetStepLatency steps = 16;
+}
+
+// FleetStepLatency is one step's fleet latency over the live window,
+// merged from the workers' ProgressUpdate.step_latency histograms.
+message FleetStepLatency {
+  // The scenario's name.
+  string scenario = 1;
+  // The step's name.
+  string step = 2;
+  // The step's fleet p50 latency over the window, to within LatencyBuckets'
+  // bucket width. Zero when it had no operations in the window.
+  int64 p50_nano = 3;
+  // The step's fleet p95 latency over the window; see p50_nano.
+  int64 p95_nano = 4;
+  // The step's fleet p99 latency over the window; see p50_nano.
+  int64 p99_nano = 5;
+  // How many of the step's operations the percentiles are over.
+  uint64 samples = 6;
+  // Set when, in the window, some worker had operations of more steps
+  // than it may send (RunBinding.live_step_limit) and left some out: this
+  // step's percentiles then may miss that worker's operations of it in
+  // those heartbeats. False means every operation of the step the workers
+  // completed in the window is counted.
+  bool partial = 7;
+  // Operations of the step since the start, across the fleet, as the
+  // workers' histograms counted them: the volume the steps are ranked by.
+  uint64 total_samples = 8;
+}
+
+// LatencyBuckets is a sparse log-linear latency histogram in nanoseconds:
+// values below 64 have a bucket each; above, every power of two is split
+// into 32 equal buckets, so a bucket is at most 1/32 of its lower bound
+// wide. Bucket i >= 64 covers [m << e, (m + 1) << e) with e = i / 32 - 1
+// and m = 32 + i % 32. Only non-empty buckets are sent, in ascending order.
+// At most 1,888 buckets exist (values up to 2^63), so one message is at
+// most about 15 KB; latencies within three decades take at most about 330.
+message LatencyBuckets {
+  // Each non-empty bucket's index as the gap from the previous one (the
+  // first from zero), so ascending indexes stay small varints.
+  repeated uint32 index_deltas = 1;
+  // Each bucket's count, in the same order.
+  repeated uint64 counts = 2;
 }
 
 // WorkerStatus is one registered worker as the controller last saw it.
@@ -181,6 +259,12 @@ message RegisterRequest {
   // so the controller refuses one that does not match the fleet. Empty
   // (older workers) is not checked.
   bytes data_digest = 7;
+  // The worker runs StartScenario.binding when the controller sends one,
+  // so a quorum start can re-shard the plan over the workers that came.
+  // False (older workers): the controller refuses the worker when it may
+  // start with fewer workers than expected (controller --min-workers),
+  // since such a worker would run its share of the larger fleet.
+  bool accepts_start_binding = 8;
 }
 
 // WorkerResources describes the worker's host.
@@ -214,6 +298,20 @@ message RegisterResponse {
   uint64 preparation_max_arrivals = 7;
   // Controller's full scheduled window, used for pre-start budget checks.
   int64 preparation_duration_nano = 8;
+  // Once the run has started, keep generating load until the hard end
+  // even when the controller cannot be reached or the lease cannot be
+  // renewed, keep reopening the session, and keep retrying the evidence
+  // upload until the hard end plus the graceful stop plus
+  // autonomous_upload_window_nano. The controller grants it only when it
+  // can resume the run after a restart and never hands a started slot to
+  // another worker (a strict execution with resume), so a slot is never
+  // run twice. False (the default, and older controllers): a worker stops
+  // its load when its lease runs out.
+  bool autonomous_until_hard_end = 9;
+  // With autonomous_until_hard_end: how long after the hard end and the
+  // graceful stop the worker keeps trying to reach the controller to
+  // upload. Zero uses ten minutes.
+  int64 autonomous_upload_window_nano = 10;
 }
 
 // RunBinding is the worker's share of the run.
@@ -257,6 +355,19 @@ message RunBinding {
   uint32 data_shard_id = 11;
   // The number of data shards; see data_shard_id.
   uint32 data_shard_count = 12;
+  // The controller serves UploadEvidenceStream. False (older
+  // controllers): upload with UploadEvidence.
+  bool upload_stream = 13;
+  // A directory the controller reads bundles from (controller
+  // --shared-upload-dir), for workers that mount the same volume at the
+  // same path: such a worker writes its bundle there and uploads its
+  // file:// URI (UploadEvidenceRequest.bundle_uri) with its SHA-256.
+  // Empty: no shared directory; upload the bytes.
+  string shared_upload_dir = 14;
+  // How many per-step latency histograms the worker may send with each
+  // heartbeat (ProgressUpdate.step_latency), for the controller's live
+  // per-step percentiles. Zero (older controllers): send none.
+  uint32 live_step_limit = 15;
 }
 
 // SessionFrame is one message on the Session stream, in either direction.
@@ -369,6 +480,15 @@ message StartScenario {
   // the controller, so it lifts the worker's local safety cap. Zero keeps
   // the worker's default cap.
   uint64 max_arrivals = 4;
+  // The binding the worker runs, replacing the scenario filter and the
+  // open-loop, closed-loop and data shards of RegisterResponse.binding: a
+  // quorum start (controller --min-workers) re-shards the plan over the
+  // workers that registered, so shard_count is the started fleet's size
+  // and the shard ids this worker's index in it. Its run id, plan digest,
+  // heartbeat interval and upload limit are those of the register binding.
+  // Unset: the register binding stands. Sent only to workers that set
+  // RegisterRequest.accepts_start_binding.
+  RunBinding binding = 5;
 }
 
 // PauseScenario pauses arrivals. Arrivals due while paused are skipped and
@@ -439,6 +559,27 @@ message ProgressUpdate {
   int64 window_nano = 9;
   // The p95 latency of the last window's operations. Zero when it had none.
   int64 window_p95_nano = 10;
+  // The latency histogram of the last window's operations, so the
+  // controller can merge true fleet percentiles. Unset from older workers
+  // and when the window had no operations.
+  LatencyBuckets window_latency = 11;
+  // The last window's latency histogram per step, for at most
+  // RunBinding.live_step_limit steps: those with the most operations in
+  // the window. Empty from older workers and when the limit is zero.
+  repeated StepLatency step_latency = 12;
+  // Steps that had operations in the window but were left out of
+  // step_latency for want of room. Zero when none were.
+  uint32 step_latency_omitted = 13;
+}
+
+// StepLatency is one step's latency histogram over a window.
+message StepLatency {
+  // The step's Plan metric_id (a 1-based index into Plan.metrics), which
+  // names its scenario and step. The latencies are from when each
+  // operation was due, as in window_latency. Zero is never sent.
+  uint32 metric_id = 1;
+  // The latency histogram of the step's operations in the window.
+  LatencyBuckets latency = 2;
 }
 
 // UploadEvidenceRequest carries one worker's evidence bundle.
@@ -455,11 +596,42 @@ message UploadEvidenceRequest {
     // The bundle directory as a zip archive, at most
     // RunBinding.max_upload_bytes.
     bytes bundle_bytes = 4;
-    // Reserved: the controller rejects URI uploads.
+    // A file:// URI of the bundle (a zip archive) inside the controller's
+    // shared upload directory (RunBinding.shared_upload_dir), at most
+    // RunBinding.max_upload_bytes. The controller refuses any other scheme,
+    // a path outside that directory (symbolic links included), a file that
+    // is not regular, and a file whose SHA-256 differs from bundle_sha256.
+    // Controllers without a shared upload directory reject URI uploads.
     string bundle_uri = 5;
   }
   // fencing_token must match the worker's active lease. A stale token is rejected.
   uint64 fencing_token = 6;
+  // SHA-256 of the bundle at bundle_uri; required with bundle_uri. Ignored
+  // with bundle_bytes (the controller hashes the bytes it receives).
+  bytes bundle_sha256 = 7;
+}
+
+// UploadEvidenceChunk is one message of UploadEvidenceStream.
+message UploadEvidenceChunk {
+  // The run the bundle belongs to. Read from the first chunk.
+  string run_id = 1;
+  // RegisterResponse.worker_id. Read from the first chunk.
+  string worker_id = 2;
+  // The worker's current fencing token. Read from the first chunk.
+  uint64 fencing_token = 3;
+  // The bundle's size in bytes, at most RunBinding.max_upload_bytes.
+  // Read from the first chunk.
+  uint64 total_size = 4;
+  // Where data starts in the bundle. Chunks come in order, without gaps.
+  uint64 offset = 5;
+  // Part of the bundle: at most 4 MiB, and non-empty except on a last
+  // chunk that only carries bundle_sha256.
+  bytes data = 6;
+  // SHA-256 of data.
+  bytes data_sha256 = 7;
+  // SHA-256 of the whole bundle. Set on the last chunk only, which ends
+  // the bundle: offset plus the size of data must then be total_size.
+  bytes bundle_sha256 = 8;
 }
 
 // UploadEvidenceResponse says whether the bundle was stored.
@@ -472,4 +644,169 @@ message UploadEvidenceResponse {
   // token. Set when not accepted. A malformed bundle is an InvalidArgument
   // error instead.
   string rejection_reason = 3;
+}
+
+// RunAdmin admits, lists and cancels runs on a multi-run controller
+// (`typhon controller serve`), which hosts many runs, each with its own
+// plan, run id, credentials, evidence directory and worker fleet, behind
+// one listener. Workers and viewers of a hosted run keep using
+// WorkerControl with the tokens CreateRun returned: the controller routes
+// each call to the run its run-scoped token names, and checks the token
+// against that run's own secret. CreateRun, ListRuns and CancelRun need the
+// controller's admin token (role operator, signed with its --secret);
+// GetRun also accepts a token scoped to that run.
+service RunAdmin {
+  // CreateRun compiles the submitted plan, admits the run against the
+  // controller's limits (concurrent runs, workers per run, memory and
+  // evidence budgets), opens it and returns its run id and its tokens.
+  // The run then waits for its workers, starts, and finishes unattended,
+  // as `typhon controller --auto` does. A refusal for want of capacity is
+  // ResourceExhausted; a run id already in progress is AlreadyExists.
+  rpc CreateRun(CreateRunRequest) returns (CreateRunResponse);
+  // ListRuns lists the runs in progress and the finished runs the
+  // controller still retains, newest first.
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  // GetRun returns one run's summary. Unknown runs are NotFound.
+  rpc GetRun(GetRunRequest) returns (RunSummary);
+  // CancelRun stops a run. A run that has not started is aborted; a
+  // running one stops its load, merges what its workers upload within 30
+  // seconds and is finished partially, so its verdict is invalid.
+  rpc CancelRun(CancelRunRequest) returns (RunSummary);
+}
+
+// PlanFile is one file of a submitted plan: a scenario or a file it reads
+// (a data file, say), at the path the plan names it by.
+message PlanFile {
+  // Slash-separated path relative to the plan's root. Absolute paths and
+  // paths that leave the root ("..") are refused.
+  string path = 1;
+  // The file's bytes.
+  bytes content = 2;
+}
+
+// CreateRunRequest submits a run. Zero values take the controller's
+// defaults, which are those of `typhon controller`.
+message CreateRunRequest {
+  // The plan's files: scenarios and every file they read.
+  repeated PlanFile files = 1;
+  // Paths, among files, of the scenarios to compile, in order. Empty
+  // compiles every file whose name ends in .yaml or .yml, in path order.
+  repeated string scenarios = 2;
+  // Worker slots the plan is sharded over. Zero is refused.
+  uint32 workers = 3;
+  // Quorum start (ADR-025): start with at least this many workers when the
+  // register timeout passes. Zero waits for every worker.
+  uint32 min_workers = 4;
+  // Strict profile: run as this execution id (docs/strict-execution.md).
+  // Empty runs the legacy profile, whose run id is the plan name.
+  string execution_id = 5;
+  // Tolerated share of lost load (ADR-024), 0 <= share < 1. Zero tolerates
+  // none.
+  double max_lost_share = 6;
+  // Per-scenario arrival budget for the fleet. Zero schedules what the
+  // profile needs.
+  uint64 max_arrivals = 7;
+  // How long to wait for the workers to register (and, strict, prepare).
+  // Zero uses five minutes.
+  int64 register_timeout_nano = 8;
+  // How long after the hard end to wait for uploads. Zero uses two minutes
+  // plus 250ms per worker.
+  int64 finish_grace_nano = 9;
+  // Let a paused run pass (controller --allow-pause). False makes a paused
+  // run invalid.
+  bool allow_pause = 10;
+  // Validity gate overrides, as controller --gate takes them. Empty keeps
+  // the default gates.
+  repeated string gates = 11;
+  // A label for the team or caller that owns the run, shown in listings.
+  // At most 64 characters of [A-Za-z0-9._-]; empty is allowed.
+  string team = 12;
+  // How long the returned tokens stay good. Zero uses the run's hard end
+  // plus its register timeout plus a day.
+  int64 token_ttl_nano = 13;
+}
+
+// CreateRunResponse names an admitted run and carries its credentials.
+// The tokens are signed with a secret only this run has, and each is
+// scoped to this run: none of them is good on any other run of the
+// controller. They are shown once; the controller does not log them.
+message CreateRunResponse {
+  // The run id workers use: the execution id in the strict profile, the
+  // plan name otherwise.
+  string run_id = 1;
+  // The run's evidence directory name under the controller's evidence
+  // directory (run.json's run_id).
+  string evidence_id = 2;
+  // Join token for this run's workers (worker --token).
+  string join_token = 3;
+  // Read-only token for Watch, /api/status and GetRun of this run.
+  string viewer_token = 4;
+  // Operator token for this run: everything the viewer token allows, plus
+  // CancelRun of this run.
+  string operator_token = 5;
+  // When the tokens expire, Unix nanoseconds.
+  int64 tokens_expiry_unix_nano = 6;
+  // The run's state straight after admission.
+  RunSummary run = 7;
+}
+
+// ListRunsRequest lists runs.
+message ListRunsRequest {}
+
+// ListRunsResponse holds the runs a multi-run controller knows.
+message ListRunsResponse {
+  // Runs in progress, then retained finished runs, newest first.
+  repeated RunSummary runs = 1;
+}
+
+// GetRunRequest names one run.
+message GetRunRequest {
+  // The run id CreateRun returned.
+  string run_id = 1;
+}
+
+// CancelRunRequest names the run to cancel.
+message CancelRunRequest {
+  // The run id CreateRun returned.
+  string run_id = 1;
+}
+
+// RunSummary is one hosted run as a multi-run controller lists it.
+message RunSummary {
+  // The run id workers use.
+  string run_id = 1;
+  // The run's evidence directory name under the evidence directory.
+  string evidence_id = 2;
+  // The owning team's label from CreateRunRequest.team; may be empty.
+  string team = 3;
+  // created, validated, running, paused, finalizing, completed, aborted or
+  // failed, as RunStatus.phase.
+  string phase = 4;
+  // Worker slots the run was planned with.
+  uint32 workers = 5;
+  // Slots with a live holder or an upload.
+  uint32 registered = 6;
+  // Slots whose holder uploaded evidence.
+  uint32 uploaded = 7;
+  // When the run was admitted, Unix nanoseconds.
+  int64 created_unix_nano = 8;
+  // When the run reached a final phase, Unix nanoseconds; zero while it is
+  // in progress.
+  int64 finished_unix_nano = 9;
+  // Set once the fleet verdict exists.
+  bool verdict_ready = 10;
+  // The verdict's exit code (0 pass, 1 objectives failed, 2 invalid, 3
+  // tool error). Meaningful only when verdict_ready is set.
+  int32 exit_code = 11;
+  // Why the run ended without a verdict (registration timed out, it was
+  // cancelled, a tool error); empty otherwise.
+  string error = 12;
+  // The strict execution id; empty for a legacy run.
+  string execution_id = 13;
+  // Bytes of the controller's memory budget this run holds while in
+  // progress (its upload buffers and worker state); zero once finished.
+  uint64 memory_reserved_bytes = 14;
+  // Bytes of the controller's evidence budget this run holds while in
+  // progress (workers times the upload limit); zero once finished.
+  uint64 evidence_reserved_bytes = 15;
 }

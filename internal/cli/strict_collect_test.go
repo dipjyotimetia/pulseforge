@@ -45,7 +45,9 @@ func TestStrictExecutionCollect(t *testing.T) {
 	t.Setenv("TYPHON_EXECUTION_ID", id)
 	ctrl := make(chan int, 1)
 	go func() {
+		// Strict collection, not generator timing: timing gates off.
 		ctrl <- Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "2",
+			"--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off", "--gate", "missed_arrival_rate=off",
 			"--evidence-dir", evidence, "--register-timeout", "30s", "--finish-grace", "30s", scenario})
 	}()
 	workers := make(chan int, 2)

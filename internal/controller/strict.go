@@ -89,6 +89,11 @@ type admissionRecord struct {
 	Owner            string `json:"owner"`
 	AdmittedUnixNano int64  `json:"admitted_unix_nano"`
 	HardEndNano      int64  `json:"hard_end_nano"`
+	// MaxLostShare is the lost-worker tolerance the execution was
+	// admitted with (Options.MaxLostShare); absent is none. It is bound
+	// here, before any load, so a result cannot be judged against a
+	// tolerance chosen afterwards.
+	MaxLostShare float64 `json:"max_lost_share,omitempty"`
 }
 
 // startIntent is start-intent.json. Once it exists the execution may have
@@ -98,6 +103,11 @@ type startIntent struct {
 	ExecutionID     string      `json:"execution_id"`
 	WrittenUnixNano int64       `json:"written_unix_nano"`
 	PreparedRoster  []startSlot `json:"prepared_roster,omitempty"`
+	// ScheduledStartUnixNano is the shared start instant on the
+	// controller's clock, so a controller that resumes the execution
+	// (Options.Resume) knows the run's window. Absent in intents of older
+	// builds, which cannot be resumed.
+	ScheduledStartUnixNano int64 `json:"scheduled_start_unix_nano,omitempty"`
 }
 
 type startSlot struct {
@@ -128,16 +138,20 @@ type finalFile struct {
 
 // finalManifest is final.json, the commit point of an execution's result.
 type finalManifest struct {
-	Schema            string          `json:"schema"`
-	ExecutionID       string          `json:"execution_id"`
-	PlanDigest        string          `json:"plan_digest"`
-	ExitCode          int             `json:"exit_code"`
-	Verdict           string          `json:"verdict"`
-	Invalid           bool            `json:"invalid"`
-	Partial           bool            `json:"partial"`
-	Slots             int             `json:"slots"`
-	MissingSlots      int             `json:"missing_slots"`
-	Failovers         int             `json:"failovers"`
+	Schema       string `json:"schema"`
+	ExecutionID  string `json:"execution_id"`
+	PlanDigest   string `json:"plan_digest"`
+	ExitCode     int    `json:"exit_code"`
+	Verdict      string `json:"verdict"`
+	Invalid      bool   `json:"invalid"`
+	Partial      bool   `json:"partial"`
+	Slots        int    `json:"slots"`
+	MissingSlots int    `json:"missing_slots"`
+	Failovers    int    `json:"failovers"`
+	// LostLoadShare is the fleet's lost_load_share when slots are missing
+	// (see lossValidity); a pass or fail with missing slots is accepted
+	// only when it is within the admission's max_lost_share.
+	LostLoadShare     float64         `json:"lost_load_share,omitempty"`
 	Receipts          []uploadReceipt `json:"receipts"`
 	Files             []finalFile     `json:"files"`
 	CommittedUnixNano int64           `json:"committed_unix_nano"`
@@ -200,6 +214,7 @@ func (m *Manager) admit(plan *planv0.Plan, sum [32]byte, hard time.Duration) err
 		Owner:            m.owner,
 		AdmittedUnixNano: m.now().UnixNano(),
 		HardEndNano:      int64(hard),
+		MaxLostShare:     m.maxLost,
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -215,7 +230,7 @@ func (m *Manager) admit(plan *planv0.Plan, sum [32]byte, hard time.Duration) err
 // caller holds lifeMu, so the phase cannot move meanwhile except by Tick,
 // which never leaves validated. An intent left by an earlier Start that
 // failed afterwards is kept: that run was potentially started.
-func (m *Manager) writeStartIntent(runID string) ([]startSlot, error) {
+func (m *Manager) writeStartIntent(runID string) ([]startSlot, time.Time, error) {
 	m.mu.Lock()
 	err := m.gateLocked(runID)
 	if err == nil && m.phase != PhaseValidated {
@@ -226,23 +241,26 @@ func (m *Manager) writeStartIntent(runID string) ([]startSlot, error) {
 	if err == nil {
 		roster, err = m.preparedRosterLocked(now)
 	}
+	lead := m.lead
 	m.unlock()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
+	at := now.Add(lead)
 	raw, err := json.MarshalIndent(startIntent{
 		Schema: intentSchema, ExecutionID: m.execID, WrittenUnixNano: now.UnixNano(), PreparedRoster: roster,
+		ScheduledStartUnixNano: at.UnixNano(),
 	}, "", "  ")
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if err := publishFile(m.execDir(), startIntentFile, raw); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return nil, fmt.Errorf("controller: execution %s already has a start intent; collect it instead of starting it again", m.execID)
+			return nil, time.Time{}, fmt.Errorf("controller: execution %s already has a start intent; collect it instead of starting it again", m.execID)
 		}
-		return nil, fmt.Errorf("controller: start intent for execution %s: %w", m.execID, err)
+		return nil, time.Time{}, fmt.Errorf("controller: start intent for execution %s: %w", m.execID, err)
 	}
-	return roster, nil
+	return roster, at, nil
 }
 
 // checkStrictIdentityLocked holds a strict fleet to the controller's own
@@ -297,7 +315,7 @@ func (m *Manager) uploadStrict(req *workerv0.UploadEvidenceRequest) (*workerv0.U
 		}
 		return rejected("missing bundle bytes")
 	}
-	ev, err := inspectBundle(body)
+	ev, err := inspectBundleLimits(body, m.bundleLimits)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", err)
 	}
@@ -351,6 +369,7 @@ func (m *Manager) uploadStrict(req *workerv0.UploadEvidenceRequest) (*workerv0.U
 		m.receipts = make(map[int]*uploadReceipt)
 	}
 	m.receipts[slot] = rec
+	ev.bundle = filepath.Join(m.execDir(), "workers", slotName(slot)+bundleSuffix)
 	m.bundles[w.id] = ev
 	m.slots[slot].uploaded = true
 	m.slots[slot].committing = false
@@ -499,6 +518,9 @@ func commitFinal(in *finishInput, run *mergedRun, now time.Time) error {
 		Receipts:          s.receipts,
 		Files:             files,
 		CommittedUnixNano: now.UnixNano(),
+	}
+	if run.loss != nil {
+		man.LostLoadShare = run.loss.Share
 	}
 	if man.Receipts == nil {
 		man.Receipts = []uploadReceipt{}

@@ -35,13 +35,15 @@ var workerExecutable = os.Executable
 
 func newLocal() *cobra.Command {
 	var processes, remote, executors int
+	var minWorkers, spares, liveSteps int
 	var listen, evidenceDir, advertise string
 	var maxArrivals uint64
-	var allowHigh, quiet, force, lab bool
+	var allowHigh, allowLowFD, quiet, force, lab bool
 	var registerTimeout, finishGrace, apdexT time.Duration
 	var leaseTTL, joinTTL, duration time.Duration
 	var tlsCert, tlsKey, tlsClientCA string
 	var gates, allows []string
+	var maxLost float64
 	var htmlPath, histDir, outDir, metricsBase string
 	var otel localOTel
 	cmd := &cobra.Command{
@@ -55,7 +57,9 @@ or teardown hook).
 
 Worker processes spread the load over CPU cores and give each its own
 connection pools and garbage collector, as Locust's --processes does. A
-worker that dies mid-run makes the verdict invalid, as in any fleet run.
+worker that dies mid-run makes the verdict invalid, as in any fleet run,
+unless --max-lost-share tolerates the share of the load it owned (see
+` + "`typhon controller --help`" + `).
 Worker processes run in their own process group and are stopped when
 ` + "`local`" + ` exits or is killed. SIGINT or SIGTERM stops the load, merges what
 the workers measured and exits 2 (an interrupted run is invalid); a second
@@ -77,10 +81,28 @@ Remote machines need the same scenario and data files and the same
 Typhon version: the controller refuses a worker whose build or data
 files differ.
 
+--min-workers K starts a quorum (as controller --min-workers): when
+--register-timeout passes with at least K of the slots registered, the run
+starts with them and the plan is re-sharded over them; a worker process
+that dies before the start then ends the run only when fewer than K can
+still come.
+
+--spare-workers k starts k more worker processes than slots (N+k), all
+with worker --spare: the first N to register take the slots, the others
+wait, and when a worker process dies mid-run a spare takes its slot over
+as soon as its lease lapses, instead of the slot staying empty. A
+takeover is still a failover: the verdict is invalid unless
+--max-lost-share tolerates the share of the load the lost worker owned
+before the spare took over (ADR-024). Spares that were not needed exit
+when the run ends.
+
 The dashboard is served on the controller address; paste the viewer token
 printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (cmdErr error) {
+			if finishGrace == 0 {
+				finishGrace = controller.DefaultFinishGrace(time.Minute, processes+remote)
+			}
 			if err := checkLocalFlags(processes, remote, maxArrivals, allowHigh, leaseTTL, joinTTL, duration); err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -88,6 +110,12 @@ printed at the start.`,
 				if err := checkFleetOutDir(outDir, force); err != nil {
 					return err
 				}
+			}
+			if err := checkMaxLostShare(maxLost); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
+			}
+			if minWorkers < 0 || minWorkers > processes+remote || spares < 0 {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: --min-workers must be between 0 and the worker slots (%d), --spare-workers 0 or more", processes+remote)}
 			}
 			parsedGates, err := parseGates(gates)
 			if err != nil {
@@ -157,6 +185,9 @@ printed at the start.`,
 				TLS:             tlsCfg,
 				JoinNonce:       nonce,
 				Gates:           parsedGates,
+				MaxLostShare:    maxLost,
+				MinWorkers:      minWorkers,
+				LiveSteps:       liveStepsOption(liveSteps),
 				Logger:          logging.FromContext(cmd.Context()),
 			})
 			op := controller.Identity{Role: controller.RoleOperator, Subject: "local"}
@@ -228,6 +259,9 @@ printed at the start.`,
 			}
 			viewer := controller.IssueScopedToken(secret, controller.RoleViewer, "local", runID, time.Now().Add(registerTimeout+hard+finishGrace+time.Hour))
 			fmt.Fprintf(errOut, "typhon local: run %s, %d worker process(es)", runID, processes)
+			if spares > 0 {
+				fmt.Fprintf(errOut, " + %d spare(s)", spares)
+			}
 			if remote > 0 {
 				fmt.Fprintf(errOut, " and %d remote slot(s)", remote)
 			}
@@ -242,7 +276,7 @@ printed at the start.`,
 				// join token holds '|'). The <...> placeholders stay bare
 				// for the user to replace.
 				var extra []string
-				for _, a := range workerPassThrough(duration, allows, allowHigh, lab, executors) {
+				for _, a := range workerPassThrough(duration, allows, allowHigh, allowLowFD, lab, executors) {
 					extra = append(extra, shellQuote(a))
 				}
 				if tlsCfg != nil {
@@ -274,16 +308,21 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: find the typhon binary: %w", err)}
 			}
 			var wg sync.WaitGroup
-			failed := make(chan error, processes)
-			procs := make([]*workerProc, 0, processes)
+			failed := make(chan error, processes+spares)
+			procs := make([]*workerProc, 0, processes+spares)
 			defer func() {
 				stopProcs(procs)
 				wg.Wait()
 			}()
-			for i := 0; i < processes; i++ {
+			for i := 0; i < processes+spares; i++ {
 				name := fmt.Sprintf("local-%d", i+1)
 				wargs := []string{"worker", "--controller", local}
-				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, lab, executors)...)
+				if spares > 0 {
+					// Every process may end up the spare: whichever
+					// registers last waits for a slot to free up.
+					wargs = append(wargs, "--spare")
+				}
+				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, allowLowFD, lab, executors)...)
 				wargs = append(wargs, workerLogArgs(cmd)...)
 				wargs = append(wargs, otel.workerArgs()...)
 				if metricsBase != "" {
@@ -330,6 +369,14 @@ printed at the start.`,
 			var errMu sync.Mutex
 			var workerErr error
 			var lost atomic.Int64
+			// need is how many workers must still be able to come before
+			// the start; sparesLeft how many dead processes a spare
+			// stands in for.
+			need := processes + remote
+			if minWorkers > 0 {
+				need = minWorkers
+			}
+			alive, sparesLeft := processes+spares, spares
 			go func() {
 				for {
 					select {
@@ -340,11 +387,23 @@ printed at the start.`,
 							continue
 						}
 						fmt.Fprintf(errOut, "typhon local: %v\n", err)
+						alive--
+						covered := sparesLeft > 0
+						if covered {
+							// A spare takes the slot over (before the
+							// start it simply registers for it).
+							sparesLeft--
+						}
 						ph, _ := mgr.Phase(runID, op)
 						switch ph {
 						case controller.PhaseRunning, controller.PhasePaused, controller.PhaseFinalizing:
-							lost.Add(1)
+							if !covered {
+								lost.Add(1)
+							}
 						default:
+							if alive+remote >= need {
+								continue
+							}
 							errMu.Lock()
 							workerErr = err
 							errMu.Unlock()
@@ -356,7 +415,7 @@ printed at the start.`,
 					}
 				}
 			}()
-			runErr := runAuto(autoCtx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, func() int { return int(lost.Load()) })
+			runErr := runAuto(autoCtx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, func() int { return int(lost.Load()) }, minWorkers)
 			if runErr != nil {
 				errMu.Lock()
 				werr := workerErr
@@ -388,18 +447,22 @@ printed at the start.`,
 	}
 	cmd.Flags().IntVar(&processes, "processes", 0, "worker processes on this machine (default: one per CPU core, up to 8, when --remote is 0)")
 	cmd.Flags().IntVar(&remote, "remote", 0, "extra worker slots for other machines to join")
+	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "start with at least this many workers when --register-timeout passes, re-sharding the plan over them (0: wait for every slot)")
+	cmd.Flags().IntVar(&liveSteps, "live-steps", controller.DefaultLiveSteps, liveStepsHelp)
+	cmd.Flags().IntVar(&spares, "spare-workers", 0, "start this many standby worker processes beyond the slots; one takes over a dead worker's slot as soon as its lease lapses (still a failover in the verdict)")
 	cmd.Flags().StringVar(&listen, "listen", "", "controller address for the dashboard and remote workers (default: loopback only; 0.0.0.0:9090 with --remote)")
 	cmd.Flags().StringVar(&advertise, "advertise", "", "address remote workers dial, when it differs from --listen")
-	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence")
+	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence; each run gets its own <plan>-<UTC time>-<suffix> directory under it")
 	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")
 	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
-	cmd.Flags().IntVar(&executors, "executors", 0, "journeys each worker may run at once (0 sizes from the scenarios' inFlight ceilings)")
+	cmd.Flags().IntVar(&executors, "executors", 0, "a fixed number of journeys each worker may run at once (0: an elastic pool up to the scenarios' inFlight ceilings or a memory-derived limit)")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
-	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals (or --max-arrivals above it)")
+	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals (or --max-arrivals above it)")
+	cmd.Flags().BoolVar(&allowLowFD, "allow-low-fd-limit", false, allowLowFDHelp)
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (a staged profile longer than this is cut, with a warning)")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners. no_load_offered and the fleet records (workers, failovers) are not gates")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")
 	cmd.Flags().StringVar(&metricsBase, "metrics-listen-base", "", "serve Prometheus /metrics from each worker process: worker i listens on this host:port plus i (e.g. 127.0.0.1:9465)")
@@ -407,8 +470,9 @@ printed at the start.`,
 	otel.register(cmd)
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not echo worker output or print the summary")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 2*time.Minute, "how long to wait for every worker to register")
-	cmd.Flags().DurationVar(&finishGrace, "finish-grace", time.Minute, "how long after the hard end to wait for uploads")
+	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 0, "how long after the hard end to wait for uploads (0 or unset: 1m plus 250ms per worker)")
 	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat (0 is 3 heartbeats, at least 5s)")
+	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
 	cmd.Flags().DurationVar(&joinTTL, "join-ttl", controller.DefaultJoinTTL, "how long the printed remote join token stays good")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve the --listen address with TLS using this PEM certificate")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
@@ -494,7 +558,7 @@ func (o *localOTel) workerArgs() []string {
 // workerPassThrough is the worker flags that must match `local`'s own:
 // the hard end is part of the plan digest, and the allowlist and load cap
 // are checked on each worker.
-func workerPassThrough(duration time.Duration, allows []string, allowHigh, lab bool, executors int) []string {
+func workerPassThrough(duration time.Duration, allows []string, allowHigh, allowLowFD, lab bool, executors int) []string {
 	var out []string
 	if lab {
 		out = append(out, "--lab")
@@ -507,6 +571,9 @@ func workerPassThrough(duration time.Duration, allows []string, allowHigh, lab b
 	}
 	if allowHigh {
 		out = append(out, "--allow-high-load")
+	}
+	if allowLowFD {
+		out = append(out, "--allow-low-fd-limit")
 	}
 	if executors > 0 {
 		out = append(out, "--executors", strconv.Itoa(executors))

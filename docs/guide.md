@@ -307,7 +307,9 @@ one column (`n`), made on demand, so a range of any size costs no memory.
 journeys that find none fail as `data_exhausted`, and a closed-loop user
 that hits it stops rather than loop on the same failure) or
 `random`; `partition` (`shard`, `unique`, `none`, `shared`) controls how
-distributed workers split the rows.
+distributed workers split the rows. CSV and JSONL files are read row by
+row, and each process keeps only its own shard's rows, so a worker of an
+N-way fleet holds about 1/N of a partitioned file.
 
 <!-- fragment -->
 ```yaml
@@ -429,7 +431,11 @@ adapters:
     proxy: http://proxy.internal:3128
     defaultTimeout: 30s      # for steps without a timeout (default 60s)
     maxBody: 10485760        # bytes kept for captures (default 1 MiB)
-    maxConnsPerHost: 200
+    maxConnsPerHost: 200     # default: no cap
+    maxIdleConnsPerHost: 512 # default: the run's concurrency
+    transportShards: 8       # connection pools (default: grows with load)
+    connectionMode: shared   # or perUser: each user's own connections
+    localAddrs: [10.0.0.11, 10.0.0.12]   # source IPs to rotate over
     tls:
       caFile: certs/ca.pem   # relative to the scenario file
       certFile: certs/client.pem   # mutual TLS
@@ -442,7 +448,7 @@ adapters:
     defaultTimeout: 5s
     protoset: protos/api.binpb
     tls: {caFile: certs/ca.pem}   # or tls: true for system roots
-  grpcstream: {defaultTimeout: 30s, tls: true}
+  grpcstream: {connsPerTarget: 4, defaultTimeout: 30s, tls: true}
   websocket: {defaultTimeout: 30s, maxMessage: 4194304}
   kafka:
     brokers: [kafka-1:9093, kafka-2:9093]
@@ -456,6 +462,37 @@ to 64 MiB more is read and discarded so the connection is reused (a longer
 body closes it). A non-UTF-8 body is captured base64-encoded with
 `body_encoding: base64`. A `Host` header sets the request's Host (virtual
 hosts).
+
+HTTP connections:
+
+- **`transportShards`**: the HTTP adapter keeps several connection pools
+  and pins each journey (or each closed-loop user, for the run) to one, so
+  its connections are reused. Without the option, requests start on one
+  pool and spread over one more per 64 requests in flight, never
+  shrinking, up to the CPUs the process uses: a low-rate run reuses its
+  connections, and a busy one does not contend on one pool's lock. An
+  HTTP/2 target sees about one connection per pool in use. A number sets
+  that many pools from the start; with `maxConnsPerHost` and no
+  `transportShards` one pool is kept, so the cap is exact.
+- **`connectionMode: perUser`** gives every closed-loop user (and every
+  open-loop journey) connections of its own, like separate browsers. Use
+  it for HTTP/2 or gRPC-over-HTTP/2 targets behind a connection-level load
+  balancer, where multiplexing every user over a few connections pins the
+  load to a few backends. An open-loop journey's connections close when it
+  ends (expect a handshake per journey); a user's close when it ramps down
+  or finishes. `shared` is the default.
+- **`localAddrs`** lists source IP addresses (configured on the
+  generator's interfaces) that new connections rotate over, per address
+  family. One source IP has about 28,000 ephemeral ports per destination
+  with the default Linux range; more addresses hold more connections to
+  one target. An invalid address fails the run at start.
+- **`maxIdleConnsPerHost`** overrides how many idle connections each pool
+  keeps per host (by default, the run's concurrency).
+
+HTTP responses are kept for captures only on steps that need them (their
+own captures, or a later `bind:` can read them). gRPC streams spread a
+target's streams over `connsPerTarget` connections (1 to 1024, default 4;
+a journey's streams share one), like unary gRPC.
 
 ## Load models
 
@@ -472,6 +509,14 @@ hosts).
 Any open-loop workload takes `,weight=W` to scale its rate. Rates and
 weights must be greater than 0 (`ramp:0-50/s` is refused; use `stages:` with
 `startRate: 0/s` to ramp up from zero).
+
+In a distributed run each worker of a `poisson:` scenario draws its own
+seeded stream at the rate divided by the worker count, so a worker's cost
+grows with its own arrivals only. The arrival law is the same, but the
+per-arrival times differ from a standalone run with the same seed (and
+from earlier releases): compare such runs statistically, not arrival by
+arrival. `arrival_index` stays unique across the fleet but can have gaps.
+A standalone run is unchanged.
 
 Staged profile: ramp from 0 to 200/s over 2 minutes, hold for 10 minutes,
 ramp down over 1 minute.
@@ -497,11 +542,16 @@ the length of its stages, so give this plan `hardEnd: 13m` or more. When a
 scenario's stages or user ramp last longer than the run, `run`, `local`,
 `controller` and `provision` print a warning that names the scenario, and
 the arrivals designed after the end are counted as `arrivals.beyond_end` in
-the evidence and the summary. Setup hooks, data loading and adapter
-start-up come out of the run's time, so the count is taken from the
-schedule the profile really got. A
-short smoke run of a long profile still passes; to fail it in CI instead,
-add `--gate arrivals.beyond_end=lte:0`.
+the evidence and the summary. A short smoke run of a long profile still
+passes; to fail it in CI instead, add `--gate arrivals.beyond_end=lte:0`.
+
+A standalone run's clock starts after setup (setup hooks, data loading,
+secrets, adapter start-up), so a slow setup does not eat into `hardEnd`.
+Setup is still bounded by the run's length (hard end plus graceful stop),
+and `run.json` records how long it took as `setup_nano`. A run with an
+absolute `hardEnd`, and a fleet worker, keep the deadline they were given,
+so setup comes out of it. A run that offered no load at all is invalid
+(`no_load_offered`).
 
 Closed-loop users with a ramp: a fixed count started over a ramp-up, or a
 user target that follows stages. Users above a falling target finish their
@@ -549,9 +599,21 @@ missed-arrival or scheduler-lag gates.
 
 ### Concurrency
 
-Journeys run on an executor pool sized from the scenarios' `inFlight`
-ceilings (256 for a scenario without one, at most 4096). Override it with
-`run --executors N`.
+Open-loop journeys run on an elastic executor pool. It starts at the sum
+of the scenarios' `inFlight` ceilings (at most 256) and adds an executor
+whenever an arrival waits with none idle, up to the sum of the `inFlight`
+ceilings, plus, for a scenario without one, a limit from the memory limit
+(the Go memory limit / 64 KiB, between 1,024 and 100,000; 100,000 when no
+limit is known). Executors idle for 5 seconds are retired. `--executors N`
+on `run`, `worker` or `local` fixes the pool at N instead. Closed-loop
+users each run on their own goroutine and do not use the pool.
+
+How long a handed-over arrival waits for an executor is the
+`queue_wait_nano` series, and the `p99_queue_wait` gate (5 ms) makes a run
+invalid when it is too long: the target then saw less than the plan. With
+the elastic pool that happens only when the pool reached a scenario's
+`inFlight` (raise it to about rate x latency) or the generator is short of
+CPU (add workers).
 
 At `hardEnd` no new arrival or user iteration starts. Journeys in flight
 (and arrivals already handed to the executor queue) get a **graceful stop**,
@@ -559,7 +621,20 @@ At `hardEnd` no new arrival or user iteration starts. Journeys in flight
 per scenario with `gracefulStop: 10s` (the run uses the largest) or for the
 run with `run --graceful-stop 10s` (`0s` cancels at once). When it expires,
 journeys still running are counted as `interrupted` and queued arrivals that
-never started as missed (`missed_arrival.hard_end`). A distributed run
+never started as missed (`missed_arrival.hard_end`).
+
+A request still waiting for its answer when the graceful stop expires
+(sent before the hard end, unanswered through the whole graceful stop) is
+a failed request of error class `cut_off`: it counts in `ops.total`,
+`ops.failed`, the step's errors and `error_rate`, Prometheus, OTLP and
+`--out-requests`, and its latency is recorded as the time until the cut,
+a lower bound. So a target that hangs requests cannot pass with 0%
+errors. Every other request the end cuts (with no graceful stop, sent late
+in it, or when the run was stopped early by `abortOnFail`, an overload
+abort or a signal) is counted only in `ops.cut_off`, outside the request
+totals and latency, and shown in the summary as `cut off .. N in flight at
+the end, not counted as requests`. `--gate ops.failed.cut_off=lte:N`
+bounds the first kind. A distributed run
 (`controller`, `worker`, `local`) behaves the same: workers stop new arrivals
 at the fleet's hard end, journeys in flight get the plan's graceful stop, and
 the controller waits that long after the hard end before it expects uploads.
@@ -593,7 +668,8 @@ disjoint and cover the range.
 Prometheus metrics during the run: `typhon_requests_total` by scenario,
 step, status and error class, the `typhon_request_duration_seconds`
 histogram, journeys by outcome, VUs, in-flight ops, bytes sent and received,
-dropped arrivals and scheduler lag. `--metrics-linger 30s` keeps the endpoint
+dropped arrivals and scheduler lag. Each step's error series exist from the
+start at 0, so `rate()` and alerts see the first errors. `--metrics-linger 30s` keeps the endpoint
 up after the run so the last scrape sees final values (default 0 for `run`,
 15s for `worker`). `--prom-remote-write URL` pushes the same series every 5s
 and once at the end. Every run also writes `summary.json` into its evidence
@@ -608,11 +684,14 @@ structured JSON records ([logging.md](logging.md)).
 
 ### Arrival cap
 
-A run whose profile schedules more than 1,000,000 arrivals in all (or whose
-`--max-arrivals` is above 1,000,000) is refused before any load is sent, with
-the number it would schedule, unless you pass `--allow-high-load`. The cap
-guards against typos like `constant:50000/s`; closed-loop users do not count
-toward it. An explicit `--max-arrivals N` caps each scenario at N arrivals:
+A run whose profile schedules more than 100,000,000 arrivals in all (or
+whose `--max-arrivals` is above 100,000,000) is refused before any load is
+sent, with the number it would schedule, unless you pass
+`--allow-high-load`. The cap is a typo guard, not a size limit: a one-hour
+soak at 20,000/s (72,000,000 arrivals) runs without the flag, while an
+extra zero or two, as in `constant:5000000/s` for 30 seconds, is caught.
+In a fleet the cap counts the whole fleet's arrivals. Closed-loop users do
+not count toward it. An explicit `--max-arrivals N` caps each scenario at N arrivals:
 below what the profile schedules it is honoured, with a warning, and the
 arrivals it cuts are counted as `arrivals.truncated` in the evidence and the
 summary, so a short run never passes for a full one.
@@ -622,18 +701,59 @@ summary, so a short run never passes for a full one.
 | Code | Meaning |
 | --- | --- |
 | 0 | Valid run, every objective passed |
-| 1 | Valid run, an objective (threshold) failed or journeys failed |
-| 2 | Invalid run: the generator could not keep its promises (missed arrivals over 0.1%, p99 scheduler lag over 2 ms, more than 5% of journeys interrupted at the hard end, a worker lost, and so on) |
+| 1 | Valid run, an objective (threshold, enforced SLO) failed, or journeys that no SLO covers failed |
+| 2 | Invalid run: the generator could not keep its promises (missed arrivals over 0.1%, p99 scheduler lag over 2 ms, p99 executor queue wait over 5 ms, requests that failed for lack of open files or local ports, more than 5% of journeys interrupted at the hard end, no load offered, a worker lost, and so on) |
 | 3 | Tool or configuration error, or a setup or teardown hook failed |
+
+The default validity gates are:
+
+| Signal | Limit | Invalid when |
+| --- | --- | --- |
+| `missed_arrival_rate` | 0.1% (`--gate ci`: 1%) | arrivals due inside the window that never started |
+| `p99_scheduler_lag` | 2 ms (`--gate ci`: 10 ms) | the scheduler handed arrivals over late |
+| `p99_queue_wait` | 5 ms (`--gate ci`: 20 ms) | handed-over arrivals waited for a free executor |
+| `in_flight_ceiling_hit` | 0 | an arrival met a scenario's `inFlight` ceiling |
+| `adapter_backpressure_time_fraction` | 1% | the generator waited for sidecar adapter credits |
+| `interrupted_journey_rate` | 5% | journeys were cut off at the hard end with a request the target left unanswered |
+| `generator_resource_faults` | 0 | a request failed because this machine ran out of open files or local ports (error class `generator_fault`) |
+
+and, beyond the gates, `no_load_offered` (the plan meant to send load and
+nothing was scheduled or started; check that setup does not take the whole
+run) and, in a fleet, the worker records below. Those are not gates: a run
+that sent nothing cannot pass, so `--gate` cannot turn them off.
 
 Scheduler lag is measured from an arrival's intended time to when the
 scheduler hands it to the executor queue; the wait for a free executor is a
-separate series, `queue_wait_nano`. With fewer than 100 lag samples the
-p99 is just the largest one, so the lag gate then tolerates a single sample
-over the limit (two or more still fail); the reported value is always the
-true p99. `interrupted_journey_rate` (interrupted over started journeys,
-limit 5%) ignores a single interrupted journey, and makes a run against a
-target that never answers invalid instead of passing.
+separate series, `queue_wait_nano`. With fewer than 100 samples the p99 is
+just the largest one, so the lag and queue-wait gates then tolerate a
+single sample over the limit (two or more still fail); the reported value
+is always the true p99. `interrupted_journey_rate` ignores a single
+interrupted journey, and makes a run against a target that never answers
+invalid instead of passing. It is the larger of two rates: interrupted over
+started journeys for the whole run, and, with a graceful stop, journeys cut
+with a hanging request over those started in the last op timeout plus
+graceful stop, so a long run's early journeys do not dilute it.
+
+A failed request whose cause is the generator (`EMFILE`, `ENFILE`,
+`EADDRNOTAVAIL` or `EADDRINUSE` from Typhon's own dial, socket or file
+call) never counts against the target: the run is invalid instead. A
+target's error text that says "too many open files" is the target's
+failure.
+
+A latency objective (p50 to p999, min, max, mean) on a step whose every
+request failed fails, even when the failures were fast: it timed failures
+only, so the reason says a latency objective needs successful requests.
+With at least one success it reads every sample, failures included. The
+summary adds a `└ succeeded only` row with the successful requests'
+percentiles under a step with errors, and the HTML report has `p95 ok` and
+`p99 ok` columns. A `count` threshold counts every operation of the step,
+including failures that never got a latency sample.
+
+The JSON verdict that `run` and `report` print, and `summary.json`, carry
+`exit_code`, `invalid`, `objective_fail` (an objective failed) and
+`journey_fail` (journeys that no SLO covers failed a run whose objectives
+all passed). Read `exit_code` to gate CI. A run stopped by `abortOnFail` is
+an objective failure.
 
 The evidence directory holds the plan, counters, HDR histograms per metric,
 `validity.json`, `objectives.json` and `summary.json`. `typhon report
@@ -642,9 +762,20 @@ prints the readable summary again (on stderr), and `report <dir> --html
 out.html` writes a self-contained HTML report (charts over time, per-step
 latency table, status codes, thresholds; `--apdex-t` sets the APDEX
 threshold, default 500ms, and `--title` the page title). It works on a
-single-run directory and on a distributed run's `<evidence-dir>/<run>` (or
-its `merged/`) directory. See [reporting.md](reporting.md) for everything
-the report and `summary.json` hold.
+single-run directory and on a distributed run's
+`<evidence-dir>/<plan>-<time>-<suffix>` (or its `merged/`) directory. See
+[reporting.md](reporting.md) for everything the report and `summary.json`
+hold.
+
+Durations and rates are over the **send window**: from the start to the
+hard end (or to the natural finish when every user was done earlier). The
+graceful drain after it, while journeys in flight finish, is shown
+separately (`+ 2s drain` in the summary header, a "Drain" row in the
+report) and is not in any rate. `run.json` records `send_window_nano` and
+`drain_nano`, and `summary.json` `send_window_s` and `drain_s`;
+`duration_s` stays the whole collection window. Peak in flight and peak
+VUs are true high-water marks within each interval, not the readings at
+its end.
 
 While a run executes, stderr shows a progress line: elapsed / total,
 requests per second and p95 over the last window, errors so far, journeys
@@ -754,8 +885,11 @@ counts failed requests, including ones a step allowed with
 | Flag | Effect |
 | --- | --- |
 | `--duration 2m` | Override the plan's `hardEnd`. |
-| `--gate ci` | Loosen the timing gates for shared CI runners: p99 scheduler lag 10 ms, missed arrivals 1%. |
-| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`), or add one on a counter such as `arrivals.truncated`, `arrivals.beyond_end` or `vu_iterations_not_run`; the others keep their defaults. |
+| `--gate ci` | Loosen the timing gates for shared CI runners: p99 scheduler lag 10 ms, p99 queue wait 20 ms, missed arrivals 1%. |
+| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` and `p99_queue_wait` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`, `generator_resource_faults`), or add one on a counter such as `arrivals.truncated`, `arrivals.beyond_end`, `vu_iterations_not_run`, `ops.cut_off` or `ops.failed.cut_off`; the others keep their defaults. `no_load_offered` and the fleet records (`missing_worker_evidence`, `worker_failover`, `late_worker_start_seconds` and so on) are not gates and cannot be changed this way. |
+| `--executors N` | Fix the executor pool at N journeys instead of the elastic default. |
+| `--allow-high-load` | Run past the 100,000,000-arrival typo guard. |
+| `--allow-low-fd-limit` | Run even when the journeys that each hold a connection do not fit under the open-files limit (see [Running at enterprise scale](#running-at-enterprise-scale)). |
 | `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `typhon history list DIR` prints them. |
 | `--out DIR` | Evidence directory. A directory that is not empty is refused unless `--force`, so earlier evidence is never mixed in. |
 | `--http-debug[=N]` | Print the first N (default 10) HTTP exchanges to stderr, with secrets, credential headers, query parameters and JSON or form fields redacted and bodies cut at 2 KiB. |
@@ -814,7 +948,9 @@ every worker machine too.
 Remote machines need the same scenario and data files and the same
 Typhon build; the controller refuses a worker whose build or data
 digest differs from the rest of the fleet. A worker process that dies after
-the start leaves the others to finish, and the verdict is invalid (exit 2).
+the start leaves the others to finish, and the verdict is invalid (exit 2)
+unless `--max-lost-share` tolerates it (see [Lost workers, quorum and
+spares](#lost-workers-quorum-and-spares)).
 Local worker processes talk to the controller over loopback only. With
 `--remote` (or `--listen` on a non-loopback address) the controller is
 reachable from the network: pass `--tls-cert`/`--tls-key` (and
@@ -822,8 +958,18 @@ reachable from the network: pass `--tls-cert`/`--tls-key` (and
 warning. The printed join token expires after `--join-ttl` (24h). `local`
 also prints a viewer token to paste into the dashboard.
 
+Each run's evidence goes to a directory of its own under `--evidence-dir`
+(default `evidence`): `<plan>-<UTC time>-<suffix>/`, with the worker
+bundles under `workers/` and the merged evidence under `merged/`, for
+example `evidence/checkout-20261219T101500Z-3fa2c01b/merged`. The path is
+printed as `merged evidence: ...`. A second run of the same plan never
+touches the first one's, and nothing is ever removed, so prune old
+directories yourself. Merged `run.json` and `fleet.json` carry that id as
+`run_id` and the plan name as `run_name`; `--history` records the id.
+
 `local` takes `run`'s `--duration`, `--gate`, `--allow`, `--lab`, `--html`,
-`--apdex-t`, `--history`, `--executors`, `--allow-high-load`, `--out` (a copy of the
+`--apdex-t`, `--history`, `--executors`, `--allow-high-load`,
+`--allow-low-fd-limit`, `--out` (a copy of the
 merged evidence) and `--force`: as with `run`, a non-empty `--out` is
 refused before the run starts unless `--force` replaces an earlier run's
 evidence there; `--max-arrivals 0` schedules what the profile needs, as in
@@ -843,7 +989,7 @@ fleet verdict.
 ```bash
 export TYPHON_SECRET=$(openssl rand -hex 32)
 typhon controller checkout.yaml --workers 4 --auto \
-  --max-arrivals 200000 --allow-high-load \
+  --max-arrivals 200000 \
   --tls-cert server.crt --tls-key server.key
 # where the secret lives, mint one token per worker, so workers never hold it
 typhon token --role worker --subject worker-1 > worker-1.token
@@ -859,8 +1005,10 @@ stopped), so a command lost with the old connection still takes effect
 within a heartbeat.
 
 A worker's lease lasts `--lease-ttl` after its last heartbeat (default:
-three heartbeats, at least 5s); then its slot fails over and the verdict is
-invalid. `--workers` must be at least 1. Pausing skips arrivals (and
+three heartbeats, at least 5s, plus 1s per 100 workers past 100, at most
+15s, so 9s for 500 workers); then its slot fails over and the verdict is
+invalid unless `--max-lost-share` tolerates it. `--workers` must be at
+least 1. Pausing skips arrivals (and
 closed-loop users' iterations, counted as `vu_paused_nano`), so a run that was
 paused is invalid (`paused_arrival_rate`) unless the controller runs with
 `--allow-pause`. SIGINT/SIGTERM stops the load, merges the
@@ -868,13 +1016,38 @@ uploads and exits 2; interactive input that ends while the run is live
 aborts it. `--gate`, `--html`, `--apdex-t` and `--out` apply to the merged evidence;
 `--out` must be empty or new unless `--force` replaces an earlier run's
 evidence there, as in `run`, and is checked before the run starts. The
-auth secret must be at least 32 bytes. Controller state is in memory only:
-a controller restart loses the run (there is no persisted state or
-controller failover).
+auth secret must be at least 32 bytes. Controller state is in memory: a
+controller restart loses the run, except a strict execution started with
+`--resume` (see [strict executions](strict-execution.md#controller-restart---resume)).
+`controller --resume` without `--execution-id` is refused, because a
+legacy run keeps no journal of which worker holds which slot.
+
+After the hard end and the graceful stop the controller waits
+`--finish-grace` for the uploads (default 2 minutes plus 250 ms per
+worker; `local`: 1 minute plus 250 ms per worker), then finishes with what
+arrived and the verdict is invalid. It reads `--max-concurrent-uploads` at
+a time (default one per CPU, 4 to 16); the others queue and keep their
+place for up to 30 minutes while their workers keep their leases.
+Workers upload in 4 MiB chunks, each checked by SHA-256; the controller
+checks the worker's lease first and writes the chunks to disk as they
+arrive (a strict execution then reads the complete bundle back to check
+it). `--max-upload-mib` (256),
+`--max-bundle-mib` (1024, decompressed) and `--max-bundle-series` (4096)
+bound one worker's bundle. With `--shared-upload-dir DIR` on the
+controller and `worker --shared-upload-dir DIR` on workers that mount the
+same volume at the same path, a worker writes its bundle there and sends
+only a `file://` reference and its SHA-256; the controller reads nothing
+outside `DIR`.
 
 Heartbeats also measure each worker's clock against the controller's, NTP
 style. Workers shift the scheduled start and hard end onto their own clock,
-so shards line up even when host clocks disagree. The offsets show in the
+so shards line up even when host clocks disagree. The controller schedules
+the start 2 s after Start (500 ms for a single worker), and each worker
+runs its setup (hooks, data loading, adapter start-up) in that lead and
+then waits for the shared start. A worker whose setup runs past the start
+sends the arrivals already due at once, with their lag from the intended
+time counted in scheduler lag; one more than a second late skips them and
+the verdict reports `late_worker_start_seconds`. The offsets show in the
 dashboard, `/api/status`, `/metrics` and `merged/fleet.json`; pass
 `--max-clock-skew 20ms` to make the verdict invalid when a worker's offset
 is unmeasured or uncertain by more than that.
@@ -894,10 +1067,15 @@ an annotation capped at 256 KiB, so a larger scenario ConfigMap fails
 not pinned by digest. Warnings and the cleanup command go to stderr and into
 the manifest's comment header.
 
-A plan that schedules more than 1,000,000 arrivals in all needs
-`provision --max-arrivals N` (with `--allow-high-load` above 1,000,000) or
-`--allow-high-load`; without them `provision` warns, because every worker
-would refuse its shard.
+A plan that schedules more than 100,000,000 arrivals in all needs
+`provision --max-arrivals N` (with `--allow-high-load` above 100,000,000)
+or `--allow-high-load`; without them `provision` warns, because every
+worker would refuse its shard.
+
+`provision --min-workers K` and `--spare-workers k` render a quorum start
+and standby worker pods (see [Lost workers, quorum and
+spares](#lost-workers-quorum-and-spares)); with `--min-workers` the worker
+pods are sized for a K-way share. Neither works with `--strict`.
 
 Only the controller pod holds the secret. Worker pods hold a join token,
 which can do nothing but register workers of this one run; each pod
@@ -951,9 +1129,16 @@ Security defaults:
 - **Pods** run as the image's nonroot user under the "restricted" Pod
   Security Standard with a read-only root filesystem and no service-account
   token.
-- **Resources.** Every container has requests and limits. Workers get the
-  calibrated request and twice that as the limit; the controller's memory
-  grows with `--workers` (it merges every worker's evidence). Override with
+- **Resources.** Every container has requests and limits, sized from the
+  load. A worker asks for 250m CPU plus 2m per journey in flight or user
+  plus 1m per 5 arrivals/s of its share (closed-loop users with a think
+  time add their most iterations/s), and memory for its users, journeys,
+  arrival rate and interval histograms, up to 8 CPUs and 8Gi; its limit is
+  twice the request. The controller's memory grows with the worker count,
+  the series and the run length (it merges every worker's evidence), and
+  its CPU limit is 2 up to 50 workers, 4 up to 200, 8 beyond. Each Job's
+  deadline grows with the run, the worker count and the estimated merge
+  time. Override with
   `--worker-resources requests.cpu=2,limits.memory=4Gi` and
   `--controller-resources ...`.
 - **Placement and identity.** `--node-selector pool=load`, `--tolerations
@@ -1010,9 +1195,215 @@ buf curl --protocol grpc --header "Authorization: Bearer $TOKEN" \
   http://ctrl:9090/typhon.worker.v0.WorkerControl/Watch
 ```
 
+The dashboard shows the fleet's true p50, p95 and p99 over the last 10
+seconds, merged from latency histograms the workers send with their
+heartbeats (within 1.6% of the exact value), next to the worst worker's
+p95, and the same per step for the `--live-steps` steps with the most
+requests (default 10, at most 100, 0 turns it off). `/api/status` has them
+under `fleet` (`p50Nano`, `p95Nano`, `p99Nano`, `steps`), and `/metrics`
+as `typhon_controller_fleet_latency_seconds` and
+`typhon_controller_fleet_step_latency_seconds`. Workers of an older build
+send no histogram, and the fleet percentiles then show `-`. The status is
+at most 250 ms old. The verdict always uses the exact merged evidence.
+
 The controller Job exits with the fleet verdict code. A worker that dies
 mid-run is replaced, but the run is judged invalid (exit 2), because part of
-the load was not offered as planned.
+the load was not offered as planned, unless `--max-lost-share` tolerates
+it.
+
+### Lost workers, quorum and spares
+
+By default every lost worker makes a fleet invalid: a slot that failed
+over after the start (`worker_failover`) or never uploaded
+(`missing_worker_evidence`). Three options trade that for availability on
+large fleets, on `controller`, `local` and (the last two) `provision`:
+
+- **`--max-lost-share F`** (0 to below 1) tolerates lost workers while the
+  share of the plan's load they owned over the windows with no evidence,
+  `lost_load_share` (the worst scenario's), is at most F. A slot that
+  never uploaded lost its whole share; one that failed over lost it from
+  the start until its replacement took over. The verdict prints
+  `tolerated: lost_load_share observed=... limit=...`, and `fleet.json`
+  lists the lost windows under `lost`. Nothing measured is scaled up: the
+  counts are what the target received from the workers that reported. In
+  a strict execution the rest of the fleet then keeps running instead of
+  stopping.
+- **`--min-workers K`** starts a quorum: when `--register-timeout` passes
+  with at least K workers registered, the run starts with them and the
+  controller re-shards the whole plan over them (arrivals, users, data
+  rows), so the target still sees the full load from fewer generators.
+  The verdict records `workers_started` and `fleet.json` `quorum`. Size
+  each worker to carry the plan divided by K. Workers of an older build
+  are refused while a quorum start is possible. Not with `--execution-id`.
+- **Spare workers**: `worker --spare` keeps retrying registration until a
+  slot fails over, takes it over as soon as the lease lapses, and exits 0
+  when the run ends without it. `local --spare-workers k` and `provision
+  --spare-workers k` start k of them. A takeover is still a failover in the
+  verdict, so pair spares with `--max-lost-share`. Not with
+  `--execution-id`.
+
+Each worker is also judged on its own against the generator-health gates,
+so one saturated worker cannot hide in the merged numbers. A worker that
+fails one adds a validity record `worker:<id>:<signal>` (shown as
+"Worker <id>: <signal>") and the fleet is invalid. Any open-files or port
+fault (`generator_resource_faults`), `inFlight` ceiling hit or
+backpressure over its limit fails a worker. For `missed_arrival_rate`,
+`p99_scheduler_lag` and `p99_queue_wait` a worker fails only when its
+count over the limit is too large to be chance for a worker at the
+allowed share (a binomial test at 0.1% for the whole fleet), because one
+worker of a large fleet holds only a small sample. The merged gates are
+judged as well.
+
+A worker checks its share against its own open-files limit right after it
+registers, before the start, and leaves with the reason if its share does
+not fit (`worker --allow-low-fd-limit` runs anyway); `local` then stops
+before the start with exit 3.
+
+### Many runs on one controller: `controller serve`
+
+`typhon controller serve` hosts many runs, for many teams, behind one
+listener. Each run is an ordinary single-run controller with its own plan,
+run id, secret, tokens, evidence directory and fleet, driven as
+`controller --auto` drives one, with the same verdict.
+
+```bash
+export TYPHON_SECRET=$(openssl rand -hex 32)
+typhon controller serve --listen 0.0.0.0:9090 --tls-cert server.crt --tls-key server.key \
+  --evidence-dir /evidence --max-runs 16 --memory-budget-mib 8192
+# the admin token: an operator token signed with serve's secret
+export TYPHON_ADMIN_TOKEN=$(typhon token --role operator --subject admin)
+typhon controller submit checkout.yaml users.csv --controller ctrl:9090 --tls-ca ca.crt \
+  --workers 20 --team payments --wait
+```
+
+`submit` uploads the scenario and the files it reads (a data source's
+`location` must be a relative path among them: an absolute one, or one
+that leaves the uploaded files, is refused, and only regular files are
+read), and prints the run's
+`run_id`, `evidence_id`, `join_token`, `viewer_token` and
+`operator_token`. Start the workers with the join token
+(`typhon worker --token <join_token> ...`); a token of one run is refused
+on every other. `--wait` waits for the verdict and exits with its code.
+`typhon controller runs [run-id]` lists runs and `typhon controller cancel
+<run-id>` cancels one (the admin token, or the run's operator token). The
+run's dashboard is at `/runs/<run-id>/`.
+
+Admission is refused, never queued, past `--max-runs` (16) runs in
+progress, `--max-workers-per-run` (1000), or the budgets: each run
+reserves its upload buffers (`--max-concurrent-uploads`, default 2, times
+`--max-upload-mib`), 64 MiB for its merge and 256 KiB per worker from
+`--memory-budget-mib` (8192), and, with `--evidence-budget-mib`, workers
+times `--max-upload-mib` of evidence. Finished runs stay listed for
+`--retain-for` (24h), at most `--retain-finished` (100); their evidence
+stays on disk. `/metrics` has `typhon_serve_*` gauges and each listed run's
+controller gauges with a `run` label; because it names every team's runs
+it needs a bearer token, the admin token or `--metrics-token` (or
+`TYPHON_METRICS_TOKEN`) for a Prometheus scrape. A run's
+`/runs/<run-id>/metrics` and `/runs/<run-id>/api/status` need that run's
+viewer or operator token (or the admin token); an unknown run gets the
+same 401 as a bad token, so run ids cannot be probed. SIGTERM cancels the runs in progress
+(a started run is finished partially, invalid). `serve` does not resume
+runs after a restart.
+
+## Running at enterprise scale
+
+A wrong number is worse than a missing one, so Typhon reports its own
+limits as an invalid run (exit 2) rather than blaming the target. When a
+large run comes back INVALID, the reasons name the resource that ran out.
+The figures below were measured on a 4-vCPU VM with the target on the same
+machine, so they are on the cautious side; measure your own generator
+against `typhon mock-server` before a big test.
+
+### Sizing one generator
+
+- **CPU.** The open-loop scheduler sleeps precisely and spins for the last
+  few microseconds before each arrival, so above about 30,000 arrivals/s
+  per process it holds one core by itself. Plain HTTP costs about one more
+  core per 10,000 to 15,000 requests/s. Plan on cores = 1 + rate / 12,000
+  for plain HTTP, more with TLS, large bodies, captures or checks (2,000
+  users against a 100 ms endpoint sent about 18,000 requests/s with about
+  1.4 cores busy). When `p99_scheduler_lag` or `p99_queue_wait` trips at a
+  high rate, the generator is out of CPU: add processes or workers.
+- **Memory.** About 25 KiB per closed-loop user or journey in flight, plus
+  data rows and histograms (sparse: a series costs what its buckets hold).
+  In a container with a memory limit, Typhon sets the Go memory limit to
+  90% of it unless `GOMEMLIMIT` is set; on a VM or bare host, set
+  `GOMEMLIMIT` to about 90% of the memory you give the process. The
+  elastic executor pool also takes its ceiling from it (64 KiB per
+  journey). Unless `GOGC` is set or the memory limit is under 1 GiB, a
+  run also holds a 32 MiB heap reserve that is never written (no resident
+  memory), so the garbage collector does not run several times a second
+  on a small heap and add to scheduler lag; it counts against
+  `GOMEMLIMIT`.
+- **Open files.** One per connection: per closed-loop user and per journey
+  in flight (rate x latency for an open-loop scenario), plus about 80.
+  Every Typhon process raises its soft limit to the hard limit at start
+  (macOS: at most 24,576), so raise the hard limit (`ulimit -Hn`, systemd
+  `LimitNOFILE`, the container's `nofile`). A run whose users and
+  `inFlight` journeys that each hold a connection (WebSocket, HTTP/1.1,
+  `connectionMode: perUser`) cannot fit is refused before it starts
+  (exit 3) unless `--allow-low-fd-limit`; HTTP that may share HTTP/2
+  connections only gets a warning. A request that still hits the limit is a
+  `generator_resource_faults` failure and makes the run invalid. The run
+  holds back a few descriptors so it can always write its evidence.
+- **Local ports.** A source IP has about 28,000 ephemeral ports per
+  destination with the default Linux range. `run` warns when the run's
+  concurrency is past the range. Widen `net.ipv4.ip_local_port_range`, list
+  more source addresses in `adapters.http.localAddrs`, or add generators.
+- **Set `inFlight`** on open-loop scenarios to about rate x worst latency
+  with headroom: it bounds the executor pool and memory, and the preflight
+  can only count what it knows.
+
+Constant 20,000/s against a 100 ms endpoint on one 4-vCPU machine is
+INVALID (scheduler lag, queue wait and `generator_resource_faults` at
+20,000 open files), not FAIL: the result says the generator, not the
+target, ran out.
+
+### When to go distributed
+
+Go wider when one process needs more than its share of a machine: more
+cores than the rule above leaves, more connections than its open files or
+ports, or more users than its memory. On one large machine, `typhon local
+--processes N` first: each process gets its own connection pools and
+garbage collector. Past one machine, run a fleet (`typhon local --remote`,
+`typhon controller` with workers, or `typhon provision` on Kubernetes) and
+size each worker by the rules above for its share of the load. The fleet's
+verdict judges every worker on its own as well as the merged evidence, so
+one overloaded worker cannot hide.
+
+### Sizing the controller
+
+- **Memory.** About 512 MiB plus, per worker, 4 MiB, 4 KiB per series and
+  0.1 KiB per interval, plus room for the bundles it reads at once
+  (`--max-concurrent-uploads`, two bundles each). `typhon provision` sizes
+  the controller pod this way.
+- **CPU and time.** The merge costs about 35 microseconds per interval
+  histogram (workers x series x intervals) on one core and runs in
+  parallel over the controller's cores (about 13 microseconds on 4
+  cores): 500 workers x 46 series x 360 intervals is about 2 minutes on 4
+  cores. Give a large fleet's
+  controller 4 to 8 cores; `provision` does.
+- **Uploads.** `--finish-grace` and the lease TTL grow with the worker
+  count by default. For very large bundles, give the controller and the
+  workers a shared volume (`--shared-upload-dir`) so only references
+  travel.
+- **Disk.** Each run adds its worker bundles plus the merged evidence to
+  the evidence volume, and nothing is pruned.
+- **Losses.** On hundreds of workers, decide up front what a lost worker
+  means: `--max-lost-share` with a few `--spare-workers`, or
+  `--min-workers` to start without stragglers (see [Lost workers, quorum
+  and spares](#lost-workers-quorum-and-spares)).
+- **Live view.** `--live-steps` bounds how many steps the dashboard and
+  `/metrics` show per-step fleet percentiles for (default 10).
+
+### Many teams
+
+A platform team can run one `typhon controller serve` for everyone: each
+submitted run gets its own credentials, evidence directory and fleet, and
+admission is refused when `--max-runs`, `--max-workers-per-run`,
+`--memory-budget-mib` or `--evidence-budget-mib` would be exceeded, so one
+team's test cannot starve the controller for another's. See [Many runs on
+one controller](#many-runs-on-one-controller-controller-serve).
 
 ## Capacity search
 
@@ -1032,7 +1423,7 @@ about the target), 3 on a configuration error. `--allow`, `--lab`, `--gate`,
 
 | Command | What it does |
 | --- | --- |
-| `typhon compare BASE CANDIDATE` | Compares two evidence directories (latency percentiles per metric, error rate, throughput, objectives). Exit 1 on a regression beyond `--tolerance` (10% relative), `--error-tolerance` (one point) and `--min-delta` (1ms); 2 when either run is invalid. |
+| `typhon compare BASE CANDIDATE` | Compares two evidence directories (latency percentiles per metric, error rate run-wide and per step, throughput over each run's send window, objectives). Exit 1 on a regression: latency or throughput beyond `--tolerance` (10% relative) and `--min-delta` (1ms), or an error rate that rose by more than `--error-tolerance` (one point) or, once it rose by at least 0.1 point with 5 or more errors, more than `--error-relative-tolerance` (1: it doubled); 2 when either run is invalid. |
 | `typhon debug FILE` | Runs one journey on one executor and prints each step with its source location. Takes `run`'s flags. |
 | `typhon validate FILE` / `plan FILE` | Static checks only; `plan` also prints the digest and table sizes. |
 | `typhon compile FILE -o plan.pb` | Writes the compiled plan, which `run`, `validate`, `plan` and `capacity` accept. |

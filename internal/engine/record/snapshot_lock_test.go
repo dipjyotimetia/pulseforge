@@ -56,14 +56,14 @@ func TestSnapshotReusesResetHistograms(t *testing.T) {
 	if len(r.spare) != 1 {
 		t.Fatalf("spares %d, want 1", len(r.spare))
 	}
-	r.Observe("b", 7_000)
+	r.Observe("a", 7_000)
 	if len(r.spare) != 0 {
 		t.Fatal("spare histogram not reused")
 	}
-	if h := r.intervalHistograms["b"]; h.TotalCount() != 1 || h.Max() < 7_000 || h.Min() > 7_000 {
+	if h := r.intervalHistograms["a"]; h.TotalCount() != 1 || h.Max() < 7_000 || h.Min() > 7_000 {
 		t.Fatalf("reused histogram carries old data: count %d min %d", h.TotalCount(), h.Min())
 	}
-	if got := r.histograms["a"].TotalCount(); got != 1 {
+	if got := r.histograms["a"].TotalCount(); got != 2 {
 		t.Fatalf("run-total count %d", got)
 	}
 }

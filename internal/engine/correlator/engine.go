@@ -5,6 +5,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,20 +43,46 @@ type queuedPayload struct {
 // the process without bound.
 const DefaultMaxQueuedBytes = 256 << 20
 
+// engineShards is how many independently locked parts an Engine's keys are
+// spread over, so deliveries and waits for different keys do not queue on
+// one lock, and an expiry sweep holds one part at a time.
+const engineShards = 32
+
 // Engine is the process-wide FIFO mailbox from correlation keys to waiters.
+// Keys are spread over shards by hash; the counters and the queued-bytes
+// cap are process-wide atomics.
 type Engine struct {
+	shards [engineShards]engineShard
+
+	registered, delivered, matched, expired, rejected, dropped, stale atomic.Uint64
+
+	// queued is the bytes held in queues; limit caps it (0 is the default).
+	queued atomic.Int64
+	limit  atomic.Int64
+	// ttl bounds how long an unawaited delivery is kept (0 is the
+	// default).
+	ttl atomic.Int64
+	// lastSweep is when expired entries were last evicted (Unix nanos).
+	lastSweep atomic.Int64
+	now       func() time.Time
+}
+
+// engineShard is one lock's worth of keys.
+type engineShard struct {
 	mu      sync.Mutex
 	queues  map[string][]queuedPayload
 	waiters map[string][]chan []byte
-	stats   Counters
-	// queued is the bytes held in queues; limit caps it (0 is the default).
-	queued int64
-	limit  int64
-	// ttl bounds how long an unawaited delivery is kept (0 is the
-	// default); lastSweep is when expired entries were last evicted.
-	ttl       time.Duration
-	lastSweep time.Time
-	now       func() time.Time
+}
+
+func (e *Engine) shard(key string) *engineShard {
+	// FNV-1a, inline: a hash.Hash allocation per call would cost more
+	// than the lock it avoids.
+	h := uint32(2166136261)
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return &e.shards[h%engineShards]
 }
 
 // SetTTL sets how long a delivery nobody awaits stays queued. Zero or less
@@ -64,16 +91,14 @@ func (e *Engine) SetTTL(d time.Duration) {
 	if e == nil {
 		return
 	}
-	e.mu.Lock()
-	e.ttl = d
-	e.mu.Unlock()
+	e.ttl.Store(int64(d))
 }
 
-func (e *Engine) ttlLocked() time.Duration {
-	if e.ttl <= 0 {
-		return DefaultTTL
+func (e *Engine) ttlOf() time.Duration {
+	if d := time.Duration(e.ttl.Load()); d > 0 {
+		return d
 	}
-	return e.ttl
+	return DefaultTTL
 }
 
 func (e *Engine) clock() time.Time {
@@ -83,28 +108,36 @@ func (e *Engine) clock() time.Time {
 	return time.Now()
 }
 
-// sweepLocked evicts every expired queued payload. It runs at most every
-// quarter TTL, so its cost is spread thin over deliveries.
-func (e *Engine) sweepLocked(now time.Time) {
-	ttl := e.ttlLocked()
-	if !e.lastSweep.IsZero() && now.Sub(e.lastSweep) < ttl/4 {
+// sweep evicts every expired queued payload. It runs at most every quarter
+// TTL, so its cost is spread thin over deliveries, and it holds one shard's
+// lock at a time.
+func (e *Engine) sweep(now time.Time) {
+	last := e.lastSweep.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < e.ttlOf()/4 {
 		return
 	}
-	e.lastSweep = now
-	for key := range e.queues {
-		e.expireLocked(key, now)
+	if !e.lastSweep.CompareAndSwap(last, now.UnixNano()) {
+		return // another delivery is sweeping
+	}
+	for i := range e.shards {
+		sh := &e.shards[i]
+		sh.mu.Lock()
+		for key := range sh.queues {
+			e.expireLocked(sh, key, now)
+		}
+		sh.mu.Unlock()
 	}
 }
 
 // expireLocked drops key's queued payloads older than the TTL. Payloads are
 // queued in arrival order, so the expired ones are a prefix.
-func (e *Engine) expireLocked(key string, now time.Time) {
-	q := e.queues[key]
-	ttl := e.ttlLocked()
+func (e *Engine) expireLocked(sh *engineShard, key string, now time.Time) {
+	q := sh.queues[key]
+	ttl := e.ttlOf()
 	i := 0
 	for i < len(q) && now.Sub(q[i].at) > ttl {
-		e.queued -= cost(q[i].p)
-		e.stats.Stale++
+		e.queued.Add(-cost(q[i].p))
+		e.stale.Add(1)
 		q[i] = queuedPayload{}
 		i++
 	}
@@ -112,10 +145,10 @@ func (e *Engine) expireLocked(key string, now time.Time) {
 		return
 	}
 	if i == len(q) {
-		delete(e.queues, key)
+		delete(sh.queues, key)
 		return
 	}
-	e.queues[key] = q[i:]
+	sh.queues[key] = q[i:]
 }
 
 // cost is what one queued payload counts against the cap: its bytes plus a
@@ -129,17 +162,17 @@ func (e *Engine) SetMaxQueuedBytes(n int64) {
 	if e == nil {
 		return
 	}
-	e.mu.Lock()
-	e.limit = n
-	e.mu.Unlock()
+	e.limit.Store(n)
 }
 
 // New returns an empty engine.
 func New() *Engine {
-	return &Engine{
-		queues:  make(map[string][]queuedPayload),
-		waiters: make(map[string][]chan []byte),
+	e := &Engine{}
+	for i := range e.shards {
+		e.shards[i].queues = make(map[string][]queuedPayload)
+		e.shards[i].waiters = make(map[string][]chan []byte)
 	}
+	return e
 }
 
 // Register records that a session expects key.
@@ -148,13 +181,11 @@ func (e *Engine) Register(key string) {
 	if e == nil {
 		return
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if key == "" {
-		e.stats.Rejected++
+		e.rejected.Add(1)
 		return
 	}
-	e.stats.Registered++
+	e.registered.Add(1)
 }
 
 // Deliver queues a copy of payload. An empty key returns false and increments Rejected.
@@ -166,42 +197,51 @@ func (e *Engine) Deliver(key string, payload []byte) bool {
 	if e == nil {
 		return false
 	}
-	e.mu.Lock()
 	if key == "" {
-		e.stats.Rejected++
-		e.mu.Unlock()
+		e.rejected.Add(1)
 		return false
 	}
 	cp := clonePayload(payload)
-	e.stats.Delivered++
-	ws := e.waiters[key]
+	now := e.clock()
+	e.sweep(now)
+	sh := e.shard(key)
+	sh.mu.Lock()
+	ws := sh.waiters[key]
 	if len(ws) > 0 {
 		w := ws[0]
 		ws = ws[1:]
 		if len(ws) == 0 {
-			delete(e.waiters, key)
+			delete(sh.waiters, key)
 		} else {
-			e.waiters[key] = ws
+			sh.waiters[key] = ws
 		}
-		e.mu.Unlock()
+		e.delivered.Add(1)
+		sh.mu.Unlock()
 		w <- cp
 		return true
 	}
-	limit := e.limit
+	limit := e.limit.Load()
 	if limit <= 0 {
 		limit = DefaultMaxQueuedBytes
 	}
-	now := e.clock()
-	e.sweepLocked(now)
-	if e.queued+cost(cp) > limit {
-		e.stats.Delivered--
-		e.stats.Dropped++
-		e.mu.Unlock()
-		return false
+	// Reserve the bytes only if they fit. Adding first and rolling back
+	// let a large payload over the cap briefly push the total past it, so
+	// a concurrent small payload that did fit was dropped too.
+	c := cost(cp)
+	for {
+		cur := e.queued.Load()
+		if cur+c > limit {
+			sh.mu.Unlock()
+			e.dropped.Add(1)
+			return false
+		}
+		if e.queued.CompareAndSwap(cur, cur+c) {
+			break
+		}
 	}
-	e.queued += cost(cp)
-	e.queues[key] = append(e.queues[key], queuedPayload{p: cp, at: now})
-	e.mu.Unlock()
+	e.delivered.Add(1)
+	sh.queues[key] = append(sh.queues[key], queuedPayload{p: cp, at: now})
+	sh.mu.Unlock()
 	return true
 }
 
@@ -218,35 +258,36 @@ func (e *Engine) Await(ctx context.Context, key string, timeout time.Duration) (
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e.mu.Lock()
-	if p, ok := e.pop(key); ok {
-		e.stats.Matched++
-		e.mu.Unlock()
+	sh := e.shard(key)
+	sh.mu.Lock()
+	if p, ok := e.pop(sh, key); ok {
+		sh.mu.Unlock()
+		e.matched.Add(1)
 		return p, nil
 	}
 	if err := ctx.Err(); err != nil {
-		e.mu.Unlock()
+		sh.mu.Unlock()
 		return nil, err
 	}
 	if timeout <= 0 {
-		e.stats.Expired++
-		e.mu.Unlock()
+		sh.mu.Unlock()
+		e.expired.Add(1)
 		return nil, ErrTimeout
 	}
 	ch := make(chan []byte, 1)
-	e.waiters[key] = append(e.waiters[key], ch)
-	e.mu.Unlock()
+	sh.waiters[key] = append(sh.waiters[key], ch)
+	sh.mu.Unlock()
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case p := <-ch:
-		e.addMatched()
+		e.matched.Add(1)
 		return p, nil
 	case <-timer.C:
-		return e.finishWait(key, ch, true, ctx)
+		return e.finishWait(sh, key, ch, true, ctx)
 	case <-ctx.Done():
-		return e.finishWait(key, ch, false, ctx)
+		return e.finishWait(sh, key, ch, false, ctx)
 	}
 }
 
@@ -255,9 +296,15 @@ func (e *Engine) Stats() Counters {
 	if e == nil {
 		return Counters{}
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.stats
+	return Counters{
+		Registered: e.registered.Load(),
+		Delivered:  e.delivered.Load(),
+		Matched:    e.matched.Load(),
+		Expired:    e.expired.Load(),
+		Rejected:   e.rejected.Load(),
+		Dropped:    e.dropped.Load(),
+		Stale:      e.stale.Load(),
+	}
 }
 
 // Shard returns a stable partition in [0, n). n <= 1 returns 0.
@@ -274,72 +321,60 @@ func Shard(key string, n int) int {
 // finishWait drops ch from the waiter list, then takes a payload already
 // written to ch. When Deliver has claimed ch, the receive waits for that send.
 // claimedTimeout counts Expired only when the timer won and nothing was handed out.
-func (e *Engine) finishWait(key string, ch chan []byte, claimedTimeout bool, ctx context.Context) ([]byte, error) {
-	if !e.removeWaiter(key, ch) {
+func (e *Engine) finishWait(sh *engineShard, key string, ch chan []byte, claimedTimeout bool, ctx context.Context) ([]byte, error) {
+	if !removeWaiter(sh, key, ch) {
 		p := <-ch
-		e.addMatched()
+		e.matched.Add(1)
 		return p, nil
 	}
 	select {
 	case p := <-ch:
-		e.addMatched()
+		e.matched.Add(1)
 		return p, nil
 	default:
 		if claimedTimeout {
-			e.addExpired()
+			e.expired.Add(1)
 			return nil, ErrTimeout
 		}
 		return nil, ctx.Err()
 	}
 }
 
-func (e *Engine) pop(key string) ([]byte, bool) {
-	e.expireLocked(key, e.clock())
-	q := e.queues[key]
+func (e *Engine) pop(sh *engineShard, key string) ([]byte, bool) {
+	e.expireLocked(sh, key, e.clock())
+	q := sh.queues[key]
 	if len(q) == 0 {
 		return nil, false
 	}
 	p := q[0].p
 	q[0] = queuedPayload{}
-	e.queued -= cost(p)
+	e.queued.Add(-cost(p))
 	if len(q) == 1 {
-		delete(e.queues, key)
+		delete(sh.queues, key)
 	} else {
-		e.queues[key] = q[1:]
+		sh.queues[key] = q[1:]
 	}
 	return p, true
 }
 
 // removeWaiter reports whether ch was still registered. False means Deliver
 // already claimed ch and a send is in flight or complete.
-func (e *Engine) removeWaiter(key string, ch chan []byte) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	ws := e.waiters[key]
+func removeWaiter(sh *engineShard, key string, ch chan []byte) bool {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	ws := sh.waiters[key]
 	for i, w := range ws {
 		if w == ch {
 			ws = append(ws[:i], ws[i+1:]...)
 			if len(ws) == 0 {
-				delete(e.waiters, key)
+				delete(sh.waiters, key)
 			} else {
-				e.waiters[key] = ws
+				sh.waiters[key] = ws
 			}
 			return true
 		}
 	}
 	return false
-}
-
-func (e *Engine) addMatched() {
-	e.mu.Lock()
-	e.stats.Matched++
-	e.mu.Unlock()
-}
-
-func (e *Engine) addExpired() {
-	e.mu.Lock()
-	e.stats.Expired++
-	e.mu.Unlock()
 }
 
 func clonePayload(payload []byte) []byte {

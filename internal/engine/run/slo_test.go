@@ -2,8 +2,10 @@ package run
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -102,14 +104,72 @@ func TestSLOErrorBudgetToleratesFailures(t *testing.T) {
 	}
 	if sum := run(src); sum.ExitCode != 1 || sum.Failed == 0 {
 		t.Fatalf("no SLO: exit %d failed %d, want 1 with failures", sum.ExitCode, sum.Failed)
+	} else {
+		assertExitAgrees(t, sum, 1)
+		// Only journeys failed: the verdict says so, not objective_fail.
+		rep, err := summary.LoadVerdict(sum.BundleDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.ObjectiveFail || !rep.JourneyFail || sum.Report.ObjectiveFail || !sum.Report.JourneyFail {
+			t.Fatalf("journeys only: report objective_fail %v journey_fail %v, run %v %v", rep.ObjectiveFail, rep.JourneyFail, sum.Report.ObjectiveFail, sum.Report.JourneyFail)
+		}
 	}
 	sum := run(src + "slos:\n  - {name: pay-ok, scenario: shop, step: pay, sli: availability, objective: 80%}\n")
 	if sum.Failed == 0 || sum.ExitCode != 0 {
 		t.Fatalf("within budget: exit %d failed %d, want 0 with failures (the SLO judges them)", sum.ExitCode, sum.Failed)
 	}
+	assertExitAgrees(t, sum, 0)
 	sum = run(src + "slos:\n  - {name: pay-ok, scenario: shop, step: pay, sli: availability, objective: 99%}\n")
 	if sum.ExitCode != 1 {
 		t.Fatalf("budget overspent: exit %d, want 1", sum.ExitCode)
+	}
+	assertExitAgrees(t, sum, 1)
+}
+
+// assertExitAgrees checks that the run, run.json, summary.json and the
+// verdict `typhon report` recomputes from the bundle give one exit code.
+// summary.json used to fail a run whose journey failures an SLO had
+// tolerated, because it forced exit 1 whenever journeys failed.
+func assertExitAgrees(t *testing.T, sum Summary, want int) {
+	t.Helper()
+	if sum.ExitCode != want {
+		t.Fatalf("run exit %d, want %d", sum.ExitCode, want)
+	}
+	raw, err := os.ReadFile(filepath.Join(sum.BundleDir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		ExitCode int `json:"exit_code"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		t.Fatal(err)
+	}
+	s, err := summary.Read(filepath.Join(sum.BundleDir, summary.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := summary.FromEvidenceDir(sum.BundleDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := summary.LoadVerdict(sum.BundleDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := LoadBundle(sum.BundleDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{"run.json": info.ExitCode, "summary.json": s.ExitCode, "summary rebuilt": rebuilt.ExitCode, "report verdict": rep.ExitCode, "LoadBundle": bundle.Report.ExitCode}
+	for where, code := range got {
+		if code != want {
+			t.Errorf("%s exit %d, want %d (all: %v)", where, code, want, got)
+		}
+	}
+	if s.Verdict != summary.VerdictWord(want) {
+		t.Errorf("summary.json verdict %q, want %q", s.Verdict, summary.VerdictWord(want))
 	}
 }
 
@@ -121,5 +181,6 @@ func TestSLOErrorBudgetToleratesFailures(t *testing.T) {
 func sloTestGates() map[string]verdict.Gate {
 	g := verdict.DefaultGates()
 	delete(g, "p99_scheduler_lag")
+	delete(g, "p99_queue_wait")
 	return g
 }

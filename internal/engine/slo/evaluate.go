@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
@@ -158,7 +159,7 @@ func evaluate(spec Spec, series string, objective float64, totals Source, interv
 	widths := make([]time.Duration, 0, len(intervals))
 	var cum uint64
 	for i, iv := range intervals {
-		g, v := Count(spec, series, Source{Counters: iv.Counters, Histograms: iv.Histograms})
+		g, v := Count(spec, series, intervalSource(spec, series, iv))
 		bad[i], valid[i] = v-g, v
 		widths = append(widths, iv.End.Sub(iv.Start))
 		off := iv.End.Sub(start).Seconds()
@@ -220,3 +221,33 @@ func burn(bad, valid uint64, budget float64) float64 {
 func round3(f float64) float64 { return math.Round(f*1000) / 1000 }
 
 func round6(f float64) float64 { return math.Round(f*1e6) / 1e6 }
+
+// intervalSource is one interval as a Source. Count reads a histogram only
+// for a latency SLI whose evidence predates the slo_good counter, so only
+// then is the interval's sparse histogram of series made dense.
+func intervalSource(spec Spec, series string, iv iev.Interval) Source {
+	src := Source{Counters: iv.Counters}
+	if spec.SLI != Latency {
+		return src
+	}
+	if _, ok := iv.Counters[GoodKey(series, spec.Threshold)]; ok {
+		return src
+	}
+	if p := iv.Histograms[series]; p != nil {
+		src.Histograms = map[string]*hdr.Histogram{series: iev.Dense(p)}
+	}
+	return src
+}
+
+// IntervalSeries is the histogram series Evaluate may read from intervals:
+// the series of the SLOs among records. Readers of an evidence directory
+// pass it to evidence.ReadIntervals so they decode nothing else.
+func IntervalSeries(records []evidencev0.ObjectiveRecord) func(string) bool {
+	keys := map[string]bool{}
+	for i := range records {
+		if _, ok := Parse(records[i].GetStatistic()); ok {
+			keys[records[i].GetMetricKey()] = true
+		}
+	}
+	return func(k string) bool { return keys[k] }
+}

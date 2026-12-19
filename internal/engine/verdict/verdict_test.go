@@ -217,12 +217,12 @@ func TestLagGateOnFewSamples(t *testing.T) {
 }
 
 func TestKnownSignal(t *testing.T) {
-	for _, s := range []string{"p99_scheduler_lag", "missed_arrival_rate", "in_flight_ceiling_hit", "ops.failed.timeout", "missed_arrival.drop_policy"} {
+	for _, s := range []string{"p99_scheduler_lag", "missed_arrival_rate", "in_flight_ceiling_hit", "ops.failed.timeout", "missed_arrival.drop_policy", "generator_resource_faults", "ops.cut_off", "ops.failed.cut_off"} {
 		if !KnownSignal(s) {
 			t.Errorf("%s unknown", s)
 		}
 	}
-	for _, s := range []string{"p99_schedulr_lag", "ops.failed.", "nope"} {
+	for _, s := range []string{"p99_schedulr_lag", "ops.failed.", "nope", "no_load_offered"} {
 		if KnownSignal(s) {
 			t.Errorf("%s accepted", s)
 		}

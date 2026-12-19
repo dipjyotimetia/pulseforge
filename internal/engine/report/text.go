@@ -60,7 +60,11 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		workers = plural(len(ev.Workers), "worker", "workers")
 	}
 	p.line("")
-	p.line("  " + p.bold("Typhon") + p.dim(" · "+name+" · "+fmtDur(ev.Duration())+" · "+workers))
+	dur := fmtDur(ev.RateWindow())
+	if ev.Drain >= 100*time.Millisecond {
+		dur += " + " + fmtDur(ev.Drain) + " drain"
+	}
+	p.line("  " + p.bold("Typhon") + p.dim(" · "+name+" · "+dur+" · "+workers))
 	p.line("")
 
 	// Verdict and reasons.
@@ -131,7 +135,7 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 	// Traffic.
 	p.section("TRAFFIC")
 	total, failed := c["ops.total"], c["ops.failed"]
-	secs := ev.Duration().Seconds()
+	secs := ev.RateWindow().Seconds()
 	var kv [][]string
 	req := []string{"requests", fmtCount(total), rateOrDash(float64(total), secs) + " mean"}
 	if pk := peak(tl.rate("ops.total")); !math.IsNaN(pk) {
@@ -151,6 +155,11 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		errLine[2] = p.red(errLine[2])
 	}
 	kv = append(kv, errLine)
+	if n := c["ops.cut_off"]; n > 0 {
+		// Requests in flight when the run ended (no graceful stop, sent
+		// late in it, or the run stopped early): not counted above.
+		kv = append(kv, []string{"cut off", fmtCount(n), "in flight at the end, not counted as requests"})
+	}
 	if codes := sortedByCount(prefixed(c, "ops.status.")); len(codes) > 0 {
 		var parts []string
 		for _, k := range codes {
@@ -178,9 +187,9 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 			kv = append(kv, []string{"  " + n, "received " + fmtBytes(float64(b[1])), "sent " + fmtBytes(float64(b[0]))})
 		}
 	}
-	if pk := peak(tl.gauge("in_flight")); !math.IsNaN(pk) {
+	if pk := peak(tl.peakGauge("in_flight")); !math.IsNaN(pk) {
 		line := []string{"concurrency", "peak in flight " + fmtNum(pk)}
-		if v := peak(tl.gauge("vus")); !math.IsNaN(v) && v > 0 {
+		if v := peak(tl.peakGauge("vus")); !math.IsNaN(v) && v > 0 {
 			line = append(line, "peak VUs "+fmtNum(v))
 		}
 		kv = append(kv, line)
@@ -219,7 +228,24 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 				rows = append(rows, []string{p.dim(fmt.Sprintf("… %d more steps in the HTML report", len(steps)-i))})
 				break
 			}
+			if s.count == 0 && s.h == nil {
+				// A step of the plan that never ran: shown, not left out.
+				rows = append(rows, []string{s.label() + p.dim(" · no requests"), "0", "—", "—", "—", "—", "—", "—", "—", "—"})
+				continue
+			}
 			rows = append(rows, lat(s.label(), s.h, s.count, s.errs))
+			// A step with errors also shows its successful requests'
+			// latency: failures (a refused connection, a timeout) sit in
+			// the same series and can pull its percentiles either way.
+			if s.errs > 0 && s.count > 0 {
+				if s.ok != nil && s.ok.TotalCount() > 0 {
+					r := lat(p.dim("  └ succeeded only"), s.ok, uint64(s.ok.TotalCount()), 0)
+					r[2] = p.dim(r[2])
+					rows = append(rows, r)
+				} else {
+					rows = append(rows, []string{p.red("  └ succeeded only: none"), "0", "—", "—", "—", "—", "—", "—", "—", "—"})
+				}
+			}
 		}
 		p.table(rows, []bool{false, true, true, true, true, true, true, true, true, true}, 4)
 	}
@@ -332,7 +358,13 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		gen = append(gen, line)
 	}
 	if h := ev.Histograms[queueWait]; h != nil && h.TotalCount() > 0 {
-		gen = append(gen, []string{"queue wait", "p99 " + pctl(h, 99), "max " + fmtMs(float64(h.Max()))})
+		line := []string{"queue wait", "p99 " + pctl(h, 99), "max " + fmtMs(float64(h.Max()))}
+		for i := range ev.Report.Validity {
+			if r := &ev.Report.Validity[i]; r.GetSignal() == "p99_queue_wait" {
+				line = append(line, "gate "+fmtMs(r.GetLimit())+" "+p.check(r.GetPassed()))
+			}
+		}
+		gen = append(gen, line)
 	}
 	if len(gen) > 0 {
 		p.section("GENERATOR  " + p.dim("latency counts from each request's intended send time"))

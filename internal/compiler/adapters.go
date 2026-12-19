@@ -15,12 +15,16 @@ import (
 // adapter's Prepare config keys, per adapter. "tls" is handled apart.
 var adapterOptionKeys = map[string]map[string]optionSpec{
 	"http": {
-		"http2":           {key: "http2", kind: optBool},
-		"proxy":           {key: "proxy", kind: optString},
-		"defaultTimeout":  {key: "default_timeout", kind: optDuration},
-		"maxBody":         {key: "max_body", kind: optInt},
-		"maxConnsPerHost": {key: "max_conns_per_host", kind: optInt},
-		"idempotencyKey":  {key: "idempotency_key", kind: optBool},
+		"http2":               {key: "http2", kind: optBool},
+		"proxy":               {key: "proxy", kind: optString},
+		"defaultTimeout":      {key: "default_timeout", kind: optDuration},
+		"maxBody":             {key: "max_body", kind: optInt},
+		"maxConnsPerHost":     {key: "max_conns_per_host", kind: optInt},
+		"maxIdleConnsPerHost": {key: "max_idle_per_host", kind: optInt},
+		"transportShards":     {key: "transport_shards", kind: optInt},
+		"connectionMode":      {key: "connection_mode", kind: optString, values: map[string]string{"shared": "shared", "perUser": "per_user"}},
+		"localAddrs":          {key: "local_addrs", kind: optList},
+		"idempotencyKey":      {key: "idempotency_key", kind: optBool},
 	},
 	"grpc": {
 		"connsPerTarget": {key: "conns_per_target", kind: optInt},
@@ -29,6 +33,7 @@ var adapterOptionKeys = map[string]map[string]optionSpec{
 		"reflection":     {key: "reflection", kind: optBool},
 	},
 	"grpcstream": {
+		"connsPerTarget": {key: "conns_per_target", kind: optInt},
 		"defaultTimeout": {key: "default_timeout", kind: optDuration},
 	},
 	"websocket": {
@@ -54,6 +59,9 @@ const (
 type optionSpec struct {
 	key  string
 	kind optKind
+	// values, when set, are a string option's allowed YAML values and
+	// the config value each stands for.
+	values map[string]string
 }
 
 var tlsOptionKeys = map[string]optionSpec{
@@ -135,9 +143,20 @@ func (b *builder) buildAdapters(doc *yNode) {
 					b.diagf(v, "PF009", field+"."+k, "unknown option %q for adapter %s", k, name)
 					continue
 				}
-				if s, ok := b.optionValue(v, spec.kind, field+"."+k); ok {
-					opts[spec.key] = s
+				s, ok := b.optionValue(v, spec.kind, field+"."+k)
+				if !ok {
+					continue
 				}
+				if spec.values != nil {
+					mapped, known := spec.values[s]
+					if !known {
+						allowed := slices.Sorted(maps.Keys(spec.values))
+						b.diagf(v, "PF009", field+"."+k, "%s must be one of %s", field+"."+k, strings.Join(allowed, ", "))
+						continue
+					}
+					s = mapped
+				}
+				opts[spec.key] = s
 			}
 		}
 		b.setAdapterOptions(name, opts)

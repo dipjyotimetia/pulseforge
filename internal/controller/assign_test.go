@@ -204,7 +204,7 @@ func TestRegisterBindsClosedLoopShare(t *testing.T) {
 					t.Fatal(err)
 				}
 				got := proto.CloneOf(reg.GetBinding())
-				got.RunId, got.PlanContentDigest, got.HeartbeatIntervalNano, got.MaxUploadBytes = "", nil, 0, 0
+				got.RunId, got.PlanContentDigest, got.HeartbeatIntervalNano, got.MaxUploadBytes, got.UploadStream, got.LiveStepLimit = "", nil, 0, 0, false, 0
 				if !proto.Equal(got, want) {
 					t.Fatalf("worker %s binding %v, want %v", sub, got, want)
 				}

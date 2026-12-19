@@ -46,14 +46,14 @@ func (h *provisionHardening) register(cmd *cobra.Command) {
 	f.StringArrayVar(&h.tolerations, "tolerations", nil, "toleration for every pod, key[=value][:Effect] (repeatable)")
 	f.StringVar(&h.priorityClass, "priority-class", "", "priorityClassName for every pod")
 	f.StringVar(&h.serviceAccount, "service-account", "", "service account for worker pods (IRSA, GKE or Azure Workload Identity)")
-	f.StringVar(&h.workerResources, "worker-resources", "", "override worker resources: requests.cpu=,requests.memory=,limits.cpu=,limits.memory=")
-	f.StringVar(&h.ctrlResources, "controller-resources", "", "override controller resources (same keys as --worker-resources)")
+	f.StringVar(&h.workerResources, "worker-resources", "", "override worker resources: requests.cpu=,requests.memory=,limits.cpu=,limits.memory= (default: sized from each worker's share of in-flight journeys and users, arrival rate and the run's interval histograms, up to 8 CPUs and 8Gi)")
+	f.StringVar(&h.ctrlResources, "controller-resources", "", "override controller resources (same keys as --worker-resources; default: sized from the worker count, series and run length, CPU limit 2 up to 50 workers, 4 up to 200, 8 beyond)")
 	f.DurationVar(&h.linger, "linger", 10*time.Minute, "keep the controller pod up this long after the verdict so its evidence can be copied (0 exits at once)")
 	f.StringVar(&h.evidenceSize, "evidence-size", "", "render a per-run PersistentVolumeClaim of this size (e.g. 1Gi) for controller evidence")
 	f.StringArrayVar(&h.correlatorAllowNS, "correlator-allow-namespace", nil, "namespace that may also reach the correlator, e.g. the system under test (repeatable)")
 	f.StringVar(&h.podLogFormat, "pod-log-format", "json", "--log-format for the controller and worker pods: json (one JSON record per stderr line) or text")
 	f.Uint64Var(&h.maxArrivals, "max-arrivals", 0, "controller --max-arrivals: cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
-	f.BoolVar(&h.allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals in all (or --max-arrivals above it): rendered onto the controller and the workers")
+	f.BoolVar(&h.allowHigh, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals in all (or --max-arrivals above it): rendered onto the controller and the workers")
 }
 
 func (h *provisionHardening) apply(in *provisioner.RenderInput) error {

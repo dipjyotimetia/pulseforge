@@ -12,6 +12,7 @@ import (
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/report/humanize"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // Severity orders reasons: invalid first, then errors, failures, warnings.
@@ -93,8 +94,8 @@ func Compute(in Input) []Reason {
 		out = append(out, Reason{
 			Kind: KindValidity, Severity: Invalid, Subject: v.GetSignal(),
 			Observed: &obs, Limit: &lim, Comparison: v.GetComparison(),
-			Message: fmt.Sprintf("%s was %s, limit %s %s: the generator did not deliver the load it promised.",
-				humanize.SignalLabel(v.GetSignal()), humanize.FormatUnit(u, obs), humanize.CmpSymbol(v.GetComparison()), humanize.FormatUnit(u, lim)),
+			Message: fmt.Sprintf("%s was %s, limit %s %s: %s%s",
+				humanize.SignalLabel(v.GetSignal()), humanize.FormatUnit(u, obs), humanize.CmpSymbol(v.GetComparison()), humanize.FormatUnit(u, lim), signalMeaning(v.GetSignal()), SignalHint(v.GetSignal())),
 		})
 	}
 	for _, id := range in.MissingWorkers {
@@ -120,11 +121,15 @@ func Compute(in Input) []Reason {
 		if obs == 0 && u == humanize.UnitNanos && o.GetMetricKey() != "" {
 			obsText = "no samples"
 		}
+		suffix := "."
+		if verdict.NoSuccesses(o.GetStatistic(), o.GetMetricKey(), in.Counters) && compareOK(o.GetComparison(), obs, lim) {
+			suffix = ", but every request failed, so it timed failures only: a latency objective needs successful requests."
+		}
 		out = append(out, Reason{
 			Kind: KindObjective, Severity: Fail, Subject: o.GetMetricKey(), Statistic: o.GetStatistic(),
 			Observed: &obs, Limit: &lim, Comparison: o.GetComparison(),
-			Message: fmt.Sprintf("%s %s was %s, limit %s %s.", name, humanize.StatLabel(o.GetStatistic()), obsText,
-				humanize.CmpSymbol(o.GetComparison()), humanize.FormatUnit(u, lim)),
+			Message: fmt.Sprintf("%s %s was %s, limit %s %s%s", name, humanize.StatLabel(o.GetStatistic()), obsText,
+				humanize.CmpSymbol(o.GetComparison()), humanize.FormatUnit(u, lim), suffix),
 		})
 	}
 	j := journeyTotals(in)
@@ -152,7 +157,7 @@ func Compute(in Input) []Reason {
 	}
 	if j.interrupted > 0 {
 		out = append(out, Reason{Kind: KindInterrupted, Severity: Warn, Count: j.interrupted,
-			Message: humanize.Plural(j.interrupted, "journey was", "journeys were") + " cut off at the hard end (not counted as failures)."})
+			Message: interruptedMessage(j.interrupted, in)})
 	}
 	if in.Failovers > 0 {
 		out = append(out, Reason{Kind: KindFailover, Severity: Warn, Count: uint64(in.Failovers),
@@ -164,6 +169,76 @@ func Compute(in Input) []Reason {
 			Message: fmt.Sprintf("The run exited %d, but the evidence records no failed objective, validity signal or journey.", in.ExitCode)})
 	}
 	return out
+}
+
+// signalMeaning is what a failed validity signal says about the run.
+func signalMeaning(signal string) string {
+	if signal == "interrupted_journey_rate" {
+		return "the target left requests unanswered until the run ended, so how they would have ended is unknown."
+	}
+	return "the generator did not deliver the load it promised."
+}
+
+// stopSignals are the validity records of a run stopped before its hard
+// end: whatever it cut off, it cut early.
+var stopSignals = []string{"threshold_abort", "overload_abort", "run_interrupted"}
+
+// interruptedMessage explains journeys the run's end cut off: when (at the
+// hard end, or when the run was stopped early) and what became of the
+// requests they had in flight.
+func interruptedMessage(n uint64, in Input) string {
+	when := "at the hard end"
+	for i := range in.Validity {
+		if slices.Contains(stopSignals, in.Validity[i].GetSignal()) {
+			when = "when the run was stopped early"
+			break
+		}
+	}
+	msg := humanize.Plural(n, "journey was", "journeys were") + " cut off " + when + " (not counted as failed journeys"
+	if k := in.Counters["ops.failed.cut_off"]; k > 0 {
+		msg += "; " + humanize.Plural(k, "request", "requests") + " left unanswered through the graceful stop count as cut_off errors"
+	}
+	if k := in.Counters["ops.cut_off"]; k > 0 {
+		msg += "; " + humanize.Plural(k, "request", "requests") + " still in flight at the end are reported apart, not counted as requests"
+	}
+	return msg + ")."
+}
+
+// compareOK reports whether observed meets limit under cmp.
+func compareOK(cmp string, observed, limit float64) bool {
+	switch cmp {
+	case "lte":
+		return observed <= limit
+	case "lt":
+		return observed < limit
+	case "gte":
+		return observed >= limit
+	case "gt":
+		return observed > limit
+	}
+	return false
+}
+
+// signalHints say what to change when a validity signal fails, for the
+// signals whose fix is not obvious from their name.
+var signalHints = map[string]string{
+	"p99_queue_wait": "Arrivals queued for a free executor, so the target saw less than the planned rate. " +
+		"The pool reached its limit or the generator is short of CPU: raise --executors (or drop it for the elastic pool), " +
+		"set the scenario's inFlight to the concurrency the rate needs (rate x latency), or spread the load over more workers, and run again.",
+	"no_load_offered": "The plan intended load but no arrival or iteration was offered before the hard end. " +
+		"Check that setup (hooks, data loading) does not take the whole run, or lengthen hardEnd.",
+	"p99_scheduler_lag": "The scheduler's own thread ran late; give the generator more CPU or spread the load over more workers.",
+	"generator_resource_faults": "Requests failed because this machine ran out of open files or local ports, not because the target failed. " +
+		"Raise the open-files limit (ulimit -n), widen net.ipv4.ip_local_port_range, set the http adapter's localAddrs, or spread the load over more workers.",
+}
+
+// SignalHint is the fix for a failed validity signal, with a leading
+// space, or "" when there is none.
+func SignalHint(sig string) string {
+	if h, ok := signalHints[sig]; ok {
+		return " " + h
+	}
+	return ""
 }
 
 func severityFor(exit int) Severity {

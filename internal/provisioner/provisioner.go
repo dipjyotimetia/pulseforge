@@ -25,6 +25,7 @@ import (
 
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	engine "github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/execid"
 	"github.com/dipjyotimetia/typhon/internal/extadapter"
 	"github.com/goccy/go-yaml"
@@ -40,7 +41,9 @@ const (
 	// Header.hard_end_unix_nano as a duration.
 	minHardEnd     = time.Second
 	defaultHardEnd = 30 * time.Second
-	// deadlineSlack covers worker registration, upload, and the finish grace.
+	// deadlineSlack is the fixed part of the Jobs' slack past the hard end
+	// (registration, setup, the base finish grace); deadlineSlackFor adds
+	// what grows with the fleet.
 	deadlineSlack = 10 * time.Minute
 	// maxConfigMapBytes keeps the shipped files under the 1 MiB ConfigMap
 	// limit with room for the object's own fields.
@@ -72,7 +75,18 @@ type RenderInput struct {
 	Namespace string
 	RunID     string
 	Workers   int
-	Plan      *planv0.Plan
+	// MinWorkers, when set, is passed to the controller as --min-workers
+	// (quorum start, ADR-025), and the worker pods are sized for it: a
+	// quorum of K workers each carries N/K of its N-way share. Not with a
+	// strict execution.
+	MinWorkers int
+	// SpareWorkers renders this many worker pods beyond the slots (N+k):
+	// the worker Job runs Workers+SpareWorkers pods, every one with
+	// worker --spare, so the pods that do not get a slot wait and take
+	// over a failed slot as soon as its lease lapses, and exit 0 when the
+	// run ends without them. Not with a strict execution.
+	SpareWorkers int
+	Plan         *planv0.Plan
 	// Scenarios are the files the plan was compiled from. They ship in a
 	// ConfigMap so the controller and every worker compile the same plan.
 	Scenarios []ScenarioFile
@@ -169,6 +183,11 @@ type RenderInput struct {
 	// image pinned by digest and refuses a shared EvidenceClaim and the
 	// correlator.
 	ExecutionID string
+	// ControllerResume (strict only) runs the controller with --resume and
+	// lets its Job start a new pod after a failure (backoff 3, node
+	// disruptions not counted), which resumes the execution from the
+	// journal on the evidence claim.
+	ControllerResume bool
 	// Warnings are the caller's own warnings about the run, reported
 	// first in Manifest.Warnings.
 	Warnings []string
@@ -176,28 +195,100 @@ type RenderInput struct {
 	now func() time.Time
 }
 
-// Calibrate estimates per-worker CPU and memory, and the worker replica count.
-// The plan's in-flight ceilings are spread across the replicas.
+// Per-worker memory model: what grows with the load a worker carries.
+const (
+	// userKiB is one journey in flight or one closed-loop user: its
+	// interpreter state, registers, captures and connection buffers.
+	userKiB = 25
+	// intervalHistKiB is one interval histogram held until the upload.
+	intervalHistKiB = 1
+	// arrivalKiB is one second's worth of one arrival's queued state and
+	// garbage at the worker's arrival rate.
+	arrivalKiB = 2
+	// userMilliCPU is one journey in flight or closed-loop user's own CPU
+	// apart from the requests it sends (scheduling, timers, its idle
+	// goroutine): 2,000 users measured about 1.4 cores in all, requests
+	// included, so 2m each is an upper bound on the idle part.
+	userMilliCPU = 2
+	// arrivalsPerMilliCPU is the request rate one milli-CPU sends: about
+	// 18,000 requests/s on 4 vCPUs measured, so 1m per 5 requests/s.
+	arrivalsPerMilliCPU = 5
+	// Worker clamps: overridable with --worker-resources.
+	workerMaxCPUMillis = 8000
+	workerMaxMemoryMi  = 8192
+)
+
+// planLoad is the load a plan puts on the fleet, for sizing.
+type planLoad struct {
+	// concurrency is the in-flight ceilings plus closed-loop users.
+	concurrency int64
+	// rate is the expected arrivals per second, fleet-wide, plus the
+	// most iterations per second closed-loop users with a think time can
+	// start (users / think). Users without a think time add only their
+	// own cost: their rate is the target's to set.
+	rate float64
+	// series estimates the histogram series a bundle carries, intervals
+	// the interval snapshots per worker.
+	series, intervals int64
+}
+
+func loadOf(plan *planv0.Plan) planLoad {
+	var l planLoad
+	hard := hardEnd(plan)
+	for _, sc := range plan.GetScenarios() {
+		if sc == nil {
+			continue
+		}
+		l.concurrency += int64(sc.GetInFlightCeiling())
+		if v, ok, err := scheduler.ParseVUs(sc.GetWorkloadModel()); err == nil && ok {
+			l.concurrency += int64(v.Users)
+			if v.Think > 0 {
+				l.rate += float64(v.Users) / v.Think.Seconds()
+			}
+		}
+	}
+	if total, _, err := scheduler.ExpectedArrivals(plan, hard, nil); err == nil && hard > 0 {
+		l.rate += float64(total) / hard.Seconds()
+	}
+	// Each step metric has an all-requests and a successful-requests
+	// series, often a phase or two; the engine adds a handful of its own
+	// (scheduler lag, queue wait, journeys).
+	l.series = 3*int64(len(plan.GetMetrics())) + 8
+	if every := engine.IntervalFor(hard); every > 0 {
+		l.intervals = int64(hard/every) + 1
+	}
+	return l
+}
+
+// Calibrate estimates per-worker CPU and memory, and the worker replica
+// count. Each replica carries its share of the plan's concurrency (the
+// in-flight ceilings and closed-loop users) and arrival rate:
+//
+//	CPU    = 250m + 2m per journey in flight or user + 1m per 5
+//	         arrivals/s (closed-loop users with a think time: users/think)
+//	memory = 128Mi + 32Mi per scenario + 25KiB per journey in flight or
+//	         user + 1KiB per interval histogram (series x intervals, held
+//	         until the upload) + 2KiB per arrival/s
+//
+// clamped to 250m..8 CPUs and 128Mi..8Gi; --worker-resources overrides it.
 // A nil plan returns an error. workers below 1 is one replica.
 func Calibrate(plan *planv0.Plan, workers int) (Resources, error) {
 	if plan == nil {
 		return Resources{}, errors.New("provisioner: nil plan")
 	}
-	replicas := max(workers, 1)
-	var sum int64
-	for _, sc := range plan.GetScenarios() {
-		if sc == nil {
-			continue
-		}
-		sum += int64(sc.GetInFlightCeiling())
-	}
-	perReplica := (sum + int64(replicas) - 1) / int64(replicas)
-	cpu := int64(250) + 50*perReplica
-	mem := int64(128) + 32*int64(len(plan.GetScenarios()))
+	replicas := int64(max(workers, 1))
+	l := loadOf(plan)
+	perReplica := (l.concurrency + replicas - 1) / replicas
+	rate := int64(math.Ceil(l.rate / float64(replicas)))
+	cpu := int64(250) + userMilliCPU*perReplica + rate/arrivalsPerMilliCPU
+	memKiB := int64(128+32*len(plan.GetScenarios()))*1024 +
+		userKiB*perReplica +
+		intervalHistKiB*l.series*l.intervals +
+		arrivalKiB*rate
 	return Resources{
-		CPUMillis: clamp(cpu, 250, 4000),
-		MemoryMi:  clamp(mem, 128, 2048),
-		Replicas:  replicas,
+		CPUMillis: clamp(cpu, 250, workerMaxCPUMillis),
+		MemoryMi:  clamp(memKiB/1024, 128, workerMaxMemoryMi),
+		Replicas:  int(replicas),
 	}, nil
 }
 
@@ -243,6 +334,9 @@ func RenderManifest(in RenderInput) (Manifest, error) {
 		m.Warnings = append(m.Warnings, fmt.Sprintf("image %s is not pinned by digest (@sha256:...); a moved tag changes what runs", in.Image))
 	}
 	ev := r.evidenceStore()
+	if in.ControllerResume && ev.claim == "" {
+		m.Warnings = append(m.Warnings, "--resume with controller evidence in an emptyDir: a new controller pod starts with an empty journal and cannot resume; set an evidence claim")
+	}
 	if ev.claim == "" && in.Linger == 0 {
 		m.Warnings = append(m.Warnings, "controller evidence is in an emptyDir and the pod exits at the verdict, so the evidence is lost; set a linger time or an evidence claim")
 	}
@@ -303,6 +397,15 @@ func RenderManifest(in RenderInput) (Manifest, error) {
 
 // validateInput checks the fields RenderManifest cannot default.
 func validateInput(in RenderInput) error {
+	if in.MinWorkers < 0 || in.MinWorkers > max(in.Workers, 1) || in.SpareWorkers < 0 {
+		return errors.New("provisioner: min workers must be between 0 and the worker count, spare workers 0 or more")
+	}
+	if in.ExecutionID != "" && (in.SpareWorkers > 0 || (in.MinWorkers > 0 && in.MinWorkers < max(in.Workers, 1))) {
+		return errors.New("provisioner: a strict execution starts with every slot and never hands a started slot on; --min-workers and --spare-workers are not supported with --strict")
+	}
+	if in.ControllerResume && in.ExecutionID == "" {
+		return errors.New("provisioner: controller resume needs a strict execution (--strict or --execution-id)")
+	}
 	if strings.TrimSpace(in.Image) == "" {
 		return errors.New("provisioner: image is required")
 	}
@@ -370,6 +473,15 @@ func newRun(in RenderInput) (*run, error) {
 	if err != nil {
 		return nil, err
 	}
+	if in.MinWorkers > 0 && in.MinWorkers < res.Replicas {
+		// A quorum of MinWorkers carries the whole plan: size each pod
+		// for its share of that, not of the full fleet.
+		q, err := Calibrate(in.Plan, in.MinWorkers)
+		if err != nil {
+			return nil, err
+		}
+		res.CPUMillis, res.MemoryMi = q.CPUMillis, q.MemoryMi
+	}
 	ns, err := dnsLabel(in.Namespace, "typhon")
 	if err != nil {
 		return nil, err
@@ -394,7 +506,7 @@ func newRun(in RenderInput) (*run, error) {
 		cmName:     scopedName(id, "scenarios"),
 		ctrlName:   scopedName(id, "controller"),
 		workerName: scopedName(id, "worker"),
-		deadline:   jobDeadlineSeconds(hardEnd(in.Plan), engine.PlanGracefulStop(in.Plan), deadlineSlack, in.Linger),
+		deadline:   jobDeadlineSeconds(hardEnd(in.Plan), engine.PlanGracefulStop(in.Plan), deadlineSlackFor(res.Replicas, loadOf(in.Plan)), in.Linger),
 	}, nil
 }
 
@@ -483,6 +595,9 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	if r.in.Linger > 0 {
 		w.args = append(w.args, "--linger", r.in.Linger.String())
 	}
+	if r.in.MinWorkers > 0 {
+		w.args = append(w.args, "--min-workers", strconv.Itoa(r.in.MinWorkers))
+	}
 	if r.in.MaxArrivals > 0 {
 		w.args = append(w.args, "--max-arrivals", strconv.FormatUint(r.in.MaxArrivals, 10))
 	}
@@ -491,6 +606,9 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	}
 	if r.in.ExecutionID != "" {
 		w.args = append(w.args, "--execution-id", r.in.ExecutionID, "--image", r.in.Image)
+		if r.in.ControllerResume {
+			w.args = append(w.args, "--resume")
+		}
 	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
@@ -523,6 +641,11 @@ func (r *run) workerWiring(tlsSecret string) wiring {
 	}
 	if r.in.ExecutionID != "" {
 		w.args = append(w.args, "--execution-id", r.in.ExecutionID)
+	}
+	if r.in.SpareWorkers > 0 {
+		// Any pod may end up a spare: whichever registers after the slots
+		// are full waits for one to fail over.
+		w.args = append(w.args, "--spare")
 	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
@@ -589,11 +712,24 @@ func (r *run) controllerEnv() []envVar {
 
 func (r *run) controllerJob(w wiring) object {
 	readiness, liveness := controllerProbes()
+	backoff := 0
+	var failurePolicy *podFailurePolicy
+	if r.in.ControllerResume && r.in.ExecutionID != "" {
+		// A new controller pod resumes the execution from its journal.
+		// Exit codes 1 and 2 are verdicts, 3 a tool error: none of them
+		// is retried; only a crash or a lost node starts a new pod.
+		backoff = 3
+		failurePolicy = &podFailurePolicy{Rules: []podFailureRule{
+			{Action: "Ignore", OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}}},
+			{Action: "FailJob", OnExitCodes: &podExitCodes{ContainerName: "controller", Operator: "In", Values: []int32{1, 2, 3}}},
+		}}
+	}
 	return object{
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.ctrlName, r.ns, r.id, "controller"),
 		Spec: jobSpec{
-			BackoffLimit:            new(0),
+			PodFailurePolicy:        failurePolicy,
+			BackoffLimit:            new(backoff),
 			ActiveDeadlineSeconds:   r.deadline,
 			TTLSecondsAfterFinished: new(ctrlTTL),
 			Template: podTemplate{
@@ -608,7 +744,7 @@ func (r *run) controllerJob(w wiring) object {
 						Env:             r.controllerEnv(),
 						Ports:           []containerPort{{Name: "grpc", ContainerPort: controllerPort}},
 						VolumeMounts:    w.mounts,
-						Resources:       r.in.ControllerResources.apply(controllerResources(r.res.Replicas)),
+						Resources:       r.in.ControllerResources.apply(controllerResources(r.res.Replicas, loadOf(r.in.Plan))),
 						ReadinessProbe:  readiness,
 						LivenessProbe:   liveness,
 						SecurityContext: restrictedContainer(),
@@ -623,6 +759,7 @@ func (r *run) controllerJob(w wiring) object {
 func (r *run) workerJob(w wiring) object {
 	// A pod lost to a node drain or preemption is replaced without using up
 	// the backoff budget meant for crashes.
+	pods := r.res.Replicas + r.in.SpareWorkers
 	backoff := r.res.Replicas
 	failurePolicy := &podFailurePolicy{Rules: []podFailureRule{{
 		Action:          "Ignore",
@@ -639,8 +776,8 @@ func (r *run) workerJob(w wiring) object {
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.workerName, r.ns, r.id, "worker"),
 		Spec: jobSpec{
-			Parallelism:             new(r.res.Replicas),
-			Completions:             new(r.res.Replicas),
+			Parallelism:             new(pods),
+			Completions:             new(pods),
 			BackoffLimit:            new(backoff),
 			ActiveDeadlineSeconds:   r.deadline,
 			TTLSecondsAfterFinished: new(workerTTL),
@@ -877,7 +1014,14 @@ type podFailurePolicy struct {
 
 type podFailureRule struct {
 	Action          string                `yaml:"action"`
-	OnPodConditions []podConditionPattern `yaml:"onPodConditions"`
+	OnPodConditions []podConditionPattern `yaml:"onPodConditions,omitempty"`
+	OnExitCodes     *podExitCodes         `yaml:"onExitCodes,omitempty"`
+}
+
+type podExitCodes struct {
+	ContainerName string  `yaml:"containerName,omitempty"`
+	Operator      string  `yaml:"operator"`
+	Values        []int32 `yaml:"values"`
 }
 
 type podConditionPattern struct {

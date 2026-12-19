@@ -50,12 +50,45 @@ members and are not in the manifest. See [docs/reporting.md](../../../docs/repor
   `Histogram.hdr_compressed`, values in nanoseconds, with the config per ADR-012
   (1 µs–1 h, 3 significant figures).
 - **intervals**: the counters of all interval snapshots sum exactly to
-  `counters.pb`; the writer refuses a bundle where they do not.
+  `counters.pb`; the writer refuses a bundle where they do not. Interval-only
+  keys have no run total and are left out of that check: the gauges read at
+  each interval's end (`in_flight`, `vus`, `active.<scenario>`), the
+  interval's high-water marks (`in_flight_peak`, `vus_peak`), generator
+  health sampled when the interval is cut (`gen_open_files`,
+  `gen_heap_bytes`, `gen_gc_pause_max_nano`), and a fleet merge's
+  per-worker copies (`worker:<id>:<counter>`). Peaks and `gen_*` combine
+  across intervals by their maximum.
 - **validity.json** / **objectives.json** follow the canonical JSON rules from
   plan v0 (field order, no unknown fields, normalised numbers).
 - The directory is created atomically: a failed write leaves no partial
   bundle. Secret values never reach a bundle: plans carry secret references,
   and values are resolved only inside the engine.
+
+## Keys added within v0
+
+Readers must ignore keys they do not know; these were added without a
+version change and an older bundle simply lacks them.
+
+- `run.json`: `send_start_unix_nano`, `send_end_unix_nano` and
+  `send_window_nano` (the window every rate is computed over),
+  `drain_nano` (the graceful drain after it) and `setup_nano` (setup hooks,
+  data, secrets and adapters).
+- `counters.pb`: `ops.cut_off` (requests in flight at the end that are not
+  counted as requests), `ops.failed.cut_off` (requests the target left
+  unanswered through the whole graceful stop, counted as failed),
+  `started.final_window` and `interrupted.final_window` (journeys started,
+  and cut with a hanging request, in the last op timeout plus graceful
+  stop), and `late_join_skipped_nano` (a fleet worker that started more
+  than a second after the shared start).
+- `validity.json`: new signals, among them `p99_queue_wait`,
+  `generator_resource_faults`, `no_load_offered`, `lost_load_share`,
+  `workers_started`, `controller_outage_seconds` and
+  `worker:<id>:<signal>`.
+- Outside the members: `summary.json` and the JSON verdict carry
+  `journey_fail`, and `send_window_s` and `drain_s`; a fleet's `merged/`
+  directory has `worker_intervals.json` (per-worker interval series), and
+  its `run.json` and `fleet.json` carry `run_id` (the evidence id) and
+  `run_name` (the plan name).
 
 ## Verdict derivation
 

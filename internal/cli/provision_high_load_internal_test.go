@@ -22,7 +22,7 @@ hardEnd: 2m
 allowHosts: ["127.0.0.1"]
 scenarios:
   - name: ping
-    workload: constant:10000/s
+    workload: constant:1000000/s
     overload: Drop
     slots: 1
     inFlight: 4
@@ -98,7 +98,7 @@ func TestProvisionArgsParse(t *testing.T) {
 	}
 }
 
-// A plan that schedules more than the 10,000-arrival safety cap can be
+// A plan that schedules more than the arrival safety cap can be
 // rendered so that it runs: --allow-high-load goes onto the controller and
 // the workers, --max-arrivals onto the controller (which lifts the
 // workers' cap through StartScenario). Without either, provision warns
@@ -127,7 +127,7 @@ func TestProvisionedHighLoadPlanCanRun(t *testing.T) {
 			total, run.SafetyCap, code, errOut.String())
 	}
 	errOut.Reset()
-	code = execute(context.Background(), []string{"provision", "--image", "typhon:dev", "--max-arrivals", "2000000", scenario}, &out, &errOut)
+	code = execute(context.Background(), []string{"provision", "--image", "typhon:dev", "--max-arrivals", "200000000", scenario}, &out, &errOut)
 	if code != 3 || !strings.Contains(errOut.String(), "--allow-high-load") {
 		t.Fatalf("--max-arrivals above the cap without --allow-high-load: exit %d (%s), want 3", code, errOut.String())
 	}

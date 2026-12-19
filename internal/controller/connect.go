@@ -59,7 +59,7 @@ const smallRequestBytes = 1 << 20
 func (m *Manager) guardBodies(next http.Handler, limit int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case workerv0connect.WorkerControlUploadEvidenceProcedure:
+		case workerv0connect.WorkerControlUploadEvidenceProcedure, workerv0connect.WorkerControlUploadEvidenceStreamProcedure:
 			if !m.headerAuthorized(r.Context(), r.Header, ActionUpload) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
@@ -138,6 +138,11 @@ func (c *connectService) UploadEvidence(ctx context.Context, req *workerv0.Uploa
 	return res, toConnect(err)
 }
 
+func (c *connectService) UploadEvidenceStream(ctx context.Context, stream workerv0connect.WorkerControlUploadEvidenceStreamServerStream) (*workerv0.UploadEvidenceResponse, error) {
+	res, err := c.m.uploadEvidenceStream(incoming(ctx), stream.Receive)
+	return res, toConnect(err)
+}
+
 func (c *connectService) Session(ctx context.Context, stream workerv0connect.WorkerControlSessionServerStream) error {
 	return toConnect(c.m.Session(&sessionStream{ctx: incoming(ctx), s: stream}))
 }
@@ -145,6 +150,9 @@ func (c *connectService) Session(ctx context.Context, stream workerv0connect.Wor
 func (c *connectService) Watch(ctx context.Context, req *workerv0.WatchRequest, stream workerv0connect.WorkerControlWatchServerStream) error {
 	ctx = incoming(ctx)
 	if _, err := c.m.authorizeCtx(ctx, ActionRead); err != nil {
+		return toConnect(err)
+	}
+	if err := c.m.checkWatchRun(req.GetRunId()); err != nil {
 		return toConnect(err)
 	}
 	return toConnect(c.m.watch(ctx, time.Duration(req.GetIntervalNano()), stream.Send))

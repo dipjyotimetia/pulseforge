@@ -29,6 +29,15 @@ func hist(vals ...int64) *hdr.Histogram {
 	return h
 }
 
+// packedHist is hist as an interval holds it.
+func packedHist(vals ...int64) *hdr.PackedHistogram {
+	p := iev.NewPackedHistogram()
+	for _, v := range vals {
+		_ = p.RecordValue(v)
+	}
+	return p
+}
+
 // writeRun writes a single-run bundle with three 10s intervals.
 func writeRun(t *testing.T) string {
 	t.Helper()
@@ -247,7 +256,7 @@ func TestWorkerChart(t *testing.T) {
 		Workers: []Worker{{ID: "a", Uploaded: true}, {ID: "b", Uploaded: true}}}
 	for i := range 4 {
 		ev.Intervals = append(ev.Intervals, Interval{Start: start.Add(time.Duration(i) * time.Second), End: start.Add(time.Duration(i+1) * time.Second),
-			Counters: map[string]uint64{"worker:a:ops.total": 10, "worker:b:ops.total": uint64(5 * i)}, Histograms: map[string]*hdr.Histogram{}})
+			Counters: map[string]uint64{"worker:a:ops.total": 10, "worker:b:ops.total": uint64(5 * i)}})
 	}
 	tl := newTimeline(ev, MaxPoints)
 	cs := newChartSet(tl)

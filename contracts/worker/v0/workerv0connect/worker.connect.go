@@ -19,6 +19,7 @@ package workerv0connect
 import (
 	connect "connectrpc.com/connect/v2"
 	context "context"
+	errors "errors"
 	v0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
 	sync "sync"
 )
@@ -26,6 +27,8 @@ import (
 const (
 	// WorkerControlName is the fully-qualified name of the WorkerControl service.
 	WorkerControlName = "typhon.worker.v0.WorkerControl"
+	// RunAdminName is the fully-qualified name of the RunAdmin service.
+	RunAdminName = "typhon.worker.v0.RunAdmin"
 )
 
 // These constants are the procedure names of the RPCs defined in this package. They're exposed at
@@ -45,6 +48,17 @@ const (
 	WorkerControlUploadEvidenceProcedure = "/typhon.worker.v0.WorkerControl/UploadEvidence"
 	// WorkerControlWatchProcedure is the procedure name of the WorkerControl's Watch RPC.
 	WorkerControlWatchProcedure = "/typhon.worker.v0.WorkerControl/Watch"
+	// WorkerControlUploadEvidenceStreamProcedure is the procedure name of the WorkerControl's
+	// UploadEvidenceStream RPC.
+	WorkerControlUploadEvidenceStreamProcedure = "/typhon.worker.v0.WorkerControl/UploadEvidenceStream"
+	// RunAdminCreateRunProcedure is the procedure name of the RunAdmin's CreateRun RPC.
+	RunAdminCreateRunProcedure = "/typhon.worker.v0.RunAdmin/CreateRun"
+	// RunAdminListRunsProcedure is the procedure name of the RunAdmin's ListRuns RPC.
+	RunAdminListRunsProcedure = "/typhon.worker.v0.RunAdmin/ListRuns"
+	// RunAdminGetRunProcedure is the procedure name of the RunAdmin's GetRun RPC.
+	RunAdminGetRunProcedure = "/typhon.worker.v0.RunAdmin/GetRun"
+	// RunAdminCancelRunProcedure is the procedure name of the RunAdmin's CancelRun RPC.
+	RunAdminCancelRunProcedure = "/typhon.worker.v0.RunAdmin/CancelRun"
 )
 
 var (
@@ -76,6 +90,13 @@ var (
 			Procedure:  WorkerControlWatchProcedure,
 		}
 	})
+	workerControlUploadEvidenceStreamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeClient,
+			Schema:     v0.File_contracts_worker_v0_worker_proto.Services().ByName("WorkerControl").Methods().ByName("UploadEvidenceStream"),
+			Procedure:  WorkerControlUploadEvidenceStreamProcedure,
+		}
+	})
 )
 
 // WorkerControlClient is a client for the typhon.worker.v0.WorkerControl service.
@@ -100,6 +121,14 @@ type WorkerControlClient interface {
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.
 	Watch(context.Context, *v0.WatchRequest) (WorkerControlWatchClientStream, error)
+	// UploadEvidenceStream is UploadEvidence in chunks, each with its own
+	// SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+	// is not one large message. The controller checks every chunk and the
+	// whole, then stores the bundle exactly as UploadEvidence would and
+	// answers the same way. Workers use it when RunBinding.upload_stream is
+	// set; older controllers do not serve it, and their workers use
+	// UploadEvidence.
+	UploadEvidenceStream(context.Context) (WorkerControlUploadEvidenceStreamClientStream, error)
 }
 
 // NewWorkerControlClient constructs a client for the typhon.worker.v0.WorkerControl service.
@@ -164,6 +193,41 @@ func (s WorkerControlWatchClientStream) Close() error {
 	return s.stream.Close()
 }
 
+// WorkerControlUploadEvidenceStreamClientStream is the client stream for the WorkerControl's
+// UploadEvidenceStream RPC.
+type WorkerControlUploadEvidenceStreamClientStream struct {
+	stream connect.ClientStream
+}
+
+// SendHeaders opens the stream and flushes the request headers without a message. The first Send or
+// Receive does this implicitly.
+func (s WorkerControlUploadEvidenceStreamClientStream) SendHeaders() error {
+	return s.stream.SendHeaders()
+}
+
+// Send sends a request message to the server.
+func (s WorkerControlUploadEvidenceStreamClientStream) Send(req *v0.UploadEvidenceChunk) error {
+	return s.stream.Send(req)
+}
+
+// CloseAndReceive closes the request side of the stream and returns the single response message. It
+// closes the stream before returning.
+func (s WorkerControlUploadEvidenceStreamClientStream) CloseAndReceive() (res *v0.UploadEvidenceResponse, err error) {
+	defer func() {
+		if closeErr := s.stream.Close(); closeErr != nil && !errors.Is(err, closeErr) {
+			res, err = nil, errors.Join(err, closeErr)
+		}
+	}()
+	if err := s.stream.CloseSend(); err != nil {
+		return nil, err
+	}
+	var msg v0.UploadEvidenceResponse
+	if err := s.stream.Receive(&msg); err != nil {
+		return nil, err
+	}
+	return &msg, nil
+}
+
 // WorkerControlHandler is an implementation of the typhon.worker.v0.WorkerControl service.
 type WorkerControlHandler interface {
 	// Register binds a worker to the run and grants it a lease. The worker
@@ -186,6 +250,14 @@ type WorkerControlHandler interface {
 	// Watch streams the run's status to an operator: once straight away, then
 	// at most every interval while it changes, until the run ends.
 	Watch(context.Context, *v0.WatchRequest, WorkerControlWatchServerStream) error
+	// UploadEvidenceStream is UploadEvidence in chunks, each with its own
+	// SHA-256, and the whole bundle's SHA-256 on the last chunk, so a bundle
+	// is not one large message. The controller checks every chunk and the
+	// whole, then stores the bundle exactly as UploadEvidence would and
+	// answers the same way. Workers use it when RunBinding.upload_stream is
+	// set; older controllers do not serve it, and their workers use
+	// UploadEvidence.
+	UploadEvidenceStream(context.Context, WorkerControlUploadEvidenceStreamServerStream) (*v0.UploadEvidenceResponse, error)
 }
 
 // RegisterWorkerControlHandler registers svc as the typhon.worker.v0.WorkerControl implementation
@@ -197,6 +269,7 @@ func RegisterWorkerControlHandler(server *connect.Server, svc WorkerControlHandl
 		connect.Method{Spec: workerControlSessionSpec(), Handler: adapter.session},
 		connect.Method{Spec: workerControlUploadEvidenceSpec(), Handler: adapter.uploadEvidence},
 		connect.Method{Spec: workerControlWatchSpec(), Handler: adapter.watch},
+		connect.Method{Spec: workerControlUploadEvidenceStreamSpec(), Handler: adapter.uploadEvidenceStream},
 	)
 }
 
@@ -239,6 +312,21 @@ func (s WorkerControlWatchServerStream) Send(res *v0.RunStatus) error {
 	return s.stream.Send(res)
 }
 
+// WorkerControlUploadEvidenceStreamServerStream is the server stream for the WorkerControl's
+// UploadEvidenceStream RPC.
+type WorkerControlUploadEvidenceStreamServerStream struct {
+	stream connect.ServerStream
+}
+
+// Receive returns the next request message from the client.
+func (s WorkerControlUploadEvidenceStreamServerStream) Receive() (*v0.UploadEvidenceChunk, error) {
+	var req v0.UploadEvidenceChunk
+	if err := s.stream.Receive(&req); err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
 // UnimplementedWorkerControlHandler returns CodeUnimplemented from all methods.
 type UnimplementedWorkerControlHandler struct{}
 
@@ -256,6 +344,10 @@ func (UnimplementedWorkerControlHandler) UploadEvidence(context.Context, *v0.Upl
 
 func (UnimplementedWorkerControlHandler) Watch(context.Context, *v0.WatchRequest, WorkerControlWatchServerStream) error {
 	return connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.Watch is not implemented")
+}
+
+func (UnimplementedWorkerControlHandler) UploadEvidenceStream(context.Context, WorkerControlUploadEvidenceStreamServerStream) (*v0.UploadEvidenceResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.WorkerControl.UploadEvidenceStream is not implemented")
 }
 
 type workerControlClient struct {
@@ -294,6 +386,14 @@ func (c *workerControlClient) Watch(ctx context.Context, req *v0.WatchRequest) (
 	return WorkerControlWatchClientStream{stream: stream}, nil
 }
 
+func (c *workerControlClient) UploadEvidenceStream(ctx context.Context) (WorkerControlUploadEvidenceStreamClientStream, error) {
+	stream, err := c.client.CallClientStream(ctx, workerControlUploadEvidenceStreamSpec())
+	if err != nil {
+		return WorkerControlUploadEvidenceStreamClientStream{}, err
+	}
+	return WorkerControlUploadEvidenceStreamClientStream{stream: stream}, nil
+}
+
 type workerControlHandler struct{ svc WorkerControlHandler }
 
 func (h workerControlHandler) register(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
@@ -330,4 +430,205 @@ func (h workerControlHandler) watch(ctx context.Context, _ connect.Spec, stream 
 		return err
 	}
 	return h.svc.Watch(ctx, &req, WorkerControlWatchServerStream{stream: stream})
+}
+
+func (h workerControlHandler) uploadEvidenceStream(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	res, err := h.svc.UploadEvidenceStream(ctx, WorkerControlUploadEvidenceStreamServerStream{stream: stream})
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+var (
+	runAdminCreateRunSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v0.File_contracts_worker_v0_worker_proto.Services().ByName("RunAdmin").Methods().ByName("CreateRun"),
+			Procedure:  RunAdminCreateRunProcedure,
+		}
+	})
+	runAdminListRunsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v0.File_contracts_worker_v0_worker_proto.Services().ByName("RunAdmin").Methods().ByName("ListRuns"),
+			Procedure:  RunAdminListRunsProcedure,
+		}
+	})
+	runAdminGetRunSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v0.File_contracts_worker_v0_worker_proto.Services().ByName("RunAdmin").Methods().ByName("GetRun"),
+			Procedure:  RunAdminGetRunProcedure,
+		}
+	})
+	runAdminCancelRunSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v0.File_contracts_worker_v0_worker_proto.Services().ByName("RunAdmin").Methods().ByName("CancelRun"),
+			Procedure:  RunAdminCancelRunProcedure,
+		}
+	})
+)
+
+// RunAdminClient is a client for the typhon.worker.v0.RunAdmin service.
+type RunAdminClient interface {
+	// CreateRun compiles the submitted plan, admits the run against the
+	// controller's limits (concurrent runs, workers per run, memory and
+	// evidence budgets), opens it and returns its run id and its tokens.
+	// The run then waits for its workers, starts, and finishes unattended,
+	// as `typhon controller --auto` does. A refusal for want of capacity is
+	// ResourceExhausted; a run id already in progress is AlreadyExists.
+	CreateRun(context.Context, *v0.CreateRunRequest) (*v0.CreateRunResponse, error)
+	// ListRuns lists the runs in progress and the finished runs the
+	// controller still retains, newest first.
+	ListRuns(context.Context, *v0.ListRunsRequest) (*v0.ListRunsResponse, error)
+	// GetRun returns one run's summary. Unknown runs are NotFound.
+	GetRun(context.Context, *v0.GetRunRequest) (*v0.RunSummary, error)
+	// CancelRun stops a run. A run that has not started is aborted; a
+	// running one stops its load, merges what its workers upload within 30
+	// seconds and is finished partially, so its verdict is invalid.
+	CancelRun(context.Context, *v0.CancelRunRequest) (*v0.RunSummary, error)
+}
+
+// NewRunAdminClient constructs a client for the typhon.worker.v0.RunAdmin service. Multiple service
+// clients may share a single connect.Client.
+func NewRunAdminClient(client *connect.Client) RunAdminClient {
+	return &runAdminClient{client: client}
+}
+
+// RunAdminHandler is an implementation of the typhon.worker.v0.RunAdmin service.
+type RunAdminHandler interface {
+	// CreateRun compiles the submitted plan, admits the run against the
+	// controller's limits (concurrent runs, workers per run, memory and
+	// evidence budgets), opens it and returns its run id and its tokens.
+	// The run then waits for its workers, starts, and finishes unattended,
+	// as `typhon controller --auto` does. A refusal for want of capacity is
+	// ResourceExhausted; a run id already in progress is AlreadyExists.
+	CreateRun(context.Context, *v0.CreateRunRequest) (*v0.CreateRunResponse, error)
+	// ListRuns lists the runs in progress and the finished runs the
+	// controller still retains, newest first.
+	ListRuns(context.Context, *v0.ListRunsRequest) (*v0.ListRunsResponse, error)
+	// GetRun returns one run's summary. Unknown runs are NotFound.
+	GetRun(context.Context, *v0.GetRunRequest) (*v0.RunSummary, error)
+	// CancelRun stops a run. A run that has not started is aborted; a
+	// running one stops its load, merges what its workers upload within 30
+	// seconds and is finished partially, so its verdict is invalid.
+	CancelRun(context.Context, *v0.CancelRunRequest) (*v0.RunSummary, error)
+}
+
+// RegisterRunAdminHandler registers svc as the typhon.worker.v0.RunAdmin implementation on server.
+func RegisterRunAdminHandler(server *connect.Server, svc RunAdminHandler) {
+	adapter := runAdminHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: runAdminCreateRunSpec(), Handler: adapter.createRun},
+		connect.Method{Spec: runAdminListRunsSpec(), Handler: adapter.listRuns},
+		connect.Method{Spec: runAdminGetRunSpec(), Handler: adapter.getRun},
+		connect.Method{Spec: runAdminCancelRunSpec(), Handler: adapter.cancelRun},
+	)
+}
+
+// UnimplementedRunAdminHandler returns CodeUnimplemented from all methods.
+type UnimplementedRunAdminHandler struct{}
+
+func (UnimplementedRunAdminHandler) CreateRun(context.Context, *v0.CreateRunRequest) (*v0.CreateRunResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.RunAdmin.CreateRun is not implemented")
+}
+
+func (UnimplementedRunAdminHandler) ListRuns(context.Context, *v0.ListRunsRequest) (*v0.ListRunsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.RunAdmin.ListRuns is not implemented")
+}
+
+func (UnimplementedRunAdminHandler) GetRun(context.Context, *v0.GetRunRequest) (*v0.RunSummary, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.RunAdmin.GetRun is not implemented")
+}
+
+func (UnimplementedRunAdminHandler) CancelRun(context.Context, *v0.CancelRunRequest) (*v0.RunSummary, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "typhon.worker.v0.RunAdmin.CancelRun is not implemented")
+}
+
+type runAdminClient struct {
+	client *connect.Client
+}
+
+func (c *runAdminClient) CreateRun(ctx context.Context, req *v0.CreateRunRequest) (*v0.CreateRunResponse, error) {
+	var res v0.CreateRunResponse
+	if err := c.client.CallUnary(ctx, runAdminCreateRunSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runAdminClient) ListRuns(ctx context.Context, req *v0.ListRunsRequest) (*v0.ListRunsResponse, error) {
+	var res v0.ListRunsResponse
+	if err := c.client.CallUnary(ctx, runAdminListRunsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runAdminClient) GetRun(ctx context.Context, req *v0.GetRunRequest) (*v0.RunSummary, error) {
+	var res v0.RunSummary
+	if err := c.client.CallUnary(ctx, runAdminGetRunSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *runAdminClient) CancelRun(ctx context.Context, req *v0.CancelRunRequest) (*v0.RunSummary, error) {
+	var res v0.RunSummary
+	if err := c.client.CallUnary(ctx, runAdminCancelRunSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type runAdminHandler struct{ svc RunAdminHandler }
+
+func (h runAdminHandler) createRun(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v0.CreateRunRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CreateRun(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runAdminHandler) listRuns(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v0.ListRunsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListRuns(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runAdminHandler) getRun(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v0.GetRunRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetRun(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h runAdminHandler) cancelRun(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v0.CancelRunRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CancelRun(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

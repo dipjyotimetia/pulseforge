@@ -97,6 +97,8 @@ Used by `typhon controller` and the controller inside `typhon local`.
 | `worker.heartbeat` | debug | A heartbeat arrived | `worker_id`, `in_flight`, `cpu`, `clock_offset_ms`, `clock_rtt_ms` |
 | `clock.offset` | info (warn when the uncertainty exceeds `--max-clock-skew`) | A worker's clock offset was first measured | `worker_id`, `offset_ms` (controller minus worker), `rtt_ms`, `uncertainty_ms` (rtt/2), `skew_bound_ms` |
 | `worker.lost` | warn | A worker's lease expired before it uploaded evidence | `worker_id`, `lease_ttl_ms`, `phase`, `last_heartbeat` |
+| `run.quorum_start` | warn | `--min-workers`: fewer workers than expected registered, and Start re-sharded the plan over those that did | `planned_workers`, `started_workers`, `min_workers` |
+| `run.rehydrated` | warn | `--resume`: a restarted controller picked up a strict execution from its journal | `resume`, `scheduled_start`, `last_alive`, `outage_ms`, `committed_slots` |
 | `lease.expired` | debug | A lease expired after the worker uploaded, or after the run ended | same as `worker.lost` |
 | `worker.fenced` | warn | A lease renewal was refused (expired, or the slot moved on); the worker must stop | `worker_id`, `reason` |
 | `failover` | warn | A lost worker's slot was given to a new worker | `slot`, `worker_id` (new holder), `previous_worker_id`, `failovers`, `phase` |
@@ -106,11 +108,16 @@ Used by `typhon controller` and the controller inside `typhon local`.
 | `run.interrupted` | warn | SIGINT/SIGTERM: load stopped, evidence being collected | `workers` |
 | `run.worker_lost` | error | strict execution: a worker was lost after start, so the load stopped and the verdict is invalid | `lost_slots`, `workers` |
 | `run.failed` | error | The run was marked failed | |
+| `serve.run_admitted` | info | `controller serve`: a run was admitted (its tokens are never logged) | `run_id`, `evidence_id`, `team`, `workers`, `memory_reserved_bytes`, `evidence_reserved_bytes` |
+| `serve.quorum_start` | warn | `controller serve`: a hosted run's register timeout passed with at least `min_workers` registered | `run_id`, `registered`, `slots`, `min_workers` |
+| `serve.run_cancel` | warn | `controller serve`: CancelRun was called for a run | `run_id` |
+| `serve.stage_failed` | error | `controller serve`: a submitted plan could not be written to the state directory (the caller is told only that staging failed) | `error` |
+| `serve.run_finished` | info | `controller serve`: a hosted run ended and gave back its reservations | `run_id`, `evidence_id`, `verdict`, `exit_code`, `error` |
 | `run.finalizing` | info | The hard end passed; waiting for uploads | `hard_end` |
 | `upload.received` | info | A worker's evidence was stored | `worker_id`, `bytes`, `fence`, `sha256`, `store_ms` |
 | `upload.refused` | warn | An upload was rejected (stale fencing token, expired lease, malformed bundle, ...) | `worker_id`, `bytes`, `fence`, `reason`, `code` (RPC errors) |
 | `run.finished` | info (warn when uploads are missing) | Evidence merged and written | `partial`, `uploads`, `slots`, `missing`, `failovers`, `span_ms`, `merge_ms`, `merged_dir` |
-| `verdict` | info (warn when the exit code is not 0) | The fleet verdict | `exit_code`, `invalid`, `objective_fail`, `invalid_signals`, `failed_objectives` (comma-separated) |
+| `verdict` | info (warn when the exit code is not 0) | The fleet verdict | `exit_code`, `invalid`, `objective_fail`, `journey_fail`, `invalid_signals`, `failed_objectives` (comma-separated) |
 
 ### Worker (`component=worker`)
 
@@ -120,21 +127,25 @@ Every record carries `run_id` and `worker_id`.
 | Event | Level | Meaning | Fields |
 | --- | --- | --- | --- |
 | `worker.registering` | debug | Dialling the controller | `controller` (URL, without any user info) |
-| `worker.register_retry` | info | The controller is not up yet or has no free slot; retrying | `code`, `reason`, `backoff_ms` |
+| `worker.register_retry` | info (debug for a spare) | The controller is not up yet or has no free slot; retrying | `code`, `reason`, `backoff_ms` |
+| `worker.spare_waiting` | info | `worker --spare`: the worker keeps retrying Register until a slot frees up or the run ends | |
+| `worker.spare_unused` | info | `worker --spare`: the run ended before a slot freed up; the worker exits 0 | `reason` |
 | `worker.registered` | info | Registered | `scenarios`, `shard`, `shard_count`, `fence`, `heartbeat_ms`, `lease_expiry`, `join` |
 | `clock.offset` | info | First clock measurement against the controller | `offset_ms`, `rtt_ms`, `uncertainty_ms` |
 | `worker.heartbeat_ack` | debug | A heartbeat was acknowledged | `lease_expiry`, `clock_offset_ms`, `clock_rtt_ms`, `state_version` |
 | `session.reconnecting` | warn | The session stream broke; reopening it | `reason`, `attempt`, `backoff_ms` |
 | `worker.reconnected` | info | A reopened stream is working again | `reconnects` |
 | `session.ended` | error | The session gave up (credentials refused, or the controller unreachable past the retry window) | `reason`, `code` or `down_ms` |
+| `worker.preflight_refused` | error | After registering, the worker's share does not fit its own resources (its open-files limit is below the connections its share certainly holds), so it leaves before the start instead of failing after it; also at a quorum start, when the re-sharded share it is given does not fit, before any load | `error` |
 | `run.start_received` | info | Start arrived | `scheduled_start`, `hard_end`, `max_arrivals` |
 | `run.shard_started` | info | The shard begins (after waiting for the common start) | `start_wait_ms`, `clock_offset_ms`, `shard`, `shard_count` |
 | `run.paused` / `run.resumed` | info | Pause state applied | |
 | `worker.stop_received` | info | Stop or abort from the controller | `reason` |
+| `worker.autonomous` | info | The controller granted autonomy (strict `--resume`): a controller outage does not stop this worker's load before the hard end | `hard_end`, `upload_window_ms` |
 | `worker.lease_lost` | error | The lease ran out during the run; load stopped, nothing uploaded | `reason` |
 | `run.shard_finished` | info | The engine finished the shard | `duration_ms`, `exit_code` |
 | `upload.retry` | warn | An upload failed in transit; retrying | `code`, `reason`, `backoff_ms` |
-| `upload.sent` | info | Evidence accepted by the controller | `bytes`, `duration_ms` |
+| `upload.sent` | info | Evidence accepted by the controller | `bytes`, `mode` (`bytes`, `stream` or `file`), `duration_ms` |
 | `upload.rejected` | error | The controller refused the evidence | `reason` |
 
 ## Secrets

@@ -248,3 +248,20 @@ func TestNamedCheckWindows(t *testing.T) {
 		}
 	}
 }
+
+// A fleet's per-worker validity record, worker:<id>:<signal>, reads with
+// the worker named and the inner signal's label and unit.
+func TestWorkerSignalLabelAndUnit(t *testing.T) {
+	if got := SignalLabel("worker:w1:p99_scheduler_lag"); got != "Worker w1: Scheduler lag p99" {
+		t.Fatalf("label %q", got)
+	}
+	if got := SignalUnit("worker:w1:p99_scheduler_lag"); got != UnitNanos {
+		t.Fatalf("unit %v", got)
+	}
+	if got := SignalUnit("worker:w1:missed_arrival_rate"); got != UnitFraction {
+		t.Fatalf("unit %v", got)
+	}
+	if got := SignalLabel("worker_failover"); got != "Worker failovers" {
+		t.Fatalf("label %q", got)
+	}
+}

@@ -43,7 +43,10 @@ import (
 )
 
 // DurationBuckets are the request-duration histogram's upper bounds in
-// seconds: 250us to 60s, at most about 1.33x apart up to 5s.
+// seconds: 250us to 300s, at most about 1.33x apart up to 5s. The 120s
+// and 300s bounds hold requests slower than the default 60s op timeout
+// (a step's own timeout, a request cut off at the hard end), which would
+// otherwise only show in +Inf.
 // histogram_quantile interpolates linearly inside a bucket, so its error is
 // bounded by the bucket's width: the earlier 1-2.5-5-7.5-10 ladder put a
 // true p95 of 12ms anywhere in 10-25ms and was off by 19% on average (up
@@ -55,7 +58,7 @@ var DurationBuckets = []float64{
 	0.00025, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.0025, 0.003, 0.004,
 	0.005, 0.006, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.025, 0.03, 0.04,
 	0.05, 0.06, 0.075, 0.1, 0.125, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6,
-	0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30, 60,
+	0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30, 60, 120, 300,
 }
 
 // PhaseBuckets are the request-phase histogram's upper bounds in seconds.
@@ -269,6 +272,40 @@ func (r *Registry) Declare(scenarios ...string) {
 		r.userGauge(s)
 		r.droppedCounter(s)
 		r.byteCounter(s)
+	}
+}
+
+// DeclaredErrorClasses are the error classes DeclareStep pre-creates for
+// every op step, with status "error" (a failure with no protocol status):
+// the generic classes the engine and the built-in adapters report.
+var DeclaredErrorClasses = []string{"error", "timeout", "transport", "socket", "cancelled", "cut_off"}
+
+// DeclaredHTTPErrorStatuses are the HTTP statuses DeclareStep pre-creates
+// for an HTTP step, with error class http_status: the common 5xx, rate
+// limiting (429) and the client errors a broken token or route gives
+// (401, 403, 404).
+var DeclaredHTTPErrorStatuses = []string{"401", "403", "404", "429", "500", "502", "503", "504"}
+
+// DeclareStep pre-creates one op step's typhon_requests_total series at
+// zero: success ("200" for an HTTP step, else "ok"), the generic error
+// classes, and for an HTTP step the common error statuses. A counter series
+// that first appears at 1 is invisible to rate() and increase() for its
+// first scrape, so the first error burst of a run would not show on a
+// dashboard or fire an alert. That is at most 15 series a step.
+func (r *Registry) DeclareStep(scenario, step string, http bool) {
+	if r == nil {
+		return
+	}
+	ok := "ok"
+	if http {
+		ok = "200"
+		for _, st := range DeclaredHTTPErrorStatuses {
+			loadOr(&r.requests, reqKey{scenario, step, st, "http_status"}, newU64)
+		}
+	}
+	loadOr(&r.requests, reqKey{scenario, step, ok, ""}, newU64)
+	for _, c := range DeclaredErrorClasses {
+		loadOr(&r.requests, reqKey{scenario, step, "error", c}, newU64)
 	}
 }
 

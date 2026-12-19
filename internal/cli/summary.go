@@ -176,7 +176,16 @@ func appendHistory(dir string, plan *planv0.Plan, s run.Summary) error {
 		Scenario:   plan.GetHeader().GetName(),
 		Verdict:    summary.VerdictWord(s.ExitCode),
 		Metrics:    metrics,
+		RateWindow: rateWindow(s),
 	})
+}
+
+// rateWindow is the history record's RateWindow for a run summary.
+func rateWindow(s run.Summary) string {
+	if s.CollectionWindow {
+		return ""
+	}
+	return history.RateWindowSend
 }
 
 // listHistory prints DIR/history.jsonl for people: one line per run (time,
@@ -220,8 +229,29 @@ func listHistory(w io.Writer, dir string) error {
 		if len(keys) == 0 && rec.P99Nanos > 0 {
 			fmt.Fprintf(w, "    p99=%s\n", human(rec.P99Nanos))
 		}
+		if len(keys) > 0 && rec.RateWindow != history.RateWindowSend && mixedWindows(recs) {
+			// Records from before send windows have rates over the
+			// collection window, so they read lower than newer ones.
+			fmt.Fprintln(w, "    (rates over the collection window, graceful drain included: not comparable with send-window rates)")
+		}
 	}
 	return nil
+}
+
+// mixedWindows reports whether recs hold rates over both kinds of window.
+func mixedWindows(recs []history.Record) bool {
+	var send, other bool
+	for _, r := range recs {
+		if len(r.Metrics) == 0 {
+			continue
+		}
+		if r.RateWindow == history.RateWindowSend {
+			send = true
+		} else {
+			other = true
+		}
+	}
+	return send && other
 }
 
 // human renders nanoseconds with a unit people read: 850us, 12.3ms, 1.25s.

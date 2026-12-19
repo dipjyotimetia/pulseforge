@@ -229,8 +229,9 @@ func StatisticUnit(stat string) Unit {
 
 // SignalUnit is the unit of a validity signal's observed value and limit.
 func SignalUnit(sig string) Unit {
+	sig, _ = splitWorkerSignal(sig)
 	switch {
-	case sig == "p99_scheduler_lag":
+	case sig == "p99_scheduler_lag", sig == "p99_queue_wait":
 		return UnitNanos
 	case strings.HasSuffix(sig, "_rate"), strings.HasSuffix(sig, "_fraction"):
 		return UnitFraction
@@ -244,10 +245,26 @@ func SignalUnit(sig string) Unit {
 	return UnitCount
 }
 
+// splitWorkerSignal splits a fleet's per-worker validity signal,
+// worker:<id>:<signal>, into the signal and the worker id; any other
+// signal is returned whole with an empty id.
+func splitWorkerSignal(sig string) (string, string) {
+	rest, ok := strings.CutPrefix(sig, "worker:")
+	if !ok {
+		return sig, ""
+	}
+	id, inner, ok := strings.Cut(rest, ":")
+	if !ok || id == "" || inner == "" {
+		return sig, ""
+	}
+	return inner, id
+}
+
 // signalLabels describe the validity signals a reader meets most.
 var signalLabels = map[string]string{
 	"missed_arrival_rate":                "Missed arrivals (share of scheduled)",
 	"p99_scheduler_lag":                  "Scheduler lag p99",
+	"p99_queue_wait":                     "Executor queue wait p99",
 	"in_flight_ceiling_hit":              "Arrivals refused at the in-flight ceiling",
 	"adapter_backpressure_time_fraction": "Adapter backpressure (share of worker time)",
 	"clock_skew_uncertainty_ms":          "Clock skew uncertainty",
@@ -255,11 +272,17 @@ var signalLabels = map[string]string{
 	"worker_failover":                    "Worker failovers",
 	"late_worker_start_seconds":          "Late worker start",
 	"overload_abort":                     "Overload abort",
+	"no_load_offered":                    "No load offered (nothing was sent)",
+	"generator_resource_faults":          "Requests failed for lack of generator resources (files, ports)",
 }
 
 // SignalLabel is a validity signal's readable name; unknown signals are
 // spelled out from their snake_case key.
 func SignalLabel(sig string) string {
+	sig, worker := splitWorkerSignal(sig)
+	if worker != "" {
+		return "Worker " + worker + ": " + SignalLabel(sig)
+	}
 	if l, ok := signalLabels[sig]; ok {
 		return l
 	}

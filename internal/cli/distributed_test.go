@@ -135,7 +135,10 @@ func TestAutoDistributedRun(t *testing.T) {
 	t.Setenv("TYPHON_SECRET", "fleet-secret-0123456789abcdef0123456789")
 	ctrl := make(chan int, 1)
 	go func() {
+		// The fleet's plumbing, not generator timing: the timing gates
+		// (which hang on a busy test machine's CPU) are off.
 		ctrl <- cli.Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "2",
+			"--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off", "--gate", "missed_arrival_rate=off",
 			"--evidence-dir", evidence, "--register-timeout", "30s", "--finish-grace", "30s", scenario})
 	}()
 	workers := make(chan int, 2)
@@ -163,7 +166,7 @@ func TestAutoDistributedRun(t *testing.T) {
 	// The process exit code is the fleet verdict in summary.json. A shared CI
 	// host can legitimately miss the open-loop timing gates (missed arrivals,
 	// scheduler lag) and be judged invalid; nothing else may fail.
-	rawSummary, err := os.ReadFile(filepath.Join(evidence, "fleet", "merged", "summary.json"))
+	rawSummary, err := os.ReadFile(filepath.Join(runDir(t, evidence, "fleet"), "merged", "summary.json"))
 	if err != nil {
 		t.Fatalf("controller exit %d, no summary: %v", code, err)
 	}
@@ -183,19 +186,18 @@ func TestAutoDistributedRun(t *testing.T) {
 	if code != summary.ExitCode {
 		t.Fatalf("controller exit %d, summary exit %d", code, summary.ExitCode)
 	}
-	if code != 0 && code != 2 {
+	if code != 0 {
 		t.Fatalf("controller exit %d\n%s", code, rawSummary)
 	}
-	timing := map[string]bool{"missed_arrival_rate": true, "p99_scheduler_lag": true}
 	for _, v := range summary.Validity {
-		if !v.Passed && !timing[v.Signal] {
+		if !v.Passed {
 			t.Fatalf("validity %s failed\n%s", v.Signal, rawSummary)
 		}
 	}
 	if len(summary.Objectives) != 1 || !summary.Objectives[0].Passed {
 		t.Fatalf("objectives\n%s", rawSummary)
 	}
-	raw, err := os.ReadFile(filepath.Join(evidence, "fleet", "merged", "latency.json"))
+	raw, err := os.ReadFile(filepath.Join(runDir(t, evidence, "fleet"), "merged", "latency.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

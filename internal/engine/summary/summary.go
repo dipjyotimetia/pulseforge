@@ -28,6 +28,7 @@ import (
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/report/phases"
 	"github.com/dipjyotimetia/typhon/internal/engine/report/reasons"
 	"github.com/dipjyotimetia/typhon/internal/engine/slo"
@@ -44,21 +45,33 @@ const FileName = "summary.json"
 
 // Summary is summary.json.
 type Summary struct {
-	SchemaVersion string                  `json:"schema_version"`
-	Run           string                  `json:"run"`
-	Verdict       string                  `json:"verdict"`
-	ExitCode      int                     `json:"exit_code"`
-	StartedAt     string                  `json:"started_at"`
-	DurationS     float64                 `json:"duration_s"`
-	Metrics       map[string]Metric       `json:"metrics"`
-	Counters      map[string]uint64       `json:"counters"`
-	StatusCodes   map[string]uint64       `json:"status_codes"`
-	ErrorClasses  map[string]uint64       `json:"error_classes"`
-	Thresholds    []verdict.ObjectiveJSON `json:"thresholds"`
-	Validity      []verdict.ValidityJSON  `json:"validity"`
+	SchemaVersion string `json:"schema_version"`
+	Run           string `json:"run"`
+	Verdict       string `json:"verdict"`
+	ExitCode      int    `json:"exit_code"`
+	StartedAt     string `json:"started_at"`
+	// DurationS is the collection window: start to the last interval,
+	// which can include the graceful drain after the hard end. Rates use
+	// SendWindowS when it is set.
+	DurationS    float64                 `json:"duration_s"`
+	Metrics      map[string]Metric       `json:"metrics"`
+	Counters     map[string]uint64       `json:"counters"`
+	StatusCodes  map[string]uint64       `json:"status_codes"`
+	ErrorClasses map[string]uint64       `json:"error_classes"`
+	Thresholds   []verdict.ObjectiveJSON `json:"thresholds"`
+	Validity     []verdict.ValidityJSON  `json:"validity"`
 
 	// Fields added within summary/v1; readers of older files see them
 	// empty.
+
+	// SendWindowS is the send window in seconds: the run's start to its
+	// hard end, or to its natural finish before it. Every rate_per_s and
+	// per_s figure is over it. Absent for bundles that do not record it
+	// (rates then use duration_s).
+	SendWindowS float64 `json:"send_window_s,omitempty"`
+	// DrainS is how long journeys in flight at the hard end ran on after
+	// it (the graceful stop actually used).
+	DrainS float64 `json:"drain_s,omitempty"`
 
 	// Reasons explains the verdict, most severe first: each failed
 	// validity signal and objective, failed journeys with the top failing
@@ -185,12 +198,20 @@ func VerdictWord(exit int) string {
 
 // Input is what Build needs; FromEvidenceDir fills it from disk.
 type Input struct {
-	Run        string
-	ExitCode   int
-	StartedAt  time.Time
-	Duration   time.Duration
-	Counters   map[string]uint64
-	Histograms map[string]*hdr.Histogram
+	Run       string
+	ExitCode  int
+	StartedAt time.Time
+	Duration  time.Duration
+	// SendWindow is the window rates are over (run.json
+	// send_window_nano); zero falls back to Duration. Drain is the
+	// graceful drain after it.
+	SendWindow, Drain time.Duration
+	Counters          map[string]uint64
+	Histograms        map[string]*hdr.Histogram
+	// Phases are the phase_nano:* series, sparse; FromEvidenceDir puts
+	// them here rather than in Histograms (seven or more per step, too
+	// many to hold dense on a run of many steps).
+	Phases map[string]*hdr.PackedHistogram
 	// Precomputed digests for series without a histogram (latency.json).
 	Digests    map[string]Metric
 	Objectives []evidencev0.ObjectiveRecord
@@ -233,12 +254,22 @@ func Build(in Input) *Summary {
 		}
 	}
 	secs := in.Duration.Seconds()
+	if in.SendWindow > 0 {
+		secs = in.SendWindow.Seconds()
+		s.SendWindowS = round(secs, 3)
+		s.DrainS = round(in.Drain.Seconds(), 3)
+	}
 	maps.Copy(s.Metrics, in.Digests)
 	for k, h := range in.Histograms {
 		if h == nil || strings.HasPrefix(k, record.OKPrefix) {
 			continue
 		}
 		s.Metrics[k] = digest(h)
+	}
+	for k, h := range in.Phases {
+		if h != nil {
+			s.Metrics[k] = digest(h)
+		}
 	}
 	// Requests that failed before producing timing samples still count.
 	for key := range CounterMetrics(in.Counters) {
@@ -270,7 +301,11 @@ func Build(in Input) *Summary {
 	s.Scenarios = scenarios(in.Counters, in.Histograms, secs)
 	s.Checks = checks(in.Counters)
 	s.Data = data(in.Counters, secs)
-	s.Phases = phaseDigest(in.Histograms, scenarioNames(s))
+	if len(in.Phases) > 0 {
+		s.Phases = phaseDigest(in.Phases, scenarioNames(s))
+	} else {
+		s.Phases = phaseDigest(in.Histograms, scenarioNames(s))
+	}
 	s.SLOs = slo.Evaluate(in.Objectives, slo.Source{Counters: in.Counters, Histograms: in.Histograms}, in.Intervals)
 	return s
 }
@@ -349,7 +384,7 @@ func data(c map[string]uint64, secs float64) *Data {
 
 // phaseDigest reads the phase_nano:<phase> and
 // phase_nano:<phase>:<scenario>.<step> histograms.
-func phaseDigest(hists map[string]*hdr.Histogram, scenarios []string) *Phases {
+func phaseDigest[H phases.Hist](hists map[string]H, scenarios []string) *Phases {
 	b := phases.Collect(hists, phases.Names{Scenarios: scenarios})
 	if b.Empty() {
 		return nil
@@ -451,7 +486,7 @@ func checks(c map[string]uint64) []Check {
 	return out
 }
 
-func digest(h *hdr.Histogram) Metric {
+func digest(h phases.Hist) Metric {
 	if h.TotalCount() == 0 {
 		return Metric{}
 	}
@@ -511,7 +546,7 @@ func Read(path string) (*Summary, error) {
 // FromEvidenceDir builds the summary of a single-run bundle or a merged
 // fleet directory.
 func FromEvidenceDir(dir string) (*Summary, error) {
-	in := Input{Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{}}
+	in := Input{Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{}, Phases: map[string]*hdr.PackedHistogram{}}
 	if err := readMetadata(dir, &in); err != nil {
 		return nil, err
 	}
@@ -548,18 +583,26 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 		if err := proto.Unmarshal(raw, &msg); err != nil {
 			return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
 		}
-		h, err := iev.Decompress(msg.GetHdrCompressed())
-		if err != nil {
-			return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
-		}
 		// The series key inside the file is authoritative: a file name
 		// cannot hold every key (phase_nano:<phase>:<scenario>.<step>).
 		if k := msg.GetSeriesKey(); k != "" {
 			name = k
 		}
+		if strings.HasPrefix(name, phases.Prefix) {
+			p, err := iev.DecompressPacked(msg.GetHdrCompressed())
+			if err != nil {
+				return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
+			}
+			in.Phases[name] = p
+			continue
+		}
+		h, err := iev.Decompress(msg.GetHdrCompressed())
+		if err != nil {
+			return nil, fmt.Errorf("histograms/%s: %w", e.Name(), err)
+		}
 		in.Histograms[name] = h
 	}
-	if len(in.Histograms) == 0 {
+	if len(in.Histograms) == 0 && len(in.Phases) == 0 {
 		if d, err := latencyJSON(filepath.Join(dir, "latency.json")); err != nil {
 			return nil, err
 		} else {
@@ -569,7 +612,7 @@ func FromEvidenceDir(dir string) (*Summary, error) {
 
 	// The time series is only read for SLO burn rates.
 	if hasSLO(in.Objectives) {
-		ivs, err := iev.ReadIntervals(filepath.Join(dir, "intervals"))
+		ivs, err := iev.ReadIntervals(filepath.Join(dir, "intervals"), slo.IntervalSeries(in.Objectives))
 		if err != nil {
 			return nil, err
 		}
@@ -628,14 +671,8 @@ func LoadVerdict(dir string) (verdict.Report, error) {
 	if err := readMetadata(dir, &in); err != nil {
 		return verdict.Report{}, err
 	}
-	rep := verdict.Report{ExitCode: in.ExitCode, Validity: in.Validity, Objectives: in.Objectives, Invalid: in.ExitCode == 2, ObjectiveFail: in.ExitCode == 1}
-	for i := range rep.Validity {
-		rep.Invalid = rep.Invalid || !rep.Validity[i].Passed
-	}
-	for i := range rep.Objectives {
-		rep.ObjectiveFail = rep.ObjectiveFail || !rep.Objectives[i].Passed
-	}
-	return rep, nil
+	exit := in.ExitCode
+	return verdict.FromRecords(in.Validity, in.Objectives, &exit), nil
 }
 
 func readMetadata(dir string, in *Input) error {
@@ -648,6 +685,8 @@ func readMetadata(dir string, in *Input) error {
 			Start    int64  `json:"start_unix_nano"`
 			End      int64  `json:"end_unix_nano"`
 			ExitCode *int   `json:"exit_code"`
+			Send     int64  `json:"send_window_nano"`
+			Drain    int64  `json:"drain_nano"`
 			Started  uint64 `json:"journeys_started"`
 			Failed   uint64 `json:"journeys_failed"`
 			Intr     uint64 `json:"journeys_interrupted"`
@@ -664,6 +703,9 @@ func readMetadata(dir string, in *Input) error {
 		}
 		if info.ExitCode != nil {
 			in.ExitCode, exitKnown = *info.ExitCode, true
+		}
+		if info.Send > 0 {
+			in.SendWindow, in.Drain = time.Duration(info.Send), time.Duration(max(info.Drain, 0))
 		}
 		in.JourneysStarted, in.JourneysFailed, in.JourneysInterrupted = info.Started, info.Failed, info.Intr
 	} else if !os.IsNotExist(err) {
@@ -720,6 +762,10 @@ func readMetadata(dir string, in *Input) error {
 			if in.Duration == 0 && prev.summary.DurationS > 0 {
 				in.Duration = time.Duration(prev.summary.DurationS * float64(time.Second))
 			}
+			if in.SendWindow == 0 && prev.summary.SendWindowS > 0 {
+				in.SendWindow = time.Duration(prev.summary.SendWindowS * float64(time.Second))
+				in.Drain = time.Duration(prev.summary.DrainS * float64(time.Second))
+			}
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -727,33 +773,54 @@ func readMetadata(dir string, in *Input) error {
 	if !exitKnown {
 		// Fail closed: without a recorded exit code, derive it from the
 		// records, and with no records at all the run cannot vouch for
-		// itself.
+		// itself. Failed journeys then fail a passing run, except those a
+		// scenario's SLO judges by its error budget, as the run did.
 		in.ExitCode = exitFromRecords(in.Validity, in.Objectives, haveRecords)
+		if in.JourneysFailed > 0 && in.ExitCode == 0 && uncoveredFailures(dir, in.JourneysFailed) > 0 {
+			in.ExitCode = 1
+		}
 	} else if rec := exitFromRecords(in.Validity, in.Objectives, true); rec > in.ExitCode {
+		// The recorded exit code already holds the run's judgement of
+		// failed journeys (slo.UncoveredFailures); a failed record can
+		// only make it worse.
 		in.ExitCode = rec
 	}
-
-	if in.JourneysFailed > 0 && in.ExitCode == 0 {
-		in.ExitCode = 1
-	}
 	return nil
+}
+
+// uncoveredFailures is slo.UncoveredFailures over the bundle's plan and
+// counters. Without them every failed journey counts (fail closed).
+func uncoveredFailures(dir string, failed uint64) uint64 {
+	raw, err := os.ReadFile(filepath.Join(dir, "plan.pb"))
+	if err != nil {
+		return failed
+	}
+	var plan planv0.Plan
+	if proto.Unmarshal(raw, &plan) != nil {
+		return failed
+	}
+	counters := map[string]uint64{}
+	if raw, err := os.ReadFile(filepath.Join(dir, "counters.pb")); err == nil {
+		var c evidencev0.Counters
+		if proto.Unmarshal(raw, &c) != nil {
+			return failed
+		}
+		maps.Copy(counters, c.GetValues())
+	} else if raw, err := os.ReadFile(filepath.Join(dir, "counters.json")); err == nil {
+		if json.Unmarshal(raw, &counters) != nil {
+			return failed
+		}
+	} else {
+		return failed
+	}
+	return slo.UncoveredFailures(&plan, counters, failed)
 }
 
 func exitFromRecords(val []evidencev0.ValidityRecord, obj []evidencev0.ObjectiveRecord, have bool) int {
 	if !have {
 		return 2
 	}
-	for i := range val {
-		if !val[i].GetPassed() {
-			return 2
-		}
-	}
-	for i := range obj {
-		if !obj[i].GetPassed() {
-			return 1
-		}
-	}
-	return 0
+	return verdict.FromRecords(val, obj, nil).ExitCode
 }
 
 type previous struct {

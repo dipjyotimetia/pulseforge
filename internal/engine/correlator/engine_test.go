@@ -263,9 +263,10 @@ type result struct {
 func waitForWaiters(t *testing.T, e *Engine, key string, n int) {
 	t.Helper()
 	synctest.Wait()
-	e.mu.Lock()
-	got := len(e.waiters[key])
-	e.mu.Unlock()
+	sh := e.shard(key)
+	sh.mu.Lock()
+	got := len(sh.waiters[key])
+	sh.mu.Unlock()
 	if got != n {
 		t.Fatalf("%d waiters parked on %q, want %d", got, key, n)
 	}
@@ -309,4 +310,39 @@ func testDeliverRefusesPastQueueCap(t *testing.T) {
 	if p := <-done; string(p) != "direct" {
 		t.Fatalf("payload %q", p)
 	}
+}
+
+// A payload too large for the cap must not, while it is being refused,
+// crowd out a small one that fits: adding first and rolling back let the
+// total pass the cap for a moment and dropped the small payload too.
+func TestDeliverOversizeDoesNotCrowdOutSmall(t *testing.T) {
+	e := New()
+	e.SetMaxQueuedBytes(1000)
+	big := make([]byte, 5000)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				e.Deliver("big", big)
+			}
+		}
+	}()
+	for i := range 20000 {
+		key := fmt.Sprintf("s%d", i%7)
+		if !e.Deliver(key, []byte("x")) {
+			close(stop)
+			<-done
+			t.Fatalf("delivery %d of a 65-byte payload refused under a 1000-byte cap", i)
+		}
+		if _, err := e.Await(context.Background(), key, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	<-done
 }

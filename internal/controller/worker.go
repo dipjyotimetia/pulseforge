@@ -3,7 +3,9 @@ package controller
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +36,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"github.com/dipjyotimetia/typhon/internal/execid"
 	"github.com/dipjyotimetia/typhon/internal/logging"
+	"google.golang.org/protobuf/proto"
 )
 
 // DialFunc opens a connection for RunWorker. Tests use it with a bufconn listener.
@@ -71,7 +75,31 @@ type WorkerConfig struct {
 	Tune func(*run.Config)
 	// Exec runs the shard; nil runs run.Execute.
 	Exec ExecFunc
+	// SharedUploadDir is where this worker mounts the controller's shared
+	// upload volume. When it is the directory the controller advertises
+	// (RunBinding.shared_upload_dir), the worker writes its bundle there
+	// and uploads its file:// URI instead of the bytes.
+	SharedUploadDir string
+	// Spare makes this worker a standby (N+k): while every slot is held
+	// by a live worker it keeps retrying Register, every second or so,
+	// until the run reaches its hard end, instead of giving up after two
+	// minutes. When a slot fails over (its holder's lease lapsed) the
+	// spare is the next to register and takes it over, already started
+	// and with its plan compiled. A spare that never got a slot returns
+	// ErrSpareUnused once the controller says the run is past its hard
+	// end. A spare that does get a slot runs exactly as any worker; the
+	// controller judges its takeover as any failover (ADR-024).
+	Spare bool
 }
+
+// ErrSpareUnused is RunWorker's answer for a spare worker (WorkerConfig.
+// Spare) that never got a slot: the run ended without needing it.
+var ErrSpareUnused = errors.New("controller: spare worker was not needed; the run ended")
+
+// spareRegisterRetry is a spare's Register policy: short backoff, so a
+// freed slot is taken within about a second, and no time bound of its own
+// (the controller ends it when the run reaches its hard end).
+var spareRegisterRetry = retryPolicy{giveUpAfter: 1 << 62, first: 250 * time.Millisecond, growBelow: time.Second, quiet: true}
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
 type ExecFunc func(context.Context, run.Config) (run.Summary, error)
@@ -83,6 +111,9 @@ type retryPolicy struct {
 	giveUpAfter time.Duration
 	first       time.Duration
 	growBelow   time.Duration
+	// quiet logs each retry at debug, not info: a spare retries for the
+	// whole run.
+	quiet bool
 }
 
 // next is the backoff after b.
@@ -111,11 +142,25 @@ type workerRetries struct {
 	session retryPolicy
 }
 
+// defaultAutonomousUploadWindow is how long an autonomous worker keeps
+// trying to upload after the hard end and graceful stop when the
+// controller names no window.
+const defaultAutonomousUploadWindow = 10 * time.Minute
+
+// uploadGiveUp bounds one worker's upload, queueing included.
+const uploadGiveUp = 30 * time.Minute
+
 func defaultWorkerRetries() workerRetries {
 	return workerRetries{
 		register: retryPolicy{giveUpAfter: 2 * time.Minute, first: 250 * time.Millisecond, growBelow: 5 * time.Second},
-		upload:   retryPolicy{giveUpAfter: time.Minute, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
-		session:  retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
+		// A large fleet's uploads queue at the controller (it admits a
+		// few at a time) after the hard end; a worker at the back of the
+		// queue must keep its place, not give up after a minute and leave
+		// a missing upload. The lease bounds it in practice: the worker
+		// keeps heartbeating while it uploads, and once the controller
+		// finishes the run it stops renewing and refuses the upload.
+		upload:  retryPolicy{giveUpAfter: uploadGiveUp, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
+		session: retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
 	}
 }
 
@@ -157,6 +202,13 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		subject = cfg.InstanceID
 	}
 	runID := planRunID(plan)
+	if r := TokenRun(token); r != "" && cfg.ExecutionID == "" {
+		// A run-scoped token names the run: a multi-run controller may
+		// host two runs of one plan, so the run id is not always the plan
+		// name. A single-run controller scopes its tokens to the plan
+		// name, so nothing changes there.
+		runID = r
+	}
 	if cfg.ExecutionID != "" {
 		if err := execid.Check(cfg.ExecutionID); err != nil {
 			return fmt.Errorf("controller: %w", err)
@@ -184,6 +236,10 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	auth := http.Header{}
 	auth.Set("Authorization", "Bearer "+token)
 	retries := defaultWorkerRetries()
+	if cfg.Spare {
+		retries.register = spareRegisterRetry
+		logging.Event(log, slog.LevelInfo, evSpareWaiting, "spare worker: registering, and waiting for a free slot until the run ends")
+	}
 	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
 		slog.String("controller", redactURL(controllerURL(addr, cfg.TLS != nil))))
 	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
@@ -193,8 +249,14 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		EngineVersion:     cfg.EngineVersion,
 		DataDigest:        dataSum,
 		Resources:         resources,
+		// RunWorker applies StartScenario.binding (quorum starts).
+		AcceptsStartBinding: true,
 	})
 	if err != nil {
+		if cfg.Spare && runEnded(err) {
+			logging.Event(log, slog.LevelInfo, evSpareUnused, "spare worker not needed; the run ended", slog.String("reason", err.Error()))
+			return ErrSpareUnused
+		}
 		return fmt.Errorf("controller: register: %w", err)
 	}
 	sessHeader := auth.Clone()
@@ -248,6 +310,15 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	if reg.GetPrepareBeforeStart() != strict {
 		return errors.New("controller: worker and controller disagree on prepared start; use the same pinned build")
 	}
+	// Refuse before the fleet starts rather than after it: a share that
+	// cannot fit under this process's open-files limit would fail at
+	// Execute after the Start and leave the share unmeasured. Workers
+	// still connected decide the start; this one leaves now. (A strict
+	// worker refuses the same way during preparation, before the barrier.)
+	if err := preflightShare(plan, reg.GetBinding(), tune); err != nil {
+		logging.Event(log, slog.LevelError, evWorkerPreflight, "refused before the start: this worker's share does not fit its resources", slog.String("error", err.Error()))
+		return fmt.Errorf("controller: %w", err)
+	}
 	maxArrivals := reg.GetPreparationMaxArrivals()
 	var start *workerv0.StartScenario
 	if !strict {
@@ -263,7 +334,18 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		return fmt.Errorf("controller: temp dir: %w", err)
 	}
 	defer os.RemoveAll(outDir)
-	binding := reg.GetBinding()
+	binding := startBinding(reg.GetBinding(), start)
+	// A quorum start re-shards the plan over the workers that came, so
+	// this worker's share may be larger than the one checked at Register:
+	// check it again before any load. Refusing now loses this slot (the
+	// controller reports it, or a spare takes it) instead of failing
+	// requests against the target for the generator's own limit.
+	if start.GetBinding() != nil {
+		if err := preflightShare(plan, binding, tune); err != nil {
+			logging.Event(log, slog.LevelError, evWorkerPreflight, "refused at the start: this worker's re-sharded share does not fit its resources", slog.String("error", err.Error()))
+			return fmt.Errorf("controller: re-sharded share: %w", err)
+		}
+	}
 	shardID := binding.GetShardId()
 	shardCount := binding.GetShardCount()
 	if shardCount == 0 {
@@ -301,7 +383,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			case <-execCtx.Done():
 				return
 			case now := <-tick.C:
-				if sess.leaseExpired(now) {
+				if sess.leaseExpired(now) && !sess.autonomous(now) {
 					execCancel(&leaseLostError{reason: errors.New("lease expired without renewal")})
 					return
 				}
@@ -318,11 +400,15 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			return errors.New("controller: missing preparation duration")
 		}
 	} else {
+		// The window is fixed now so the arrival budget and the deadline
+		// are sized from it; the wait for the start happens after setup
+		// (AwaitStart below), so data loading and adapter start-up use the
+		// start lead rather than eat into the load window.
 		sess.waitClock(ctx, 3*interval)
-		window, err = sess.waitWindow(execCtx, start, false)
-		if err != nil {
-			return err
+		if err := execCtx.Err(); err != nil {
+			return context.Cause(execCtx)
 		}
+		window = sess.startWindow(start)
 	}
 	dataID, dataCount := dataShard(binding)
 	rc := run.Config{
@@ -356,10 +442,22 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	rc.Observe.WorkerID = reg.GetWorkerId()
 	// Live load rides on the heartbeat for the controller's dashboard.
 	rc.OnProgress = sess.noteProgress
+	// Per-step live latency only when the controller asks for it.
+	sess.stepLimit.Store(int32(min(reg.GetBinding().GetLiveStepLimit(), maxLiveStepLimit)))
+	rc.LiveStepLatency = sess.stepLimit.Load() > 0
 	if tune != nil {
 		tune(&rc)
 	}
 	var activated bool
+	if !strict {
+		rc.AwaitStart = func(ctx context.Context) (run.StartWindow, error) {
+			window, err := sess.waitWindow(ctx, start, false)
+			if err == nil {
+				sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
+			}
+			return window, err
+		}
+	}
 	if strict {
 		// The clock for setup is independent of the measured load window.
 		// An operator running without --auto gets the same upper bound.
@@ -393,6 +491,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			if err == nil {
 				preparation.Stop()
 				activated = true
+				sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
 			}
 			return window, err
 		}
@@ -437,6 +536,14 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			BundleBytes: zipped,
 		},
 	}
+	mode := "bytes"
+	if uri, sum, ok := writeSharedBundle(log, cfg.SharedUploadDir, binding.GetSharedUploadDir(), runID, reg.GetWorkerId(), zipped); ok {
+		req.Payload = &workerv0.UploadEvidenceRequest_BundleUri{BundleUri: uri}
+		req.BundleSha256 = sum
+		mode = "file"
+	} else if binding.GetUploadStream() {
+		mode = "stream"
+	}
 	upStart := time.Now()
 	// A first SIGINT/SIGTERM cancels ctx, but the engine has still written
 	// the shard's (interrupted) evidence: upload it anyway, bounded by the
@@ -444,7 +551,13 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	// signal kills the process.
 	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(ctx), retries.upload.giveUpAfter)
 	defer upCancel()
-	up, err := uploadWithRetry(upCtx, client, sessHeader, retries.upload, req, sess)
+	up, err := uploadWithRetry(upCtx, client, sessHeader, retries.upload, req, mode == "stream", sess)
+	if uri := req.GetBundleUri(); uri != "" {
+		// The controller has read it (or never will); it keeps its own copy.
+		if u, perr := url.Parse(uri); perr == nil {
+			_ = os.Remove(u.Path)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("controller: upload: %w", err)
 	}
@@ -458,6 +571,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	}
 	logging.Event(log, slog.LevelInfo, evUploadSent, "evidence uploaded",
 		slog.Int("bytes", len(zipped)),
+		slog.String("mode", mode),
 		sinceMs("duration_ms", upStart),
 	)
 	// /metrics keeps serving through --metrics-linger so a scraper gets
@@ -494,15 +608,22 @@ func (s *workerSession) awaitStart(ctx context.Context) (*workerv0.StartScenario
 	}
 }
 
+// startWindow is start's window in the local clock, at the current
+// clock offset estimate.
+func (s *workerSession) startWindow(start *workerv0.StartScenario) run.StartWindow {
+	offset := s.clock.offset()
+	return run.StartWindow{
+		StartUnixNano:   toLocalClock(start.GetScheduledStartUnixNano(), offset),
+		HardEndUnixNano: toLocalClock(start.GetHardEndUnixNano(), offset),
+	}
+}
+
 func (s *workerSession) waitWindow(ctx context.Context, start *workerv0.StartScenario, prepared bool) (run.StartWindow, error) {
 	if err := ctx.Err(); err != nil {
 		return run.StartWindow{}, context.Cause(ctx)
 	}
 	offset := s.clock.offset()
-	window := run.StartWindow{
-		StartUnixNano:   toLocalClock(start.GetScheduledStartUnixNano(), offset),
-		HardEndUnixNano: toLocalClock(start.GetHardEndUnixNano(), offset),
-	}
+	window := s.startWindow(start)
 	if prepared && window.StartUnixNano <= time.Now().UnixNano() {
 		return run.StartWindow{}, errors.New("controller: strict Start arrived after the scheduled barrier")
 	}
@@ -527,6 +648,45 @@ func (s *workerSession) waitWindow(ctx context.Context, start *workerv0.StartSce
 	logging.Event(s.logger(), slog.LevelInfo, evWorkerShardStart, "shard starting",
 		logging.Millis("start_wait_ms", wait), logging.Millis("clock_offset_ms", offset))
 	return window, nil
+}
+
+// startBinding is the binding the worker runs: the register binding, with
+// its scenario filter and shards replaced by those StartScenario carries
+// after a quorum start re-sharded the plan.
+// preflightShare runs the engine's resource preflight (run.Preflight) on
+// the share binding gives this worker, with the operator's tuning.
+func preflightShare(plan *planv0.Plan, binding *workerv0.RunBinding, tune func(*run.Config)) error {
+	rc := run.Config{
+		Plan:         plan,
+		ShardID:      binding.GetShardId(),
+		ShardCount:   max(binding.GetShardCount(), 1),
+		VUShardID:    binding.GetVuShardId(),
+		VUShardCount: binding.GetVuShardCount(),
+		Scenarios:    append([]uint32(nil), binding.GetScenarioIndices()...),
+	}
+	if tune != nil {
+		tune(&rc)
+	}
+	// Warnings are Execute's to print, once.
+	rc.Status = nil
+	return run.Preflight(rc)
+}
+
+func startBinding(reg *workerv0.RunBinding, start *workerv0.StartScenario) *workerv0.RunBinding {
+	sb := start.GetBinding()
+	if sb == nil {
+		return reg
+	}
+	out := &workerv0.RunBinding{}
+	if reg != nil {
+		out = proto.CloneOf(reg)
+	}
+	out.ScenarioIndex = sb.GetScenarioIndex()
+	out.ShardId, out.ShardCount = sb.GetShardId(), sb.GetShardCount()
+	out.ScenarioIndices = append([]uint32(nil), sb.GetScenarioIndices()...)
+	out.VuShardId, out.VuShardCount = sb.GetVuShardId(), sb.GetVuShardCount()
+	out.DataShardId, out.DataShardCount = sb.GetDataShardId(), sb.GetDataShardCount()
+	return out
 }
 
 func dataShard(b *workerv0.RunBinding) (id, count uint32) {
@@ -675,6 +835,53 @@ type workerSession struct {
 	cpu  *export.CPUSampler
 	// progress is the run's latest live progress, sent with heartbeats.
 	progress atomic.Pointer[workerv0.ProgressUpdate]
+	// pendingMu guards pending: the latency of the windows not yet sent,
+	// merged, so each op reaches the controller's live percentiles once
+	// even when two progress windows fall between heartbeats.
+	pendingMu sync.Mutex
+	pending   map[int]uint64
+	// pendingSteps is the per-step latency not yet sent, by metric id, in
+	// live buckets; stepLimit how many steps one heartbeat may carry
+	// (RunBinding.live_step_limit).
+	pendingSteps map[uint32]map[int]uint64
+	stepLimit    atomic.Int32
+	// autonomousUntil and persistUntil are local Unix nanoseconds, zero
+	// unless the controller granted autonomy (RegisterResponse.
+	// autonomous_until_hard_end) and the run started: until
+	// autonomousUntil (the hard end) a lapsed lease or an unreachable
+	// controller does not stop the load, and until persistUntil the
+	// session keeps reconnecting and the upload keeps retrying, so a
+	// restarted controller can resume the run.
+	autonomousUntil atomic.Int64
+	persistUntil    atomic.Int64
+}
+
+// autonomous reports whether a lapsed lease may not stop the load at now.
+func (s *workerSession) autonomous(now time.Time) bool {
+	u := s.autonomousUntil.Load()
+	return u > 0 && now.UnixNano() < u
+}
+
+// persisting reports whether the session and the upload keep trying to
+// reach the controller at now, whatever their own retry budgets say.
+func (s *workerSession) persisting(now time.Time) bool {
+	u := s.persistUntil.Load()
+	return u > 0 && now.UnixNano() < u
+}
+
+// grantAutonomy arms autonomy for a run window when reg grants it.
+func (s *workerSession) grantAutonomy(reg *workerv0.RegisterResponse, window run.StartWindow, grace time.Duration) {
+	if !reg.GetAutonomousUntilHardEnd() || window.HardEndUnixNano <= 0 {
+		return
+	}
+	upload := time.Duration(reg.GetAutonomousUploadWindowNano())
+	if upload <= 0 {
+		upload = defaultAutonomousUploadWindow
+	}
+	s.persistUntil.Store(window.HardEndUnixNano + int64(grace+upload))
+	s.autonomousUntil.Store(window.HardEndUnixNano)
+	logging.Event(s.logger(), slog.LevelInfo, evWorkerAutonomous, "autonomous until the hard end: a controller outage does not stop the load",
+		slog.Time("hard_end", time.Unix(0, window.HardEndUnixNano)), logging.Millis("upload_window_ms", upload))
 }
 
 func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) }
@@ -682,6 +889,89 @@ func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) 
 // noteProgress keeps the run's latest progress for the next heartbeat.
 func (s *workerSession) noteProgress(p run.Progress) {
 	s.progress.Store(progressUpdate(p))
+	if len(p.WindowLatency) > 0 {
+		s.pendingMu.Lock()
+		if s.pending == nil {
+			s.pending = p.WindowLatency
+		} else {
+			for k, v := range p.WindowLatency {
+				s.pending[k] += v
+			}
+		}
+		s.pendingMu.Unlock()
+	}
+	if len(p.StepLatency) > 0 {
+		s.pendingMu.Lock()
+		if s.pendingSteps == nil {
+			s.pendingSteps = p.StepLatency
+		} else {
+			for id, b := range p.StepLatency {
+				dst := s.pendingSteps[id]
+				if dst == nil {
+					s.pendingSteps[id] = b
+					continue
+				}
+				for k, v := range b {
+					dst[k] += v
+				}
+			}
+		}
+		s.pendingMu.Unlock()
+	}
+}
+
+// takeStepLatency returns the per-step latency not yet sent, at most
+// stepLimit steps (those with the most ops), and how many steps were left
+// out, and clears it. A step left out is dropped, not carried over: the
+// next heartbeat says by step_latency_omitted that steps were missing.
+func (s *workerSession) takeStepLatency() ([]*workerv0.StepLatency, uint32) {
+	s.pendingMu.Lock()
+	steps := s.pendingSteps
+	s.pendingSteps = nil
+	s.pendingMu.Unlock()
+	limit := int(s.stepLimit.Load())
+	if len(steps) == 0 || limit <= 0 {
+		return nil, 0
+	}
+	type entry struct {
+		id    uint32
+		total uint64
+	}
+	all := make([]entry, 0, len(steps))
+	for id, b := range steps {
+		var n uint64
+		for _, v := range b {
+			n += v
+		}
+		if n > 0 {
+			all = append(all, entry{id, n})
+		}
+	}
+	slices.SortFunc(all, func(a, b entry) int {
+		if a.total != b.total {
+			return cmp.Compare(b.total, a.total)
+		}
+		return cmp.Compare(a.id, b.id)
+	})
+	omitted := 0
+	if len(all) > limit {
+		omitted = len(all) - limit
+		all = all[:limit]
+	}
+	out := make([]*workerv0.StepLatency, 0, len(all))
+	for _, e := range all {
+		out = append(out, &workerv0.StepLatency{MetricId: e.id, Latency: encodeBuckets(steps[e.id])})
+	}
+	return out, uint32(omitted)
+}
+
+// takeLatency returns the latency not yet sent, encoded, and clears it.
+func (s *workerSession) takeLatency() *workerv0.LatencyBuckets {
+	s.pendingMu.Lock()
+	b := s.pending
+	s.pending = nil
+	s.pendingMu.Unlock()
+	return encodeBuckets(b)
 }
 
 func (s *workerSession) setLease(controllerUnixNano int64) {
@@ -735,8 +1025,11 @@ func leaseCheckEvery(interval time.Duration) time.Duration {
 
 // uploadWithRetry uploads req, retrying transient failures by policy for
 // as long as sess's lease outlives the wait.
-func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
+func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlClient, header http.Header, policy retryPolicy, req *workerv0.UploadEvidenceRequest, stream bool, sess *workerSession) (*workerv0.UploadEvidenceResponse, error) {
 	call := func(ctx context.Context) (*workerv0.UploadEvidenceResponse, error) {
+		if stream {
+			return uploadStream(withHeader(ctx, header), client, req)
+		}
 		return client.UploadEvidence(withHeader(ctx, header), req)
 	}
 	return retry(ctx, policy, call, func(err error, wait time.Duration) bool {
@@ -745,14 +1038,89 @@ func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlCl
 		default:
 			return false
 		}
-		// The controller only takes an upload while the lease is live.
-		if sess != nil && sess.leaseExpired(time.Now().Add(wait)) {
-			return false
+		// The controller only takes an upload while the lease is live,
+		// unless the worker is autonomous: then a restarted controller
+		// renews it when the session reconnects.
+		if sess != nil {
+			at := time.Now().Add(wait)
+			if sess.persistUntil.Load() > 0 {
+				if !sess.persisting(at) {
+					return false
+				}
+			} else if sess.leaseExpired(at) {
+				return false
+			}
 		}
 		logging.Event(logging.FromContext(ctx), slog.LevelWarn, evUploadRetry, "evidence upload failed; retrying",
 			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		return true
 	})
+}
+
+// uploadStream sends req's bundle with UploadEvidenceStream: chunks of
+// uploadChunkBytes with their checksums, the whole bundle's on the last.
+func uploadStream(ctx context.Context, client workerv0connect.WorkerControlClient, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
+	body := req.GetBundleBytes()
+	st, err := client.UploadEvidenceStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	whole := sha256.Sum256(body)
+	for off := 0; ; {
+		end := min(off+uploadChunkBytes, len(body))
+		data := body[off:end]
+		sum := sha256.Sum256(data)
+		c := &workerv0.UploadEvidenceChunk{Offset: uint64(off), Data: data, DataSha256: sum[:]}
+		if off == 0 {
+			c.RunId, c.WorkerId, c.FencingToken, c.TotalSize = req.GetRunId(), req.GetWorkerId(), req.GetFencingToken(), uint64(len(body))
+		}
+		if end == len(body) {
+			c.BundleSha256 = whole[:]
+		}
+		if err := st.Send(c); err != nil {
+			// The server ended the stream; its answer says why.
+			break
+		}
+		if end == len(body) {
+			break
+		}
+		off = end
+	}
+	return st.CloseAndReceive()
+}
+
+// writeSharedBundle writes the bundle into the controller's shared upload
+// directory when this worker mounts it (mine equals the advertised one)
+// and returns its file:// URI and SHA-256. Any failure falls back to
+// sending the bytes.
+func writeSharedBundle(log *slog.Logger, mine, advertised, runID, workerID string, body []byte) (string, []byte, bool) {
+	if mine == "" || advertised == "" || filepath.Clean(mine) != filepath.Clean(advertised) {
+		return "", nil, false
+	}
+	f, err := os.CreateTemp(mine, ".bundle-"+workerID+"-*")
+	if err != nil {
+		logging.Event(log, slog.LevelWarn, evUploadRetry, "shared upload directory not writable; sending the bytes", slog.String("reason", err.Error()))
+		return "", nil, false
+	}
+	tmp := f.Name()
+	_, err = f.Write(body)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	final := filepath.Join(mine, fmt.Sprintf("%s-%s-%d.zip", runID, workerID, time.Now().UnixNano()))
+	if err == nil {
+		err = os.Rename(tmp, final)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		logging.Event(log, slog.LevelWarn, evUploadRetry, "could not write the bundle to the shared upload directory; sending the bytes", slog.String("reason", err.Error()))
+		return "", nil, false
+	}
+	sum := sha256.Sum256(body)
+	return (&url.URL{Scheme: "file", Path: final}).String(), sum[:], true
 }
 
 // retry calls call until it succeeds or a failure is not worth another
@@ -835,7 +1203,7 @@ func (s *workerSession) run(ctx context.Context) {
 		if downSince.IsZero() {
 			downSince = time.Now()
 		}
-		if time.Since(downSince) > s.retry.giveUpAfter {
+		if time.Since(downSince) > s.retry.giveUpAfter && !s.persisting(time.Now()) {
 			if err == nil {
 				err = io.EOF
 			}
@@ -948,6 +1316,17 @@ func (s *workerSession) heartbeat() *workerv0.SessionFrame {
 		hb.ClockMeasured = true
 	}
 	hb.Progress = s.progress.Load()
+	lat := s.takeLatency()
+	steps, omitted := s.takeStepLatency()
+	if (lat != nil || len(steps) > 0 || omitted > 0) && hb.Progress != nil {
+		// A copy: the stored progress is shared with later heartbeats,
+		// and its latency goes out once.
+		p := proto.CloneOf(hb.Progress)
+		p.WindowLatency = lat
+		p.StepLatency = steps
+		p.StepLatencyOmitted = omitted
+		hb.Progress = p
+	}
 	hb.PreparedFencingToken = s.preparedFence.Load()
 	return &workerv0.SessionFrame{Frame: &workerv0.SessionFrame_Heartbeat{Heartbeat: hb}}
 }
@@ -981,10 +1360,21 @@ func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControl
 		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted && code != connect.CodeAlreadyExists {
 			return false
 		}
-		logging.Event(logging.FromContext(ctx), slog.LevelInfo, evRegisterRetry, "registration not accepted yet; retrying",
+		level := slog.LevelInfo
+		if policy.quiet {
+			level = slog.LevelDebug
+		}
+		logging.Event(logging.FromContext(ctx), level, evRegisterRetry, "registration not accepted yet; retrying",
 			slog.String("code", code.String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		return true
 	})
+}
+
+// runEnded reports whether a Register error says the run is past its
+// hard end (finalizing, completed or aborted), so no slot will free up.
+func runEnded(err error) bool {
+	ce, ok := errors.AsType[*connect.Error](err)
+	return ok && ce.Code() == connect.CodeFailedPrecondition && strings.HasPrefix(ce.Message(), "run is ")
 }
 
 // startDelay is how long to wait for a scheduled start, capped at maxStartWait.
@@ -1003,9 +1393,18 @@ func startDelay(scheduledUnixNano int64, now time.Time) time.Duration {
 	return d
 }
 
+// zipDir zips dir and returns the archive. It writes the archive to a
+// temporary file first and reads it back into one exactly sized slice:
+// zipping into a growing buffer held up to twice the bundle while the
+// buffer doubled, before the upload marshalled another copy.
 func zipDir(dir string) ([]byte, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	f, err := os.CreateTemp("", "typhon-bundle-*.zip")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	zw := zip.NewWriter(f)
 	if dir != "" {
 		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -1022,12 +1421,12 @@ func zipDir(dir string) ([]byte, error) {
 			if err != nil {
 				return err
 			}
-			f, err := os.Open(path)
+			src, err := os.Open(path)
 			if err != nil {
 				return err
 			}
-			defer f.Close()
-			_, err = io.Copy(w, f)
+			defer src.Close()
+			_, err = io.Copy(w, src)
 			return err
 		})
 		if err != nil {
@@ -1038,7 +1437,15 @@ func zipDir(dir string) ([]byte, error) {
 	if err := zw.Close(); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	size, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, size)
+	if _, err := f.ReadAt(buf, 0); err != nil {
+		return nil, err
+	}
+	return buf, nil
 }
 
 // runControl is the worker's view of the run state, fed by command frames

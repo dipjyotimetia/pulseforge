@@ -108,9 +108,11 @@ scenarios:
 	buildSidecars(t, dir)
 	out := filepath.Join(dir, "evidence")
 	// Exit 1: checkout fails 10% of the time on purpose. The mock server
-	// shares this process, so on a busy machine the scheduler-lag gate can
-	// trip; latency is measured from the intended send time either way.
-	if code := cli.Execute([]string{"run", path, "--out", out, "--quiet", "--gate", "p99_scheduler_lag=off"}); code != 0 && code != 1 {
+	// shares this process, so on a busy machine (the race detector, every
+	// package's tests at once) the generator's own timing gates, scheduler
+	// lag and executor queue wait, can trip; latency is measured from the
+	// intended send time either way.
+	if code := cli.Execute([]string{"run", path, "--out", out, "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off"}); code != 0 && code != 1 {
 		t.Fatalf("run exited %d", code)
 	}
 	f, err := os.Open(filepath.Join(out, "summary.json"))

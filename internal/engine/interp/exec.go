@@ -70,6 +70,7 @@ func Execute(ctx context.Context, req Request) (Result, error) {
 
 func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapter port.AdapterPort, pool *Pool, limit int) {
 	s.ctx = ctx
+	s.runCtx = ctx
 	s.plan = req.Plan
 	s.clock = clock
 	s.adapter = adapter
@@ -88,6 +89,7 @@ func (s *Session) bind(ctx context.Context, req Request, clock port.Clock, adapt
 	s.shard = req.Shard
 	s.arrival = req.ArrivalIndex
 	s.debug = req.Debug
+	s.onOp, s.onCheck = req.OnOp, req.OnCheck
 	s.intended = req.IntendedMono
 	s.limit = limit
 	s.ensureCapture(limit)
@@ -425,12 +427,27 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 	if callCtx != nil {
 		callCtx = opmeta.With(callCtx, meta)
 	}
+	// An op handed to the adapter while the run was live is sent: if the
+	// run's hard end cuts it off, it is still recorded (CutOffClass) so
+	// the request does not vanish from the counts.
+	var sentAt int64
+	if s.clock != nil && (s.ctx == nil || s.ctx.Err() == nil) {
+		sentAt = s.clock.Mono()
+	}
 	if stream {
 		out, err = s.adapter.Stream(callCtx, step.Opcode, req)
 	} else {
 		out, err = s.adapter.Execute(callCtx, req)
 	}
 	if s.ctx != nil && s.ctx.Err() != nil {
+		switch {
+		case completedOK(out, err):
+			// The answer arrived as the run ended: it is a measured
+			// request like any other, not a cut-off one.
+			s.emit(s.okSample(opIntended, out, meta, step))
+		case sentAt > 0 && s.runCtx != nil && s.runCtx.Err() != nil:
+			s.emit(cutOffSample(opIntended, sentAt, s.clock.Mono(), s.firstSample(), out, step))
+		}
 		res, aerr := s.abort()
 		return res, aerr, true
 	}
@@ -446,7 +463,7 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		out = okOutcome
 	}
 	s.outcome = out
-	s.samples = append(s.samples, OpSample{
+	sample := OpSample{
 		Intended:       opIntended,
 		FirstOfJourney: s.firstSample(),
 		Dispatched:     out.DispatchedMonoNano,
@@ -458,12 +475,12 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		NativeCode:     out.NativeCode,
 		MetricID:       step.MetricId,
 		PlanStep:       step,
-	})
-	sample := &s.samples[len(s.samples)-1]
+	}
 	sample.BytesSent, sample.BytesRecv = opBytes(meta, out)
 	if len(out.PhasesNano) > 0 {
 		sample.Phases = opmeta.PhasesFrom(out.PhasesNano)
 	}
+	s.emit(sample)
 	if out.Status != adapterv0.Status_OK && step.FailureClass != 0 {
 		res, ferr := s.fail(step.FailureClass, detailAdapter)
 		return res, ferr, true
@@ -537,6 +554,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.adapter = s.adapter
 	child.corr = s.corr
 	child.ctx = group.ctx
+	child.runCtx = s.runCtx
 	child.pool = pool
 	child.sessionKey = s.sessionKey
 	child.secrets = s.secrets
@@ -547,6 +565,7 @@ func (s *Session) spawn(step *planv0.Step) bool {
 	child.arrival = s.arrival
 	child.limit = s.limit
 	child.debug = s.debug
+	child.onOp, child.onCheck = s.onOp, s.onCheck
 	// A branch's ops are due when the fork starts them.
 	if s.clock != nil {
 		child.intended = s.clock.Mono()
@@ -652,17 +671,24 @@ func (s *Session) waitForks() (aborted bool, failed bool, class uint32, saved ui
 }
 
 // firstSample reports whether the op being recorded is the one the scheduler
-// dispatched: the first op of a journey that is not a forked branch.
+// dispatched: the first op of a journey that is not a forked branch. It is
+// true once per journey.
 func (s *Session) firstSample() bool {
-	if s.forked {
+	if s.forked || s.firstDone {
 		return false
 	}
-	for i := range s.samples {
-		if s.samples[i].FirstOfJourney {
-			return false
-		}
-	}
+	s.firstDone = true
 	return true
+}
+
+// emit hands an op's sample to the run as it completes (Request.OnOp), or
+// keeps it for the Result.
+func (s *Session) emit(op OpSample) {
+	if s.onOp != nil {
+		s.onOp(op)
+		return
+	}
+	s.samples = append(s.samples, op)
 }
 
 func (s *Session) pushTrace(pc uint32, step *planv0.Step) {
@@ -703,7 +729,12 @@ func (s *Session) check(name string, step *planv0.Step) {
 			pass = truthy(val)
 		}
 	}
-	s.checks = append(s.checks, CheckSample{Name: name, Pass: pass})
+	c := CheckSample{Name: name, Pass: pass}
+	if s.onCheck != nil {
+		s.onCheck(c)
+		return
+	}
+	s.checks = append(s.checks, c)
 }
 
 func (s *Session) fail(class uint32, detail string) (Result, error) {
@@ -750,6 +781,58 @@ func (s *Session) build(status Status, class uint32) Result {
 		res.Slots = append([]string(nil), s.slots...)
 	}
 	return res
+}
+
+// completedOK reports whether the adapter returned a complete successful
+// outcome: the target answered, whatever happened to the run's context
+// meanwhile.
+func completedOK(out *adapterv0.Outcome, err error) bool {
+	return err == nil && out != nil && out.GetStatus() == adapterv0.Status_OK && out.GetCompletedMonoNano() > 0
+}
+
+// okSample is the sample of a successful op whose context ended as it
+// completed.
+func (s *Session) okSample(intended int64, out *adapterv0.Outcome, meta *opmeta.Op, step *planv0.Step) OpSample {
+	op := OpSample{
+		Intended:       intended,
+		FirstOfJourney: s.firstSample(),
+		Dispatched:     out.DispatchedMonoNano,
+		FirstByte:      out.FirstByteMonoNano,
+		Completed:      out.CompletedMonoNano,
+		OK:             true,
+		NativeCode:     out.NativeCode,
+		MetricID:       step.MetricId,
+		PlanStep:       step,
+	}
+	op.BytesSent, op.BytesRecv = opBytes(meta, out)
+	if len(out.PhasesNano) > 0 {
+		op.Phases = opmeta.PhasesFrom(out.PhasesNano)
+	}
+	return op
+}
+
+// cutOffSample is the sample of an op the run's end cut off after it was
+// sent at sentAt: failed, class CutOffClass, completed when the cut reached
+// it. A partial outcome's send time and bytes are kept when the adapter
+// returned one.
+func cutOffSample(intended, sentAt, now int64, first bool, out *adapterv0.Outcome, step *planv0.Step) OpSample {
+	op := OpSample{
+		Intended:       intended,
+		FirstOfJourney: first,
+		Dispatched:     sentAt,
+		Completed:      max(now, sentAt),
+		ErrorClass:     CutOffClass,
+		MetricID:       step.MetricId,
+		PlanStep:       step,
+	}
+	if out != nil {
+		if d := out.GetDispatchedMonoNano(); d > 0 && d <= op.Completed {
+			op.Dispatched = d
+		}
+		op.FirstByte = out.GetFirstByteMonoNano()
+		op.BytesSent, op.BytesRecv = out.GetBytesSent(), out.GetBytesReceived()
+	}
+	return op
 }
 
 // errorClass names why an op failed: the adapter's class, or its status.

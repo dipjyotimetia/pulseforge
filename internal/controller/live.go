@@ -56,5 +56,8 @@ func (m *Manager) fleetProgressLocked(now time.Time) *workerv0.FleetProgress {
 		}
 		f.P95MaxNano = max(f.P95MaxNano, p.GetWindowP95Nano())
 	}
+	f.P50Nano, f.P95Nano, f.P99Nano, f.LatencySamples = m.liveLat.percentiles(now)
+	f.LatencyWindowNano = int64(liveLatencyWindow)
+	f.Steps = m.fleetStepsLocked(now)
 	return f
 }

@@ -181,7 +181,7 @@ func TestEngineVersionReachesRegisterAndRunJSON(t *testing.T) {
 	if err := m.Finish(op, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "demo", "merged", "run.json"))
+	raw, err := os.ReadFile(filepath.Join(m.MergedDir(), "run.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestRetryLoops(t *testing.T) {
 		})
 		t.Run("upload "+tc.name, func(t *testing.T) {
 			c := &stubClient{err: tc.err}
-			if _, err := uploadWithRetry(t.Context(), c, nil, quick, &workerv0.UploadEvidenceRequest{}, nil); connect.CodeOf(err) != connect.CodeOf(tc.err) {
+			if _, err := uploadWithRetry(t.Context(), c, nil, quick, &workerv0.UploadEvidenceRequest{}, false, nil); connect.CodeOf(err) != connect.CodeOf(tc.err) {
 				t.Fatalf("err %v", err)
 			}
 			if (c.calls > 1) != tc.wantRetry {
@@ -264,7 +264,7 @@ func TestRetryLoops(t *testing.T) {
 		if _, err := registerWithRetry(ctx, c, nil, slow, &workerv0.RegisterRequest{}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("register err %v", err)
 		}
-		if _, err := uploadWithRetry(ctx, c, nil, slow, &workerv0.UploadEvidenceRequest{}, nil); !errors.Is(err, context.Canceled) {
+		if _, err := uploadWithRetry(ctx, c, nil, slow, &workerv0.UploadEvidenceRequest{}, false, nil); !errors.Is(err, context.Canceled) {
 			t.Fatalf("upload err %v", err)
 		}
 	})

@@ -185,40 +185,77 @@ func Sort(names []string) {
 	})
 }
 
+// Hist is what a phase digest reads: a dense *hdr.Histogram or a sparse
+// *hdr.PackedHistogram, which hold the same counts and so give the same
+// statistics.
+type Hist interface {
+	TotalCount() int64
+	Min() int64
+	Max() int64
+	Mean() float64
+	ValueAtPercentile(float64) int64
+}
+
+// geometry answers bucket questions for floored; it is only read.
+var geometry = iev.NewLatencyHistogram()
+
 // floored is v, or 0 when v falls in the histogram's lowest (1us) bucket.
-func floored(h *hdr.Histogram, v int64) int64 {
-	if v <= iev.LowestTrackableNano || h.ValuesAreEquivalent(v, iev.LowestTrackableNano) {
+func floored(v int64) int64 {
+	if v <= iev.LowestTrackableNano || geometry.ValuesAreEquivalent(v, iev.LowestTrackableNano) {
 		return 0
 	}
 	return v
 }
 
+// isNil reports whether h holds no histogram.
+func isNil(h Hist) bool {
+	switch x := h.(type) {
+	case nil:
+		return true
+	case *hdr.Histogram:
+		return x == nil
+	case *hdr.PackedHistogram:
+		return x == nil
+	}
+	return false
+}
+
 // Of digests one phase histogram; ok is false when it has no samples.
-func Of(phase string, h *hdr.Histogram) (Stat, bool) {
-	if h == nil || h.TotalCount() == 0 {
+func Of(phase string, h Hist) (Stat, bool) {
+	if isNil(h) || h.TotalCount() == 0 {
 		return Stat{}, false
 	}
 	s := Stat{
 		Phase: phase,
 		Count: h.TotalCount(),
-		Min:   floored(h, h.Min()),
-		Med:   floored(h, h.ValueAtPercentile(50)),
-		P90:   floored(h, h.ValueAtPercentile(90)),
-		P95:   floored(h, h.ValueAtPercentile(95)),
-		P99:   floored(h, h.ValueAtPercentile(99)),
-		Max:   floored(h, h.Max()),
+		Min:   floored(h.Min()),
+		Med:   floored(h.ValueAtPercentile(50)),
+		P90:   floored(h.ValueAtPercentile(90)),
+		P95:   floored(h.ValueAtPercentile(95)),
+		P99:   floored(h.ValueAtPercentile(99)),
+		Max:   floored(h.Max()),
 	}
-	if m := h.Mean(); m > 0 && floored(h, int64(m)) > 0 {
+	if m := h.Mean(); m > 0 && floored(int64(m)) > 0 {
 		s.Avg = m
 	}
 	return s, true
+}
+
+// mergeInto adds h's samples to dst.
+func mergeInto(dst *hdr.Histogram, h Hist) {
+	switch x := h.(type) {
+	case *hdr.Histogram:
+		dst.Merge(x)
+	case *hdr.PackedHistogram:
+		x.MergeInto(dst)
+	}
 }
 
 // Collect reads every phase histogram in hists. names resolve ambiguous
 // step keys, and names.Steps (the report's steps, in plan order) set the
 // order of Steps; other steps follow by scenario and step. A run without
 // run-wide keys gets run-wide phases merged from its steps.
-func Collect(hists map[string]*hdr.Histogram, names Names) Breakdown {
+func Collect[H Hist](hists map[string]H, names Names) Breakdown {
 	r := newResolver(names)
 	pos := make(map[[2]string]int, len(names.Steps))
 	for i, p := range names.Steps {
@@ -226,12 +263,12 @@ func Collect(hists map[string]*hdr.Histogram, names Names) Breakdown {
 			pos[p] = i
 		}
 	}
-	run := map[string]*hdr.Histogram{}
-	steps := map[[2]string]map[string]*hdr.Histogram{}
+	run := map[string]Hist{}
+	steps := map[[2]string]map[string]Hist{}
 	seen := map[string]bool{}
 	for k, h := range hists {
 		phase, scenario, step, ok := parseKey(k, r)
-		if !ok || h == nil || h.TotalCount() == 0 {
+		if !ok || isNil(h) || h.TotalCount() == 0 {
 			continue
 		}
 		seen[phase] = true
@@ -241,7 +278,7 @@ func Collect(hists map[string]*hdr.Histogram, names Names) Breakdown {
 		}
 		id := [2]string{scenario, step}
 		if steps[id] == nil {
-			steps[id] = map[string]*hdr.Histogram{}
+			steps[id] = map[string]Hist{}
 		}
 		steps[id][phase] = h
 	}
@@ -282,13 +319,17 @@ func Collect(hists map[string]*hdr.Histogram, names Names) Breakdown {
 		h := run[n]
 		if h == nil {
 			// Older or partial evidence: merge the steps' histograms.
+			var merged *hdr.Histogram
 			for _, id := range ids {
 				if sh := steps[id][n]; sh != nil {
-					if h == nil {
-						h = iev.NewLatencyHistogram()
+					if merged == nil {
+						merged = iev.NewLatencyHistogram()
 					}
-					h.Merge(sh)
+					mergeInto(merged, sh)
 				}
+			}
+			if merged != nil {
+				h = merged
 			}
 		}
 		if st, ok := Of(n, h); ok {

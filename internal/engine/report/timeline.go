@@ -20,7 +20,9 @@ const MaxPoints = 300
 type bucket struct {
 	start, end time.Time
 	counters   map[string]uint64
-	hists      map[string]*hdr.Histogram
+	// hists are sparse: a bucket holds every drawn series of the run, and
+	// a long run of many steps has hundreds of buckets.
+	hists map[string]*hdr.PackedHistogram
 	// gauges hold the last interval's value of each sampled gauge.
 	gauges map[string]uint64
 }
@@ -33,12 +35,25 @@ type timeline struct {
 	secs    []float64 // bucket widths
 	span    float64   // x axis length
 	step    time.Duration
+	// merged caches mergedSteps per step set: each chart and KPI that
+	// draws "all requests" reads the same per-bucket merge.
+	merged map[string][]*hdr.PackedHistogram
 }
 
 // isGauge reports whether an interval key is a sampled gauge (value at the
 // end of the interval) rather than a counter.
 func isGauge(key string) bool {
-	return key == "vus" || key == "in_flight" || strings.HasPrefix(key, "active.")
+	return key == "vus" || key == "in_flight" || iev.IsPeakGauge(key) || strings.HasPrefix(key, "active.")
+}
+
+// combineGauge folds one interval's gauge value into a bucket's: a
+// high-water mark keeps the largest, a sampled gauge the latest.
+func combineGauge(m map[string]uint64, key string, v uint64) {
+	if iev.IsPeakGauge(key) {
+		m[key] = max(m[key], v)
+		return
+	}
+	m[key] = v
 }
 
 // newTimeline groups intervals into at most maxPoints buckets.
@@ -57,11 +72,11 @@ func newTimeline(ev *Evidence, maxPoints int) *timeline {
 	if n := len(ivs); n >= 3 {
 		last, prev := ivs[n-1].End.Sub(ivs[n-1].Start), ivs[n-2].End.Sub(ivs[n-2].Start)
 		if last < prev/2 {
-			merged := Interval{Start: ivs[n-2].Start, End: ivs[n-1].End, Counters: map[string]uint64{}, Histograms: map[string]*hdr.Histogram{}}
+			merged := Interval{Start: ivs[n-2].Start, End: ivs[n-1].End, Counters: map[string]uint64{}, Histograms: map[string]*hdr.PackedHistogram{}}
 			for _, iv := range ivs[n-2:] {
 				for k, v := range iv.Counters {
 					if isGauge(k) {
-						merged.Counters[k] = v
+						combineGauge(merged.Counters, k, v)
 					} else {
 						merged.Counters[k] += v
 					}
@@ -71,7 +86,7 @@ func newTimeline(ev *Evidence, maxPoints int) *timeline {
 						continue
 					}
 					if merged.Histograms[k] == nil {
-						merged.Histograms[k] = iev.NewLatencyHistogram()
+						merged.Histograms[k] = iev.NewPackedHistogram()
 					}
 					merged.Histograms[k].Merge(h)
 				}
@@ -85,11 +100,11 @@ func newTimeline(ev *Evidence, maxPoints int) *timeline {
 	}
 	for i := 0; i < len(ivs); i += per {
 		grp := ivs[i:min(i+per, len(ivs))]
-		b := bucket{start: grp[0].Start, end: grp[len(grp)-1].End, counters: map[string]uint64{}, hists: map[string]*hdr.Histogram{}, gauges: map[string]uint64{}}
+		b := bucket{start: grp[0].Start, end: grp[len(grp)-1].End, counters: map[string]uint64{}, hists: map[string]*hdr.PackedHistogram{}, gauges: map[string]uint64{}}
 		for _, iv := range grp {
 			for k, v := range iv.Counters {
 				if isGauge(k) {
-					b.gauges[k] = v
+					combineGauge(b.gauges, k, v)
 				} else {
 					b.counters[k] += v
 				}
@@ -103,7 +118,7 @@ func newTimeline(ev *Evidence, maxPoints int) *timeline {
 					continue
 				}
 				if b.hists[k] == nil {
-					b.hists[k] = iev.NewLatencyHistogram()
+					b.hists[k] = iev.NewPackedHistogram()
 				}
 				b.hists[k].Merge(h)
 			}
@@ -162,6 +177,16 @@ func (tl *timeline) gauge(key string) []float64 {
 	return out
 }
 
+// peakGauge is a gauge's high-water mark per bucket (key_peak) when the
+// evidence records one, else the gauge's end-of-interval samples, which
+// can miss a burst between two readings.
+func (tl *timeline) peakGauge(key string) []float64 {
+	if pk := key + "_peak"; tl.hasGauge(pk) {
+		return tl.gauge(pk)
+	}
+	return tl.gauge(key)
+}
+
 func (tl *timeline) hasGauge(key string) bool {
 	for _, b := range tl.buckets {
 		if _, ok := b.gauges[key]; ok {
@@ -173,7 +198,7 @@ func (tl *timeline) hasGauge(key string) bool {
 
 // pct is a percentile in milliseconds of the histogram hist picks from
 // each bucket; NaN where empty.
-func (tl *timeline) pct(hist func(bucket) *hdr.Histogram, p float64) []float64 {
+func (tl *timeline) pct(hist func(bucket) *hdr.PackedHistogram, p float64) []float64 {
 	out := make([]float64, len(tl.buckets))
 	for i, b := range tl.buckets {
 		out[i] = math.NaN()
@@ -188,8 +213,51 @@ func (tl *timeline) pct(hist func(bucket) *hdr.Histogram, p float64) []float64 {
 	return out
 }
 
-func (tl *timeline) histKey(key string) func(bucket) *hdr.Histogram {
-	return func(b bucket) *hdr.Histogram { return b.hists[key] }
+func (tl *timeline) histKey(key string) func(bucket) *hdr.PackedHistogram {
+	return func(b bucket) *hdr.PackedHistogram { return b.hists[key] }
+}
+
+// overall is each bucket's latency over every step in steps: the
+// "all requests" series. It is merged once per step set.
+func (tl *timeline) overall(steps []stepSeries) func(bucket) *hdr.PackedHistogram {
+	keys := make([]string, len(steps))
+	for i, s := range steps {
+		keys[i] = s.key
+	}
+	id := strings.Join(keys, "\x00")
+	per, ok := tl.merged[id]
+	if !ok {
+		per = make([]*hdr.PackedHistogram, len(tl.buckets))
+		for i, b := range tl.buckets {
+			per[i] = mergeBucketSteps(b.hists, steps)
+		}
+		if tl.merged == nil {
+			tl.merged = map[string][]*hdr.PackedHistogram{}
+		}
+		tl.merged[id] = per
+	}
+	at := make(map[time.Time]*hdr.PackedHistogram, len(tl.buckets))
+	for i, b := range tl.buckets {
+		at[b.start] = per[i]
+	}
+	return func(b bucket) *hdr.PackedHistogram { return at[b.start] }
+}
+
+// mergeBucketSteps merges a bucket's latency_nano step histograms; nil when
+// none has samples.
+func mergeBucketSteps(hists map[string]*hdr.PackedHistogram, steps []stepSeries) *hdr.PackedHistogram {
+	var out *hdr.PackedHistogram
+	for _, s := range steps {
+		h := hists[s.key]
+		if s.measure != "latency_nano" || h == nil || h.TotalCount() == 0 {
+			continue
+		}
+		if out == nil {
+			out = iev.NewPackedHistogram()
+		}
+		out.Merge(h)
+	}
+	return out
 }
 
 // keys lists the interval counter suffixes under prefix, most total first.

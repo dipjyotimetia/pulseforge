@@ -27,36 +27,67 @@ type Input struct {
 	Counters   map[string]uint64
 	Histograms map[string]*hdr.Histogram
 	Gates      map[string]Gate
+	// Partial marks counters and histograms read while the run is still
+	// going (abortOnFail checks them every second). Rules that only hold
+	// for a finished run are not applied then: NoSuccesses would read a
+	// series whose first request failed as "every request failed" and
+	// abort the run on its first error.
+	Partial bool
 }
 
 // Report is the validity-then-objective verdict.
 // Exit codes: 0 pass, 1 objective fail, 2 invalid, 3 tool error.
 type Report struct {
-	Validity      []evidencev0.ValidityRecord
-	Objectives    []evidencev0.ObjectiveRecord
-	ExitCode      int
-	Invalid       bool
+	Validity   []evidencev0.ValidityRecord
+	Objectives []evidencev0.ObjectiveRecord
+	ExitCode   int
+	Invalid    bool
+	// ObjectiveFail is true when an objective (a threshold, an enforced
+	// SLO or an abortOnFail threshold) failed.
 	ObjectiveFail bool
+	// JourneyFail is true when failed journeys that no SLO covers failed
+	// an otherwise passing run (exit 1 with every objective met).
+	JourneyFail bool
 }
 
 // DefaultGates are the TIMING.md starting limits. Misses are per arrival,
 // interruptions per started journey, and backpressure per worker runtime.
+//
+// p99_queue_wait bounds how long arrivals wait for a free executor after
+// the scheduler hands them over. An executor pool that cannot keep up
+// queues arrivals instead of dropping them, so the rate the target sees
+// falls below the plan while no arrival counts as missed; this gate makes
+// such a run invalid (ADR-022). Its budget (5 ms) is wider than the
+// scheduler lag's (2 ms): the timing thread spins to its deadline, while a
+// queued arrival needs a goroutine hand-off that the Go scheduler can
+// delay by a few milliseconds on a busy machine, and a pool that cannot
+// keep up queues for tens of milliseconds and more.
 func DefaultGates() map[string]Gate {
 	return map[string]Gate{
 		"missed_arrival_rate":                {Comparison: "lte", Limit: 0.001},
 		"p99_scheduler_lag":                  {Comparison: "lte", Limit: 2_000_000},
+		"p99_queue_wait":                     {Comparison: "lte", Limit: QueueWaitLimit},
 		"in_flight_ceiling_hit":              {Comparison: "lte", Limit: 0},
 		"adapter_backpressure_time_fraction": {Comparison: "lte", Limit: 0.01},
 		"interrupted_journey_rate":           {Comparison: "lte", Limit: 0.05},
+		GeneratorResourceFaults:              {Comparison: "lte", Limit: 0},
 	}
 }
 
+// GeneratorResourceFaults is the validity signal for operations that failed
+// because the generator ran out of its own resources (open files, local
+// ports: error class generator_fault). Those failures are not the target's,
+// so a run with any is invalid, not failed.
+const GeneratorResourceFaults = "generator_resource_faults"
+
 // CIGates are DefaultGates loosened for shared CI runners and laptops,
 // where timer jitter of a few milliseconds is normal: scheduler lag p99 up
-// to 10 ms and up to 1% missed arrivals. The other gates are unchanged.
+// to 10 ms, queue wait p99 up to 20 ms and up to 1% missed arrivals. The
+// other gates are unchanged.
 func CIGates() map[string]Gate {
 	g := DefaultGates()
 	g["p99_scheduler_lag"] = Gate{Comparison: "lte", Limit: 10_000_000}
+	g["p99_queue_wait"] = Gate{Comparison: "lte", Limit: CIQueueWaitLimit}
 	g["missed_arrival_rate"] = Gate{Comparison: "lte", Limit: 0.01}
 	return g
 }
@@ -174,6 +205,13 @@ func Evaluate(in Input) Report {
 			continue
 		}
 		passed := compare(cmp, observed, th.GetLimit()) || reportOnly
+		// A latency objective over a series whose every op failed has
+		// only fail-fast samples (a refused connection, an immediate
+		// error): a fast p95 there says nothing about the target, so it
+		// fails rather than passing on them (ADR-022).
+		if passed && !reportOnly && !in.Partial && NoSuccesses(stat, counter, in.Counters) {
+			passed = false
+		}
 		if !passed {
 			objectiveFail = true
 		}
@@ -258,6 +296,21 @@ func CheckSeries(name, window string) string {
 	return key
 }
 
+// NoSuccesses reports whether stat is a latency statistic (a percentile,
+// min, max or mean) over a series that ran operations and none of them
+// succeeded. The series' samples then time failures only.
+func NoSuccesses(stat, series string, counters map[string]uint64) bool {
+	switch stat {
+	case "min", "max", "mean":
+	default:
+		if _, ok := percentiles[stat]; !ok {
+			return false
+		}
+	}
+	total, ok := counters[series+".total"]
+	return ok && total > 0 && counters[series+".errors"] >= total
+}
+
 var percentiles = map[string]float64{"p50": 50, "p75": 75, "p90": 90, "p95": 95, "p99": 99, "p999": 99.9}
 
 // statistic computes stat over series. known is false for an unsupported
@@ -269,6 +322,12 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 	}
 	switch stat {
 	case "count":
+		// Every operation of the step, failures without a latency sample
+		// included (.total). The bare series counter counts only timed
+		// samples; bundles from before .total fall back to it.
+		if n, ok := in.Counters[series+".total"]; ok {
+			return float64(n), true, false
+		}
 		return float64(in.Counters[series]), true, false
 	case "errors":
 		// Like error_rate and the latency statistics: a step that ran no
@@ -324,7 +383,7 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 // signal would read an absent counter as zero and always pass.
 func KnownSignal(sig string) bool {
 	switch sig {
-	case "missed_arrival_rate", "p99_scheduler_lag", "adapter_backpressure_time_fraction", "interrupted_journey_rate":
+	case "missed_arrival_rate", "p99_scheduler_lag", "p99_queue_wait", "adapter_backpressure_time_fraction", "interrupted_journey_rate", GeneratorResourceFaults:
 		return true
 	}
 	if slices.Contains(gateCounters, sig) {
@@ -347,10 +406,21 @@ func KnownSignal(sig string) bool {
 var gateCounters = []string{
 	"in_flight_ceiling_hit", "credit_starvation", "socket_errors", "missed", "missed_arrival",
 	"dropped", "paused", "interrupted", "started", "arrivals.truncated", "arrivals.beyond_end", "vu_iterations_not_run", "ops.failed", "ops.errors",
-	"scheduled", "dispatched", "completed",
+	"scheduled", "dispatched", "completed", "ops.cut_off",
 }
 
-var failureClasses = []string{"adapter_fault", "cancelled", "closed", "empty", "no_connection", "error", "generator_fault", "http_status", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
+var failureClasses = []string{"adapter_fault", "cancelled", "closed", "cut_off", "empty", "no_connection", "error", "generator_fault", "http_status", "other", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
+
+// QueueWaitLimit is the default p99_queue_wait gate, in nanoseconds, and
+// CIQueueWaitLimit the CI profile's.
+const (
+	QueueWaitLimit   = 5_000_000
+	CIQueueWaitLimit = 20_000_000
+)
+
+// QueueWaitSeries is the histogram of how long arrivals waited in the
+// executor queue before an executor picked them up.
+const QueueWaitSeries = "queue_wait_nano"
 
 // MinLagSamples is the sample count from which the p99 scheduler lag is a
 // real 99th percentile. Below it the nearest-rank p99 is the largest sample,
@@ -393,6 +463,7 @@ func countAbove(h *hdr.Histogram, limit float64) int64 {
 //   - p99_scheduler_lag with fewer than MinLagSamples samples passes when
 //     at most one sample is over the limit. Two or more is systematic lag
 //     and fails, so short runs are still guarded.
+//   - p99_queue_wait follows the same rule over queue_wait_nano.
 //   - interrupted_journey_rate passes while no more than
 //     MinInterruptedJourneys journeys were interrupted.
 func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
@@ -400,8 +471,12 @@ func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
 		return false
 	}
 	switch sig {
-	case "p99_scheduler_lag":
-		h := in.Histograms["scheduler_lag_nano"]
+	case "p99_scheduler_lag", "p99_queue_wait":
+		series := "scheduler_lag_nano"
+		if sig == "p99_queue_wait" {
+			series = QueueWaitSeries
+		}
+		h := in.Histograms[series]
 		if h == nil || h.TotalCount() >= MinLagSamples {
 			return false
 		}
@@ -410,6 +485,39 @@ func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
 		return in.Counters["interrupted"] <= MinInterruptedJourneys
 	}
 	return false
+}
+
+// StartedFinalWindow and InterruptedFinalWindow count the journeys started
+// in the run's final window (the op timeout plus the graceful stop before
+// the hard end), and those of them the hard end cut off while a request
+// was outstanding through the whole graceful stop (a request the target
+// left hanging: a counted cut_off op). Only journeys started in that
+// window can still be in flight at the cut, so a long run's earlier
+// journeys do not dilute that rate.
+//
+// Journeys cut while pausing, between ops, or with a request sent late in
+// the graceful stop are an edge effect of where the hard end fell, not of
+// the target: they count in the run-wide rate only (interrupted over
+// started), as before the window existed. Counting them in the window too
+// made a healthy run of long journeys (a 10 s pause, 200 s hard end)
+// invalid at 12.9% while 4% of all its journeys were cut.
+const (
+	StartedFinalWindow     = "started.final_window"
+	InterruptedFinalWindow = "interrupted.final_window"
+)
+
+// interruptedRate is interrupted_journey_rate: the larger of the run-wide
+// rate and, when the engine records the final window, the window's rate of
+// journeys cut with a request left hanging.
+func interruptedRate(c map[string]uint64) float64 {
+	var rate float64
+	if started := journeysStarted(c); started > 0 {
+		rate = float64(c["interrupted"]) / float64(started)
+	}
+	if n := c[StartedFinalWindow]; n > 0 {
+		rate = max(rate, float64(c[InterruptedFinalWindow])/float64(n))
+	}
+	return rate
 }
 
 // journeysStarted is the interrupted_journey_rate denominator: the
@@ -436,12 +544,16 @@ func gateObserved(sig string, in Input) float64 {
 			h = in.Histograms["scheduler_lag_nano"]
 		}
 		return SchedulerLagP99(h)
-	case "interrupted_journey_rate":
-		started := journeysStarted(in.Counters)
-		if started == 0 {
-			return 0
+	case "p99_queue_wait":
+		var h *hdr.Histogram
+		if in.Histograms != nil {
+			h = in.Histograms[QueueWaitSeries]
 		}
-		return float64(in.Counters["interrupted"]) / float64(started)
+		return SchedulerLagP99(h)
+	case "interrupted_journey_rate":
+		return interruptedRate(in.Counters)
+	case GeneratorResourceFaults:
+		return float64(in.Counters["ops.failed.generator_fault"])
 	case "adapter_backpressure_time_fraction":
 		if elapsed := in.Counters["credit_window_nano"]; elapsed > 0 {
 			return float64(in.Counters["credit_wait_nano"]) / float64(elapsed)
@@ -517,6 +629,7 @@ type summaryDoc struct {
 	ExitCode      int             `json:"exit_code"`
 	Invalid       bool            `json:"invalid"`
 	ObjectiveFail bool            `json:"objective_fail"`
+	JourneyFail   bool            `json:"journey_fail"`
 	Validity      []ValidityJSON  `json:"validity"`
 	Objectives    []ObjectiveJSON `json:"objectives"`
 }
@@ -571,6 +684,7 @@ func (r Report) SummaryJSON() ([]byte, error) {
 		ExitCode:      r.ExitCode,
 		Invalid:       r.Invalid,
 		ObjectiveFail: r.ObjectiveFail,
+		JourneyFail:   r.JourneyFail,
 		Validity:      ValidityRecords(r.Validity),
 		Objectives:    ObjectiveRecords(r.Objectives),
 	}

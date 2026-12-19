@@ -4,27 +4,170 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
 	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 )
 
-// startExecutors starts cfg.Executors goroutines that run arrivals from
-// the shared job queue until it is closed. Executor i records into lane
-// i of the recorder's lanes, round robin. Wait on the returned group after
-// closing r.jobs.
+// startExecutors starts the executor pool that runs arrivals from the
+// shared job queue until it is closed: cfg.Executors goroutines, which an
+// elastic pool (no --executors) grows while arrivals queue and shrinks
+// when executors sit idle. Executor i records into lane i of the
+// recorder's lanes, round robin. Wait on the returned group after closing
+// r.jobs.
 func (r *runner) startExecutors() *sync.WaitGroup {
-	var wg sync.WaitGroup
-	jobs := r.jobs
-	for i := range r.cfg.Executors {
-		rec := r.lane(i)
-		wg.Go(func() {
-			for q := range jobs {
-				r.execute(rec, q)
-			}
-		})
+	r.execs = newExecutorPool(r, r.cfg.Executors, r.cfg.executorMax)
+	return r.execs.start()
+}
+
+// executorPool is the run's executors. A fixed pool keeps its size; an
+// elastic one (max > min) spawns an executor whenever an arrival is
+// queued with none idle, up to max, and a reaper retires executors that
+// stayed idle, down to min. Queue wait (queue_wait_nano, the
+// p99_queue_wait gate) then measures only the pool at its ceiling or a
+// starved CPU, not a pool sized too small for the load.
+type executorPool struct {
+	r        *runner
+	jobs     chan queuedArrival
+	wg       sync.WaitGroup
+	min, max int64
+	// live counts executors; idle those waiting for an arrival, counted
+	// from before the goroutine starts so grow never overshoots.
+	live, idle atomic.Int64
+	// next numbers executors for their recorder lane.
+	next atomic.Int64
+	// peak is the most executors live at once.
+	peak atomic.Int64
+	// retire takes one idle executor out of an elastic pool per receive;
+	// nil for a fixed pool.
+	retire chan struct{}
+	stop   chan struct{}
+	// run executes one arrival: the runner's execute (tests replace it).
+	run func(*record.Recorder, queuedArrival)
+}
+
+// executorIdleWindow is how long an elastic pool must have had idle
+// executors before the reaper retires some.
+const executorIdleWindow = 5 * time.Second
+
+func newExecutorPool(r *runner, n, limit int) *executorPool {
+	p := &executorPool{r: r, jobs: r.jobs, min: int64(max(n, 1)), run: r.execute}
+	p.max = p.min
+	if int64(limit) > p.min {
+		p.max = int64(limit)
+		p.retire = make(chan struct{})
+		p.stop = make(chan struct{})
 	}
-	return &wg
+	return p
+}
+
+func (p *executorPool) start() *sync.WaitGroup {
+	for range p.min {
+		p.spawn()
+	}
+	if p.retire != nil {
+		go p.reap()
+	}
+	return &p.wg
+}
+
+// elastic reports whether the pool may change size.
+func (p *executorPool) elastic() bool { return p.retire != nil }
+
+// spawn starts one executor. Only the timing thread (start, grow) spawns,
+// so the WaitGroup never grows while Execute waits on it.
+func (p *executorPool) spawn() {
+	n := p.live.Add(1)
+	for {
+		old := p.peak.Load()
+		if n <= old || p.peak.CompareAndSwap(old, n) {
+			break
+		}
+	}
+	p.idle.Add(1)
+	rec := p.r.lane(int(p.next.Add(1) - 1))
+	p.wg.Go(func() { p.work(rec) })
+}
+
+// grow spawns executors for arrivals queued with no idle executor to take
+// them, up to max. The timing thread calls it after each hand-over.
+func (p *executorPool) grow() {
+	if p == nil || !p.elastic() {
+		return
+	}
+	for int64(len(p.jobs)) > p.idle.Load() && p.live.Load() < p.max {
+		p.spawn()
+	}
+}
+
+func (p *executorPool) work(rec *record.Recorder) {
+	for {
+		select {
+		case q, ok := <-p.jobs:
+			p.idle.Add(-1)
+			if !ok {
+				p.live.Add(-1)
+				return
+			}
+			p.run(rec, q)
+			p.idle.Add(1)
+		case <-p.retire:
+			// The token can race a hand-over: grow may have counted this
+			// executor as idle for an arrival queued just now, and spawned
+			// none. Leave only if the arrivals queued are fewer than the
+			// executors still idle; otherwise keep serving. Either grow
+			// reads idle after this decrement and spawns, or this reads
+			// the queued arrival and stays.
+			if n := p.idle.Add(-1); int64(len(p.jobs)) > n {
+				p.idle.Add(1)
+				continue
+			}
+			p.live.Add(-1)
+			return
+		}
+	}
+}
+
+// reap retires half of the executors that stayed idle for a whole
+// executorIdleWindow, never below min, until the pool is closed.
+func (p *executorPool) reap() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	ticks := int(executorIdleWindow / time.Second)
+	low, seen := int64(-1), 0
+	for {
+		select {
+		case <-p.stop:
+			return
+		case <-t.C:
+		}
+		idle := p.idle.Load()
+		if low < 0 || idle < low {
+			low = idle
+		}
+		if seen++; seen < ticks {
+			continue
+		}
+		spare := min(low/2, p.live.Load()-p.min)
+		for range spare {
+			// Only an executor waiting in work takes the token, so a
+			// busy pool loses none.
+			select {
+			case p.retire <- struct{}{}:
+			default:
+			}
+		}
+		low, seen = -1, 0
+	}
+}
+
+// close stops the reaper. Executors end when the job queue is closed.
+func (p *executorPool) close() {
+	if p != nil && p.stop != nil {
+		close(p.stop)
+	}
 }
 
 // execute runs one queued arrival, or counts it missed when the hard end
@@ -43,7 +186,7 @@ func (r *runner) execute(rec *record.Recorder, q queuedArrival) {
 		return
 	}
 	rec.Observe(queueWaitSeries, max(r.clock.Mono()-q.sent, 0))
-	r.runJourney(rec, d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono)
+	r.runJourney(r.ctx, rec, d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono)
 }
 
 // schedule runs the open-loop arrival scheduler until the schedule ends.
@@ -56,7 +199,7 @@ func (r *runner) schedule() error {
 		ShardID:        cfg.ShardID,
 		ShardCount:     cfg.ShardCount,
 		ExecutorCount:  cfg.Executors,
-		QueueCap:       r.queueCap,
+		QueueCap:       r.admitCap(),
 		MaxArrivals:    r.budget.maxArrivals,
 		StartMono:      r.start,
 		SkipBeforeMono: r.skipBefore,
@@ -79,6 +222,16 @@ func (r *runner) schedule() error {
 	return err
 }
 
+// admitCap is the scheduler's admission bound per executor lane (it
+// counts arrivals queued or running). A fixed pool admits QueueCap
+// arrivals a lane; an elastic pool also its growth, spread over the
+// lanes, so the pool can reach its ceiling.
+func (r *runner) admitCap() int {
+	grow := max(r.cfg.executorMax-r.cfg.Executors, 0)
+	lanes := max(r.cfg.Executors, 1)
+	return r.queueCap + (grow+lanes-1)/lanes
+}
+
 // dispatch hands an arrival to the executor queue. Scheduler lag is the
 // generator's: from the arrival's intended time to its hand-over. The wait
 // for an executor is its own series (queue_wait_nano).
@@ -88,6 +241,7 @@ func (r *runner) dispatch(d scheduler.Dispatch) {
 	lag := max(sent-d.Arrival.IntendedMono, 0)
 	select {
 	case r.jobs <- queuedArrival{d: d, sent: sent}:
+		r.execs.grow()
 		rec.Update(func(tx record.Tx) {
 			tx.Add("scheduled", 1)
 			tx.Add("dispatched", 1)

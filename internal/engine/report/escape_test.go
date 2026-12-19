@@ -52,7 +52,7 @@ func hostileEvidence(t *testing.T, payloads map[string]string) *Evidence {
 		ev.Intervals = append(ev.Intervals, Interval{
 			Start: start.Add(time.Duration(i) * time.Second), End: start.Add(time.Duration(i+1) * time.Second),
 			Counters:   counters(uint64(i)),
-			Histograms: map[string]*hdr.Histogram{key: hist(1e6, 2e6, int64(i+1)*5e6)},
+			Histograms: map[string]*hdr.PackedHistogram{key: packedHist(1e6, 2e6, int64(i+1)*5e6)},
 		})
 	}
 	return ev

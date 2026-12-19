@@ -158,7 +158,12 @@ func checkFinal(root *os.Root, adm *admissionRecord, intent *startIntent, man *f
 		return invalidf("final.json has inconsistent verdict fields")
 	case man.Slots != adm.Slots || man.MissingSlots < 0 || man.MissingSlots > man.Slots || len(man.Receipts) != man.Slots-man.MissingSlots:
 		return invalidf("final.json has inconsistent slot coverage")
-	case man.ExitCode < 2 && (man.Partial || man.MissingSlots > 0 || man.Failovers != 0):
+	case man.ExitCode < 2 && man.Failovers != 0:
+		return invalidf("final.json claims a pass or fail without complete coverage")
+	case man.ExitCode < 2 && (man.Partial || man.MissingSlots > 0) &&
+		(adm.MaxLostShare <= 0 || man.MissingSlots == 0 || !(man.LostLoadShare > 0 && man.LostLoadShare <= adm.MaxLostShare)):
+		// A lost worker is tolerated only within the tolerance admitted
+		// before the start, and only with its lost share stated.
 		return invalidf("final.json claims a pass or fail without complete coverage")
 	}
 	// Older v1 evidence did not store a prepared roster. New evidence

@@ -21,8 +21,14 @@ type Bundle struct {
 	Report     verdict.Report
 	Counters   map[string]uint64
 	Histograms map[string]*hdr.Histogram
-	// Duration is the run's collection window (run.json start to end).
+	// Duration is the run's send window (run.json send_window_nano), or
+	// for bundles that predate it the collection window (start to end).
 	Duration time.Duration
+	// SendWindow is set when Duration is the send window; Collection is
+	// the collection window (start to end) either way, so a comparison
+	// with an older bundle can put both runs over the same kind of window.
+	SendWindow bool
+	Collection time.Duration
 }
 
 // LoadBundle reads an evidence directory's verdict, counters and run-total
@@ -44,11 +50,18 @@ func LoadBundle(dir string) (Bundle, error) {
 	maps.Copy(b.Counters, c.GetValues())
 	if raw, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
 		var info struct {
-			Start int64 `json:"start_unix_nano"`
-			End   int64 `json:"end_unix_nano"`
+			Start      int64 `json:"start_unix_nano"`
+			End        int64 `json:"end_unix_nano"`
+			SendWindow int64 `json:"send_window_nano"`
 		}
-		if json.Unmarshal(raw, &info) == nil && info.End > info.Start {
-			b.Duration = time.Duration(info.End - info.Start)
+		if json.Unmarshal(raw, &info) == nil {
+			if info.End > info.Start {
+				b.Collection = time.Duration(info.End - info.Start)
+			}
+			b.Duration = b.Collection
+			if info.SendWindow > 0 {
+				b.Duration, b.SendWindow = time.Duration(info.SendWindow), true
+			}
 		}
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "histograms"))

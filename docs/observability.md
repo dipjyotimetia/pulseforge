@@ -22,8 +22,8 @@ distributed run, `local` for a standalone run).
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `typhon_requests_total` | counter | `scenario`, `step`, `status`, `error_class` | Operations sent. `status` is the protocol status (`200`, `503`, a gRPC code) or `ok`/`error` when the protocol has none. `error_class` is empty for a successful op, otherwise the adapter's class (`http_status`, `timeout`, `transport`, ...). |
-| `typhon_request_duration_seconds` | histogram | `scenario`, `step` | Intended-to-completed latency (coordinated-omission corrected: measured from when the request was due, not when it was sent). Buckets: 46 bounds from 250µs to 60s, at most about 1.33x apart up to 5s (0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200, 250, 300, 400, 500, 600 and 750ms, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30 and 60s), +Inf. Ops that never completed (a transport error before a response) are counted in `requests_total` but have no duration. |
+| `typhon_requests_total` | counter | `scenario`, `step`, `status`, `error_class` | Operations sent. `status` is the protocol status (`200`, `503`, a gRPC code) or `ok`/`error` when the protocol has none. `error_class` is empty for a successful op, otherwise the adapter's class (`http_status`, `timeout`, `transport`, `cut_off`, `generator_fault`, ...). Each op step's error series exist from the start at 0: `status="error"` for every engine error class, and for an HTTP step `status` 401, 403, 404, 429, 500, 502, 503 and 504 with `error_class="http_status"`, so `rate()` and alerts see the first errors. Classes and codes a sidecar reports are bounded per run (64 classes, 32 codes outside HTTP and gRPC); the rest count as `other`. |
+| `typhon_request_duration_seconds` | histogram | `scenario`, `step` | Intended-to-completed latency (coordinated-omission corrected: measured from when the request was due, not when it was sent). Buckets: 48 bounds from 250µs to 300s, at most about 1.33x apart up to 5s (0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200, 250, 300, 400, 500, 600 and 750ms, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30, 60, 120 and 300s), +Inf. Ops that never completed (a transport error before a response) are counted in `requests_total` but have no duration. A `cut_off` request (unanswered through the whole graceful stop) is observed at the time until the cut, a lower bound. |
 | `typhon_request_phase_seconds` | histogram | `scenario`, `step`, `phase` | Time each operation spent in each phase the adapter reported: `blocked`, `dns`, `connect`, `tls`, `sending`, `waiting`, `receiving` (see [contracts/TIMING.md](../contracts/TIMING.md#phases-per-operation-breakdown)), or a protocol-specific name. Its buckets start at 10µs (then the request-duration buckets), so sub-millisecond phases get real quantiles. Connection phases (`dns`, `connect`, `tls`) are 0 for a reused connection and are counted, so their mean is over all requests. At most 16 phase names per process. |
 | `typhon_journeys_total` | counter | `scenario`, `outcome` | Journeys by outcome: `completed`, `failed`, `interrupted` (cut off by the hard end), `missed` (due inside the window but never started), `paused` (skipped while the run was paused). All five are exported from the start, at 0. |
 | `typhon_vus` | gauge | `scenario` | Journeys executing now (open and closed loop). |
@@ -83,7 +83,7 @@ for lognormal latencies from 1ms to 2s (21% at worst, for a very narrow
 spread that falls inside one bucket); the earlier 1-2.5-5-7.5-10 ladder was
 off by 19% on average and up to 106%. `internal/engine/export`'s
 `TestDurationBucketsQuantileError` holds the line. The cost is series: each
-step has 47 bucket series per worker instead of 20. The exact values are in
+step has 49 bucket series per worker instead of 20. The exact values are in
 the evidence bundle and `summary.json`.
 
 Scrape each run once. Prometheus keeps a target scraped under two addresses
@@ -217,7 +217,9 @@ directory. It is derived from the bundle's files, so it is not listed in
   "verdict": "PASS",
   "exit_code": 0,
   "started_at": "2026-12-11T10:00:00.123Z",
-  "duration_s": 60.002,
+  "duration_s": 62.004,
+  "send_window_s": 60.002,
+  "drain_s": 2.001,
   "metrics": {
     "browse.get.latency_nano": {
       "count": 1200, "errors": 3, "rate_per_s": 20,
@@ -236,8 +238,11 @@ directory. It is derived from the bundle's files, so it is not listed in
 `verdict` is `PASS`, `FAIL`, `INVALID` or `ERROR` (exit codes 0 to 3).
 `metrics` has one entry per latency series in the bundle, including windowed
 threshold series and `scheduler_lag_nano`. `count` is the metric's op count,
-`errors` its failed ops, and `rate_per_s` is count divided by the run
-duration. Every field is always present: `passed: false` and
+`errors` its failed ops, and `rate_per_s` is count divided by the send
+window (`send_window_s`: start to the hard end, or to the natural finish).
+`duration_s` is the whole collection window, the graceful drain
+(`drain_s`) included; summaries of older bundles without a send window
+use it for rates. Every field is always present: `passed: false` and
 `threshold_id: 0` are written, not omitted. The JSON verdict that `run` and
 `report` print on stdout does the same.
 

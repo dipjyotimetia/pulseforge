@@ -21,6 +21,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
 	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 	"go.opentelemetry.io/otel/attribute"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
@@ -117,9 +118,11 @@ func newObserver(cfg Config, clock port.Clock) (*observer, error) {
 	o.reg.SetRunInfo(export.RunInfo{Plan: cfg.Plan.GetHeader().GetName(), Version: cfg.Observe.Version, Start: start})
 	o.reg.Declare(o.activeScenarios(cfg)...)
 	checks := scenarioChecks(cfg.Plan)
+	sidecars := sidecarIDs(cfg.Plan)
 	for i, name := range o.scenarios {
 		if scenarioActive(cfg.Scenarios, uint32(i)) {
 			o.reg.DeclareChecks(name, checks[i]...)
+			o.declareSteps(cfg.Plan, i, name, sidecars)
 		}
 	}
 	if cfg.Observe.OutRequests != "" {
@@ -248,11 +251,19 @@ func (o *observer) checks(scenario uint32, checks []interp.CheckSample) {
 	}
 }
 
+// check counts one soft check outcome as the journey evaluates it.
+func (o *observer) check(scenario uint32, c interp.CheckSample) {
+	if o == nil {
+		return
+	}
+	o.reg.Check(o.scenario(scenario), c.Name, c.Pass)
+}
+
 // op feeds one finished op to the registry, OTLP and the raw output. An op
-// the hard end cut off (interrupted and not OK) is left out, as it is from
-// the ops.total counter.
-func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op *interp.OpSample, interrupted bool) {
-	if o == nil || (interrupted && !op.OK) {
+// the hard end cut off after it was sent arrives with error class cut_off
+// and its censored latency, as it is counted in ops.total.
+func (o *observer) op(ctx context.Context, scenario uint32, vu int64, op *interp.OpSample) {
+	if o == nil {
 		return
 	}
 	scen := o.scenario(scenario)
@@ -466,6 +477,48 @@ func closedChan() <-chan struct{} {
 	close(c)
 	return c
 }
+
+// declareSteps pre-creates the request series of scenario i's op steps.
+//
+// A step is declared with HTTP statuses only when the HTTP adapter serves
+// it: an HTTP method kind on no plan-declared (sidecar) adapter. A sidecar
+// with a get or delete kind reports its own codes, so a "200" series there
+// would be a phantom that never moves.
+func (o *observer) declareSteps(plan *planv0.Plan, i int, scenario string, sidecars map[uint32]bool) {
+	steps := plan.GetSteps()
+	begin, end := scenarioRange(plan, i)
+	seen := map[string]bool{}
+	for k := begin; k < end && k < len(steps); k++ {
+		st := steps[k]
+		if st.GetOpcode() != planv0.Opcode_OP || st.GetMetricId() == 0 {
+			continue
+		}
+		name := o.stepName(st)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		http := httpMethods[strings.ToLower(st.GetKind())] && !sidecars[st.GetAdapterId()]
+		o.reg.DeclareStep(scenario, name, http)
+	}
+}
+
+// sidecarIDs are the adapter ids of the plan's declared (sidecar)
+// adapters, whose ops never reach the HTTP adapter.
+func sidecarIDs(plan *planv0.Plan) map[uint32]bool {
+	decl, err := extadapter.FromPlan(plan)
+	if err != nil || len(decl) == 0 {
+		return nil
+	}
+	ids := make(map[uint32]bool, len(decl))
+	for _, d := range decl {
+		ids[d.ID] = true
+	}
+	return ids
+}
+
+// httpMethods are the op kinds the HTTP adapter serves.
+var httpMethods = map[string]bool{"get": true, "post": true, "put": true, "patch": true, "delete": true, "head": true, "options": true}
 
 // scenarioRange is the [begin, end) step range of scenario i: from its entry
 // step to the next scenario's entry step.

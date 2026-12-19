@@ -29,6 +29,9 @@ const (
 	evWorkerRefused     = "worker.register_refused"
 	evWorkerReconnected = "worker.reconnected"
 	evWorkerLost        = "worker.lost"
+	evRunQuorum         = "run.quorum_start"
+	evRunRehydrated     = "run.rehydrated"
+	evWorkerAutonomous  = "worker.autonomous"
 	evWorkerFenced      = "worker.fenced"
 	evLeaseExpired      = "lease.expired"
 	evSessionSuperseded = "session.superseded"
@@ -43,6 +46,8 @@ const (
 	// Worker-side events.
 	evWorkerRegistering  = "worker.registering"
 	evRegisterRetry      = "worker.register_retry"
+	evSpareUnused        = "worker.spare_unused"
+	evSpareWaiting       = "worker.spare_waiting"
 	evSessionReconnect   = "session.reconnecting"
 	evWorkerStart        = "run.start_received"
 	evWorkerPaused       = "run.paused"
@@ -56,6 +61,7 @@ const (
 	evUploadRejected     = "upload.rejected"
 	evHeartbeatAck       = "worker.heartbeat_ack"
 	evWorkerSessionEnded = "session.ended"
+	evWorkerPreflight    = "worker.preflight_refused"
 )
 
 // logger is the manager's logger: Options.Logger with component=controller
@@ -137,6 +143,7 @@ func (m *Manager) logVerdict(rep verdict.Report) {
 		slog.Int("exit_code", rep.ExitCode),
 		slog.Bool("invalid", rep.Invalid),
 		slog.Bool("objective_fail", rep.ObjectiveFail),
+		slog.Bool("journey_fail", rep.JourneyFail),
 		slog.String("invalid_signals", strings.Join(invalid, ",")),
 		slog.String("failed_objectives", strings.Join(failed, ",")),
 	)

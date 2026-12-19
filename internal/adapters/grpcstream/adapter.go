@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/netguard"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 	"github.com/dipjyotimetia/typhon/internal/tlsconf"
 	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 	"google.golang.org/grpc"
@@ -48,7 +50,17 @@ type Adapter struct {
 	tls      bool
 	tlsSet   *tlsconf.Set
 	timeout  time.Duration
+	// connsPer is how many connections each target gets (conns_per_target);
+	// sessions are spread over them by a hash of their key.
+	connsPer int
 }
+
+// defaultConnsPerTarget is how many connections a target gets unless
+// conns_per_target says otherwise, as for unary gRPC: every stream on one
+// HTTP/2 connection shared one TCP flow, one server connection's
+// concurrent-stream limit, and one backend behind a connection-level
+// load balancer.
+const defaultConnsPerTarget = 4
 
 type requestPayload struct {
 	Target   string   `json:"target"`
@@ -117,7 +129,16 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		}
 		timeout = d
 	}
+	connsPer := defaultConnsPerTarget
+	if raw := strings.TrimSpace(config["conns_per_target"]); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 1024 {
+			return errors.New("conns_per_target: want 1..1024")
+		}
+		connsPer = n
+	}
 	a.mu.Lock()
+	a.connsPer = connsPer
 	a.allow = allow
 	a.tls = useTLS
 	a.tlsSet = tlsSet
@@ -153,7 +174,6 @@ func (a *Adapter) CloseSession(_ context.Context, key string) error {
 
 // Execute opens one bidi stream and exchanges each message for one frame.
 func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.Operation) (*adapterv0.Outcome, error) {
-	_ = sessionKey
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
@@ -165,7 +185,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "unknown kind "+op.GetKind()), nil
 	}
 	if err := ctx.Err(); err != nil {
-		return failed(ctx, op, dispatched, err), nil
+		return failed(ctx, op, dispatched, err, false), nil
 	}
 	var payload requestPayload
 	if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
@@ -204,9 +224,9 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	conn, err := a.connFor(payload.Target, useTLS, strings.TrimSpace(payload.Authority))
+	conn, err := a.connFor(sessionKey, payload.Target, useTLS, strings.TrimSpace(payload.Authority))
 	if err != nil {
-		return failed(ctx, op, dispatched, err), nil
+		return failed(ctx, op, dispatched, err, false), nil
 	}
 	md := metadata.New(payload.Metadata)
 	if tp := op.GetTraceContext()["traceparent"]; tp != "" {
@@ -220,7 +240,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	opmeta.AddBytes(ctx, sent, recv)
 	var out *adapterv0.Outcome
 	if err != nil {
-		out = failed(ctx, op, dispatched, err)
+		out = failed(ctx, op, dispatched, err, conn.dial.Faulted())
 	} else {
 		if res.frames == nil {
 			res.frames = []string{}
@@ -235,9 +255,11 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 }
 
 // failed is the outcome of a stream that ended in err, with the gRPC
-// status code as the native code and in captures.
-func failed(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error) *adapterv0.Outcome {
-	st, class, msg := classify(ctx, err)
+// status code as the native code and in captures. dialFault is whether
+// the connection's latest dial ran the generator out of descriptors or
+// ports (see classify).
+func failed(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error, dialFault bool) *adapterv0.Outcome {
+	st, class, msg := classify(ctx, err, dialFault)
 	code := status.Code(err)
 	if code == codes.Unknown {
 		switch st {
@@ -288,9 +310,14 @@ func (a *Adapter) vet(host string) error {
 type streamConn struct {
 	*grpc.ClientConn
 	obs *grpcobs.Handler
+	// dial records whether the latest dial ran the generator out of file
+	// descriptors or local ports.
+	dial *sysres.DialWatch
 }
 
-func (a *Adapter) connFor(target string, useTLS bool, authority string) (*streamConn, error) {
+// connFor is session's connection to target: one of connsPer, by a hash of
+// the session key (a session without a key uses the first).
+func (a *Adapter) connFor(session, target string, useTLS bool, authority string) (*streamConn, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.shut {
@@ -299,7 +326,16 @@ func (a *Adapter) connFor(target string, useTLS bool, authority string) (*stream
 	if a.conns == nil {
 		a.conns = map[string]*streamConn{}
 	}
-	key := fmt.Sprintf("%s|%t|%s", target, useTLS, authority)
+	var slot uint64
+	if session != "" {
+		h := uint64(14695981039346656037)
+		for i := 0; i < len(session); i++ {
+			h ^= uint64(session[i])
+			h *= 1099511628211
+		}
+		slot = h % uint64(max(a.connsPer, 1))
+	}
+	key := target + "|" + strconv.FormatBool(useTLS) + "|" + authority + "|" + strconv.FormatUint(slot, 10)
 	if c, ok := a.conns[key]; ok {
 		return c, nil
 	}
@@ -318,12 +354,17 @@ func (a *Adapter) connFor(target string, useTLS bool, authority string) (*stream
 	}
 	guard := &netguard.Dialer{}
 	obs := &grpcobs.Handler{}
+	watch := &sysres.DialWatch{}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
 		grpc.WithStatsHandler(obs),
-		// Vet what the target resolves to, not just its name.
+		// Vet what the target resolves to, not just its name. Every dial
+		// is watched so running out of descriptors or ports is told
+		// apart from a server that answered Unavailable.
 		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
-			return guard.DialContext(ctx, "tcp", addr)
+			c, err := guard.DialContext(ctx, "tcp", addr)
+			watch.Observe(err)
+			return c, err
 		}),
 		grpc.WithDefaultCallOptions(grpc.CallContentSubtype(codecName)),
 	}
@@ -334,7 +375,7 @@ func (a *Adapter) connFor(target string, useTLS bool, authority string) (*stream
 	if err != nil {
 		return nil, err
 	}
-	c := &streamConn{ClientConn: gc, obs: obs}
+	c := &streamConn{ClientConn: gc, obs: obs, dial: watch}
 	a.conns[key] = c
 	return c, nil
 }
@@ -465,9 +506,22 @@ func hostOf(target string) (string, error) {
 	return host, nil
 }
 
-func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {
+// classify maps err to an outcome. It is a generator fault only on errno
+// evidence from this process: err carries EMFILE/ENFILE/EADDRNOTAVAIL/
+// EADDRINUSE from a local dial or socket call, or the stream failed
+// Unavailable while the connection's own dialer had just failed that way
+// (dialFault). A status's text is never read for this: the server can send
+// any text.
+func classify(ctx context.Context, err error, dialFault bool) (adapterv0.Status, string, string) {
 	if err == nil {
 		return adapterv0.Status_OK, "", ""
+	}
+	if s, isStatus := status.FromError(err); isStatus {
+		if dialFault && s.Code() == codes.Unavailable {
+			return adapterv0.Status_GENERATOR_FAULT, "generator_fault", err.Error()
+		}
+	} else if sysres.IsResourceExhausted(err) {
+		return adapterv0.Status_GENERATOR_FAULT, "generator_fault", err.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return adapterv0.Status_TIMEOUT, "timeout", err.Error()

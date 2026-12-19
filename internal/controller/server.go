@@ -182,6 +182,12 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			return nil, err
 		}
 	}
+	if m.quorumPossibleLocked() && !req.GetAcceptsStartBinding() {
+		// The run may start with fewer workers than expected and then
+		// re-shard at Start; a worker that ignores the start binding
+		// would run its share of the larger fleet.
+		return nil, status.Error(codes.FailedPrecondition, "this run may start with fewer workers (--min-workers) and this worker cannot take a binding at start; run the controller's build")
+	}
 	workerID := req.GetWorkerInstanceId()
 	join := id.Role == RoleJoin
 	if join {
@@ -285,7 +291,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// A worker that joins after Start (late, or as a replacement) would
 		// otherwise wait forever for a StartScenario that was only queued to
 		// workers known at Start time. A paused run pauses it straight away.
-		start := startFrame(w.scenario, m.startAt, m.hardEnd, m.budget)
+		start := m.startFrameLocked(w, m.startAt)
 		start.GetScenarioCommand().StateVersion = m.stateVersion
 		w.inbox.push(start)
 		if m.phase == PhasePaused {
@@ -295,11 +301,14 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		}
 	}
 	return &workerv0.RegisterResponse{
-		WorkerId:                workerID,
-		SessionToken:            sessionToken,
-		FencingToken:            token,
-		LeaseExpiryUnixNano:     exp.UnixNano(),
-		PrepareBeforeStart:      m.execID != "",
+		WorkerId:            workerID,
+		SessionToken:        sessionToken,
+		FencingToken:        token,
+		LeaseExpiryUnixNano: exp.UnixNano(),
+		PrepareBeforeStart:  m.execID != "",
+		// A resumable strict execution never hands a started slot on, so
+		// a worker may keep its load through a controller outage.
+		AutonomousUntilHardEnd:  m.resume,
 		PreparationMaxArrivals:  m.budget,
 		PreparationDurationNano: int64(m.hardEnd),
 		Binding: &workerv0.RunBinding{
@@ -315,6 +324,9 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			DataShardCount:        w.dataCount,
 			HeartbeatIntervalNano: int64(m.hbEvery),
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
+			UploadStream:          true,
+			SharedUploadDir:       m.sharedUploadDir,
+			LiveStepLimit:         uint32(min(m.liveStepsN*liveStepHeadroom, maxLiveStepLimit)),
 		},
 	}, nil
 }
@@ -551,6 +563,19 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 			w.inFlight = hb.GetInFlightOps()
 			w.cpu = hb.GetCpuUtilization()
 			if p := hb.GetProgress(); p != nil {
+				if lat := p.GetWindowLatency(); lat != nil {
+					if !w.evicted {
+						m.liveLat.add(lat, now)
+					}
+					// Kept out of the stored progress: it was counted.
+					p.WindowLatency = nil
+				}
+				if len(p.GetStepLatency()) > 0 || p.GetStepLatencyOmitted() > 0 {
+					if !w.evicted && m.liveStepsN > 0 {
+						m.liveSteps.add(p.GetStepLatency(), p.GetStepLatencyOmitted(), len(m.plan.GetMetrics()), m.liveStepsN*liveStepHeadroom, now)
+					}
+					p.StepLatency = nil
+				}
 				w.progress = p
 			}
 			firstClock := false
@@ -626,9 +651,16 @@ func (m *Manager) logHeartbeat(workerID string, hb *workerv0.WorkerHeartbeat, fi
 func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
 	began := time.Now()
 	res, err := m.uploadEvidence(ctx, req)
+	m.logUpload(began, req, len(req.GetBundleBytes()), res, err)
+	return res, err
+}
+
+// logUpload records an upload's answer: upload.received or
+// upload.refused, with the bundle's size in bytes.
+func (m *Manager) logUpload(began time.Time, req *workerv0.UploadEvidenceRequest, size int, res *workerv0.UploadEvidenceResponse, err error) {
 	attrs := []slog.Attr{
 		workerAttr(req.GetWorkerId()),
-		slog.Int("bytes", len(req.GetBundleBytes())),
+		slog.Int("bytes", size),
 		slog.Uint64("fence", req.GetFencingToken()),
 	}
 	switch {
@@ -642,7 +674,6 @@ func (m *Manager) UploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 			slog.String("sha256", hex.EncodeToString(res.GetStoredManifestDigest())),
 			sinceMs("store_ms", began))...)
 	}
-	return res, err
 }
 
 func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEvidenceRequest) (*workerv0.UploadEvidenceResponse, error) {
@@ -656,6 +687,22 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := checkWorkerID(id, req.GetWorkerId()); err != nil {
 		return nil, err
 	}
+	if _, ok := req.GetPayload().(*workerv0.UploadEvidenceRequest_BundleUri); ok {
+		// Check the lease before reading the file, so a stale worker's
+		// bundle is never read.
+		m.mu.Lock()
+		reason := m.uploadRejectionLocked(req)
+		if m.sharedUploadDir == "" {
+			reason = "uri payload rejected"
+		}
+		m.unlock()
+		if reason != "" {
+			return rejected(reason)
+		}
+		if req, err = m.resolveBundleURI(req); err != nil {
+			return nil, err
+		}
+	}
 	if m.execID != "" {
 		return m.uploadStrict(req)
 	}
@@ -665,6 +712,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	// lease is checked again before the bundle counts.
 	m.mu.Lock()
 	runID := m.runID
+	evID := m.evidenceID
 	maxUp := m.maxUploadLocked()
 	if reason := m.uploadRejectionLocked(req); reason != "" {
 		m.unlock()
@@ -677,19 +725,17 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 		return nil, status.Errorf(codes.ResourceExhausted, "controller: evidence bundle is %d bytes, over the %d byte upload limit", n, maxUp)
 	}
 	switch req.GetPayload().(type) {
-	case *workerv0.UploadEvidenceRequest_BundleUri:
-		return rejected("uri payload rejected")
 	case *workerv0.UploadEvidenceRequest_BundleBytes:
 	default:
 		return rejected("missing bundle bytes")
 	}
 	body := req.GetBundleBytes()
 	// Inspect before writing so a malformed bundle never replaces a good one on disk.
-	ev, ierr := inspectBundle(body)
+	ev, ierr := inspectBundleLimits(body, m.bundleLimits)
 	if ierr != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "controller: evidence: %v", ierr)
 	}
-	path := m.bundlePath(runID, req.GetWorkerId())
+	path := m.bundlePath(evID, req.GetWorkerId())
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
@@ -705,28 +751,55 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if err := tmp.Close(); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
-	m.mu.Lock()
-	defer m.unlock()
-	if m.runID != runID {
-		return rejected("unknown run")
-	}
-	if reason := m.uploadRejectionLocked(req); reason != "" {
-		return rejected(reason)
-	}
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", err)
+	return m.commitUpload(req, runID, tmp.Name(), path, ev, sha256.Sum256(body))
+}
+
+// commitUpload makes a checked bundle, written to tmpName beside path, the
+// worker's stored upload: the lease is checked again, the file renamed
+// into place and the bundle counted. sum is the bundle's SHA-256.
+func (m *Manager) commitUpload(req *workerv0.UploadEvidenceRequest, runID, tmpName, path string, ev storedEvidence, sum [sha256.Size]byte) (*workerv0.UploadEvidenceResponse, error) {
+	// commitMu orders the commit with Finish (beginFinish takes it) and
+	// with another upload's commit. The rename runs without mu, so a slow
+	// evidence volume stalls neither heartbeats nor lease renewals: a
+	// healthy worker must not be fenced because the disk is slow. The
+	// slot is marked committing meanwhile, so it is not failed over.
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
+	m.mu.Lock()
+	if m.runID != runID {
+		m.unlock()
+		return rejected("unknown run")
+	}
+	if reason := m.uploadRejectionLocked(req); reason != "" {
+		m.unlock()
+		return rejected(reason)
+	}
+	slot := -1
+	if w := m.workers[req.GetWorkerId()]; w != nil && w.slot >= 0 && w.slot < len(m.slots) && m.slots[w.slot].holder == w.id {
+		slot = w.slot
+		m.slots[slot].committing = true
+	}
+	m.unlock()
+	renameErr := renameFile(tmpName, path)
+	m.mu.Lock()
+	defer m.unlock()
+	if slot >= 0 {
+		m.slots[slot].committing = false
+	}
+	if renameErr != nil {
+		return nil, status.Errorf(codes.Internal, "controller: store evidence: %v", renameErr)
 	}
 	if m.bundles == nil {
 		m.bundles = make(map[string]storedEvidence)
 	}
+	ev.bundle = path
 	m.bundles[req.GetWorkerId()] = ev
-	if w := m.workers[req.GetWorkerId()]; w != nil && w.slot >= 0 && w.slot < len(m.slots) && m.slots[w.slot].holder == w.id {
-		m.slots[w.slot].uploaded = true
+	if slot >= 0 && m.slots[slot].holder == req.GetWorkerId() {
+		m.slots[slot].uploaded = true
 	}
-	sum := sha256.Sum256(body)
 	digest := append([]byte(nil), sum[:]...)
 	return &workerv0.UploadEvidenceResponse{
 		Accepted:             true,
@@ -868,7 +941,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 	strictStarted := m.execID != "" && m.startedLocked()
 	if pick < 0 && !strictStarted && m.phase != PhaseFinalizing && m.phase != PhaseCompleted {
 		for i, sl := range m.slots {
-			if sl.uploaded || sl.holder == workerID || !m.leaseFencedLocked(sl.holder, now) {
+			if sl.uploaded || sl.committing || sl.holder == workerID || !m.leaseFencedLocked(sl.holder, now) {
 				continue
 			}
 			if old := m.workers[sl.holder]; old != nil {
@@ -881,6 +954,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 			// Start does a lost share of the load invalidate the verdict.
 			if m.startedLocked() {
 				m.failovers++
+				m.slots[i].takeoverAt = now
 				m.eventLocked(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
 					slog.Int("slot", i),
 					workerAttr(workerID),
@@ -1000,8 +1074,8 @@ func validWorkerID(s string) bool {
 	return true
 }
 
-func (m *Manager) bundlePath(runID, workerID string) string {
-	return filepath.Join(m.dir, runID, "workers", workerID, "bundle.bin")
+func (m *Manager) bundlePath(evidenceID, workerID string) string {
+	return filepath.Join(m.dir, evidenceID, "workers", workerID, "bundle.bin")
 }
 
 func rejected(reason string) (*workerv0.UploadEvidenceResponse, error) {
@@ -1010,3 +1084,7 @@ func rejected(reason string) (*workerv0.UploadEvidenceResponse, error) {
 		RejectionReason: reason,
 	}, nil
 }
+
+// renameFile publishes an upload's temporary file; tests replace it to
+// stand for a slow evidence volume.
+var renameFile = os.Rename

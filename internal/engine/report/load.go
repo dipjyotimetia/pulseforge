@@ -20,6 +20,9 @@ import (
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	"github.com/dipjyotimetia/typhon/internal/engine/report/phases"
+	"github.com/dipjyotimetia/typhon/internal/engine/slo"
 	"github.com/dipjyotimetia/typhon/internal/engine/summary"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 	iev "github.com/dipjyotimetia/typhon/internal/evidence"
@@ -40,7 +43,13 @@ type Evidence struct {
 	Report     verdict.Report
 	Counters   map[string]uint64
 	Histograms map[string]*hdr.Histogram
-	// Intervals is the run's time series, oldest first.
+	// Phases are the phase_nano:* series, kept sparse: a run of many steps
+	// has seven or more of them per step, too many to hold dense. Load
+	// puts them here, not in Histograms; evidence built in memory may
+	// leave this empty and keep them in Histograms.
+	Phases map[string]*hdr.PackedHistogram
+	// Intervals is the run's time series, oldest first. Load decodes only
+	// the histograms the report draws over time (IntervalSeries).
 	Intervals []Interval
 	Plan      *planv0.Plan
 	Journeys  *evidencev0.JourneyOutcomes
@@ -52,6 +61,10 @@ type Evidence struct {
 	Version string
 	// HardEnd is the planned hard end; zero when unknown.
 	HardEnd time.Time
+	// SendWindow is run.json's send window (start to the hard end or the
+	// natural finish), zero when unknown; Drain is the graceful drain
+	// after it.
+	SendWindow, Drain time.Duration
 	// RunJourneys are run.json's journey totals (absent in older
 	// bundles and merged directories).
 	RunJourneys *JourneyTotals
@@ -77,6 +90,15 @@ type Worker struct {
 	ClockMeasured bool
 	ClockOffset   time.Duration
 	ClockRTT      time.Duration
+}
+
+// RateWindow is what rates are computed over: the send window when the
+// evidence records it, else the collection window.
+func (e *Evidence) RateWindow() time.Duration {
+	if e.SendWindow > 0 {
+		return e.SendWindow
+	}
+	return e.Duration()
 }
 
 // Duration is the collection window, or zero when unknown.
@@ -125,15 +147,15 @@ func Load(dir string) (*Evidence, error) {
 	if err := loadCounters(dir, ev.Counters); err != nil {
 		return nil, err
 	}
-	hists, err := loadHistogramDir(filepath.Join(dir, "histograms"))
+	hists, phaseHists, err := loadHistogramDir(filepath.Join(dir, "histograms"))
 	if err != nil {
 		return nil, err
 	}
-	ev.Histograms = hists
-	if ev.Intervals, err = loadIntervals(filepath.Join(dir, "intervals")); err != nil {
+	ev.Histograms, ev.Phases = hists, phaseHists
+	if ev.Report, err = LoadVerdict(dir); err != nil {
 		return nil, err
 	}
-	if ev.Report, err = LoadVerdict(dir); err != nil {
+	if ev.Intervals, err = iev.ReadIntervals(filepath.Join(dir, "intervals"), IntervalSeries(ev.Report.Objectives)); err != nil {
 		return nil, err
 	}
 	loadRunInfo(dir, ev)
@@ -185,14 +207,17 @@ func loadCounters(dir string, into map[string]uint64) error {
 	return nil
 }
 
-func loadHistogramDir(dir string) (map[string]*hdr.Histogram, error) {
+// loadHistogramDir reads a histograms directory: phase series sparse,
+// every other series dense.
+func loadHistogramDir(dir string) (map[string]*hdr.Histogram, map[string]*hdr.PackedHistogram, error) {
 	out := map[string]*hdr.Histogram{}
+	phaseOut := map[string]*hdr.PackedHistogram{}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return out, nil
+		return out, phaseOut, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, e := range entries {
 		name, ok := strings.CutSuffix(e.Name(), ".pb")
@@ -201,26 +226,45 @@ func loadHistogramDir(dir string) (map[string]*hdr.Histogram, error) {
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var msg evidencev0.Histogram
 		if err := proto.Unmarshal(raw, &msg); err != nil {
-			return nil, fmt.Errorf("%s: %w", e.Name(), err)
-		}
-		h, err := iev.Decompress(msg.GetHdrCompressed())
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+			return nil, nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
 		if k := msg.GetSeriesKey(); k != "" {
 			name = k
 		}
+		if strings.HasPrefix(name, phases.Prefix) {
+			p, err := iev.DecompressPacked(msg.GetHdrCompressed())
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", e.Name(), err)
+			}
+			phaseOut[name] = p
+			continue
+		}
+		h, err := iev.Decompress(msg.GetHdrCompressed())
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
 		out[name] = h
 	}
-	return out, nil
+	return out, phaseOut, nil
 }
 
-func loadIntervals(dir string) ([]Interval, error) {
-	return iev.ReadIntervals(dir)
+// IntervalSeries is the interval histograms a report reads: the step,
+// scheduler lag and queue wait series it draws over time and the SLO
+// series whose burn it charts. Phase, success-only and journey series are
+// never drawn over time, and on a run of many steps they are most of the
+// intervals' bytes.
+func IntervalSeries(objectives []evidencev0.ObjectiveRecord) func(string) bool {
+	isSLO := slo.IntervalSeries(objectives)
+	return func(k string) bool {
+		if isSLO(k) {
+			return true
+		}
+		return !strings.HasPrefix(k, phases.Prefix) && !strings.HasPrefix(k, record.OKPrefix) && !strings.HasPrefix(k, journeyHist)
+	}
 }
 
 func loadRunInfo(dir string, ev *Evidence) {
@@ -242,6 +286,8 @@ func loadRunInfo(dir string, ev *Evidence) {
 		Start       int64   `json:"start_unix_nano"`
 		End         int64   `json:"end_unix_nano"`
 		HardEnd     int64   `json:"hard_end_unix_nano"`
+		SendWindow  int64   `json:"send_window_nano"`
+		Drain       int64   `json:"drain_nano"`
 		Version     string  `json:"typhon_version"`
 		Version2    string  `json:"version"`
 		Started     *uint64 `json:"journeys_started"`
@@ -256,6 +302,9 @@ func loadRunInfo(dir string, ev *Evidence) {
 	ev.Version = cmp.Or(info.Version, info.Version2, ev.Version)
 	if info.HardEnd > 0 {
 		ev.HardEnd = time.Unix(0, info.HardEnd)
+	}
+	if info.SendWindow > 0 {
+		ev.SendWindow, ev.Drain = time.Duration(info.SendWindow), time.Duration(max(info.Drain, 0))
 	}
 	if info.Started != nil {
 		val := func(p *uint64) uint64 {
