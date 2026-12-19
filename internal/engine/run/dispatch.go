@@ -92,7 +92,7 @@ func (p *executorPool) spawn() {
 // grow spawns executors for arrivals queued with no idle executor to take
 // them, up to max. The timing thread calls it after each hand-over.
 func (p *executorPool) grow() {
-	if !p.elastic() {
+	if p == nil || !p.elastic() {
 		return
 	}
 	for int64(len(p.jobs)) > p.idle.Load() && p.live.Load() < p.max {
