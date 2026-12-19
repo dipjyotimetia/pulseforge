@@ -289,7 +289,9 @@ type Manager struct {
 	// the length of its collection window, from the last Finish.
 	mergedJourneys *evidencev0.JourneyOutcomes
 	mergedSpan     time.Duration
-	report         *verdict.Report
+	// mergedSend is the fleet's send window (see fleetSendWindow).
+	mergedSend time.Duration
+	report     *verdict.Report
 
 	// baseLog is Options.Logger with component=controller; log adds the
 	// run id once a plan is open.
@@ -903,6 +905,10 @@ func (m *Manager) completeLocked(in *finishInput, run *mergedRun) ([]delivery, e
 		return nil, err
 	}
 	m.mergedSpan = in.span
+	if in.window[0] > 0 {
+		send, _ := fleetSendWindow(in)
+		m.mergedSend = time.Duration(send)
+	}
 	m.merged = run.counters
 	m.mergedHists = run.hists
 	m.mergedJourneys = run.journeys
@@ -959,6 +965,15 @@ func (m *Manager) MergedJourneys() (started, completed, failed, interrupted uint
 	defer m.unlock()
 	j := m.mergedJourneys
 	return j.GetJourneysStarted(), j.GetJourneysCompleted(), j.GetJourneysFailed(), j.GetJourneysInterrupted(), m.mergedSpan
+}
+
+// MergedSendWindow is the fleet's send window from the last Finish: the
+// shared start to the hard end, or to the last worker's natural send end.
+// Rates are read over it. Zero before then.
+func (m *Manager) MergedSendWindow() time.Duration {
+	m.mu.Lock()
+	defer m.unlock()
+	return m.mergedSend
 }
 
 // Report is the fleet verdict computed by the last successful Finish.
