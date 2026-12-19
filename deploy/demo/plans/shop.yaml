@@ -16,9 +16,12 @@ capabilities:
   - adapter: grpcstream
   - adapter: kafka
 dataSources:
-  # One number per journey (wrapping after 100000): user names,
-  # product ids and workflow ids come from it.
-  - {location: "range:1-100000", format: generator, selection: sequential}
+  # One number per journey: user names, product ids and workflow ids come
+  # from it. A sequential source does not wrap: when it runs out, every
+  # new journey fails as data_exhausted. The demo starts about 107
+  # journeys a second, so the range covers runs of days; 100000 lasted
+  # 15 minutes.
+  - {location: "range:1-100000000", format: generator, selection: sequential}
 adapters:
   kafka:
     brokers: ["kafka:9092"]

@@ -1,0 +1,99 @@
+  Typhon · mock-shop-20261219T111054Z-56250376 · 5m + 0.6s drain · 3 workers
+
+  ✗ FAIL  Every objective passed, but journeys failed. (exit 1)
+      ✗ 43 journeys failed (0.13% of 33,714); most often op_failed at checkout (shop-host.yaml:75) (43).
+
+  THRESHOLDS
+    ✓  shopper / checkout  p95    150 ms  ≤ 500 ms
+    ✓  catalog / product   p99   26.1 ms  ≤ 200 ms
+    ✓  checks              rate     100%  ≥ 99%
+
+  VALIDITY  8 of 8 passed
+    ✓  Adapter backpressure (share of worker time)                          0%  ≤ 1%
+    ✓  Requests failed for lack of generator resources (files, ports)        0  ≤ 0
+    ✓  Arrivals refused at the in-flight ceiling                             0  ≤ 0
+    ✓  Interrupted journey rate                                             0%  ≤ 5%
+    ✓  Missed arrivals (share of scheduled)                                 0%  ≤ 0.1%
+    ✓  Executor queue wait p99                                         0.22 ms  ≤ 5 ms
+    ✓  Scheduler lag p99                                               0.35 ms  ≤ 2 ms
+    ✓  Paused arrival rate                                                  0%  ≤ 0%
+
+  TRAFFIC
+    requests ...... 69,570              231.9/s mean   244.5/s peak
+    errors ........ 43                  0.06%          http_status 43
+    status ........ 200 26,813 · 201 3,714 · 101 1,500 · 503 43
+    data .......... received 24.5 MB    sent 10.9 MB   81.5 kB/s in
+      catalog ..... received 4.17 MB    sent 2.64 MB
+      chat ........ received 440.4 kB   sent 415 kB
+      grpc ........ received 570 kB     sent 2.69 MB
+      orders ...... received 0 B        sent 235.5 kB
+      shopper ..... received 19.3 MB    sent 4.94 MB
+    concurrency ... peak in flight 24   peak VUs 20
+    apdex ......... 1.00                excellent (T 500 ms)
+
+  LATENCY
+                           requests     rate  errors      p50      p90      p95      p99    p99.9      max
+    all requests             69,570  231.9/s   0.06%  7.71 ms    27 ms  44.4 ms   101 ms   189 ms   698 ms
+    catalog / product        12,000     40/s      0%   7.1 ms  14.3 ms  17.6 ms  26.1 ms  40.6 ms  69.1 ms
+    chat / ack                1,500      5/s      0%  7.09 ms  9.31 ms  9.74 ms    11 ms    14 ms  16.8 ms
+    chat / connect            1,500      5/s      0%  3.66 ms  4.56 ms  5.47 ms  9.16 ms  10.9 ms  11.3 ms
+    chat / join               1,500      5/s      0%  0.06 ms  0.13 ms  0.18 ms   0.5 ms  4.42 ms  6.37 ms
+    chat / joined             1,500      5/s      0%  6.82 ms  9.27 ms  9.63 ms  10.5 ms  13.5 ms  16.7 ms
+    chat / leave              1,500      5/s      0%  0.39 ms  0.58 ms  0.77 ms  2.45 ms  4.99 ms  7.25 ms
+    chat / say                1,500      5/s      0%  0.06 ms  0.12 ms  0.19 ms  0.74 ms  5.32 ms  7.92 ms
+    fulfilment / complete     1,500      5/s      0%  9.49 ms  18.1 ms  21.7 ms  30.4 ms  42.3 ms  44.8 ms
+    fulfilment / query        1,500      5/s      0%  6.66 ms    12 ms  15.3 ms  23.9 ms  50.4 ms  61.4 ms
+    fulfilment / signal       1,500      5/s      0%  9.85 ms  18.8 ms  23.6 ms  34.2 ms  49.2 ms  58.6 ms
+    fulfilment / start        1,500      5/s      0%  17.7 ms  31.4 ms  39.4 ms  56.4 ms  83.9 ms  84.1 ms
+    grpc / echo               6,000     20/s      0%  5.48 ms  9.85 ms  11.8 ms  16.4 ms  23.1 ms  33.6 ms
+    grpc / talk               6,000     20/s      0%  12.2 ms    15 ms  15.8 ms  17.4 ms  21.9 ms    27 ms
+    orders / produce          6,000     20/s      0%  1.21 ms  1.64 ms  1.89 ms  3.44 ms  7.92 ms  28.4 ms
+    payments / publish        3,000     10/s      0%  4.85 ms  8.46 ms  10.1 ms  14.1 ms  20.2 ms  26.1 ms
+    payments / pull           3,000     10/s      0%  5.85 ms  10.4 ms  12.3 ms    17 ms  25.6 ms  36.1 ms
+    shopper / add_to_cart     3,714  12.38/s      0%  19.4 ms  36.5 ms    44 ms    61 ms  86.9 ms   114 ms
+    shopper / checkout        3,714  12.38/s   1.16%    60 ms   122 ms   150 ms   220 ms   325 ms   698 ms
+      └ succeeded only        3,671  12.24/s      0%  60.1 ms   122 ms   149 ms   217 ms   325 ms   698 ms
+    shopper / login           3,714  12.38/s      0%  26.4 ms  48.2 ms    57 ms  79.2 ms   140 ms   201 ms
+    shopper / product         3,714  12.38/s      0%  6.95 ms  14.2 ms  17.6 ms  26.5 ms  39.4 ms  61.7 ms
+    shopper / products        3,714  12.38/s      0%    13 ms  25.5 ms  30.9 ms  47.3 ms  69.7 ms  80.1 ms
+
+  REQUEST PHASES  over all requests; values under 1 µs show as 0
+    blocked ..... avg 0.01 ms    min <0.01 ms   med <0.01 ms   max 5.94 ms   p90 0.03 ms   p95 0.04 ms
+    dns ......... avg <0.01 ms   min 0 ms       med 0 ms       max 1.4 ms    p90 0 ms      p95 0 ms
+    connect ..... avg <0.01 ms   min 0 ms       med 0 ms       max 6.46 ms   p90 0 ms      p95 0 ms
+    tls ......... avg 0 ms       min 0 ms       med 0 ms       max 0 ms      p90 0 ms      p95 0 ms
+    sending ..... avg 0.03 ms    min <0.01 ms   med 0.03 ms    max 5.27 ms   p90 0.05 ms   p95 0.06 ms
+    waiting ..... avg 12.6 ms    min 0.02 ms    med 6.45 ms    max 698 ms    p90 28 ms     p95 46.1 ms
+    receiving ... avg 0.89 ms    min 0 ms       med 0.07 ms    max 18.9 ms   p90 4.47 ms   p95 8.1 ms
+    rtt ......... avg 6.95 ms    min 3.28 ms    med 6.98 ms    max 16.9 ms   p90 9.34 ms   p95 9.72 ms
+
+  JOURNEYS  duration from intended start to end
+                started  completed  failed  cut off      p50      p95      p99
+    catalog      12,000     12,000       0        0  7.19 ms  17.7 ms  26.1 ms
+    chat          1,500      1,500       0        0  18.4 ms  23.8 ms  28.8 ms
+    fulfilment    1,500      1,500       0        0  47.7 ms  75.6 ms  91.3 ms
+    grpc          6,000      6,000       0        0  18.1 ms  25.2 ms    30 ms
+    orders        6,000      6,000       0        0  1.28 ms  1.97 ms  3.58 ms
+    payments      3,000      3,000       0        0  11.5 ms  19.6 ms  24.9 ms
+    shopper       3,714      3,671      43        0   548 ms   742 ms   803 ms
+
+  JOURNEY FAILURES
+    op_failed  at  checkout (shop-host.yaml:75)  43
+
+  CHECKS  100% passed (8,885/8,885)
+    ✓  got_token         100%  3,714/3,714
+    ✓  order_confirmed   100%  3,671/3,671
+    ✓  workflow_running  100%  1,500/1,500
+
+  GENERATOR  latency counts from each request's intended send time
+    arrivals ........ 30,000 scheduled   30,000 dispatched   0 missed   0 dropped
+    iterations ...... 3,714 closed-loop
+    scheduler lag ... p99 0.35 ms        max 6.34 ms         gate 2 ms ✓
+    queue wait ...... p99 0.22 ms        max 5.46 ms         gate 5 ms ✓
+
+  WORKERS
+             state   requests  share  errors      p99
+    local-1  merged    24,540  35.3%      17    99 ms
+    local-2  merged    18,490  26.6%      15   108 ms
+    local-3  merged    26,540  38.1%      11  95.9 ms
+
