@@ -439,7 +439,12 @@ func (s *Session) invoke(step *planv0.Step, stream bool) (Result, error, bool) {
 		out, err = s.adapter.Execute(callCtx, req)
 	}
 	if s.ctx != nil && s.ctx.Err() != nil {
-		if sentAt > 0 && s.runCtx != nil && s.runCtx.Err() != nil {
+		switch {
+		case completedOK(out, err):
+			// The answer arrived as the run ended: it is a measured
+			// request like any other, not a cut-off one.
+			s.samples = append(s.samples, s.okSample(opIntended, out, meta, step))
+		case sentAt > 0 && s.runCtx != nil && s.runCtx.Err() != nil:
 			s.samples = append(s.samples, cutOffSample(opIntended, sentAt, s.clock.Mono(), s.firstSample(), out, step))
 		}
 		res, aerr := s.abort()
@@ -762,6 +767,34 @@ func (s *Session) build(status Status, class uint32) Result {
 		res.Slots = append([]string(nil), s.slots...)
 	}
 	return res
+}
+
+// completedOK reports whether the adapter returned a complete successful
+// outcome: the target answered, whatever happened to the run's context
+// meanwhile.
+func completedOK(out *adapterv0.Outcome, err error) bool {
+	return err == nil && out != nil && out.GetStatus() == adapterv0.Status_OK && out.GetCompletedMonoNano() > 0
+}
+
+// okSample is the sample of a successful op whose context ended as it
+// completed.
+func (s *Session) okSample(intended int64, out *adapterv0.Outcome, meta *opmeta.Op, step *planv0.Step) OpSample {
+	op := OpSample{
+		Intended:       intended,
+		FirstOfJourney: s.firstSample(),
+		Dispatched:     out.DispatchedMonoNano,
+		FirstByte:      out.FirstByteMonoNano,
+		Completed:      out.CompletedMonoNano,
+		OK:             true,
+		NativeCode:     out.NativeCode,
+		MetricID:       step.MetricId,
+		PlanStep:       step,
+	}
+	op.BytesSent, op.BytesRecv = opBytes(meta, out)
+	if len(out.PhasesNano) > 0 {
+		op.Phases = opmeta.PhasesFrom(out.PhasesNano)
+	}
+	return op
 }
 
 // cutOffSample is the sample of an op the run's end cut off after it was

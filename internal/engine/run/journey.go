@@ -330,7 +330,22 @@ func (r *runner) cutOffCounts(op *interp.OpSample, cut int64) bool {
 	if r.abortReason() != "" || r.aborted.Load() {
 		return false
 	}
-	return true
+	// Without a graceful stop every request in flight at the hard end is
+	// cut, however healthy the target: counting them as errors failed
+	// error-rate thresholds on a target that answered everything, and
+	// their censored latencies (0-30 ms) pulled the low percentiles down.
+	// With one, a request sent late in it was cut before the target had
+	// the graceful stop to answer; only one outstanding through all of it
+	// was left hanging, and its censored latency (at least the graceful
+	// stop) cannot pull a percentile down.
+	if r.grace <= 0 {
+		return false
+	}
+	sent := op.Dispatched
+	if sent <= 0 {
+		sent = op.Intended
+	}
+	return cut-sent >= int64(r.grace)
 }
 
 // countOpTx adds an op's per-op counters: requests sent, bytes (run-wide
