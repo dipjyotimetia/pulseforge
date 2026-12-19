@@ -155,6 +155,11 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		errLine[2] = p.red(errLine[2])
 	}
 	kv = append(kv, errLine)
+	if n := c["ops.cut_off"]; n > 0 {
+		// Requests in flight when the run ended (no graceful stop, sent
+		// late in it, or the run stopped early): not counted above.
+		kv = append(kv, []string{"cut off", fmtCount(n), "in flight at the end, not counted as requests"})
+	}
 	if codes := sortedByCount(prefixed(c, "ops.status.")); len(codes) > 0 {
 		var parts []string
 		for _, k := range codes {

@@ -94,8 +94,8 @@ func Compute(in Input) []Reason {
 		out = append(out, Reason{
 			Kind: KindValidity, Severity: Invalid, Subject: v.GetSignal(),
 			Observed: &obs, Limit: &lim, Comparison: v.GetComparison(),
-			Message: fmt.Sprintf("%s was %s, limit %s %s: the generator did not deliver the load it promised.%s",
-				humanize.SignalLabel(v.GetSignal()), humanize.FormatUnit(u, obs), humanize.CmpSymbol(v.GetComparison()), humanize.FormatUnit(u, lim), SignalHint(v.GetSignal())),
+			Message: fmt.Sprintf("%s was %s, limit %s %s: %s%s",
+				humanize.SignalLabel(v.GetSignal()), humanize.FormatUnit(u, obs), humanize.CmpSymbol(v.GetComparison()), humanize.FormatUnit(u, lim), signalMeaning(v.GetSignal()), SignalHint(v.GetSignal())),
 		})
 	}
 	for _, id := range in.MissingWorkers {
@@ -157,7 +157,7 @@ func Compute(in Input) []Reason {
 	}
 	if j.interrupted > 0 {
 		out = append(out, Reason{Kind: KindInterrupted, Severity: Warn, Count: j.interrupted,
-			Message: humanize.Plural(j.interrupted, "journey was", "journeys were") + " cut off at the hard end (not counted as failed journeys; requests they had in flight count as cut_off errors)."})
+			Message: interruptedMessage(j.interrupted, in)})
 	}
 	if in.Failovers > 0 {
 		out = append(out, Reason{Kind: KindFailover, Severity: Warn, Count: uint64(in.Failovers),
@@ -169,6 +169,39 @@ func Compute(in Input) []Reason {
 			Message: fmt.Sprintf("The run exited %d, but the evidence records no failed objective, validity signal or journey.", in.ExitCode)})
 	}
 	return out
+}
+
+// signalMeaning is what a failed validity signal says about the run.
+func signalMeaning(signal string) string {
+	if signal == "interrupted_journey_rate" {
+		return "the target left requests unanswered until the run ended, so how they would have ended is unknown."
+	}
+	return "the generator did not deliver the load it promised."
+}
+
+// stopSignals are the validity records of a run stopped before its hard
+// end: whatever it cut off, it cut early.
+var stopSignals = []string{"threshold_abort", "overload_abort", "run_interrupted"}
+
+// interruptedMessage explains journeys the run's end cut off: when (at the
+// hard end, or when the run was stopped early) and what became of the
+// requests they had in flight.
+func interruptedMessage(n uint64, in Input) string {
+	when := "at the hard end"
+	for i := range in.Validity {
+		if slices.Contains(stopSignals, in.Validity[i].GetSignal()) {
+			when = "when the run was stopped early"
+			break
+		}
+	}
+	msg := humanize.Plural(n, "journey was", "journeys were") + " cut off " + when + " (not counted as failed journeys"
+	if k := in.Counters["ops.failed.cut_off"]; k > 0 {
+		msg += "; " + humanize.Plural(k, "request", "requests") + " left unanswered through the graceful stop count as cut_off errors"
+	}
+	if k := in.Counters["ops.cut_off"]; k > 0 {
+		msg += "; " + humanize.Plural(k, "request", "requests") + " still in flight at the end are reported apart, not counted as requests"
+	}
+	return msg + ")."
 }
 
 // compareOK reports whether observed meets limit under cmp.

@@ -259,8 +259,16 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 		rec.Add(OtherStatusKey, 1)
 	}
 	if op.ErrorClass == interp.CutOffClass {
+		cut := r.cutAt()
+		if !r.cutOffCounts(&op, cut) {
+			// An edge effect of how the run ended, not the target's
+			// answer: counted apart, outside the requests and their
+			// latency (see cutOffCounts).
+			rec.Add(CutOffEdgeKey, 1)
+			return
+		}
 		op.OK = false
-		op.Completed = max(op.Completed, r.cutAt())
+		op.Completed = max(op.Completed, cut)
 	}
 	r.obs.op(sctx, scenario, int64(index), &op)
 	timed := !(op.Intended <= 0 || op.Completed < op.Intended)
@@ -303,6 +311,26 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 	// Scheduler lag is taken where the scheduler hands the arrival over
 	// (see dispatch), not here: the op's dispatch time also holds the
 	// executor queue wait, hooks, data and rendering.
+}
+
+// CutOffEdgeKey counts requests that were in flight when the run ended
+// but are not counted as requests: the run was stopped early (an
+// abortOnFail threshold, an overload abort, the caller), or had no
+// graceful stop, or the request was sent too late in the graceful stop to
+// say anything about the target. They are kept out of ops.total, the error
+// counters and the latency series, and reported on their own.
+const CutOffEdgeKey = "ops.cut_off"
+
+// cutOffCounts reports whether an op the run's end cut off counts as a
+// failed request of class cut_off (a request the target left hanging), or
+// is an edge effect of how the run ended. It counts only when the run
+// ended at its hard end, not stopped early, and the op was outstanding
+// through the whole graceful stop.
+func (r *runner) cutOffCounts(op *interp.OpSample, cut int64) bool {
+	if r.abortReason() != "" || r.aborted.Load() {
+		return false
+	}
+	return true
 }
 
 // countOpTx adds an op's per-op counters: requests sent, bytes (run-wide

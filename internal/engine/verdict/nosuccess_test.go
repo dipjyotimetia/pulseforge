@@ -27,6 +27,13 @@ func TestLatencyObjectiveNeedsSuccesses(t *testing.T) {
 	if r.Objectives[0].Observed == 0 {
 		t.Fatal("the observed p95 is still reported")
 	}
+	// Mid-run (abortOnFail), a series whose first requests failed is
+	// not yet "every request failed": the rule waits for the end.
+	in.Partial = true
+	if r := Evaluate(in); r.ExitCode != 0 || !r.Objectives[0].Passed {
+		t.Fatalf("partial counters: exit %d, want 0 (no-successes rule is final-only)", r.ExitCode)
+	}
+	in.Partial = false
 	in.Counters[key+".errors"] = 99
 	if r := Evaluate(in); r.ExitCode != 0 {
 		t.Fatalf("one success: exit %d, want 0 (the series is judged as before)", r.ExitCode)

@@ -27,6 +27,12 @@ type Input struct {
 	Counters   map[string]uint64
 	Histograms map[string]*hdr.Histogram
 	Gates      map[string]Gate
+	// Partial marks counters and histograms read while the run is still
+	// going (abortOnFail checks them every second). Rules that only hold
+	// for a finished run are not applied then: NoSuccesses would read a
+	// series whose first request failed as "every request failed" and
+	// abort the run on its first error.
+	Partial bool
 }
 
 // Report is the validity-then-objective verdict.
@@ -200,7 +206,7 @@ func Evaluate(in Input) Report {
 		// only fail-fast samples (a refused connection, an immediate
 		// error): a fast p95 there says nothing about the target, so it
 		// fails rather than passing on them (ADR-022).
-		if passed && !reportOnly && NoSuccesses(stat, counter, in.Counters) {
+		if passed && !reportOnly && !in.Partial && NoSuccesses(stat, counter, in.Counters) {
 			passed = false
 		}
 		if !passed {

@@ -49,7 +49,7 @@ func (r *runner) checkAbort(now time.Time) {
 		return
 	}
 	counters, hists := r.rec.Counters(), r.rec.Histograms()
-	rep := verdict.Evaluate(verdict.Input{Plan: due, Counters: counters, Histograms: hists})
+	rep := verdict.Evaluate(verdict.Input{Plan: due, Counters: counters, Histograms: hists, Partial: true})
 	for i := range rep.Objectives {
 		o := &rep.Objectives[i]
 		// A series with no samples yet has nothing to judge.
