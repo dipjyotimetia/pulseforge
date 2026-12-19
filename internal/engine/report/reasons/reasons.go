@@ -12,6 +12,7 @@ import (
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/report/humanize"
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
 
 // Severity orders reasons: invalid first, then errors, failures, warnings.
@@ -120,11 +121,15 @@ func Compute(in Input) []Reason {
 		if obs == 0 && u == humanize.UnitNanos && o.GetMetricKey() != "" {
 			obsText = "no samples"
 		}
+		suffix := "."
+		if verdict.NoSuccesses(o.GetStatistic(), o.GetMetricKey(), in.Counters) && compareOK(o.GetComparison(), obs, lim) {
+			suffix = ", but every request failed, so it timed failures only: a latency objective needs successful requests."
+		}
 		out = append(out, Reason{
 			Kind: KindObjective, Severity: Fail, Subject: o.GetMetricKey(), Statistic: o.GetStatistic(),
 			Observed: &obs, Limit: &lim, Comparison: o.GetComparison(),
-			Message: fmt.Sprintf("%s %s was %s, limit %s %s.", name, humanize.StatLabel(o.GetStatistic()), obsText,
-				humanize.CmpSymbol(o.GetComparison()), humanize.FormatUnit(u, lim)),
+			Message: fmt.Sprintf("%s %s was %s, limit %s %s%s", name, humanize.StatLabel(o.GetStatistic()), obsText,
+				humanize.CmpSymbol(o.GetComparison()), humanize.FormatUnit(u, lim), suffix),
 		})
 	}
 	j := journeyTotals(in)
@@ -164,6 +169,21 @@ func Compute(in Input) []Reason {
 			Message: fmt.Sprintf("The run exited %d, but the evidence records no failed objective, validity signal or journey.", in.ExitCode)})
 	}
 	return out
+}
+
+// compareOK reports whether observed meets limit under cmp.
+func compareOK(cmp string, observed, limit float64) bool {
+	switch cmp {
+	case "lte":
+		return observed <= limit
+	case "lt":
+		return observed < limit
+	case "gte":
+		return observed >= limit
+	case "gt":
+		return observed > limit
+	}
+	return false
 }
 
 // signalHints say what to change when a validity signal fails, for the

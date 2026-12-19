@@ -224,6 +224,18 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 				break
 			}
 			rows = append(rows, lat(s.label(), s.h, s.count, s.errs))
+			// A step with errors also shows its successful requests'
+			// latency: failures (a refused connection, a timeout) sit in
+			// the same series and can pull its percentiles either way.
+			if s.errs > 0 && s.count > 0 {
+				if s.ok != nil && s.ok.TotalCount() > 0 {
+					r := lat(p.dim("  └ succeeded only"), s.ok, uint64(s.ok.TotalCount()), 0)
+					r[2] = p.dim(r[2])
+					rows = append(rows, r)
+				} else {
+					rows = append(rows, []string{p.red("  └ succeeded only: none"), "0", "—", "—", "—", "—", "—", "—", "—", "—"})
+				}
+			}
 		}
 		p.table(rows, []bool{false, true, true, true, true, true, true, true, true, true}, 4)
 	}

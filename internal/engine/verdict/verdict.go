@@ -189,6 +189,13 @@ func Evaluate(in Input) Report {
 			continue
 		}
 		passed := compare(cmp, observed, th.GetLimit()) || reportOnly
+		// A latency objective over a series whose every op failed has
+		// only fail-fast samples (a refused connection, an immediate
+		// error): a fast p95 there says nothing about the target, so it
+		// fails rather than passing on them (ADR-022).
+		if passed && !reportOnly && NoSuccesses(stat, counter, in.Counters) {
+			passed = false
+		}
 		if !passed {
 			objectiveFail = true
 		}
@@ -271,6 +278,21 @@ func CheckSeries(name, window string) string {
 		key += "." + name
 	}
 	return key
+}
+
+// NoSuccesses reports whether stat is a latency statistic (a percentile,
+// min, max or mean) over a series that ran operations and none of them
+// succeeded. The series' samples then time failures only.
+func NoSuccesses(stat, series string, counters map[string]uint64) bool {
+	switch stat {
+	case "min", "max", "mean":
+	default:
+		if _, ok := percentiles[stat]; !ok {
+			return false
+		}
+	}
+	total, ok := counters[series+".total"]
+	return ok && total > 0 && counters[series+".errors"] >= total
 }
 
 var percentiles = map[string]float64{"p50": 50, "p75": 75, "p90": 90, "p95": 95, "p99": 99, "p999": 99.9}

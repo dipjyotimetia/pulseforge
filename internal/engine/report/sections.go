@@ -349,6 +349,8 @@ func stepTable(ev *Evidence, tl *timeline, steps []stepStat, apdexT time.Duratio
 	t := table{ID: "steps", Filter: true, Cols: []col{
 		{Label: "Step", Left: true}, {Label: "Requests"}, {Label: "Rate"}, {Label: "Errors"}, {Label: "Error %"},
 		{Label: "Min"}, {Label: "Mean"}, {Label: "p50"}, {Label: "p90"}, {Label: "p95"}, {Label: "p99"}, {Label: "p99.9"}, {Label: "Max"},
+		{Label: "p95 ok", Title: "p95 of successful requests only; the columns before it time every request, failures included"},
+		{Label: "p99 ok", Title: "p99 of successful requests only"},
 		{Label: "APDEX", Title: "satisfied ≤ T, tolerating ≤ 4T; failures count as frustrated"}, {Label: "p95 trend", NoSort: true},
 	}}
 	secs := ev.RateWindow().Seconds()
@@ -370,6 +372,7 @@ func stepTable(ev *Evidence, tl *timeline, steps []stepStat, apdexT time.Duratio
 			msCell(s.h, -1), meanCell(s.h), msCell(s.h, 50), msCell(s.h, 90), msCell(s.h, 95), msCell(s.h, 99), msCell(s.h, 99.9), msCell(s.h, 100),
 		}}
 		r.Cells[9].Class, r.Cells[10].Class = "em", "em"
+		r.Cells = append(r.Cells, okCell(s, 95), okCell(s, 99))
 		if s.h != nil {
 			score := apdex(s.h, s.ok, apdexT, s.errs, s.count)
 			word, cl := apdexWord(score)
@@ -381,6 +384,20 @@ func stepTable(ev *Evidence, tl *timeline, steps []stepStat, apdexT time.Duratio
 		t.Rows = append(t.Rows, r)
 	}
 	return t
+}
+
+// okCell is a percentile of the step's successful requests (the ok:
+// series), "none" in red when the step ran and none succeeded, and "—"
+// when the evidence has no success-only series (older bundles, measures
+// other than latency).
+func okCell(s stepStat, p float64) cell {
+	if s.ok != nil && s.ok.TotalCount() > 0 {
+		return msCell(s.ok, p)
+	}
+	if s.count > 0 && s.errs >= s.count {
+		return cell{Text: "none", Class: "bad", Sort: "-1"}
+	}
+	return cell{Text: "—"}
 }
 
 // barRows turns counts into rows with bars scaled to the largest.
