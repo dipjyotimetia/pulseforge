@@ -60,8 +60,8 @@ func TestFleetHealthyWorkersAreNotOutliers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rec := range run.report.Validity {
-		if !rec.Passed {
+	for i := range run.report.Validity {
+		if rec := &run.report.Validity[i]; !rec.Passed {
 			t.Fatalf("healthy fleet judged invalid by %s observed=%v limit=%v", rec.Signal, rec.Observed, rec.Limit)
 		}
 	}
@@ -84,8 +84,8 @@ func TestFleetHealthyWorkersAreNotOutliers(t *testing.T) {
 		!hasFailed(run.report.Validity, "worker:w321:missed_arrival_rate") {
 		t.Fatalf("exit %d validity %v: want w123 lag and w321 missed named", run.report.ExitCode, run.report.Validity)
 	}
-	for _, rec := range run.report.Validity {
-		if !rec.Passed && rec.Signal != "worker:w123:p99_scheduler_lag" && rec.Signal != "worker:w321:missed_arrival_rate" {
+	for i := range run.report.Validity {
+		if rec := &run.report.Validity[i]; !rec.Passed && rec.Signal != "worker:w123:p99_scheduler_lag" && rec.Signal != "worker:w321:missed_arrival_rate" {
 			t.Fatalf("healthy worker named: %s", rec.Signal)
 		}
 	}
