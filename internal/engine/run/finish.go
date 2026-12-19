@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"maps"
+	"strings"
 	"time"
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
@@ -44,7 +45,7 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	report := verdict.Evaluate(verdict.Input{
 		Plan:       cfg.Plan,
 		Counters:   rec.Counters(),
-		Histograms: rec.Histograms(),
+		Histograms: rec.HistogramsOf(verdict.HistogramSeries(cfg.Plan, gates)),
 		Gates:      gates,
 	})
 	// Failed journeys of a scenario with an SLO are judged by its error
@@ -66,14 +67,20 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	if r.releaseFiles != nil {
 		r.releaseFiles()
 	}
-	if err := bundle.Write(cfg.OutDir, r.bundleFiles(report, endUnix)); err != nil {
+	files, err := r.bundleFiles(report, endUnix)
+	if err == nil {
+		err = bundle.Write(cfg.OutDir, files)
+	}
+	if err != nil {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, err
 	}
 	r.partial.done()
 	writeSummaryJSON(cfg.OutDir, cfg.Status)
 	return Summary{
 		RunID:       cfg.RunID,
-		Histograms:  rec.Histograms(),
+		// Dense copies, so not the per-step phase series (seven a step):
+		// the summary and history never read them, and the bundle has them.
+		Histograms:  rec.HistogramsOf(summarySeries),
 		Duration:    time.Duration(r.sendEndUnix - r.wallStart.UnixNano()),
 		Drain:       time.Duration(r.drainNano),
 		Counters:    rec.Counters(),
@@ -195,8 +202,18 @@ func sendEnd(nowUnix, hardEndUnix, startUnix int64) int64 {
 	return max(end, startUnix)
 }
 
+// summarySeries are the run-total series Summary.Histograms holds: all
+// but the per-step phase series (phase_nano:<phase>:<scenario>.<step>).
+func summarySeries(k string) bool {
+	return !strings.HasPrefix(k, phaseSeriesPrefix) || strings.Count(k, ":") < 2
+}
+
 // bundleFiles is the evidence bundle for a judged run.
-func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files {
+func (r *runner) bundleFiles(report verdict.Report, endUnix int64) (bundle.Files, error) {
+	encoded, err := r.rec.EncodedHistograms()
+	if err != nil {
+		return bundle.Files{}, err
+	}
 	cfg := r.cfg
 	rec := r.rec
 	return bundle.Files{
@@ -227,7 +244,7 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files 
 		},
 		WorkerIDs:  []string{"local"},
 		Counters:   rec.Counters(),
-		Histograms: rec.Histograms(),
+		Encoded:    encoded,
 		Journeys: &evidencev0.JourneyOutcomes{
 			JourneysStarted:     r.started.Load(),
 			JourneysCompleted:   r.done.Load(),
@@ -241,7 +258,7 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files 
 		Adapters:    r.adapterEvidence(),
 		Samples:     []string{},
 		Ambiguous:   []string{},
-	}
+	}, nil
 }
 
 // adapterEvidence is adapters.json: the in-process adapters and every

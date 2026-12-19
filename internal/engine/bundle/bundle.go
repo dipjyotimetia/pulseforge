@@ -33,13 +33,17 @@ const mediaType = "application/octet-stream"
 
 // Files is the run output written into one evidence bundle.
 type Files struct {
-	RunID                         string
-	Plan                          *planv0.Plan
-	StartUnixNano, EndUnixNano    int64
-	WorkerIDs                     []string
-	Counters                      map[string]uint64
-	Intervals                     []*evidencev0.IntervalSnapshot
-	Histograms                    map[string]*hdr.Histogram
+	RunID                      string
+	Plan                       *planv0.Plan
+	StartUnixNano, EndUnixNano int64
+	WorkerIDs                  []string
+	Counters                   map[string]uint64
+	Intervals                  []*evidencev0.IntervalSnapshot
+	Histograms                 map[string]*hdr.Histogram
+	// Encoded holds run-total histograms already encoded (from sparse
+	// histograms), by series, written as they are. A series must not be
+	// in both Histograms and Encoded.
+	Encoded                       map[string]*evidencev0.Histogram
 	Journeys                      *evidencev0.JourneyOutcomes
 	Validity                      []evidencev0.ValidityRecord
 	Objectives                    []evidencev0.ObjectiveRecord
@@ -307,7 +311,7 @@ func writeTree(root string, f Files) error {
 	if err := t.addProto("journeys.pb", f.Journeys); err != nil {
 		return err
 	}
-	if err := t.addHistograms(f.Histograms); err != nil {
+	if err := t.addHistograms(f.Histograms, f.Encoded); err != nil {
 		return err
 	}
 	if err := t.addIntervals(f.Intervals); err != nil {
@@ -348,23 +352,33 @@ func (t *tree) addDocuments(f Files) error {
 
 // addHistograms writes one histograms/<series>.pb per series, in series
 // order.
-func (t *tree) addHistograms(hists map[string]*hdr.Histogram) error {
-	series := make([]string, 0, len(hists))
+func (t *tree) addHistograms(hists map[string]*hdr.Histogram, encoded map[string]*evidencev0.Histogram) error {
+	series := make([]string, 0, len(hists)+len(encoded))
 	for k := range hists {
+		series = append(series, k)
+	}
+	for k := range encoded {
+		if _, dup := hists[k]; dup {
+			return fmt.Errorf("bundle: histogram series %q given twice", k)
+		}
 		series = append(series, k)
 	}
 	slices.Sort(series)
 	for _, k := range series {
-		h := hists[k]
-		if h == nil {
-			return fmt.Errorf("bundle: nil histogram %q", k)
-		}
 		if stringsHasPath(k) {
 			return fmt.Errorf("bundle: invalid histogram series %q", k)
 		}
-		msg, err := iev.ToProto(k, h)
-		if err != nil {
-			return err
+		msg := encoded[k]
+		if h, ok := hists[k]; ok {
+			if h == nil {
+				return fmt.Errorf("bundle: nil histogram %q", k)
+			}
+			var err error
+			if msg, err = iev.ToProto(k, h); err != nil {
+				return err
+			}
+		} else if msg == nil {
+			return fmt.Errorf("bundle: nil histogram %q", k)
 		}
 		if err := t.addProto("histograms/"+k+".pb", msg); err != nil {
 			return err

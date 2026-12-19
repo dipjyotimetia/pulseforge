@@ -343,9 +343,10 @@ func (r *runner) concurrency() int {
 }
 
 // maxRecorderLanes caps the recorder lanes the executors and users share.
-// Each lane holds its own copy of every latency histogram it records
-// (about 200 KB a series), so lanes beyond the point where the lock stops
-// being contended only cost memory.
+// A lane holds only its current interval's histograms, sparse (a few KB a
+// series), and the run totals exist once in the recorder; lanes beyond the
+// point where the lock stops being contended still cost a little memory
+// and a merge at every snapshot.
 const maxRecorderLanes = 8
 
 // recorderLanes is how many lanes executors and users spread their

@@ -25,34 +25,46 @@ const (
 
 // Recorder is one executor's metric state. Methods are safe for concurrent use.
 // The hot path takes a short mutex: counter maps are not atomically updatable.
+//
+// Histograms are sparse (evidence.NewPackedHistogram): a series costs the
+// buckets it fills, a few kilobytes, not the ~196 KB of a dense HDR
+// histogram, and encodes to the same bytes. A recorder with lanes keeps the
+// run-total histograms; a lane keeps only the current interval's, which the
+// recorder folds into its run totals at each snapshot, so the run totals
+// exist once however many lanes record.
 type Recorder struct {
 	mu sync.Mutex
 
 	counters   map[string]uint64
 	gauges     map[string]float64
-	histograms map[string]*hdr.Histogram
+	histograms map[string]*hdr.PackedHistogram
 
 	intervalCounters   map[string]uint64
-	intervalHistograms map[string]*hdr.Histogram
-	// spare holds interval histograms that a snapshot has encoded and
-	// reset, ready for the next interval. A fresh one is a ~200 KB
-	// allocation per series per interval, made under the lock.
-	spare []*hdr.Histogram
+	intervalHistograms map[string]*hdr.PackedHistogram
+	// spare holds interval histograms a snapshot has encoded and reset,
+	// by series, ready for the next interval: a reset histogram keeps the
+	// storage its buckets grew.
+	spare map[string]*hdr.PackedHistogram
 
 	cpuNanos uint64
 
 	// lanes are child recorders with locks of their own (see Lane). The
 	// read methods fold them in. Set before recording starts.
 	lanes []*Recorder
+	// lane marks a child recorder: it records interval histograms only,
+	// and its parent folds them into the run totals at each snapshot.
+	lane bool
 }
 
 // Lane returns a child recorder with its own lock whose counts and
 // samples this recorder's reads (Counters, Histograms, Quantiles,
 // Percentile, snapshots, Merge) include. A goroutine that must not wait
 // behind the hot path, such as the scheduler's timing thread, records into
-// its own lane. Call it before recording starts.
+// its own lane. Call it before recording starts. Read a lane only through
+// its recorder: its histograms hold the current interval only.
 func (r *Recorder) Lane() *Recorder {
 	l := New()
+	l.lane = true
 	r.mu.Lock()
 	r.lanes = append(r.lanes, l)
 	r.mu.Unlock()
@@ -61,10 +73,10 @@ func (r *Recorder) Lane() *Recorder {
 
 // Lanes returns n new lanes (at least one), for goroutines to share by
 // index: a recorder that every executor updates puts them all in a queue
-// for one lock, while n lanes split that queue n ways. Each lane keeps its
-// own histograms (about 200 KB per series each), so n trades memory for
-// contention and should stay near the number of CPUs, not the number of
-// goroutines. Call it before recording starts.
+// for one lock, while n lanes split that queue n ways. A lane keeps only
+// its current interval's histograms, so lanes cost little memory; n
+// should still stay near the number of CPUs. Call it before recording
+// starts.
 func (r *Recorder) Lanes(n int) []*Recorder {
 	out := make([]*Recorder, max(n, 1))
 	for i := range out {
@@ -85,9 +97,10 @@ func New() *Recorder {
 	return &Recorder{
 		counters:           map[string]uint64{},
 		gauges:             map[string]float64{},
-		histograms:         map[string]*hdr.Histogram{},
+		histograms:         map[string]*hdr.PackedHistogram{},
 		intervalCounters:   map[string]uint64{},
-		intervalHistograms: map[string]*hdr.Histogram{},
+		intervalHistograms: map[string]*hdr.PackedHistogram{},
+		spare:              map[string]*hdr.PackedHistogram{},
 	}
 }
 
@@ -119,29 +132,24 @@ func (r *Recorder) Observe(series string, nanos int64) {
 }
 
 func (r *Recorder) observeLocked(series string, nanos int64) {
-	recordHist(r.histograms, series, nanos, nil)
-	recordHist(r.intervalHistograms, series, nanos, &r.spare)
-}
-
-func recordHist(m map[string]*hdr.Histogram, series string, nanos int64, spare *[]*hdr.Histogram) {
-	h := m[series]
-	if h == nil {
-		if spare != nil && len(*spare) > 0 {
-			n := len(*spare) - 1
-			h = (*spare)[n]
-			(*spare)[n] = nil
-			*spare = (*spare)[:n]
-		} else {
-			h = iev.NewLatencyHistogram()
+	if !r.lane {
+		h := r.histograms[series]
+		if h == nil {
+			h = iev.NewPackedHistogram()
+			r.histograms[series] = h
 		}
-		m[series] = h
+		iev.RecordClamped(h, nanos)
 	}
-	if nanos < iev.LowestTrackableNano {
-		nanos = iev.LowestTrackableNano
-	} else if nanos > iev.HighestTrackableNano {
-		nanos = iev.HighestTrackableNano
+	h := r.intervalHistograms[series]
+	if h == nil {
+		if h = r.spare[series]; h != nil {
+			delete(r.spare, series)
+		} else {
+			h = iev.NewPackedHistogram()
+		}
+		r.intervalHistograms[series] = h
 	}
-	_ = h.RecordValue(nanos)
+	iev.RecordClamped(h, nanos)
 }
 
 // Snapshot moves interval counters and interval histograms into an IntervalSnapshot
@@ -151,68 +159,69 @@ func (r *Recorder) Snapshot(startUnix, endUnix int64) *evidencev0.IntervalSnapsh
 	return r.SnapshotWith(startUnix, endUnix, nil)
 }
 
+// laneCut is one lane's interval, cut at a snapshot.
+type laneCut struct {
+	lane *Recorder
+	hs   map[string]*hdr.PackedHistogram
+}
+
 // SnapshotWith is Snapshot plus sampled gauges: values read at the end of
 // the interval (active journeys, users) that are stored in the interval's
 // counters only, never in the run totals. A gauge replaces any interval
 // counter of the same name.
 func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint64) *evidencev0.IntervalSnapshot {
-	// Only the swap happens under the lock. Encoding a histogram costs
-	// ~0.3 ms, so encoding a plan's few hundred series while holding the
-	// lock stalled every executor and the timing thread once an interval:
-	// a scheduler-lag spike and late requests on every snapshot.
+	// Only the swaps and the fold of the lanes into the run totals
+	// happen under the lock. Encoding a histogram costs ~0.3 ms, so
+	// encoding a plan's few hundred series while holding the lock stalled
+	// every executor and the timing thread once an interval.
 	r.mu.Lock()
 	values := r.intervalCounters
 	hs := r.intervalHistograms
 	r.intervalCounters = map[string]uint64{}
-	r.intervalHistograms = make(map[string]*hdr.Histogram, len(hs))
-	lanes := r.lanes
-	// The spares go with the swap: a lane's series this recorder did not
-	// record itself this interval is merged into one of them.
-	spares := r.spare
-	r.spare = nil
-	r.mu.Unlock()
-
-	// A lane's interval is cut at the same moment and folded in. Its
-	// histograms are merged into this recorder's (which are reset after
-	// encoding), then reset and returned to the lane as spares. They are
-	// never adopted: when the executors record only into lanes, adopting
-	// left the first lane to allocate a fresh ~200 KB histogram for every
-	// series every interval.
-	type laneSpare struct {
-		lane *Recorder
-		h    *hdr.Histogram
-	}
-	var back []laneSpare
-	for _, l := range lanes {
+	r.intervalHistograms = make(map[string]*hdr.PackedHistogram, len(hs))
+	// Each lane's interval is cut at the same moment and folded into the
+	// run totals while the recorder's lock is held, so a reader (which
+	// takes this lock first) sees every sample exactly once.
+	var cuts []laneCut
+	for _, l := range r.lanes {
 		l.mu.Lock()
 		lc, lh := l.intervalCounters, l.intervalHistograms
 		l.intervalCounters = map[string]uint64{}
-		l.intervalHistograms = make(map[string]*hdr.Histogram, len(lh))
+		l.intervalHistograms = make(map[string]*hdr.PackedHistogram, len(lh))
 		l.mu.Unlock()
 		for k, v := range lc {
 			values[k] += v
 		}
 		for k, h := range lh {
-			dst, ok := hs[k]
-			if !ok {
-				if n := len(spares); n > 0 {
-					dst = spares[n-1]
-					spares[n-1] = nil
-					spares = spares[:n-1]
-				} else {
-					dst = iev.NewLatencyHistogram()
-				}
+			tot := r.histograms[k]
+			if tot == nil {
+				tot = iev.NewPackedHistogram()
+				r.histograms[k] = tot
+			}
+			tot.Merge(h)
+		}
+		if len(lh) > 0 {
+			cuts = append(cuts, laneCut{l, lh})
+		}
+	}
+	r.mu.Unlock()
+
+	// The interval's histogram of a series is the recorder's own, with
+	// every lane's merged in. A lane's histograms go back to it, reset,
+	// to reuse.
+	for _, c := range cuts {
+		for k, h := range c.hs {
+			dst := hs[k]
+			if dst == nil {
+				dst = r.takeSpare(k)
 				hs[k] = dst
 			}
 			dst.Merge(h)
 			h.Reset()
-			back = append(back, laneSpare{l, h})
 		}
-	}
-	for _, b := range back {
-		b.lane.mu.Lock()
-		b.lane.spare = append(b.lane.spare, b.h)
-		b.lane.mu.Unlock()
+		c.lane.mu.Lock()
+		maps.Copy(c.lane.spare, c.hs)
+		c.lane.mu.Unlock()
 	}
 
 	maps.Copy(values, gauges)
@@ -221,27 +230,19 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	var hists []*evidencev0.Histogram
-	done := make([]*hdr.Histogram, 0, len(hs))
+	hists := make([]*evidencev0.Histogram, 0, len(keys))
 	for _, k := range keys {
 		h := hs[k]
 		if h == nil {
 			continue
 		}
-		if msg, err := iev.ToProto(k, h); err == nil {
+		if msg, err := iev.PackedToProto(k, h); err == nil {
 			hists = append(hists, msg)
 		}
 		h.Reset()
-		done = append(done, h)
 	}
 	r.mu.Lock()
-	// Keep at most one interval's worth of spares: a series that stops
-	// reporting does not pin its histogram for the rest of the run.
-	for _, pool := range [][]*hdr.Histogram{spares, done} {
-		if room := len(hs) - len(r.spare); room > 0 {
-			r.spare = append(r.spare, pool[:min(room, len(pool))]...)
-		}
-	}
+	maps.Copy(r.spare, hs)
 	r.mu.Unlock()
 
 	return &evidencev0.IntervalSnapshot{
@@ -250,6 +251,17 @@ func (r *Recorder) SnapshotWith(startUnix, endUnix int64, gauges map[string]uint
 		Counters:      &evidencev0.Counters{Values: values},
 		Histograms:    hists,
 	}
+}
+
+// takeSpare is a reset interval histogram for series, or a new one.
+func (r *Recorder) takeSpare(series string) *hdr.PackedHistogram {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if h := r.spare[series]; h != nil {
+		delete(r.spare, series)
+		return h
+	}
+	return iev.NewPackedHistogram()
 }
 
 // Percentile returns the value at percentile p (0-100) of a run-total
@@ -285,38 +297,96 @@ func (r *Recorder) Gauges() map[string]float64 {
 	return out
 }
 
-// Histograms returns the run-total HDR histograms. The map is a copy; the
-// histogram values may be the recorder's own and must not be mutated. A
-// series that a lane also recorded is a merged copy.
+// Histograms returns the run-total histograms, as dense copies the caller
+// owns (a lane's current interval included). A dense histogram costs
+// ~196 KB a series: prefer HistogramsOf for the series you need.
 func (r *Recorder) Histograms() map[string]*hdr.Histogram {
-	var laneHists []map[string]*hdr.Histogram
-	for _, l := range r.laneList() {
-		laneHists = append(laneHists, l.Histograms())
-	}
+	return r.HistogramsOf(nil)
+}
+
+// HistogramsOf is Histograms restricted to the series keep accepts (all of
+// them when keep is nil).
+func (r *Recorder) HistogramsOf(keep func(string) bool) map[string]*hdr.Histogram {
+	out := map[string]*hdr.Histogram{}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make(map[string]*hdr.Histogram, len(r.histograms))
-	maps.Copy(out, r.histograms)
-	// Only a series both sides recorded is copied, under the lock so the
-	// copy does not race the hot path.
-	cloned := map[string]bool{}
-	for _, lh := range laneHists {
-		for k, h := range lh {
-			dst, ok := out[k]
-			switch {
-			case !ok:
-				out[k] = h
-			case cloned[k]:
-				dst.Merge(h)
-			default:
-				c := dst.Clone()
-				c.Merge(h)
-				out[k] = c
-				cloned[k] = true
-			}
+	r.runTotalsLocked(keep, func(k string, parts []*hdr.PackedHistogram) {
+		d := iev.NewLatencyHistogram()
+		for _, p := range parts {
+			p.MergeInto(d)
+		}
+		out[k] = d
+	})
+	return out
+}
+
+// runTotalsLocked calls fn with each run-total series (those keep
+// accepts, or all when keep is nil) and its parts: the recorder's own
+// run-total histogram and a copy of every lane's current interval of it,
+// copied under that lane's lock. The caller holds r.mu, which a snapshot
+// also holds while it folds the lanes into the run totals, so every
+// sample is in exactly one part.
+func (r *Recorder) runTotalsLocked(keep func(string) bool, fn func(series string, parts []*hdr.PackedHistogram)) {
+	parts := map[string][]*hdr.PackedHistogram{}
+	for k, h := range r.histograms {
+		if keep == nil || keep(k) {
+			parts[k] = append(parts[k], h)
 		}
 	}
-	return out
+	for _, l := range r.lanes {
+		l.mu.Lock()
+		for k, h := range l.intervalHistograms {
+			if keep == nil || keep(k) {
+				parts[k] = append(parts[k], h.Clone())
+			}
+		}
+		l.mu.Unlock()
+	}
+	for k, ps := range parts {
+		fn(k, ps)
+	}
+}
+
+// Series lists the run's histogram series, sorted.
+func (r *Recorder) Series() []string {
+	seen := map[string]bool{}
+	r.mu.Lock()
+	for k := range r.histograms {
+		seen[k] = true
+	}
+	for _, l := range r.lanes {
+		l.mu.Lock()
+		for k := range l.intervalHistograms {
+			seen[k] = true
+		}
+		l.mu.Unlock()
+	}
+	r.mu.Unlock()
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// EncodedHistograms encodes every run-total series (lanes' current
+// intervals included) for the evidence bundle, from the sparse histograms:
+// no dense copy is made.
+func (r *Recorder) EncodedHistograms() (map[string]*evidencev0.Histogram, error) {
+	out := map[string]*evidencev0.Histogram{}
+	var err error
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runTotalsLocked(nil, func(k string, parts []*hdr.PackedHistogram) {
+		if err != nil {
+			return
+		}
+		p := parts[0]
+		if len(parts) > 1 {
+			p = p.Clone()
+			for _, q := range parts[1:] {
+				p.Merge(q)
+			}
+		}
+		out[k], err = iev.PackedToProto(k, p)
+	})
+	return out, err
 }
 
 // Merge sums counters, merges HDR histograms, and takes the max of each gauge.
@@ -350,14 +420,18 @@ func absorb(dst, src *Recorder) {
 		}
 	}
 	for k, h := range src.histograms {
-		dst.histograms[k] = mergeHist(dst.histograms[k], h)
+		dst.histograms[k] = mergePacked(dst.histograms[k], h)
 	}
 	for k, h := range src.intervalHistograms {
-		dst.intervalHistograms[k] = mergeHist(dst.intervalHistograms[k], h)
+		if src.lane {
+			// A lane's interval is part of the run total too.
+			dst.histograms[k] = mergePacked(dst.histograms[k], h)
+		}
+		dst.intervalHistograms[k] = mergePacked(dst.intervalHistograms[k], h)
 	}
 }
 
-func mergeHist(dst, src *hdr.Histogram) *hdr.Histogram {
+func mergePacked(dst, src *hdr.PackedHistogram) *hdr.PackedHistogram {
 	if src == nil {
 		return dst
 	}
@@ -432,40 +506,22 @@ type SeriesQuantiles struct {
 // Quantiles reads every histogram under the lock, so it is safe while the
 // run is still observing.
 func (r *Recorder) Quantiles(percentiles ...float64) map[string]SeriesQuantiles {
-	// Read under the locks: a lane's series is merged into a copy taken
-	// under both, so nothing here races the hot path.
+	out := map[string]SeriesQuantiles{}
 	r.mu.Lock()
-	hists := make(map[string]*hdr.Histogram, len(r.histograms))
-	maps.Copy(hists, r.histograms)
-	lanes := r.lanes
-	if len(lanes) > 0 {
-		for k, h := range hists {
-			hists[k] = h.Clone()
-		}
-	}
-	r.mu.Unlock()
-	if len(lanes) == 0 {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-	}
-	for _, l := range lanes {
-		l.mu.Lock()
-		for k, h := range l.histograms {
-			if dst, ok := hists[k]; ok {
-				dst.Merge(h)
-			} else {
-				hists[k] = h.Clone()
+	defer r.mu.Unlock()
+	r.runTotalsLocked(nil, func(k string, parts []*hdr.PackedHistogram) {
+		h := parts[0]
+		if len(parts) > 1 {
+			h = h.Clone()
+			for _, p := range parts[1:] {
+				h.Merge(p)
 			}
 		}
-		l.mu.Unlock()
-	}
-	out := make(map[string]SeriesQuantiles, len(hists))
-	for k, h := range hists {
 		q := SeriesQuantiles{Count: h.TotalCount(), Values: make([]int64, len(percentiles))}
 		for i, p := range percentiles {
 			q.Values[i] = h.ValueAtPercentile(p)
 		}
 		out[k] = q
-	}
+	})
 	return out
 }

@@ -126,7 +126,17 @@ func TestRunRecordsPhasesAndBytes(t *testing.T) {
 	if strings.Contains(status.String(), "warning:") {
 		t.Fatalf("run warned:\n%s", status.String())
 	}
-	c, h := sum.Counters, sum.Histograms
+	// Per-step phase series are in the bundle, not in Summary.Histograms.
+	b, err := LoadBundle(sum.BundleDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, h := sum.Counters, b.Histograms
+	for k, sh := range sum.Histograms {
+		if !h[k].Equals(sh) {
+			t.Errorf("%s: summary and bundle histograms differ", k)
+		}
+	}
 	total := c["ops.total"]
 	browse, pay := c["browse.get.latency_nano.total"], c["pay.post.latency_nano.total"]
 	if total == 0 || browse == 0 || pay == 0 || browse+pay != total {

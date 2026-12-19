@@ -2,6 +2,7 @@ package verdict
 
 import (
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 // ThresholdAbortSignal is the informational validity record of a run an
@@ -74,4 +75,27 @@ func FromRecords(val []evidencev0.ValidityRecord, obj []evidencev0.ObjectiveReco
 		rep.JourneyFail = false
 	}
 	return rep
+}
+
+// HistogramSeries reports whether Evaluate may read series from
+// Input.Histograms for plan and gates: a threshold's series (or its
+// windowed series) or a gate's (scheduler lag, queue wait). Callers that
+// hold sparse histograms build dense copies of only these.
+func HistogramSeries(plan *planv0.Plan, gates map[string]Gate) func(string) bool {
+	need := map[string]bool{}
+	if _, ok := gates["p99_scheduler_lag"]; ok {
+		need["scheduler_lag_nano"] = true
+	}
+	if _, ok := gates["p99_queue_wait"]; ok {
+		need[QueueWaitSeries] = true
+	}
+	for _, th := range plan.GetThresholds() {
+		if th == nil {
+			continue
+		}
+		if key, ok := metricKey(plan, th.GetMetricId()); ok {
+			need[SeriesName(key, th.GetWindow())] = true
+		}
+	}
+	return func(s string) bool { return need[s] }
 }

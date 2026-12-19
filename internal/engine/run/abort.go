@@ -48,7 +48,9 @@ func (r *runner) checkAbort(now time.Time) {
 	if len(due.Thresholds) == 0 {
 		return
 	}
-	counters, hists := r.rec.Counters(), r.rec.Histograms()
+	// Dense copies of the thresholds' series only: copying every series
+	// every second cost ~196 KB a series.
+	counters, hists := r.rec.Counters(), r.rec.HistogramsOf(verdict.HistogramSeries(due, nil))
 	rep := verdict.Evaluate(verdict.Input{Plan: due, Counters: counters, Histograms: hists, Partial: true})
 	for i := range rep.Objectives {
 		o := &rep.Objectives[i]
