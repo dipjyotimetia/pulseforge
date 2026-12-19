@@ -113,6 +113,8 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 th, td { padding: 7px 10px; border-bottom: 1px solid var(--hair); text-align: right; white-space: nowrap; }
 th { font-size: 11px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; vertical-align: bottom; }
 th.l, td.l { text-align: left; }
+/* A long label wraps instead of pushing the last columns out of the card. */
+td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 10em; }
 #scenarios th, #scenarios td { padding: 7px 5px; }
 #scenarios th { letter-spacing: 0.02em; }
 tbody tr:last-child td { border-bottom: 0; }

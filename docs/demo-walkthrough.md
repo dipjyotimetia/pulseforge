@@ -165,6 +165,8 @@ facts: 30 minutes, a 0.6 s drain after the hard end, one process, the
 version and the run id. The key figures' sparklines are flat after the
 ramp, which is what a steady test should look like. Objectives and
 validity sit side by side, so "failed, but trustworthy" reads at a glance.
+A long label, such as the generator resources signal, wraps inside its
+card, so the Result column stays in view.
 The page follows the system theme; here is the same section in dark:
 
 ![The overview in the dark theme](images/report-dark.png)
@@ -243,11 +245,15 @@ This section exists only in distributed runs. From the 3-worker run:
 ![Workers: load balance, per-worker requests, errors, p99, clock offset and RTT, throughput by worker](images/report-workers.png)
 
 Each worker's share, errors, p99, clock offset and round trip to the
-controller, and throughput over time. The three workers' lines run
-together with no gaps, so none stalled or failed over. Their shares are
-uneven (35%, 27%, 38%), but no arrival was missed, so the skew is in how
-the work was shared out, not in a worker falling behind. Fleet percentiles
-come from merged histograms, never from averaged worker percentiles.
+controller, and throughput over time. The three workers' lines hold
+steady with no gaps or drops, so none stalled or failed over. Their shares
+are uneven (35%, 27%, 38%) because of how the plan was split: the 20
+shopper users divide evenly, but the six open-loop scenarios are more than
+the three workers, so each runs whole on one worker, balanced by arrival
+rate. A chat journey makes six requests and a catalog journey one, so equal
+arrivals are not equal requests. No arrival was missed, so no worker fell
+behind, and the card's note says as much. Fleet percentiles come from
+merged histograms, never from averaged worker percentiles.
 
 ## 5. Grafana: the run dashboard
 
@@ -381,6 +387,12 @@ for every field.
   console showed 0 requests a second. The plan now uses
   `range:1-100000000`, enough for days. The default 10-minute run was never
   affected.
+- **Two report fixes.** The Validity table's longest signal label pushed
+  the Result column out of its card at 1440 px wide; labels in the
+  Objectives and Validity tables now wrap. The Load balance card said "An
+  even split means every worker kept up", which reads a healthy but uneven
+  split, like this run's, as a worker falling behind; it now says why
+  shares differ and where a worker that fell behind shows.
 - Grafana's percentiles are bucket estimates: latency within about 1.5%
   of the exact figures here, scheduler lag further off (412 µs against
   0.34 ms). Quote the HTML report or `summary.json` when the exact value

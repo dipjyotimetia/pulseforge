@@ -79,7 +79,7 @@ const pageHTML = `<!DOCTYPE html>
     <p class="desc">Thresholds from the scenario. A failed objective fails the run (exit 1).</p>
     {{if .Objectives}}<div class="scroll"><table>
       <thead><tr><th class="l">Metric</th><th>Statistic</th><th>Observed</th><th>Limit</th><th>Result</th></tr></thead>
-      <tbody>{{range .Objectives}}<tr><td class="l">{{.Name}}</td><td>{{.Detail}}</td><td class="em{{if not .Passed}} bad{{end}}">{{.Observed}}</td><td>{{.Limit}}</td><td>{{if .Passed}}<span class="badge pass">pass</span>{{else}}<span class="badge fail">fail</span>{{end}}</td></tr>
+      <tbody>{{range .Objectives}}<tr><td class="l wrap">{{.Name}}</td><td>{{.Detail}}</td><td class="em{{if not .Passed}} bad{{end}}">{{.Observed}}</td><td>{{.Limit}}</td><td>{{if .Passed}}<span class="badge pass">pass</span>{{else}}<span class="badge fail">fail</span>{{end}}</td></tr>
       {{end}}</tbody></table></div>{{else}}<p class="empty">{{if .SLOs}}No thresholds besides the SLOs below.{{else}}No thresholds were declared.{{end}}</p>{{end}}
   </section>
   <section class="card">
@@ -87,7 +87,7 @@ const pageHTML = `<!DOCTYPE html>
     <p class="desc">Whether the generator delivered the load it promised. Any failure makes the run invalid (exit 2).</p>
     {{if .Validity}}<div class="scroll"><table>
       <thead><tr><th class="l">Signal</th><th>Observed</th><th>Limit</th><th>Result</th></tr></thead>
-      <tbody>{{range .Validity}}<tr><td class="l" title="{{.Detail}}">{{.Name}}</td><td class="em{{if not .Passed}} bad{{end}}">{{.Observed}}</td><td>{{.Limit}}</td><td>{{if .Passed}}<span class="badge pass">pass</span>{{else}}<span class="badge fail">fail</span>{{end}}</td></tr>
+      <tbody>{{range .Validity}}<tr><td class="l wrap" title="{{.Detail}}">{{.Name}}</td><td class="em{{if not .Passed}} bad{{end}}">{{.Observed}}</td><td>{{.Limit}}</td><td>{{if .Passed}}<span class="badge pass">pass</span>{{else}}<span class="badge fail">fail</span>{{end}}</td></tr>
       {{end}}</tbody></table></div>{{else}}<p class="empty">No validity gates were recorded.</p>{{end}}
   </section>
 </div>
@@ -187,7 +187,7 @@ const pageHTML = `<!DOCTYPE html>
 
 {{if .Fleet}}<h2 id="workers">Workers</h2>
 <section class="card">
-  {{if .Balance}}<h3>Load balance</h3><p class="desc">Each worker's share of the requests. An even split means every worker kept up.</p>
+  {{if .Balance}}<h3>Load balance</h3><p class="desc">Each worker's share of the requests. Shares follow how the plan was split: closed-loop users divide evenly, and open-loop scenarios go to workers by arrival rate (each whole on one worker when there are more of them than workers), so a scenario with more steps per journey adds more requests. An uneven split alone is not a problem: a worker that fell behind shows as missed arrivals under Correctness and as a drop in the throughput chart below.</p>
   <div class="segbar" role="img" aria-label="Share of requests by worker">{{range .Balance}}<span class="seg {{.Class}}" style="width:{{printf "%.2f" .Width}}%" tabindex="0" data-tip="{{.Tip}}">{{if .Label}}<span>{{.Share}}</span>{{end}}</span>{{end}}</div>
   <ul class="legend">{{range .Balance}}<li><span class="key sq {{.Class}}"></span>{{.Name}}</li>{{end}}</ul>{{end}}
   <div class="scroll gap-top">{{if .Workers.Rows}}{{template "table" .Workers}}<p class="notes">Clock offset is the controller's clock minus the worker's; the true offset is within half the round trip. Each worker's intervals are shifted by its offset before merging.</p>{{else}}<p class="empty">No worker records in fleet.json.</p>{{end}}</div>
