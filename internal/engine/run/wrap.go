@@ -8,6 +8,7 @@ import (
 
 	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	pfotel "github.com/dipjyotimetia/typhon/internal/engine/otel"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
@@ -33,6 +34,19 @@ type markingPort struct {
 	seq       atomic.Uint64
 	// obs counts in-flight ops and opens request spans (observe.go).
 	obs *observer
+	// unbound are the op steps whose response no bind reads
+	// (unboundOutcomes); their calls are marked opmeta Op.Unbound.
+	unbound map[*planv0.Step]bool
+}
+
+// markUnbound flags the call's operation when no bind reads its outcome.
+func (m *markingPort) markUnbound(ctx context.Context) {
+	if len(m.unbound) == 0 {
+		return
+	}
+	if op := opmeta.From(ctx); op != nil && m.unbound[op.Step] {
+		op.Unbound = true
+	}
 }
 
 func newNonce() string {
@@ -115,6 +129,7 @@ func (m *markingPort) CloseSession(ctx context.Context, key string) error {
 }
 
 func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
+	m.markUnbound(ctx)
 	ctx, done := m.obs.request(ctx, req.Kind)
 	req.Trace = pfotel.Inject(req.Trace, ctx)
 	p := m.byAdapter[req.AdapterID]
@@ -128,6 +143,7 @@ func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*ad
 }
 
 func (m *markingPort) Stream(ctx context.Context, op planv0.Opcode, req port.ExecuteRequest) (*adapterv0.Outcome, error) {
+	m.markUnbound(ctx)
 	ctx, done := m.obs.request(ctx, req.Kind)
 	req.Trace = pfotel.Inject(req.Trace, ctx)
 	p := m.byAdapter[req.AdapterID]

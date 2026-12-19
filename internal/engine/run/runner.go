@@ -457,6 +457,7 @@ func (r *runner) startAdapters() error {
 	}
 	r.adapter = newMarkingPort(cfg.RunID, ports, kafkaPort)
 	r.adapter.byAdapter = sidecars.byID
+	r.adapter.unbound = unboundOutcomes(cfg.Plan)
 	// A journey's per-session state ends with the journey: the HTTP
 	// adapter's cookie jar and any WebSocket connections. Without this the
 	// HTTP adapter kept one cookie jar per journey for the life of the run,

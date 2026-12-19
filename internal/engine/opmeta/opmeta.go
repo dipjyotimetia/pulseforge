@@ -23,6 +23,12 @@ type Op struct {
 	sent atomic.Int64
 	recv atomic.Int64
 
+	// Unbound is set when nothing in the plan reads this op's response
+	// beyond its status, timing and bytes: it has no capture rules and no
+	// bind step can see its outcome. An adapter may then skip building the
+	// response capture (headers and body). Unset means build it as usual.
+	Unbound bool
+
 	// idem is the run's idempotency key for the call (see
 	// WithIdempotencyKey). Set before the call starts and read only by it.
 	idem string
@@ -287,4 +293,11 @@ func (n *PhaseNames) Filter(s *PhaseSet) {
 		kept = nil
 	}
 	s.Extra = kept
+}
+
+// Unbound reports whether ctx's operation has a response nothing reads
+// (Op.Unbound).
+func Unbound(ctx context.Context) bool {
+	op := From(ctx)
+	return op != nil && op.Unbound
 }

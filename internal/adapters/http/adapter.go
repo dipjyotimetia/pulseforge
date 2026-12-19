@@ -804,7 +804,10 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	defer reportBytes(ctx, req, len(payload.Body), wire, counted)
 
-	wantCapture := pol.captureAlways || len(op.GetCaptures()) > 0
+	// The response is captured for the op's own capture rules, and, when
+	// the plan has bind steps, for any op whose outcome a bind may read:
+	// the run marks the others Unbound.
+	wantCapture := len(op.GetCaptures()) > 0 || (pol.captureAlways && !opmeta.Unbound(ctx))
 	keep := pol.maxBody
 	if !wantCapture {
 		keep = dbg.bodyLimit()
