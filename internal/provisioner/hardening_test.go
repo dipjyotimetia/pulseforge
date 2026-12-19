@@ -202,6 +202,29 @@ func TestNetworkPolicies(t *testing.T) {
 	}
 }
 
+// A 500-worker, 4-hour run with 46 series gets the CPU to merge in time
+// and a Job deadline that covers the upload queue and the merge; a small
+// run keeps the 10-minute slack.
+func TestControllerScalesWithFleet(t *testing.T) {
+	plan := &planv0.Plan{Header: &planv0.Header{Name: "big", HardEndUnixNano: int64(4 * time.Hour)}}
+	for range 13 {
+		plan.Metrics = append(plan.Metrics, &planv0.MetricDef{})
+	}
+	l := loadOf(plan)
+	small := controllerResources(4, l)
+	big := controllerResources(500, l)
+	if small.Limits.CPU != "2" || big.Limits.CPU != "8" || big.Requests.CPU != "4000m" {
+		t.Fatalf("cpu small %+v big %+v", small, big)
+	}
+	slackSmall := deadlineSlackFor(4, l)
+	slackBig := deadlineSlackFor(500, l)
+	// 500 x 47 series x 1,441 intervals x 50us / 8 CPUs x 2 = ~7 min of
+	// merge, plus 125s of upload queue.
+	if slackSmall > deadlineSlack+5*time.Minute || slackBig < deadlineSlack+8*time.Minute {
+		t.Fatalf("slack small %s big %s", slackSmall, slackBig)
+	}
+}
+
 // S5: every container has limits; the controller is sized from the worker
 // count; overrides win.
 func TestResourceLimits(t *testing.T) {
@@ -218,7 +241,7 @@ func TestResourceLimits(t *testing.T) {
 	in.Workers = 100
 	_, docs = renderGeneric(t, in)
 	big := str(get(t, docs, "Job", "typhon-r-controller"), "spec", "template", "spec", "containers", 0, "resources", "requests", "memory")
-	if small != "384Mi" || big != "3456Mi" {
+	if small != "530Mi" || big != "917Mi" {
 		t.Fatalf("controller memory %s (4 workers) %s (100 workers)", small, big)
 	}
 	var err error

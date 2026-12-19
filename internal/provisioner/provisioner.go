@@ -25,6 +25,7 @@ import (
 
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	engine "github.com/dipjyotimetia/typhon/internal/engine/run"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/execid"
 	"github.com/dipjyotimetia/typhon/internal/extadapter"
 	"github.com/goccy/go-yaml"
@@ -40,7 +41,9 @@ const (
 	// Header.hard_end_unix_nano as a duration.
 	minHardEnd     = time.Second
 	defaultHardEnd = 30 * time.Second
-	// deadlineSlack covers worker registration, upload, and the finish grace.
+	// deadlineSlack is the fixed part of the Jobs' slack past the hard end
+	// (registration, setup, the base finish grace); deadlineSlackFor adds
+	// what grows with the fleet.
 	deadlineSlack = 10 * time.Minute
 	// maxConfigMapBytes keeps the shipped files under the 1 MiB ConfigMap
 	// limit with room for the object's own fields.
@@ -176,28 +179,85 @@ type RenderInput struct {
 	now func() time.Time
 }
 
-// Calibrate estimates per-worker CPU and memory, and the worker replica count.
-// The plan's in-flight ceilings are spread across the replicas.
+// Per-worker memory model: what grows with the load a worker carries.
+const (
+	// userKiB is one journey in flight or one closed-loop user: its
+	// interpreter state, registers, captures and connection buffers.
+	userKiB = 25
+	// intervalHistKiB is one interval histogram held until the upload.
+	intervalHistKiB = 1
+	// arrivalKiB is one second's worth of one arrival's queued state and
+	// garbage at the worker's arrival rate.
+	arrivalKiB = 2
+	// Worker clamps: overridable with --worker-resources.
+	workerMaxCPUMillis = 8000
+	workerMaxMemoryMi  = 8192
+)
+
+// planLoad is the load a plan puts on the fleet, for sizing.
+type planLoad struct {
+	// concurrency is the in-flight ceilings plus closed-loop users.
+	concurrency int64
+	// rate is the expected arrivals per second, fleet-wide.
+	rate float64
+	// series estimates the histogram series a bundle carries, intervals
+	// the interval snapshots per worker.
+	series, intervals int64
+}
+
+func loadOf(plan *planv0.Plan) planLoad {
+	var l planLoad
+	hard := hardEnd(plan)
+	for _, sc := range plan.GetScenarios() {
+		if sc == nil {
+			continue
+		}
+		l.concurrency += int64(sc.GetInFlightCeiling())
+		if v, ok, err := scheduler.ParseVUs(sc.GetWorkloadModel()); err == nil && ok {
+			l.concurrency += int64(v.Users)
+		}
+	}
+	if total, _, err := scheduler.ExpectedArrivals(plan, hard, nil); err == nil && hard > 0 {
+		l.rate = float64(total) / hard.Seconds()
+	}
+	// Each step metric has an all-requests and a successful-requests
+	// series, often a phase or two; the engine adds a handful of its own
+	// (scheduler lag, queue wait, journeys).
+	l.series = 3*int64(len(plan.GetMetrics())) + 8
+	if every := engine.IntervalFor(hard); every > 0 {
+		l.intervals = int64(hard/every) + 1
+	}
+	return l
+}
+
+// Calibrate estimates per-worker CPU and memory, and the worker replica
+// count. Each replica carries its share of the plan's concurrency (the
+// in-flight ceilings and closed-loop users) and arrival rate:
+//
+//	CPU    = 250m + 50m per journey in flight + 1m per 5 arrivals/s
+//	memory = 128Mi + 32Mi per scenario + 25KiB per journey in flight or
+//	         user + 1KiB per interval histogram (series x intervals, held
+//	         until the upload) + 2KiB per arrival/s
+//
+// clamped to 250m..8 CPUs and 128Mi..8Gi; --worker-resources overrides it.
 // A nil plan returns an error. workers below 1 is one replica.
 func Calibrate(plan *planv0.Plan, workers int) (Resources, error) {
 	if plan == nil {
 		return Resources{}, errors.New("provisioner: nil plan")
 	}
-	replicas := max(workers, 1)
-	var sum int64
-	for _, sc := range plan.GetScenarios() {
-		if sc == nil {
-			continue
-		}
-		sum += int64(sc.GetInFlightCeiling())
-	}
-	perReplica := (sum + int64(replicas) - 1) / int64(replicas)
-	cpu := int64(250) + 50*perReplica
-	mem := int64(128) + 32*int64(len(plan.GetScenarios()))
+	replicas := int64(max(workers, 1))
+	l := loadOf(plan)
+	perReplica := (l.concurrency + replicas - 1) / replicas
+	rate := int64(math.Ceil(l.rate / float64(replicas)))
+	cpu := int64(250) + 50*perReplica + rate/5
+	memKiB := int64(128+32*len(plan.GetScenarios()))*1024 +
+		userKiB*perReplica +
+		intervalHistKiB*l.series*l.intervals +
+		arrivalKiB*rate
 	return Resources{
-		CPUMillis: clamp(cpu, 250, 4000),
-		MemoryMi:  clamp(mem, 128, 2048),
-		Replicas:  replicas,
+		CPUMillis: clamp(cpu, 250, workerMaxCPUMillis),
+		MemoryMi:  clamp(memKiB/1024, 128, workerMaxMemoryMi),
+		Replicas:  int(replicas),
 	}, nil
 }
 
@@ -394,7 +454,7 @@ func newRun(in RenderInput) (*run, error) {
 		cmName:     scopedName(id, "scenarios"),
 		ctrlName:   scopedName(id, "controller"),
 		workerName: scopedName(id, "worker"),
-		deadline:   jobDeadlineSeconds(hardEnd(in.Plan), engine.PlanGracefulStop(in.Plan), deadlineSlack, in.Linger),
+		deadline:   jobDeadlineSeconds(hardEnd(in.Plan), engine.PlanGracefulStop(in.Plan), deadlineSlackFor(res.Replicas, loadOf(in.Plan)), in.Linger),
 	}, nil
 }
 
@@ -608,7 +668,7 @@ func (r *run) controllerJob(w wiring) object {
 						Env:             r.controllerEnv(),
 						Ports:           []containerPort{{Name: "grpc", ContainerPort: controllerPort}},
 						VolumeMounts:    w.mounts,
-						Resources:       r.in.ControllerResources.apply(controllerResources(r.res.Replicas)),
+						Resources:       r.in.ControllerResources.apply(controllerResources(r.res.Replicas, loadOf(r.in.Plan))),
 						ReadinessProbe:  readiness,
 						LivenessProbe:   liveness,
 						SecurityContext: restrictedContainer(),

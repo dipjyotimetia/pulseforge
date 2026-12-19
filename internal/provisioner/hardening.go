@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -155,14 +156,61 @@ func ParseToleration(s string) (Toleration, error) {
 	return t, nil
 }
 
-// controllerResources sizes the controller from the worker count: it holds
-// every worker's uploaded evidence while it merges them.
-func controllerResources(workers int) resourceReqs {
-	mem := clamp(256+32*int64(workers), 256, 8192)
-	return resourceReqs{
-		Requests: requests{CPU: "250m", Memory: fmt.Sprintf("%dMi", mem)},
-		Limits:   &requests{CPU: "2", Memory: fmt.Sprintf("%dMi", 2*mem)},
+// controllerCPU is the controller's CPU limit for a fleet: the merge runs
+// its buckets and series in parallel, and uploads are admitted one per CPU.
+func controllerCPU(workers int) int {
+	switch {
+	case workers <= 50:
+		return 2
+	case workers <= 200:
+		return 4
 	}
+	return 8
+}
+
+// controllerResources sizes the controller from the fleet and the plan.
+// It keeps per worker its session state and, per upload, an index of the intervals and the run-total
+// histograms (~4 KiB per series), holds the uploads it is reading (one per
+// CPU, 4 to 16, each about one bundle twice over) and merges a window of
+// at most 256 MiB of intervals at a time:
+//
+//	memory = 512Mi + workers x (4Mi + series x 4KiB + intervals x 0.1KiB)
+//	         + uploads x 2 x series x intervals x 0.5KiB
+//
+// requested, with twice that as the limit, from 256Mi to 16Gi. The CPU
+// limit is 2 up to 50 workers, 4 up to 200 and 8 beyond; a fleet over 50
+// workers requests half of it. --controller-resources overrides it.
+func controllerResources(workers int, l planLoad) resourceReqs {
+	cpu := controllerCPU(workers)
+	uploads := int64(min(max(cpu, 4), 16))
+	w := int64(max(workers, 1))
+	kib := int64(512*1024) +
+		w*(4*1024+l.series*4+l.intervals/10) +
+		uploads*2*l.series*l.intervals/2
+	mem := clamp(kib/1024, 256, 16384)
+	req := "250m"
+	if workers > 50 {
+		req = fmt.Sprintf("%dm", cpu*500)
+	}
+	return resourceReqs{
+		Requests: requests{CPU: req, Memory: fmt.Sprintf("%dMi", mem)},
+		Limits:   &requests{CPU: strconv.Itoa(cpu), Memory: fmt.Sprintf("%dMi", 2*mem)},
+	}
+}
+
+// mergeNanosPerHist is the controller's merge cost per interval histogram
+// on one core (BenchmarkMergeIntervals: ~35 us), with headroom.
+const mergeNanosPerHist = 50_000
+
+// deadlineSlackFor is what the Jobs' deadline allows past the hard end and
+// graceful stop: registration and setup (10 minutes, as before), the
+// uploads' queue (a quarter second per worker, as --finish-grace's default
+// adds) and twice the estimated merge time, so a large fleet's controller
+// is not killed before its verdict.
+func deadlineSlackFor(workers int, l planLoad) time.Duration {
+	w := int64(max(workers, 1))
+	merge := time.Duration(w*l.series*l.intervals*mergeNanosPerHist) / time.Duration(controllerCPU(workers))
+	return deadlineSlack + time.Duration(w)*250*time.Millisecond + 2*merge
 }
 
 // workerResources gives workers limits at twice the calibrated request:
