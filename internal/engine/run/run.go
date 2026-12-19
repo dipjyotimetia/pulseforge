@@ -284,9 +284,13 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 		r.startClock()
 	default:
 		// Resources opened during preparation use the worker lifetime;
-		// do not cancel them when the schedule clock starts.
+		// do not cancel them when the schedule clock starts. Setup's
+		// handshakes are still bounded by the run's length.
 		r.ctx = ctx
 		r.grace = graceFor(cfg)
+		setupCtx, cancel := context.WithTimeout(ctx, r.budget.hard+r.grace)
+		r.setupCtx = setupCtx
+		r.onClose(cancel)
 	}
 	if err := r.setup(); err != nil {
 		return Summary{ExitCode: 3}, err

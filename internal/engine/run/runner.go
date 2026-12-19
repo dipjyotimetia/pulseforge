@@ -235,17 +235,26 @@ func (r *runner) startClock() {
 	r.onClose(schedCancel)
 }
 
+// setupBound is the context setup's handshakes and calls run under: the
+// setup bound (the run's length, hard end plus graceful stop) when the
+// clock starts after setup or the run is a fleet worker's, else the run's
+// own context, which has that deadline already. Nothing opened under it
+// may keep it: processes, connections and servers live on the run's
+// context and are closed by the run's closers.
+func (r *runner) setupBound() context.Context {
+	if r.setupCtx != nil {
+		return r.setupCtx
+	}
+	return r.ctx
+}
+
 // setup runs the plan's setup hooks and loads everything a journey needs:
 // data, secrets, the recorder, the observer, the adapters and telemetry.
 // Every failure here is a configuration error (exit 3).
 func (r *runner) setup() error {
 	cfg := r.cfg
 	r.hooks = hooksFrom(cfg.Plan, cfg.Hook)
-	hookCtx := r.ctx
-	if r.setupCtx != nil {
-		hookCtx = r.setupCtx
-	}
-	if err := r.hooks.SetupAll(hookCtx); err != nil {
+	if err := r.hooks.SetupAll(r.setupBound()); err != nil {
 		return err
 	}
 	r.onTeardown(func(ctx context.Context) { r.teardownErr = r.hooks.TeardownAll(ctx) })
@@ -262,7 +271,7 @@ func (r *runner) setup() error {
 	warnAll(cfg.Status, tables.Warnings())
 	r.onClose(func() { tables.Close() })
 
-	if r.secrets, err = resolveSecrets(r.ctx, cfg); err != nil {
+	if r.secrets, err = resolveSecrets(r.setupBound(), cfg); err != nil {
 		return err
 	}
 
@@ -416,7 +425,7 @@ func (r *runner) startAdapters() error {
 	}
 	// Adapters the plan declares (adapters.<name>.sidecar), started before
 	// any load so a missing binary or kind stops the run up front.
-	started, err := startSidecars(r.ctx, cfg, h)
+	started, err := startSidecars(r.setupBound(), cfg, h)
 	if err != nil {
 		return err
 	}
@@ -437,7 +446,7 @@ func (r *runner) startAdapters() error {
 	if usesAny(kinds, "produce", "consume") {
 		// Kafka runs in this process behind the adapter contract; without
 		// it produce would fall through to the HTTP adapter.
-		kp, kprep, stop, kerr := startKafka(r.ctx, cfg, h, r.allow, cfg.Status)
+		kp, kprep, stop, kerr := startKafka(r.setupBound(), cfg, h, r.allow, cfg.Status)
 		if kerr != nil {
 			return kerr
 		}
@@ -467,7 +476,7 @@ func (r *runner) startAdapters() error {
 	// options (TLS, HTTP/2, timeouts, limits, brokers).
 	ports["kafka"] = kafkaPort
 	maps.Copy(ports, sidecars.ports)
-	return prepareAdapters(r.ctx, cfg, ports, prep, extraPrep)
+	return prepareAdapters(r.setupBound(), cfg, ports, prep, extraPrep)
 }
 
 // newMarkingPort routes each op kind to its adapter: HTTP and gRPC by
@@ -499,7 +508,7 @@ func newMarkingPort(runID string, ports map[string]port.AdapterPort, kafka port.
 // startTelemetry starts the OTel pipeline and attaches the observer to it.
 func (r *runner) startTelemetry() error {
 	cfg := r.cfg
-	pipe, err := pfotel.NewPipeline(r.ctx, pfotel.Config{
+	pipe, err := pfotel.NewPipeline(r.setupBound(), pfotel.Config{
 		ServiceName: "typhon",
 		Endpoint:    cfg.OTELEndpoint,
 		Insecure:    cfg.OTELInsecure,
