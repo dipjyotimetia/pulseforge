@@ -303,7 +303,7 @@ func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals")
 	cmd.Flags().BoolVar(&f.lowFD, "allow-low-fd-limit", false, allowLowFDHelp)
-	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
+	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners. no_load_offered is not a gate and cannot be turned off")
 	cmd.Flags().StringVar(&f.htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().DurationVar(&f.apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")
 	cmd.Flags().StringVar(&f.otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port)")

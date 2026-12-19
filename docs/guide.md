@@ -719,7 +719,8 @@ The default validity gates are:
 
 and, beyond the gates, `no_load_offered` (the plan meant to send load and
 nothing was scheduled or started; check that setup does not take the whole
-run) and, in a fleet, the worker records below.
+run) and, in a fleet, the worker records below. Those are not gates: a run
+that sent nothing cannot pass, so `--gate` cannot turn them off.
 
 Scheduler lag is measured from an arrival's intended time to when the
 scheduler hands it to the executor queue; the wait for a free executor is a
@@ -885,7 +886,7 @@ counts failed requests, including ones a step allowed with
 | --- | --- |
 | `--duration 2m` | Override the plan's `hardEnd`. |
 | `--gate ci` | Loosen the timing gates for shared CI runners: p99 scheduler lag 10 ms, p99 queue wait 20 ms, missed arrivals 1%. |
-| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` and `p99_queue_wait` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`), or add one on a counter such as `arrivals.truncated`, `arrivals.beyond_end`, `vu_iterations_not_run` or `ops.failed.cut_off`; the others keep their defaults. |
+| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` and `p99_queue_wait` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`, `generator_resource_faults`), or add one on a counter such as `arrivals.truncated`, `arrivals.beyond_end`, `vu_iterations_not_run`, `ops.cut_off` or `ops.failed.cut_off`; the others keep their defaults. `no_load_offered` and the fleet records (`missing_worker_evidence`, `worker_failover`, `late_worker_start_seconds` and so on) are not gates and cannot be changed this way. |
 | `--executors N` | Fix the executor pool at N journeys instead of the elastic default. |
 | `--allow-high-load` | Run past the 100,000,000-arrival typo guard. |
 | `--allow-low-fd-limit` | Run even when the journeys that each hold a connection do not fit under the open-files limit (see [Running at enterprise scale](#running-at-enterprise-scale)). |

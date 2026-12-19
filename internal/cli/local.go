@@ -462,7 +462,7 @@ printed at the start.`,
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (a staged profile longer than this is cut, with a warning)")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners. no_load_offered and the fleet records (workers, failovers) are not gates")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")
 	cmd.Flags().StringVar(&metricsBase, "metrics-listen-base", "", "serve Prometheus /metrics from each worker process: worker i listens on this host:port plus i (e.g. 127.0.0.1:9465)")

@@ -19,9 +19,12 @@ Behaviour changes that can change a verdict or a script that reads one:
   request that failed because the generator ran out of open files or
   local ports). A run whose pool could not keep up used to pass while the
   target saw less than the plan; a run that ran out of file descriptors
-  used to fail the target for the generator's own limit.
+  used to fail the target for the generator's own limit. Either can be
+  changed or dropped like any gate (`--gate p99_queue_wait=lte:20000000`,
+  `--gate generator_resource_faults=off`).
 - A run that offered no load at all (setup took the whole run, say) is
-  invalid as `no_load_offered`.
+  invalid as `no_load_offered`. It is not a gate, and `--gate` cannot turn
+  it off.
 - A latency threshold (p50 to p999, min, max, mean) on a step where every
   request failed now fails: it timed failures only. With at least one
   success it reads every sample, as before.
@@ -113,7 +116,9 @@ Behaviour changes that can change a verdict or a script that reads one:
   `summary.json` records `send_window_s` and `drain_s`.
 - Interval snapshots record `in_flight_peak`, `vus_peak` and generator
   health: `gen_open_files`, `gen_heap_bytes` and `gen_gc_pause_max_nano`.
-- `--gate ops.failed.cut_off=lte:N` bounds requests cut off at the end.
+- `--gate ops.failed.cut_off=lte:N` bounds requests cut off at the end
+  that the target left hanging, and `--gate ops.cut_off=lte:N` those cut
+  by how the run ended.
 - Every process raises its open-files soft limit to the hard limit at
   start, and in a container with a memory limit and no `GOMEMLIMIT` sets
   the Go memory limit to 90% of it.

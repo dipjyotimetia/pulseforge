@@ -409,7 +409,7 @@ A slot whose evidence never arrives is judged as missing as usual. Without
 	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat before its slot fails over (0 is 3 heartbeats, at least 5s, plus 1s per 100 workers past 100, at most 15s)")
 	cmd.Flags().StringVar(&joinNonce, "join-nonce", "", "accept only join tokens minted with this nonce (or set "+joinNonceEnv+")")
 	cmd.Flags().BoolVar(&allowPause, "allow-pause", false, "let a run that was paused pass (by default skipped paused arrivals make it invalid)")
-	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off; --gate ci loosens the timing gates for shared CI runners")
+	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate of the fleet verdict: signal=lte:LIMIT, or signal=off; --gate ci loosens the timing gates for shared CI runners. no_load_offered and the fleet records (workers, failovers) are not gates")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "write an HTML report of the merged evidence")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")
 	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")

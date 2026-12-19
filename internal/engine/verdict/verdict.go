@@ -383,7 +383,7 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 // signal would read an absent counter as zero and always pass.
 func KnownSignal(sig string) bool {
 	switch sig {
-	case "missed_arrival_rate", "p99_scheduler_lag", "p99_queue_wait", "adapter_backpressure_time_fraction", "interrupted_journey_rate":
+	case "missed_arrival_rate", "p99_scheduler_lag", "p99_queue_wait", "adapter_backpressure_time_fraction", "interrupted_journey_rate", GeneratorResourceFaults:
 		return true
 	}
 	if slices.Contains(gateCounters, sig) {
@@ -406,7 +406,7 @@ func KnownSignal(sig string) bool {
 var gateCounters = []string{
 	"in_flight_ceiling_hit", "credit_starvation", "socket_errors", "missed", "missed_arrival",
 	"dropped", "paused", "interrupted", "started", "arrivals.truncated", "arrivals.beyond_end", "vu_iterations_not_run", "ops.failed", "ops.errors",
-	"scheduled", "dispatched", "completed",
+	"scheduled", "dispatched", "completed", "ops.cut_off",
 }
 
 var failureClasses = []string{"adapter_fault", "cancelled", "closed", "cut_off", "empty", "no_connection", "error", "generator_fault", "http_status", "other", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
