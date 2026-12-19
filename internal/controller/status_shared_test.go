@@ -17,13 +17,11 @@ func TestStatusSnapshotIsShared(t *testing.T) {
 	first := m.sharedStatus(now)
 	var wg sync.WaitGroup
 	for range 50 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if st := m.sharedStatus(now.Add(100 * time.Millisecond)); st != first {
 				t.Error("a reader within statusMaxAge got a new snapshot")
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if st := m.sharedStatus(now.Add(time.Second)); st != first {

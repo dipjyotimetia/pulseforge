@@ -72,9 +72,7 @@ func forEachParallel(n int, fn func(i int) error) error {
 		wg      sync.WaitGroup
 	)
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for !failed.Load() {
 				i := int(next.Add(1) - 1)
 				if i >= n {
@@ -86,7 +84,7 @@ func forEachParallel(n int, fn func(i int) error) error {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	return first

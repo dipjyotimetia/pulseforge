@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -14,9 +15,7 @@ func flatWorker(start time.Time, n int, ops uint64, gauges map[string]uint64) []
 	var out []*evidencev0.IntervalSnapshot
 	for i := range n {
 		c := map[string]uint64{"ops.total": ops}
-		for k, v := range gauges {
-			c[k] = v
-		}
+		maps.Copy(c, gauges)
 		out = append(out, &evidencev0.IntervalSnapshot{
 			StartUnixNano: start.Add(time.Duration(i) * time.Second).UnixNano(),
 			EndUnixNano:   start.Add(time.Duration(i+1) * time.Second).UnixNano(),

@@ -47,10 +47,7 @@ func TestUploadKeepsIntervalIndexOnly(t *testing.T) {
 
 	// What the controller used to hold: every snapshot parsed.
 	before := heapInuse()
-	var parsed []*evidencev0.IntervalSnapshot
-	for _, s := range mustSnapshots(t, body) {
-		parsed = append(parsed, s)
-	}
+	parsed := mustSnapshots(t, body)
 	old := heapInuse() - before
 	runtime.KeepAlive(parsed)
 	parsed = nil

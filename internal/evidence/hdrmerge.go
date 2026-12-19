@@ -285,7 +285,7 @@ func (a *Accumulator) Proto(seriesKey string) (*evidencev0.Histogram, error) {
 // ninth carrying a full eight bits.
 func zigZagDecode(buf []byte) (int64, int, error) {
 	var v uint64
-	for i := 0; i < 9; i++ {
+	for i := range 9 {
 		if i >= len(buf) {
 			return 0, 0, fmt.Errorf("truncated compressed histogram decode. Expected minimum length of %d bytes and got %d", i+1, len(buf))
 		}
@@ -305,7 +305,7 @@ func zigZagDecode(buf []byte) (int64, int, error) {
 // zigZagAppend appends v in zig-zag LEB128 of at most nine bytes.
 func zigZagAppend(buf []byte, s int64) []byte {
 	v := uint64((s << 1) ^ (s >> 63))
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		if v>>7 == 0 {
 			return append(buf, byte(v))
 		}

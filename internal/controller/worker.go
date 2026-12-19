@@ -123,8 +123,8 @@ func defaultWorkerRetries() workerRetries {
 		// a missing upload. The lease bounds it in practice: the worker
 		// keeps heartbeating while it uploads, and once the controller
 		// finishes the run it stops renewing and refuses the upload.
-		upload: retryPolicy{giveUpAfter: uploadGiveUp, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
-		session:  retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
+		upload:  retryPolicy{giveUpAfter: uploadGiveUp, first: 250 * time.Millisecond, growBelow: 4 * time.Second},
+		session: retryPolicy{giveUpAfter: 2 * time.Minute, first: 100 * time.Millisecond, growBelow: 2 * time.Second},
 	}
 }
 
