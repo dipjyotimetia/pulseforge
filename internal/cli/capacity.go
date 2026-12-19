@@ -118,7 +118,7 @@ nothing about the target), 3 on a tool or configuration error.`,
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate for every probe, as in run --gate")
-	cmd.Flags().BoolVar(&highLoad, "allow-high-load", false, "allow probes that schedule more than 1,000,000 arrivals")
+	cmd.Flags().BoolVar(&highLoad, "allow-high-load", false, "allow probes that schedule more than 100,000,000 arrivals")
 	return cmd
 }
 

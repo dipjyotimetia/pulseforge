@@ -53,7 +53,7 @@ func (h *provisionHardening) register(cmd *cobra.Command) {
 	f.StringArrayVar(&h.correlatorAllowNS, "correlator-allow-namespace", nil, "namespace that may also reach the correlator, e.g. the system under test (repeatable)")
 	f.StringVar(&h.podLogFormat, "pod-log-format", "json", "--log-format for the controller and worker pods: json (one JSON record per stderr line) or text")
 	f.Uint64Var(&h.maxArrivals, "max-arrivals", 0, "controller --max-arrivals: cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
-	f.BoolVar(&h.allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals in all (or --max-arrivals above it): rendered onto the controller and the workers")
+	f.BoolVar(&h.allowHigh, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals in all (or --max-arrivals above it): rendered onto the controller and the workers")
 }
 
 func (h *provisionHardening) apply(in *provisioner.RenderInput) error {

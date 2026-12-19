@@ -271,7 +271,7 @@ func TestCapacityCommand(t *testing.T) {
 	if len(entries) != 3 {
 		t.Fatalf("want one evidence dir per probe, got %d", len(entries))
 	}
-	if _, e, code := dxRun(t, nil, "capacity", scenario, "--high", "5000000", "--window", "1s", "--out", filepath.Join(dir, "cap2")); code != 3 || !strings.Contains(e, "--allow-high-load") {
+	if _, e, code := dxRun(t, nil, "capacity", scenario, "--high", "500000000", "--window", "1s", "--out", filepath.Join(dir, "cap2")); code != 3 || !strings.Contains(e, "--allow-high-load") {
 		t.Fatalf("high load guard: %d %s", code, e)
 	}
 }

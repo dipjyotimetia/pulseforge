@@ -297,7 +297,7 @@ func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
 	cmd.Flags().IntVar(&f.executors, "executors", 0, "a fixed number of journeys that may run at once; 0 (the default) is an elastic pool that grows while arrivals queue, up to the scenarios' inFlight ceilings or, for a scenario without one, a limit from the memory limit (100,000 when none is set); a fixed pool too small makes arrivals queue and fails the p99_queue_wait gate")
 	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
-	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals")
+	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals")
 	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
 	cmd.Flags().StringVar(&f.htmlPath, "html", "", "also write an HTML report")
 	cmd.Flags().DurationVar(&f.apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the HTML report")

@@ -61,10 +61,13 @@ func scenarioSelected(only []uint32, i uint32) bool {
 }
 
 // SafetyCap is the arrival count above which a run needs an explicit
-// high-load opt-in.
+// high-load opt-in. It guards against typos (a rate or a run length with
+// a few zeros too many), not against load a plan means: 100 million is
+// about 17 minutes at 100,000/s, or a day at 1,000/s. It was 1,000,000,
+// which refused a one-hour soak at 300/s and ten seconds at 100,000/s.
 const SafetyCap = safetyCap
 
-const safetyCap = 1_000_000
+const safetyCap = 100_000_000
 
 // Config is one standalone run.
 type Config struct {
