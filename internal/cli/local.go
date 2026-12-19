@@ -35,6 +35,7 @@ var workerExecutable = os.Executable
 
 func newLocal() *cobra.Command {
 	var processes, remote, executors int
+	var minWorkers, spares int
 	var listen, evidenceDir, advertise string
 	var maxArrivals uint64
 	var allowHigh, quiet, force, lab bool
@@ -80,6 +81,21 @@ Remote machines need the same scenario and data files and the same
 Typhon version: the controller refuses a worker whose build or data
 files differ.
 
+--min-workers K starts a quorum (as controller --min-workers): when
+--register-timeout passes with at least K of the slots registered, the run
+starts with them and the plan is re-sharded over them; a worker process
+that dies before the start then ends the run only when fewer than K can
+still come.
+
+--spare-workers k starts k more worker processes than slots (N+k), all
+with worker --spare: the first N to register take the slots, the others
+wait, and when a worker process dies mid-run a spare takes its slot over
+as soon as its lease lapses, instead of the slot staying empty. A
+takeover is still a failover: the verdict is invalid unless
+--max-lost-share tolerates the share of the load the lost worker owned
+before the spare took over (ADR-024). Spares that were not needed exit
+when the run ends.
+
 The dashboard is served on the controller address; paste the viewer token
 printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
@@ -97,6 +113,9 @@ printed at the start.`,
 			}
 			if err := checkMaxLostShare(maxLost); err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
+			}
+			if minWorkers < 0 || minWorkers > processes+remote || spares < 0 {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: --min-workers must be between 0 and the worker slots (%d), --spare-workers 0 or more", processes+remote)}
 			}
 			parsedGates, err := parseGates(gates)
 			if err != nil {
@@ -167,6 +186,7 @@ printed at the start.`,
 				JoinNonce:       nonce,
 				Gates:           parsedGates,
 				MaxLostShare:    maxLost,
+				MinWorkers:      minWorkers,
 				Logger:          logging.FromContext(cmd.Context()),
 			})
 			op := controller.Identity{Role: controller.RoleOperator, Subject: "local"}
@@ -238,6 +258,9 @@ printed at the start.`,
 			}
 			viewer := controller.IssueScopedToken(secret, controller.RoleViewer, "local", runID, time.Now().Add(registerTimeout+hard+finishGrace+time.Hour))
 			fmt.Fprintf(errOut, "typhon local: run %s, %d worker process(es)", runID, processes)
+			if spares > 0 {
+				fmt.Fprintf(errOut, " + %d spare(s)", spares)
+			}
 			if remote > 0 {
 				fmt.Fprintf(errOut, " and %d remote slot(s)", remote)
 			}
@@ -284,15 +307,20 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: find the typhon binary: %w", err)}
 			}
 			var wg sync.WaitGroup
-			failed := make(chan error, processes)
-			procs := make([]*workerProc, 0, processes)
+			failed := make(chan error, processes+spares)
+			procs := make([]*workerProc, 0, processes+spares)
 			defer func() {
 				stopProcs(procs)
 				wg.Wait()
 			}()
-			for i := 0; i < processes; i++ {
+			for i := 0; i < processes+spares; i++ {
 				name := fmt.Sprintf("local-%d", i+1)
 				wargs := []string{"worker", "--controller", local}
+				if spares > 0 {
+					// Every process may end up the spare: whichever
+					// registers last waits for a slot to free up.
+					wargs = append(wargs, "--spare")
+				}
 				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, lab, executors)...)
 				wargs = append(wargs, workerLogArgs(cmd)...)
 				wargs = append(wargs, otel.workerArgs()...)
@@ -340,6 +368,14 @@ printed at the start.`,
 			var errMu sync.Mutex
 			var workerErr error
 			var lost atomic.Int64
+			// need is how many workers must still be able to come before
+			// the start; sparesLeft how many dead processes a spare
+			// stands in for.
+			need := processes + remote
+			if minWorkers > 0 {
+				need = minWorkers
+			}
+			alive, sparesLeft := processes+spares, spares
 			go func() {
 				for {
 					select {
@@ -350,11 +386,23 @@ printed at the start.`,
 							continue
 						}
 						fmt.Fprintf(errOut, "typhon local: %v\n", err)
+						alive--
+						covered := sparesLeft > 0
+						if covered {
+							// A spare takes the slot over (before the
+							// start it simply registers for it).
+							sparesLeft--
+						}
 						ph, _ := mgr.Phase(runID, op)
 						switch ph {
 						case controller.PhaseRunning, controller.PhasePaused, controller.PhaseFinalizing:
-							lost.Add(1)
+							if !covered {
+								lost.Add(1)
+							}
 						default:
+							if alive+remote >= need {
+								continue
+							}
 							errMu.Lock()
 							workerErr = err
 							errMu.Unlock()
@@ -366,7 +414,7 @@ printed at the start.`,
 					}
 				}
 			}()
-			runErr := runAuto(autoCtx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, func() int { return int(lost.Load()) }, 0)
+			runErr := runAuto(autoCtx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, func() int { return int(lost.Load()) }, minWorkers)
 			if runErr != nil {
 				errMu.Lock()
 				werr := workerErr
@@ -398,6 +446,8 @@ printed at the start.`,
 	}
 	cmd.Flags().IntVar(&processes, "processes", 0, "worker processes on this machine (default: one per CPU core, up to 8, when --remote is 0)")
 	cmd.Flags().IntVar(&remote, "remote", 0, "extra worker slots for other machines to join")
+	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "start with at least this many workers when --register-timeout passes, re-sharding the plan over them (0: wait for every slot)")
+	cmd.Flags().IntVar(&spares, "spare-workers", 0, "start this many standby worker processes beyond the slots; one takes over a dead worker's slot as soon as its lease lapses (still a failover in the verdict)")
 	cmd.Flags().StringVar(&listen, "listen", "", "controller address for the dashboard and remote workers (default: loopback only; 0.0.0.0:9090 with --remote)")
 	cmd.Flags().StringVar(&advertise, "advertise", "", "address remote workers dial, when it differs from --listen")
 	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence; each run gets its own <plan>-<UTC time>-<suffix> directory under it")

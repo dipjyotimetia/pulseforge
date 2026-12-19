@@ -75,7 +75,18 @@ type RenderInput struct {
 	Namespace string
 	RunID     string
 	Workers   int
-	Plan      *planv0.Plan
+	// MinWorkers, when set, is passed to the controller as --min-workers
+	// (quorum start, ADR-025), and the worker pods are sized for it: a
+	// quorum of K workers each carries N/K of its N-way share. Not with a
+	// strict execution.
+	MinWorkers int
+	// SpareWorkers renders this many worker pods beyond the slots (N+k):
+	// the worker Job runs Workers+SpareWorkers pods, every one with
+	// worker --spare, so the pods that do not get a slot wait and take
+	// over a failed slot as soon as its lease lapses, and exit 0 when the
+	// run ends without them. Not with a strict execution.
+	SpareWorkers int
+	Plan         *planv0.Plan
 	// Scenarios are the files the plan was compiled from. They ship in a
 	// ConfigMap so the controller and every worker compile the same plan.
 	Scenarios []ScenarioFile
@@ -371,6 +382,12 @@ func RenderManifest(in RenderInput) (Manifest, error) {
 
 // validateInput checks the fields RenderManifest cannot default.
 func validateInput(in RenderInput) error {
+	if in.MinWorkers < 0 || in.MinWorkers > max(in.Workers, 1) || in.SpareWorkers < 0 {
+		return errors.New("provisioner: min workers must be between 0 and the worker count, spare workers 0 or more")
+	}
+	if in.ExecutionID != "" && (in.SpareWorkers > 0 || (in.MinWorkers > 0 && in.MinWorkers < max(in.Workers, 1))) {
+		return errors.New("provisioner: a strict execution starts with every slot and never hands a started slot on; --min-workers and --spare-workers are not supported with --strict")
+	}
 	if in.ControllerResume && in.ExecutionID == "" {
 		return errors.New("provisioner: controller resume needs a strict execution (--strict or --execution-id)")
 	}
@@ -440,6 +457,15 @@ func newRun(in RenderInput) (*run, error) {
 	res, err := Calibrate(in.Plan, in.Workers)
 	if err != nil {
 		return nil, err
+	}
+	if in.MinWorkers > 0 && in.MinWorkers < res.Replicas {
+		// A quorum of MinWorkers carries the whole plan: size each pod
+		// for its share of that, not of the full fleet.
+		q, err := Calibrate(in.Plan, in.MinWorkers)
+		if err != nil {
+			return nil, err
+		}
+		res.CPUMillis, res.MemoryMi = q.CPUMillis, q.MemoryMi
 	}
 	ns, err := dnsLabel(in.Namespace, "typhon")
 	if err != nil {
@@ -554,6 +580,9 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	if r.in.Linger > 0 {
 		w.args = append(w.args, "--linger", r.in.Linger.String())
 	}
+	if r.in.MinWorkers > 0 {
+		w.args = append(w.args, "--min-workers", strconv.Itoa(r.in.MinWorkers))
+	}
 	if r.in.MaxArrivals > 0 {
 		w.args = append(w.args, "--max-arrivals", strconv.FormatUint(r.in.MaxArrivals, 10))
 	}
@@ -597,6 +626,11 @@ func (r *run) workerWiring(tlsSecret string) wiring {
 	}
 	if r.in.ExecutionID != "" {
 		w.args = append(w.args, "--execution-id", r.in.ExecutionID)
+	}
+	if r.in.SpareWorkers > 0 {
+		// Any pod may end up a spare: whichever registers after the slots
+		// are full waits for one to fail over.
+		w.args = append(w.args, "--spare")
 	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
@@ -710,6 +744,7 @@ func (r *run) controllerJob(w wiring) object {
 func (r *run) workerJob(w wiring) object {
 	// A pod lost to a node drain or preemption is replaced without using up
 	// the backoff budget meant for crashes.
+	pods := r.res.Replicas + r.in.SpareWorkers
 	backoff := r.res.Replicas
 	failurePolicy := &podFailurePolicy{Rules: []podFailureRule{{
 		Action:          "Ignore",
@@ -726,8 +761,8 @@ func (r *run) workerJob(w wiring) object {
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.workerName, r.ns, r.id, "worker"),
 		Spec: jobSpec{
-			Parallelism:             new(r.res.Replicas),
-			Completions:             new(r.res.Replicas),
+			Parallelism:             new(pods),
+			Completions:             new(pods),
 			BackoffLimit:            new(backoff),
 			ActiveDeadlineSeconds:   r.deadline,
 			TTLSecondsAfterFinished: new(workerTTL),

@@ -79,7 +79,26 @@ type WorkerConfig struct {
 	// (RunBinding.shared_upload_dir), the worker writes its bundle there
 	// and uploads its file:// URI instead of the bytes.
 	SharedUploadDir string
+	// Spare makes this worker a standby (N+k): while every slot is held
+	// by a live worker it keeps retrying Register, every second or so,
+	// until the run reaches its hard end, instead of giving up after two
+	// minutes. When a slot fails over (its holder's lease lapsed) the
+	// spare is the next to register and takes it over, already started
+	// and with its plan compiled. A spare that never got a slot returns
+	// ErrSpareUnused once the controller says the run is past its hard
+	// end. A spare that does get a slot runs exactly as any worker; the
+	// controller judges its takeover as any failover (ADR-024).
+	Spare bool
 }
+
+// ErrSpareUnused is RunWorker's answer for a spare worker (WorkerConfig.
+// Spare) that never got a slot: the run ended without needing it.
+var ErrSpareUnused = errors.New("controller: spare worker was not needed; the run ended")
+
+// spareRegisterRetry is a spare's Register policy: short backoff, so a
+// freed slot is taken within about a second, and no time bound of its own
+// (the controller ends it when the run reaches its hard end).
+var spareRegisterRetry = retryPolicy{giveUpAfter: 1 << 62, first: 250 * time.Millisecond, growBelow: time.Second, quiet: true}
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
 type ExecFunc func(context.Context, run.Config) (run.Summary, error)
@@ -91,6 +110,9 @@ type retryPolicy struct {
 	giveUpAfter time.Duration
 	first       time.Duration
 	growBelow   time.Duration
+	// quiet logs each retry at debug, not info: a spare retries for the
+	// whole run.
+	quiet bool
 }
 
 // next is the backoff after b.
@@ -213,6 +235,10 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	auth := http.Header{}
 	auth.Set("Authorization", "Bearer "+token)
 	retries := defaultWorkerRetries()
+	if cfg.Spare {
+		retries.register = spareRegisterRetry
+		logging.Event(log, slog.LevelInfo, evSpareWaiting, "spare worker: registering, and waiting for a free slot until the run ends")
+	}
 	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
 		slog.String("controller", redactURL(controllerURL(addr, cfg.TLS != nil))))
 	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
@@ -226,6 +252,10 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		AcceptsStartBinding: true,
 	})
 	if err != nil {
+		if cfg.Spare && runEnded(err) {
+			logging.Event(log, slog.LevelInfo, evSpareUnused, "spare worker not needed; the run ended", slog.String("reason", err.Error()))
+			return ErrSpareUnused
+		}
 		return fmt.Errorf("controller: register: %w", err)
 	}
 	sessHeader := auth.Clone()
@@ -1194,10 +1224,21 @@ func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControl
 		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted && code != connect.CodeAlreadyExists {
 			return false
 		}
-		logging.Event(logging.FromContext(ctx), slog.LevelInfo, evRegisterRetry, "registration not accepted yet; retrying",
+		level := slog.LevelInfo
+		if policy.quiet {
+			level = slog.LevelDebug
+		}
+		logging.Event(logging.FromContext(ctx), level, evRegisterRetry, "registration not accepted yet; retrying",
 			slog.String("code", code.String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		return true
 	})
+}
+
+// runEnded reports whether a Register error says the run is past its
+// hard end (finalizing, completed or aborted), so no slot will free up.
+func runEnded(err error) bool {
+	ce, ok := errors.AsType[*connect.Error](err)
+	return ok && ce.Code() == connect.CodeFailedPrecondition && strings.HasPrefix(ce.Message(), "run is ")
 }
 
 // startDelay is how long to wait for a scheduled start, capped at maxStartWait.

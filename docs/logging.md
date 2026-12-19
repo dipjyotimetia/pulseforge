@@ -126,7 +126,9 @@ Every record carries `run_id` and `worker_id`.
 | Event | Level | Meaning | Fields |
 | --- | --- | --- | --- |
 | `worker.registering` | debug | Dialling the controller | `controller` (URL, without any user info) |
-| `worker.register_retry` | info | The controller is not up yet or has no free slot; retrying | `code`, `reason`, `backoff_ms` |
+| `worker.register_retry` | info (debug for a spare) | The controller is not up yet or has no free slot; retrying | `code`, `reason`, `backoff_ms` |
+| `worker.spare_waiting` | info | `worker --spare`: the worker keeps retrying Register until a slot frees up or the run ends | |
+| `worker.spare_unused` | info | `worker --spare`: the run ended before a slot freed up; the worker exits 0 | `reason` |
 | `worker.registered` | info | Registered | `scenarios`, `shard`, `shard_count`, `fence`, `heartbeat_ms`, `lease_expiry`, `join` |
 | `clock.offset` | info | First clock measurement against the controller | `offset_ms`, `rtt_ms`, `uncertainty_ms` |
 | `worker.heartbeat_ack` | debug | A heartbeat was acknowledged | `lease_expiry`, `clock_offset_ms`, `clock_rtt_ms`, `state_version` |
