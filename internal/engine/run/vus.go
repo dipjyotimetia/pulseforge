@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"strconv"
 	"sync"
 	"time"
@@ -114,11 +115,72 @@ func (r *runner) startVUs() *sync.WaitGroup {
 			r.rec.Add("vu_iterations_planned", planned)
 		}
 	}
+	if r.cfg.Pause != nil && len(users) > 0 {
+		r.pause = newPauseGate(r.schedCtx, r.cfg.Pause)
+	}
 	for i, u := range users {
 		rec := r.lane(i)
 		wg.Go(func() { r.runVU(rec, u) })
 	}
 	return &wg
+}
+
+// pausePoll is how often the pause gate reads Config.Pause.
+const pausePoll = 10 * time.Millisecond
+
+// pauseGate turns the Pause poll into a broadcast: one goroutine reads
+// Config.Pause and paused users wait on a channel closed at resume. Each
+// paused user used to poll every 10 ms itself, so 100,000 paused users
+// woke 10 million times a second.
+type pauseGate struct {
+	mu     sync.Mutex
+	paused bool
+	// resumed is closed when the current pause ends.
+	resumed chan struct{}
+}
+
+func newPauseGate(ctx context.Context, paused func() bool) *pauseGate {
+	g := &pauseGate{resumed: make(chan struct{})}
+	g.set(paused())
+	go func() {
+		t := time.NewTicker(pausePoll)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				g.set(false)
+				return
+			case <-t.C:
+				g.set(paused())
+			}
+		}
+	}()
+	return g
+}
+
+func (g *pauseGate) set(paused bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if paused == g.paused {
+		return
+	}
+	g.paused = paused
+	if paused {
+		g.resumed = make(chan struct{})
+	} else {
+		close(g.resumed)
+	}
+}
+
+// wait reports whether load is paused and, if so, the channel closed when
+// it resumes.
+func (g *pauseGate) wait() (<-chan struct{}, bool) {
+	if g == nil {
+		return nil, false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.resumed, g.paused
 }
 
 // runVU is one closed-loop user's loop. rec is the user's lane.
@@ -165,14 +227,17 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 			// The user has run its iterations and is done for good.
 			return
 		}
-		if cfg.Pause != nil && cfg.Pause() {
+		if resumed, paused := r.pause.wait(); paused {
 			// A paused user runs no iterations: count the time, so a
 			// closed-loop run shows (and the controller can judge) the
 			// load it did not send, as open-loop runs count "paused".
 			t0 := clock.Mono()
-			err := clock.Sleep(schedCtx, 10*time.Millisecond)
+			select {
+			case <-resumed:
+			case <-schedCtx.Done():
+			}
 			rec.Add("vu_paused_nano", uint64(max(clock.Mono()-t0, 0)))
-			if err != nil {
+			if schedCtx.Err() != nil {
 				return
 			}
 			continue
@@ -184,9 +249,9 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 			if !ok {
 				return
 			}
-			// Wake at least every second so a pause or the end of the run
-			// is noticed while waiting.
-			wait := min(max(next-elapsed, time.Millisecond), time.Second)
+			// Sleep until the user's own start; the end of the run
+			// wakes it (schedCtx), and a pause is seen when it wakes.
+			wait := max(next-elapsed, time.Millisecond)
 			if clock.Sleep(schedCtx, wait) != nil {
 				return
 			}

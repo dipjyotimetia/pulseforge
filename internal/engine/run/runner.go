@@ -104,6 +104,8 @@ type runner struct {
 	jobs     chan queuedArrival
 	// execs is the executor pool (startExecutors).
 	execs *executorPool
+	// pause broadcasts Config.Pause to closed-loop users.
+	pause *pauseGate
 	// gen samples the generator's own health into each interval.
 	gen *genSampler
 	// releaseFiles lets go of the descriptors held back for the bundle.
