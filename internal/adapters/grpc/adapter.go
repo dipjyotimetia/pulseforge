@@ -85,6 +85,9 @@ type pooledConn struct {
 	conn *grpc.ClientConn
 	// obs times the connection's transport and its calls' phases.
 	obs *grpcobs.Handler
+	// dial records whether the connection's latest dial ran the
+	// generator out of file descriptors or local ports.
+	dial sysres.DialWatch
 }
 
 type requestPayload struct {
@@ -306,7 +309,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	pc, err := a.connFor(payload.Target, mode, strings.TrimSpace(payload.Authority), useTLS, pol)
 	if err != nil {
-		return failOutcome(ctx, op, dispatched, err, nil, nil), nil
+		return failOutcome(ctx, op, dispatched, err, nil, nil, false), nil
 	}
 	// The op needs the connection from here (reflection may dial it).
 	call := &grpcobs.Call{}
@@ -321,7 +324,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		sch, mdesc, err = a.describe(ctx, pc, payload.Target+"|"+mode, payload.Method, pol)
 		if err != nil {
 			if ctx.Err() != nil {
-				return failOutcome(ctx, op, dispatched, ctx.Err(), nil, call), nil
+				return failOutcome(ctx, op, dispatched, ctx.Err(), nil, call, false), nil
 			}
 			return finish(op, dispatched, adapterv0.Status_REJECTED, 0, nil, "rejected", err.Error(), call), nil
 		}
@@ -345,7 +348,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	invokeErr := pc.conn.Invoke(callCtx, payload.Method, &raw, &resp, grpc.ForceCodec(rawCodec{}))
 	sent, recv := call.Bytes()
 	opmeta.AddBytes(ctx, sent, recv)
-	out := failOutcome(ctx, op, dispatched, invokeErr, &resp, call)
+	out := failOutcome(ctx, op, dispatched, invokeErr, &resp, call, pc.dial.Faulted())
 	if mdesc != nil && invokeErr == nil {
 		out.CapturesJson = captureWith(codes.OK, resp, sch.decodeJSON(mdesc, resp))
 	}
@@ -456,6 +459,20 @@ func (a *Adapter) connFor(target, mode, authority string, useTLS bool, pol polic
 	return set.pick(), nil
 }
 
+// labDial is gRPC's own dial for lab mode: TCP, or a Unix socket for the
+// "unix:" addresses gRPC passes a custom dialer (abstract ones start with a
+// NUL byte).
+func labDial(ctx context.Context, addr string) (net.Conn, error) {
+	var d net.Dialer
+	switch {
+	case strings.HasPrefix(addr, "unix:"):
+		return d.DialContext(ctx, "unix", strings.TrimPrefix(addr, "unix:"))
+	case strings.HasPrefix(addr, "\x00"):
+		return d.DialContext(ctx, "unix", "@"+addr[1:])
+	}
+	return d.DialContext(ctx, "tcp", addr)
+}
+
 func newConn(target, authority string, useTLS bool, pol policy) (*pooledConn, error) {
 	lab := pol.lab
 	var creds credentials.TransportCredentials
@@ -478,15 +495,24 @@ func newConn(target, authority string, useTLS bool, pol policy) (*pooledConn, er
 		grpc.WithTransportCredentials(creds),
 		grpc.WithStatsHandler(pc.obs),
 	}
+	// Every dial goes through pc.dial, so a call that fails because the
+	// generator ran out of descriptors or ports is told apart from a
+	// server that answered Unavailable.
+	dial := labDial
 	if !lab {
 		// Vet what the target resolves to at dial time, not only its
 		// name, so an allowlisted name cannot resolve (or rebind) to a
 		// metadata or link-local address.
 		guard := &netguard.Dialer{}
-		opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+		dial = func(ctx context.Context, addr string) (net.Conn, error) {
 			return guard.DialContext(ctx, "tcp", addr)
-		}))
+		}
 	}
+	opts = append(opts, grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+		c, err := dial(ctx, addr)
+		pc.dial.Observe(err)
+		return c, err
+	}))
 	if authority != "" {
 		opts = append(opts, grpc.WithAuthority(authority))
 	}
@@ -565,8 +591,10 @@ func field1(b []byte) (string, bool) {
 	return "", false
 }
 
-func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error, resp *[]byte, call *grpcobs.Call) *adapterv0.Outcome {
-	st, code, class, msg := classify(ctx, err)
+// dialFault is whether the connection's latest dial ran the generator
+// out of file descriptors or local ports (see classify).
+func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error, resp *[]byte, call *grpcobs.Call, dialFault bool) *adapterv0.Outcome {
+	st, code, class, msg := classify(ctx, err, dialFault)
 	var cap []byte
 	if resp != nil || err == nil || st != adapterv0.Status_REJECTED {
 		var raw []byte
@@ -578,18 +606,24 @@ func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64,
 	return finish(op, dispatched, st, code, cap, class, msg, call)
 }
 
-func classify(ctx context.Context, err error) (adapterv0.Status, codes.Code, string, string) {
+// classify maps err to an outcome. It is a generator fault (the
+// generator's limit, not the target's) only on errno evidence from this
+// process: err itself carries EMFILE/ENFILE/EADDRNOTAVAIL/EADDRINUSE from a
+// local dial or socket call, or the call failed Unavailable while the
+// connection's own dialer had just failed that way (dialFault). gRPC turns
+// a failed dial into an Unavailable status that keeps only the dial
+// error's text, and a server can send any text in its status, so the
+// status message is never read for this.
+func classify(ctx context.Context, err error, dialFault bool) (adapterv0.Status, codes.Code, string, string) {
 	if err == nil {
 		return adapterv0.Status_OK, codes.OK, "", ""
 	}
-	if sysres.IsResourceExhausted(err) {
-		// Out of file descriptors or local ports (gRPC reports a failed
-		// dial as Unavailable): the generator's limit, not the target's.
-		code := codes.Unavailable
-		if st, ok := status.FromError(err); ok {
-			code = st.Code()
+	if s, isStatus := status.FromError(err); isStatus {
+		if dialFault && s.Code() == codes.Unavailable {
+			return adapterv0.Status_GENERATOR_FAULT, codes.Unavailable, "generator_fault", err.Error()
 		}
-		return adapterv0.Status_GENERATOR_FAULT, code, "generator_fault", err.Error()
+	} else if sysres.IsResourceExhausted(err) {
+		return adapterv0.Status_GENERATOR_FAULT, codes.Unavailable, "generator_fault", err.Error()
 	}
 	st, ok := status.FromError(err)
 	code := codes.Unknown

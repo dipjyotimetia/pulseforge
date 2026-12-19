@@ -877,9 +877,10 @@ func classify(ctx context.Context, err error) (adapterv0.Status, string, string)
 	if err == nil {
 		return adapterv0.Status_OK, "", ""
 	}
-	if sysres.IsResourceExhausted(err) {
-		// Out of file descriptors or local ports: the generator's limit,
-		// not the target's error.
+	// Out of file descriptors or local ports is the generator's limit,
+	// not the target's error, but only on an errno from our own dial: a
+	// close frame's reason is the server's text, whatever it says.
+	if _, closed := errors.AsType[websocket.CloseError](err); !closed && sysres.IsResourceExhausted(err) {
 		return adapterv0.Status_GENERATOR_FAULT, "generator_fault", err.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {

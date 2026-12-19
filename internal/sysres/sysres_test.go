@@ -3,6 +3,7 @@ package sysres
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -86,19 +87,54 @@ func TestEphemeralPorts(t *testing.T) {
 }
 
 func TestIsResourceExhausted(t *testing.T) {
+	dial := func(errno syscall.Errno) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
+	}
 	for _, err := range []error{
 		syscall.EMFILE, syscall.ENFILE, syscall.EADDRNOTAVAIL, syscall.EADDRINUSE,
 		fmt.Errorf("dial tcp: %w", syscall.EMFILE),
-		errors.New("open x: too many open files"),
+		dial(syscall.EADDRNOTAVAIL),
+		&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("socket", syscall.EMFILE)},
+		fmt.Errorf("Get x: %w", dial(syscall.EADDRINUSE)),
+		&os.PathError{Op: "open", Path: "body.bin", Err: syscall.EMFILE},
 	} {
 		if !IsResourceExhausted(err) {
 			t.Errorf("%v: want resource exhausted", err)
 		}
 	}
-	for _, err := range []error{nil, syscall.ECONNREFUSED, errors.New("connection reset by peer")} {
+	for _, err := range []error{
+		nil, syscall.ECONNREFUSED, errors.New("connection reset by peer"),
+		dial(syscall.ECONNREFUSED),
+		// Text from the target (a status message, error page or close
+		// reason) is the target's failure, whatever it says.
+		errors.New("open x: too many open files"),
+		errors.New("rpc error: code = Unavailable desc = cannot assign requested address"),
+		errors.New("failed to read: received close frame: status = StatusInternalError and reason = \"address already in use\""),
+		// A read on an established connection is not a dial.
+		&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.EMFILE)},
+	} {
 		if IsResourceExhausted(err) {
 			t.Errorf("%v: not a generator resource error", err)
 		}
+	}
+}
+
+func TestDialWatch(t *testing.T) {
+	var w DialWatch
+	if w.Faulted() {
+		t.Fatal("zero value faulted")
+	}
+	w.Observe(&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("socket", syscall.EMFILE)})
+	if !w.Faulted() {
+		t.Fatal("EMFILE dial not recorded")
+	}
+	w.Observe(nil)
+	if w.Faulted() {
+		t.Fatal("a successful dial must clear the fault")
+	}
+	w.Observe(errors.New("dial tcp: too many open files"))
+	if w.Faulted() {
+		t.Fatal("text without errno must not count")
 	}
 }
 

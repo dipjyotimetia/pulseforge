@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -270,13 +273,21 @@ func TestBodyLimit(t *testing.T) {
 }
 
 func TestGeneratorFaultClass(t *testing.T) {
-	st, class, _ := classify(context.Background(), errors.New("dial tcp: socket: too many open files"))
+	emfile := &url.Error{Op: "Get", URL: "http://x", Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("socket", syscall.EMFILE)}}
+	st, class, _ := classify(context.Background(), emfile)
 	if st != adapterv0.Status_GENERATOR_FAULT || class != "generator_fault" {
 		t.Fatalf("%s %s", st, class)
 	}
-	st, class, _ = classify(context.Background(), errors.New("connect: cannot assign requested address"))
+	noaddr := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EADDRNOTAVAIL)}
+	st, class, _ = classify(context.Background(), noaddr)
 	if st != adapterv0.Status_GENERATOR_FAULT || class != "generator_fault" {
 		t.Fatalf("%s %s", st, class)
+	}
+	// Text without an errno of ours (a proxy's message, say) is the
+	// target's failure.
+	st, _, _ = classify(context.Background(), errors.New("dial tcp: socket: too many open files"))
+	if st == adapterv0.Status_GENERATOR_FAULT {
+		t.Fatal("text alone classified as generator fault")
 	}
 }
 

@@ -285,6 +285,9 @@ func (e *echoServer) echo(ctx context.Context, req []byte) (*[]byte, error) {
 	if body == "slow" {
 		time.Sleep(slowReply)
 	}
+	if msg, ok := strings.CutPrefix(body, "unavailable:"); ok {
+		return nil, status.Error(codes.Unavailable, msg)
+	}
 	if body == "block" {
 		<-ctx.Done()
 		return nil, status.FromContextError(ctx.Err()).Err()

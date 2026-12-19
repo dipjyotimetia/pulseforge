@@ -185,7 +185,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "unknown kind "+op.GetKind()), nil
 	}
 	if err := ctx.Err(); err != nil {
-		return failed(ctx, op, dispatched, err), nil
+		return failed(ctx, op, dispatched, err, false), nil
 	}
 	var payload requestPayload
 	if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
@@ -226,7 +226,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	conn, err := a.connFor(sessionKey, payload.Target, useTLS, strings.TrimSpace(payload.Authority))
 	if err != nil {
-		return failed(ctx, op, dispatched, err), nil
+		return failed(ctx, op, dispatched, err, false), nil
 	}
 	md := metadata.New(payload.Metadata)
 	if tp := op.GetTraceContext()["traceparent"]; tp != "" {
@@ -240,7 +240,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	opmeta.AddBytes(ctx, sent, recv)
 	var out *adapterv0.Outcome
 	if err != nil {
-		out = failed(ctx, op, dispatched, err)
+		out = failed(ctx, op, dispatched, err, conn.dial.Faulted())
 	} else {
 		if res.frames == nil {
 			res.frames = []string{}
@@ -255,9 +255,11 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 }
 
 // failed is the outcome of a stream that ended in err, with the gRPC
-// status code as the native code and in captures.
-func failed(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error) *adapterv0.Outcome {
-	st, class, msg := classify(ctx, err)
+// status code as the native code and in captures. dialFault is whether
+// the connection's latest dial ran the generator out of descriptors or
+// ports (see classify).
+func failed(ctx context.Context, op *adapterv0.Operation, dispatched int64, err error, dialFault bool) *adapterv0.Outcome {
+	st, class, msg := classify(ctx, err, dialFault)
 	code := status.Code(err)
 	if code == codes.Unknown {
 		switch st {
@@ -308,6 +310,9 @@ func (a *Adapter) vet(host string) error {
 type streamConn struct {
 	*grpc.ClientConn
 	obs *grpcobs.Handler
+	// dial records whether the latest dial ran the generator out of file
+	// descriptors or local ports.
+	dial *sysres.DialWatch
 }
 
 // connFor is session's connection to target: one of connsPer, by a hash of
@@ -349,12 +354,17 @@ func (a *Adapter) connFor(session, target string, useTLS bool, authority string)
 	}
 	guard := &netguard.Dialer{}
 	obs := &grpcobs.Handler{}
+	watch := &sysres.DialWatch{}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
 		grpc.WithStatsHandler(obs),
-		// Vet what the target resolves to, not just its name.
+		// Vet what the target resolves to, not just its name. Every dial
+		// is watched so running out of descriptors or ports is told
+		// apart from a server that answered Unavailable.
 		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
-			return guard.DialContext(ctx, "tcp", addr)
+			c, err := guard.DialContext(ctx, "tcp", addr)
+			watch.Observe(err)
+			return c, err
 		}),
 		grpc.WithDefaultCallOptions(grpc.CallContentSubtype(codecName)),
 	}
@@ -365,7 +375,7 @@ func (a *Adapter) connFor(session, target string, useTLS bool, authority string)
 	if err != nil {
 		return nil, err
 	}
-	c := &streamConn{ClientConn: gc, obs: obs}
+	c := &streamConn{ClientConn: gc, obs: obs, dial: watch}
 	a.conns[key] = c
 	return c, nil
 }
@@ -496,13 +506,21 @@ func hostOf(target string) (string, error) {
 	return host, nil
 }
 
-func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {
+// classify maps err to an outcome. It is a generator fault only on errno
+// evidence from this process: err carries EMFILE/ENFILE/EADDRNOTAVAIL/
+// EADDRINUSE from a local dial or socket call, or the stream failed
+// Unavailable while the connection's own dialer had just failed that way
+// (dialFault). A status's text is never read for this: the server can send
+// any text.
+func classify(ctx context.Context, err error, dialFault bool) (adapterv0.Status, string, string) {
 	if err == nil {
 		return adapterv0.Status_OK, "", ""
 	}
-	if sysres.IsResourceExhausted(err) {
-		// Out of file descriptors or local ports: the generator's limit,
-		// not the target's error.
+	if s, isStatus := status.FromError(err); isStatus {
+		if dialFault && s.Code() == codes.Unavailable {
+			return adapterv0.Status_GENERATOR_FAULT, "generator_fault", err.Error()
+		}
+	} else if sysres.IsResourceExhausted(err) {
 		return adapterv0.Status_GENERATOR_FAULT, "generator_fault", err.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
