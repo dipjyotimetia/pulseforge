@@ -1,195 +1,182 @@
 # Typhon
 
-Typhon is a load and journey testing tool for HTTP, gRPC, WebSocket and
-Kafka, with Google Cloud Pub/Sub, Temporal and SQL databases as sidecar
-adapters. You describe a test in YAML, run it from one binary on a laptop, across processes, across machines or on
-Kubernetes, and get one verdict you can trust in CI: did the service meet its
-objectives, and did the load generator actually offer the load it claims.
+**Load testing for multi-step journeys across HTTP, gRPC, WebSocket and Kafka.**
+
+Write a journey in YAML, set a target rate and define what counts as success.
+Typhon checks both sides of the test. Did the service meet its objectives?
+Could the generator deliver the planned load? If the generator misses too many
+scheduled arrivals, Typhon marks the run **invalid** so CI can distinguish
+a test infrastructure problem from a service regression.
+
+[Quickstart](#quickstart) · [Scenario](#anatomy-of-a-journey) · [CI verdicts](#ci-verdicts) · [Distributed runs](#distributed-runs) · [User guide](docs/guide.md) · [Examples](examples/scenarios/README.md)
+
+![Typhon HTML report showing the verdict, latency, throughput and generator health](docs/images/report-overview.png)
+
+## Quickstart
+
+Run a one-minute checkout test on your laptop. You'll need Git, the Go
+toolchain specified in [go.mod](go.mod) (currently **1.27.5**) and port
+`8080` free for the shop API.
+
+**1. Build Typhon and start the shop** in your first terminal. Leave it running.
 
 ```bash
 git clone https://github.com/dipjyotimetia/typhon.git
 cd typhon
 go build -o ./typhon ./cmd/typhon
-./typhon mock-server                 # a local shop API; leave it running in terminal 1
-# In terminal 2, from the repository:
-./typhon init demo && cd demo
-../typhon run scenario.yaml --html report.html
+./typhon mock-server
 ```
 
-## Why Typhon
+**2. Run the test** in a second terminal from the repository root.
 
-Most load tools tell you what latency they measured. Typhon also tells
-you whether that number can be believed, and keeps the evidence.
+```bash
+./typhon validate examples/scenarios/rest-journey.yaml
+./typhon run examples/scenarios/rest-journey.yaml \
+  --out evidence --html report.html --junit junit.xml
+```
 
-- **Correct under overload.** Open-loop arrivals (constant, Poisson, staged
-  ramps) are scheduled ahead of time and latency is measured from the
-  *intended* send time, so a slow service cannot hide behind a slow
-  generator (no coordinated omission). Closed-loop users are there too when
-  you want them.
-- **A verdict with reasons.** Every run ends with pass (exit 0), objective
-  failure (1), invalid (2) or tool error (3). *Invalid* means the generator
-  fell behind, a worker died, or evidence is missing, so a green run in CI
-  really means the target was tested as planned.
-- **SLOs and SLAs, the SRE way.** Declare availability and latency SLOs per
-  step or per journey: the run reports the error budget, how much of it was
-  spent and when, the burn rate over time and multi-window burn alerts, and
-  an SLA (enforced SLO) gates the verdict.
-- **Any database or cloud SDK.** Anything that is not built in is a sidecar
-  adapter, in any language, declared in the YAML and pinned by digest; a
-  ready-made adapter covers every database with a Go `database/sql` driver
-  (Spanner, PostgreSQL, MySQL and their managed versions).
-- **Reproducible plans.** YAML compiles to a versioned protobuf plan with a
-  stable digest. The same digest means the same test, on any machine and in
-  any distributed layout.
-- **Evidence, not just a report.** Each run writes a sealed bundle (HDR
-  histograms, counters, the exact plan, SHA-256 manifest) that `report`,
-  `compare` and `history` read back. Fleet percentiles come from merged
-  histograms, never from averaged per-worker percentiles.
-- **Journeys across protocols.** One journey can log in over HTTP, call
-  gRPC, publish to Kafka and await the matching event, with captures, loops,
-  forks, data sources and soft checks between steps.
-- **Distributed without a new tool.** The same binary is the controller and
-  the worker. Go from one process to many with one flag.
-- **Fits your stack.** Prometheus metrics with a ready Grafana dashboard,
-  OTLP traces and metrics, JUnit output, and importers for JMeter, k6, HAR,
-  Postman, OpenAPI and Vegeta.
+**3. Open `report.html`** in a browser. Compare the checkout error rate
+with the 5% threshold. The shop deliberately fails some checkouts, so you
+can see how individual errors affect the verdict. Stop the shop with
+Ctrl+C in the first terminal.
 
-### Compared with k6, JMeter and Locust
+> Prefer a blank project? Start `./typhon demo-server` on port 8088 and
+> run `./typhon init demo` in another terminal. The generated
+> `demo/scenario.yaml` targets that server. [Local setup](docs/guide.md#try-it-locally)
 
-| | Typhon | k6 | JMeter | Locust |
-| --- | --- | --- | --- | --- |
-| Test definition | YAML compiled to a plan with a digest; Go builder | JavaScript | XML, usually edited in a GUI | Python |
-| Built-in protocols | HTTP/1.1 and 2, gRPC unary and streaming, WebSocket, Kafka; Pub/Sub, Temporal and SQL as bundled sidecars; anything else as a sidecar in any language | HTTP, WebSocket, gRPC; more through extensions | Many, through samplers and plugins | HTTP; others by writing Python clients |
-| Distributed | Built in: `local --processes`, controller and workers, rendered Kubernetes Jobs | Through a Kubernetes operator or a hosted service | Controller and remote engines | Master and workers |
-| Run result | Pass, fail or **invalid**, with the reasons, SLO error budgets and burn rate, and a sealed evidence bundle | Thresholds pass or fail | Assertions and listeners | Statistics and CSV |
+### Install
 
-Moving over: `typhon import jmeter|k6|har|postman|openapi|vegeta FILE`
-writes a scenario and lists anything it could not map
-([guide](docs/guide.md#coming-from-other-tools)).
+To put the CLI on your PATH, run `go install github.com/dipjyotimetia/typhon/cmd/typhon@latest`.
+For a reproducible build, check out a specific revision and use the build
+command above. See [Releases](https://github.com/dipjyotimetia/typhon/releases)
+for published versions and [action.yml](action.yml) for GitHub Actions inputs.
 
-## Install
+## Anatomy of a journey
 
-| How | Command |
-| --- | --- |
-| Go | `go install github.com/dipjyotimetia/typhon/cmd/typhon@latest` |
-| Release archive | Download from [Releases](https://github.com/dipjyotimetia/typhon/releases) (signed checksums, SBOMs) |
-| Container | `docker run --rm ghcr.io/dipjyotimetia/typhon --help` |
-| GitHub Actions | `uses: dipjyotimetia/typhon@v0.1.0` with `scenario: load/checkout.yaml` ([action.yml](action.yml)) |
-| From source | `go build -o typhon ./cmd/typhon` with the Go version in [go.mod](go.mod) |
-
-Releases and images are published from version tags. Until the first tag
-exists, use `go install` or build from source.
-
-## A first scenario
+The [shop scenario](examples/scenarios/rest-journey.yaml) starts ten journeys
+per second. Each shopper logs in, looks up a product, pauses, adds it to a
+cart and checks out. Here are the first two steps from the file.
 
 ```yaml
-name: checkout
-hardEnd: 60s
-allowHosts: [api.example.test]
+name: rest-journey
+hardEnd: 1m
+allowHosts: ["127.0.0.1"]
+dataSources:
+  - {location: "range:1-100000", format: generator, selection: sequential}
 scenarios:
-  - name: browse
-    workload: constant:50/s          # 50 new journeys a second, whatever the latency
+  - name: shop
+    workload: constant:10/s
+    vars: [cart]
     steps:
       - name: login
         op: http
         kind: post
-        url: https://api.example.test/login
-        json: {user: demo}
+        url: http://127.0.0.1:8080/api/login
+        json: {user: "u{{n}}"}
         captures:
           - {type: json_pointer, rule: /token, as: token}
-      - name: list
+      - name: product
         op: http
         kind: get
-        url: https://api.example.test/items
+        url: http://127.0.0.1:8080/api/products/{{n}}
         headers: {Authorization: "Bearer {{token}}"}
-        timeout: 2s
-thresholds:
-  - {step: browse/list, p99: "<250ms", window: "10s.."}
-  - {step: browse/list, error_rate: "<1%", abortOnFail: true}
 ```
+
+The generator supplies `{{n}}` for the username and product ID. The login
+step captures `/token` from the JSON response and passes it to the product
+request as a bearer token. The full journey checks three objectives.
+
+```yaml
+thresholds:
+  - {step: shop/login, p99: "<500ms"}
+  - {step: shop/product, p95: "<300ms"}
+  - {step: shop/checkout, error_rate: "<5%"}
+```
+
+- **Choose a load model.** Open-loop tests schedule arrivals independently
+  of response time and measure latency from the intended send time. Use
+  closed-loop users to model a fixed population. [Load models](docs/guide.md#load-models)
+- **Set boundaries.** Use `allowHosts` to limit destinations, `hardEnd` to
+  bound the run and references like `{{secret.API_TOKEN}}` for credentials.
+- **Reuse existing tests.** `typhon import <format> <file>` writes YAML to
+  stdout. Import HAR, Postman or OpenAPI, or try the experimental JMeter,
+  k6 and Vegeta importers. [Migration guide](docs/guide.md#coming-from-other-tools)
+
+## CI verdicts
+
+| Exit | Verdict | What to check |
+| ---: | --- | --- |
+| `0` | **Pass** | The run was valid and met its objectives. |
+| `1` | **Fail** | Inspect failed thresholds, enforced SLOs and failed journeys outside SLO coverage. |
+| `2` | **Invalid** | Check missed arrivals, scheduler lag, executor queue time, generator resources and lost workers. |
+| `3` | **Tool error** | Check configuration, diagnostics and setup or teardown hooks. |
+
+Use [validity gates](docs/guide.md#verdicts-and-exit-codes) to decide when
+to trust the measurements. For service objectives, track availability and
+latency SLOs by step or journey. The report shows error budget consumption
+and burn rate. Enforced SLOs affect the exit code.
+
+The quickstart writes JUnit XML for CI and a bundle in `evidence/` with
+`summary.json`, histograms, counters, the compiled plan and a SHA-256
+manifest. Regenerate the offline report without sending another request.
 
 ```bash
-typhon validate checkout.yaml
-typhon run checkout.yaml --html report.html
+./typhon report evidence --html replay.html
 ```
 
-More in [examples/scenarios](examples/scenarios/README.md): ramps, spikes,
-soak with users, CSV data, gRPC, WebSocket, uploads and Kafka.
+## Distributed runs
 
-Only hosts in `allowHosts` (or `--allow`) are reachable, every run stops at
-`hardEnd`, and secrets are referenced (`{{secret.API_TOKEN}}`), never stored
-in the plan or the evidence ([ADR-019](docs/adr/ADR-019.md)). The [user guide](docs/guide.md) covers load
-models, journeys, data, checks, every protocol and every command.
+Run this command from the repository root with the shop still running.
+For multiple machines, use a target reachable from every worker. A loopback
+address points to each worker's own machine.
 
-## Run it distributed
+```bash
+./typhon local examples/scenarios/rest-journey.yaml --processes 4
+```
 
-Pick the smallest setup that gives you the load you need; the verdict and
-the evidence are the same in each.
+The controller splits the plan across workers and merges their histograms
+before calculating fleet percentiles. A worker lost mid-run makes the run
+invalid. Use the same Typhon version across the fleet.
 
-| Setup | Command |
+| Environment | How to run |
 | --- | --- |
-| One process | `typhon run checkout.yaml` |
-| Several processes on one machine | `typhon local checkout.yaml --processes 4` |
-| A few machines, no Kubernetes | `typhon local checkout.yaml --processes 4 --remote 2 --listen 0.0.0.0:9090`, then the printed `typhon worker ...` line on each machine |
-| Long-lived controller and workers | `typhon controller ...` and `typhon worker ...` ([guide](docs/guide.md#controller-and-workers)) |
-| Kubernetes | `typhon provision checkout.yaml --image IMAGE --workers 8` renders the controller and worker Jobs for `kubectl apply` ([guide](docs/guide.md#controller-and-workers)) |
-| Kubernetes from CI, fail closed | `typhon provision checkout.yaml --strict --image IMAGE@sha256:... --evidence-size 1Gi`, then `typhon collect` reads the committed verdict back from the run's own volume ([strict executions](docs/strict-execution.md)) |
-
-The controller shards the plan, keeps workers on fenced leases, merges their
-histograms into one fleet verdict, and serves a live dashboard, a status API
-and Prometheus metrics. A worker that dies mid-run makes the verdict invalid
-instead of quietly under-loading the target. See
-[Distributed runs](docs/guide.md#distributed-runs).
+| Multiple hosts | Add `--remote`, `--listen` and `--advertise` to [local](docs/guide.md#distributed-runs), then run the printed worker command on each host. |
+| Persistent fleet | Start a [controller and workers](docs/guide.md#controller-and-workers). |
+| Kubernetes | Render Jobs with `typhon provision checkout.yaml --image IMAGE --workers 8` using your own scenario and image. |
+| Kubernetes CI | Use the experimental [strict execution profile](docs/strict-execution.md) with a pinned image and collect the verdict from the run volume. |
 
 ## Reports and Grafana
 
-Every run prints a grouped summary and writes `summary.json`; `--html` adds
-a single offline report with the verdict and its reasons, throughput and
-latency over time, the full latency distribution, where each request's time
-went (blocked, dns, connect, tls, sending, waiting, receiving), every
-scenario and step, errors, SLOs with their error budget and burn rate, and
-proof that the generator kept up.
+<details>
+<summary>Explore the HTML report — time series, latency, generator health and workers</summary>
 
-![HTML report: verdict with reasons, key figures with sparklines, objectives and validity](docs/images/report-overview.png)
-
-| | |
+| Over time | Latency distribution |
 | --- | --- |
 | ![Throughput, latency percentiles, errors by class and status, journeys and data over time](docs/images/report-over-time.png) | ![HdrHistogram percentile spectrum and latency histogram per step](docs/images/report-distribution.png) |
-| Over time, on one shared time axis | Latency distribution to p99.999 |
+| **Generator health** | **Worker balance** |
 | ![Correctness: latency from the intended send time, arrivals, scheduler lag and queue wait](docs/images/report-correctness.png) | ![Per-worker load balance, table and throughput over time](docs/images/report-workers.png) |
-| Correctness: no coordinated omission, and the generator kept up | Distributed runs: load balance per worker |
 
-Live and across runs, `--metrics-listen` serves Prometheus metrics that the
-dashboard in [deploy/grafana](deploy/grafana/README.md) reads, including
-request phases and, with tracing on, exemplars that link latency to traces.
 
-![Grafana dashboard: run overview](docs/images/grafana-overview.png)
+</details>
 
-More in [docs/reporting.md](docs/reporting.md) and
-[docs/observability.md](docs/observability.md). The
-[demo run walkthrough](docs/demo-walkthrough.md) reads every one of these
-reports, Grafana, Jaeger and the controller dashboard from one real
-30-minute run across all seven protocols: 421,390 requests at 234/s, a
-valid run, and every endpoint's count and percentiles matching the
-mock server's own record.
+Use `--metrics-listen` to expose Prometheus metrics for the
+[Grafana dashboard](deploy/grafana/README.md). The
+[demo walkthrough](docs/demo-walkthrough.md) follows a 30-minute run
+from the HTML report through Grafana, Jaeger and the controller dashboard.
 
-## Try the demo stack
+![Grafana dashboard showing live throughput and latency](docs/images/grafana-overview.png)
 
-[deploy/demo](deploy/demo/README.md) starts a multi-protocol system under
-test (an HTTP shop API, WebSocket, gRPC, Pub/Sub and Temporal mocks, and a
-real Kafka broker, with the Pub/Sub and Temporal sidecars built in), a ten-minute mixed-protocol load test against it,
-Prometheus, Grafana and Jaeger:
+### Try the demo stack
+
+Start the mock services, Kafka, a mixed-protocol test and the monitoring
+stack with [Docker Compose](deploy/demo/README.md).
 
 ```bash
 docker compose -f deploy/demo/docker-compose.yaml up -d --build
-# then open http://localhost:3000/d/typhon-run
 ```
 
-The mock server records every request it serves, and
-`typhon mock-server verify` checks the run's counts and percentiles
-against that record. CI runs the same check on every engine change.
-[docs/demo-walkthrough.md](docs/demo-walkthrough.md) goes through a
-30-minute run of this stack report by report.
+Open the [local Grafana dashboard](http://localhost:3000/d/typhon-run).
+When finished, run `docker compose -f deploy/demo/docker-compose.yaml down`.
 
 ## Extend it
 
@@ -212,39 +199,14 @@ against that record. CI runs the same check on every engine change.
 - **AI assistants:** `typhon mcp` (experimental) serves validate, compile
   and digest tools over MCP.
 
-## Not yet
+## Scope and stability
 
-Typhon is pre-1.0. [STABILITY.md](STABILITY.md) says what may still
-change. Known gaps, so you can decide before you invest:
+Typhon drives protocols directly. For browser interactions or JavaScript
+and Python step logic, you'll need another tool. Typhon supports YAML
+with CEL expressions, branching and loops, plus a Go plan builder.
 
-- **No scripting language.** Journeys are YAML with CEL expressions, `if`
-  branches and loops, or Go through `pkg/plan`. There is no JavaScript or
-  Python step logic.
-- **No browser testing.** Typhon drives protocols, not a browser.
-- **Experimental:** the JMeter, k6 and Vegeta importers, `typhon
-  capacity`, `typhon collect`, `typhon mcp` and the strict Kubernetes
-  profile (`provision --strict`). They are labelled in `typhon --help`.
-- **Hooks are shell commands** run by `typhon run` and `typhon local`
-  before and after the load; distributed controllers only warn about them.
-- **The arrival cap** is 100,000,000 arrivals per run without
-  `--allow-high-load`, so a mistyped rate cannot flood a service.
-
-## Repository layout
-
-```text
-cmd/            binaries: typhon, kafka-adapter, refserver
-pkg/            public Go APIs: adaptersdk, adapterkit, plan, sqladapter
-contracts/      v0 protobuf contracts and their generated Go (frozen on the wire)
-internal/       everything else: cli, compiler, engine, controller, adapters, ...
-conformance/    contract conformance suites
-examples/       example scenarios and reference sidecar adapters
-extensions/     sidecar adapters outside the core binary: pubsub, temporal, sql-adapter (own module)
-bench/          accuracy harness and black-box comparisons
-deploy/         demo stack, Grafana dashboard, Prometheus rules, Kubernetes extras
-docs/           guide, architecture, ADRs and specs
-```
-
-Details in [docs/architecture.md](docs/architecture.md#repository-layout).
+Typhon is pre-1.0. See [stability guarantees](STABILITY.md) for experimental
+commands, importer support, Go APIs and evidence compatibility.
 
 ## Documentation
 
@@ -282,7 +244,7 @@ make proto-lint   # buf lint, format and breaking checks
 make vuln         # govulncheck
 ```
 
-Typhon targets Go 1.27. The protobuf contracts are frozen on the wire
+Typhon targets the Go version in [go.mod](go.mod). The protobuf contracts are frozen on the wire
 at v0; read [contracts/README.md](contracts/README.md) before changing a
 `.proto` file, and [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull
 request.
