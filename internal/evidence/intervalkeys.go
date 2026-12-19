@@ -22,8 +22,22 @@ const (
 	VUsPeak      = "vus_peak"
 )
 
+// Generator health, sampled when each interval is cut: open file
+// descriptors, live heap bytes, and the longest GC stop-the-world pause in
+// the interval (nanoseconds, the upper bound of its histogram bucket).
+// Interval-only, and combined across intervals by their maximum.
+const (
+	GenOpenFiles  = "gen_open_files"
+	GenHeapBytes  = "gen_heap_bytes"
+	GenGCPauseMax = "gen_gc_pause_max_nano"
+)
+
 // IsPeakGauge reports whether an interval key is a high-water mark, which
 // combines across intervals by its maximum.
 func IsPeakGauge(key string) bool {
-	return key == InFlightPeak || key == VUsPeak
+	switch key {
+	case InFlightPeak, VUsPeak, GenOpenFiles, GenHeapBytes, GenGCPauseMax:
+		return true
+	}
+	return false
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 	"github.com/dipjyotimetia/typhon/internal/history"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 	"google.golang.org/protobuf/proto"
@@ -54,9 +55,21 @@ func (e *ExitError) ExitCode() int {
 
 // Execute runs the CLI with args (not including argv0) and returns the status code.
 func Execute(args []string) int {
+	tuneProcess()
 	ctx, stop := signalContext(context.Background())
 	defer stop()
 	return execute(ctx, args, os.Stdout, os.Stderr)
+}
+
+// tuneProcess raises the soft open-files limit to the hard limit and, in
+// a container with a memory limit and no GOMEMLIMIT, gives the Go runtime
+// a soft memory limit of 90% of it, so a run with thousands of
+// connections does not fail on "too many open files" at the default
+// 1,024, and the GC works harder near the limit instead of the process
+// being OOM-killed with no evidence. Both are best effort and silent.
+func tuneProcess() {
+	sysres.ApplyMemoryLimit()
+	_, _ = sysres.RaiseNoFile()
 }
 
 // execute runs the command tree with args and returns the status code. An

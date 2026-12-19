@@ -61,6 +61,11 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	r.sendEndUnix = sendEnd(nowUnix, r.hardEndUnix, r.wallStart.UnixNano())
 	r.drainNano = max(nowUnix-r.sendEndUnix, 0)
 	r.intervals = append(r.intervals, rec.SnapshotWith(r.lastSnap, endUnix, r.sampleGauges()))
+	// Journeys that ran the process out of open files must not cost the
+	// run its evidence: free the descriptors held back for it.
+	if r.releaseFiles != nil {
+		r.releaseFiles()
+	}
 	if err := bundle.Write(cfg.OutDir, r.bundleFiles(report, endUnix)); err != nil {
 		return Summary{ExitCode: 3, Report: report, Trace: traceCopy}, err
 	}

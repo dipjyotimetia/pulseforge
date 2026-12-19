@@ -104,6 +104,10 @@ type runner struct {
 	jobs     chan queuedArrival
 	// execs is the executor pool (startExecutors).
 	execs *executorPool
+	// gen samples the generator's own health into each interval.
+	gen *genSampler
+	// releaseFiles lets go of the descriptors held back for the bundle.
+	releaseFiles func()
 
 	timeline
 	tally
@@ -303,6 +307,9 @@ func (r *runner) setup() error {
 	// pool grows with use.
 	r.pool = interp.NewPool(min(r.concurrency(), initialExecutors), sessionSlots(cfg.Plan), 0)
 	r.live = newLiveWindow()
+	r.gen = newGenSampler()
+	r.releaseFiles = holdFiles(fdReserve)
+	r.onClose(r.releaseFiles)
 	r.scenNames = scenarioNames(cfg.Plan)
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
 	r.labels = newLabelBounds()
@@ -622,6 +629,7 @@ func (r *runner) sampleGauges() map[string]uint64 {
 	for i := range r.active {
 		g["active."+r.scenNames[i]] = uint64(max(r.active[i].Load(), 0))
 	}
+	r.gen.sample(g)
 	return g
 }
 

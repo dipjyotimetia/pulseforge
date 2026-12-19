@@ -188,7 +188,7 @@ type Summary struct {
 	Misses     int
 	// ExecutorsPeak is the most executors the pool ran at once.
 	ExecutorsPeak int
-	Failed     uint64
+	Failed        uint64
 	// Completed counts journeys that finished with every op OK.
 	Completed uint64
 	// Interrupted counts journeys the hard end cut off.
@@ -242,6 +242,9 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 		return Summary{ExitCode: 3}, err
 	}
 	if err := budget.check(cfg); err != nil {
+		return Summary{ExitCode: 3}, err
+	}
+	if err := preflightResources(cfg); err != nil {
 		return Summary{ExitCode: 3}, err
 	}
 	allow := allowSet(cfg.Plan, cfg.AllowHosts)
