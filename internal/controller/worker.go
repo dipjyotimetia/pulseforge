@@ -390,12 +390,15 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			return errors.New("controller: missing preparation duration")
 		}
 	} else {
+		// The window is fixed now so the arrival budget and the deadline
+		// are sized from it; the wait for the start happens after setup
+		// (AwaitStart below), so data loading and adapter start-up use the
+		// start lead rather than eat into the load window.
 		sess.waitClock(ctx, 3*interval)
-		window, err = sess.waitWindow(execCtx, start, false)
-		if err != nil {
-			return err
+		if err := execCtx.Err(); err != nil {
+			return context.Cause(execCtx)
 		}
-		sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
+		window = sess.startWindow(start)
 	}
 	dataID, dataCount := dataShard(binding)
 	rc := run.Config{
@@ -436,6 +439,15 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		tune(&rc)
 	}
 	var activated bool
+	if !strict {
+		rc.AwaitStart = func(ctx context.Context) (run.StartWindow, error) {
+			window, err := sess.waitWindow(ctx, start, false)
+			if err == nil {
+				sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
+			}
+			return window, err
+		}
+	}
 	if strict {
 		// The clock for setup is independent of the measured load window.
 		// An operator running without --auto gets the same upper bound.
@@ -586,15 +598,22 @@ func (s *workerSession) awaitStart(ctx context.Context) (*workerv0.StartScenario
 	}
 }
 
+// startWindow is start's window in the local clock, at the current
+// clock offset estimate.
+func (s *workerSession) startWindow(start *workerv0.StartScenario) run.StartWindow {
+	offset := s.clock.offset()
+	return run.StartWindow{
+		StartUnixNano:   toLocalClock(start.GetScheduledStartUnixNano(), offset),
+		HardEndUnixNano: toLocalClock(start.GetHardEndUnixNano(), offset),
+	}
+}
+
 func (s *workerSession) waitWindow(ctx context.Context, start *workerv0.StartScenario, prepared bool) (run.StartWindow, error) {
 	if err := ctx.Err(); err != nil {
 		return run.StartWindow{}, context.Cause(ctx)
 	}
 	offset := s.clock.offset()
-	window := run.StartWindow{
-		StartUnixNano:   toLocalClock(start.GetScheduledStartUnixNano(), offset),
-		HardEndUnixNano: toLocalClock(start.GetHardEndUnixNano(), offset),
-	}
+	window := s.startWindow(start)
 	if prepared && window.StartUnixNano <= time.Now().UnixNano() {
 		return run.StartWindow{}, errors.New("controller: strict Start arrived after the scheduled barrier")
 	}

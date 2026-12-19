@@ -206,8 +206,8 @@ func TestStartDelay(t *testing.T) {
 }
 
 func TestDefaultStartLead(t *testing.T) {
-	if New(Options{ExpectedWorkers: 1}).lead != 0 {
-		t.Fatal("single worker should start at once")
+	if New(Options{ExpectedWorkers: 1}).lead != singleStartLead {
+		t.Fatal("a single worker gets a short lead to set up in")
 	}
 	if New(Options{ExpectedWorkers: 3}).lead != defaultStartLead {
 		t.Fatal("multi worker lead")

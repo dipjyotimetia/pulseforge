@@ -69,3 +69,42 @@ func TestInterruptedRunIsInvalidWithEvidence(t *testing.T) {
 		t.Fatalf("evidence not written: %v", err)
 	}
 }
+
+// A fleet worker whose setup overran the start lead begins a little after
+// the shared start. Its timeline is the fleet's, and the hard end is
+// absolute, so every arrival its shard designs over the window is
+// scheduled (sent late, with the lag measured) or counted as missed:
+// none is dropped silently. Anchoring the timeline at "now" lost the
+// last 400 ms of arrivals without a trace.
+func TestSlowSetupWorkerAccountsForEveryArrival(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	plan := compileYAML(t, budgetPlan(t, srv.URL, "constant:100/s", "2s"))
+	late := 400 * time.Millisecond
+	sum, err := Execute(context.Background(), Config{
+		Plan:       plan,
+		OutDir:     filepath.Join(t.TempDir(), "o"),
+		AllowHosts: []string{"127.0.0.1"},
+		Executors:  16,
+		HardEnd:    2 * time.Second,
+		AwaitStart: func(context.Context) (StartWindow, error) {
+			// Setup is done; the shared start was late ago.
+			start := time.Now().Add(-late)
+			return StartWindow{StartUnixNano: start.UnixNano(), HardEndUnixNano: start.Add(2 * time.Second).UnixNano()}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := sum.Counters
+	if got := c["scheduled"]; got < 199 || got > 201 {
+		t.Fatalf("designed 200 arrivals, scheduled %d + past_end %d (missed %d)", c["scheduled"], c["past_end"], c["missed"])
+	}
+	if c["late_join_skipped_nano"] != 0 {
+		t.Fatalf("a worker %s late skipped arrivals: %d ns", late, c["late_join_skipped_nano"])
+	}
+	// The backlog went out late, and the lag says so.
+	if h := sum.Histograms["scheduler_lag_nano"]; h == nil || h.Max() < int64(late/2) {
+		t.Fatalf("backlog lag not measured: %v", h)
+	}
+}

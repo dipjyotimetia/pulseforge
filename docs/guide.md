@@ -1038,7 +1038,13 @@ outside `DIR`.
 
 Heartbeats also measure each worker's clock against the controller's, NTP
 style. Workers shift the scheduled start and hard end onto their own clock,
-so shards line up even when host clocks disagree. The offsets show in the
+so shards line up even when host clocks disagree. The controller schedules
+the start 2 s after Start (500 ms for a single worker), and each worker
+runs its setup (hooks, data loading, adapter start-up) in that lead and
+then waits for the shared start. A worker whose setup runs past the start
+sends the arrivals already due at once, with their lag from the intended
+time counted in scheduler lag; one more than a second late skips them and
+the verdict reports `late_worker_start_seconds`. The offsets show in the
 dashboard, `/api/status`, `/metrics` and `merged/fleet.json`; pass
 `--max-clock-skew 20ms` to make the verdict invalid when a worker's offset
 is unmeasured or uncertain by more than that.

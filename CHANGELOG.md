@@ -274,3 +274,13 @@ Behaviour changes that can change a verdict or a script that reads one:
   per worker. The text summary now shows it.
 - A closed-loop user no longer starts one more iteration after the
   schedule's end when the end's timer fires late.
+- A fleet worker loaded its data and started its adapters after the
+  shared start, and its timeline then began late while the hard end
+  stayed fixed: the arrivals it had no time for were never sent or
+  counted (2,302 of 2,400 with "0 missed"). Workers now set up during the
+  start lead (a single worker gets 500 ms), and a worker that still starts
+  a little late sends the arrivals already due with their lag measured.
+  Fleet workers no longer stop their own share on `abortOnFail`; the
+  fleet's verdict judges those thresholds, as it did for strict runs.
+- A journey cut off at the end after a tolerated (`onError: continue`)
+  failure counted as failed, which could fail a passing run.

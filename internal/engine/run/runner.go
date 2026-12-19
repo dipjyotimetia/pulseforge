@@ -544,13 +544,22 @@ func (r *runner) startTimeline() {
 	r.gen.baseline()
 	now := r.clock.Mono()
 	r.start = now
-	// A worker that joins a distributed run late (a failover replacement)
-	// picks the profile up where the fleet is: its timeline starts at the
-	// run's scheduled start, and the arrivals already due are skipped, not
-	// fired in a burst or replayed from the beginning.
+	// A fleet worker's timeline starts at the run's scheduled start, where
+	// the other workers' does, whenever it begins: the hard end is
+	// absolute, so a timeline anchored later would plan arrivals past it
+	// that are never offered or counted. A worker a little late (setup
+	// overran the start lead) sends the arrivals already due at once, each
+	// with its lag from its intended time measured. One that joins more
+	// than lateJoin late (a failover replacement) picks the profile up
+	// where the fleet is: the arrivals already due are skipped, not fired
+	// in a burst, and the skipped span is counted
+	// (late_join_skipped_nano), which the controller reports.
 	if r.cfg.StartUnixNano > 0 {
-		if late := time.Since(time.Unix(0, r.cfg.StartUnixNano)); late > lateJoin {
+		late := time.Since(time.Unix(0, r.cfg.StartUnixNano))
+		if late > 0 {
 			r.start = now - int64(late)
+		}
+		if late > lateJoin {
 			r.skipBefore = now
 			r.rec.Add("late_join_skipped_nano", uint64(late))
 		}

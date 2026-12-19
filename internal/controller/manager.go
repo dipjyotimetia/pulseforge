@@ -52,6 +52,10 @@ const (
 	// its common start instant, so every worker begins its arrival process
 	// together instead of whenever its StartScenario frame happens to arrive.
 	defaultStartLead = 2 * time.Second
+	// singleStartLead is a one-worker run's default lead: the worker loads
+	// its data and starts its adapters in it, so that setup does not
+	// make it start late against the run's absolute hard end.
+	singleStartLead = 500 * time.Millisecond
 	// maxStartWait bounds how long a worker sleeps for a scheduled start, so a
 	// skewed controller clock cannot park a worker indefinitely.
 	maxStartWait = time.Minute
@@ -162,8 +166,9 @@ type Options struct {
 	// Gates replaces the default validity gates of the fleet verdict
 	// (controller/local --gate). Nil uses verdict.DefaultGates.
 	Gates map[string]verdict.Gate
-	// StartLead delays the scheduled start sent with StartScenario. Zero uses
-	// 2s when more than one worker is expected and no delay otherwise. A
+	// StartLead delays the scheduled start sent with StartScenario; workers
+	// set up (data, adapters) during it. Zero uses 2s when more than one
+	// worker is expected and 500ms otherwise. A
 	// negative value disables the delay outside strict mode. Strict runs
 	// always keep at least the default lead for the prepared barrier.
 	StartLead time.Duration
@@ -510,6 +515,8 @@ func New(opts Options) *Manager {
 		lead = 0
 	case lead == 0 && opts.ExpectedWorkers > 1:
 		lead = defaultStartLead
+	case lead == 0:
+		lead = singleStartLead
 	}
 	if opts.ExecutionID != "" {
 		// The prepared fleet needs a future barrier even with one slot.

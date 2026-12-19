@@ -97,6 +97,10 @@ func TestLifecycleEventsAreLogged(t *testing.T) {
 	}()
 	token := IssueToken(testSecret, RoleWorker, "w1")
 	exec := func(ctx context.Context, cfg run.Config) (run.Summary, error) {
+		// As run.Execute does, wait for the start after setup.
+		if _, err := cfg.AwaitStart(ctx); err != nil {
+			return run.Summary{}, err
+		}
 		// Long enough for a few heartbeats and the first clock sample.
 		time.Sleep(2500 * time.Millisecond)
 		return run.Summary{BundleDir: bundleDir(t)}, nil
