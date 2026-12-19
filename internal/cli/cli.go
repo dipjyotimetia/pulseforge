@@ -273,7 +273,7 @@ type runFlags struct {
 func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.histDir, "history", "", "append this run's summary to DIR/history.jsonl")
 	cmd.Flags().BoolVar(&f.quiet, "quiet", false, "print only the JSON verdict, not the readable summary")
-	cmd.Flags().DurationVar(&f.duration, "duration", 0, "override the plan's hardEnd")
+	cmd.Flags().DurationVar(&f.duration, "duration", 0, "override the plan's hardEnd (a staged profile longer than this is cut, with a warning)")
 	cmd.Flags().DurationVar(&f.graceful, "graceful-stop", 0, "how long journeys in flight at the end may finish before they are cancelled (default: the plan's gracefulStop, else 30s; 0s cancels at once)")
 	cmd.Flags().StringVar(&f.outDir, "out", "evidence", "evidence directory (must be empty or new, unless --force)")
 	cmd.Flags().BoolVar(&f.force, "force", false, "replace an earlier run's evidence in --out")

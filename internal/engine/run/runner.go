@@ -251,6 +251,12 @@ func (r *runner) setup() error {
 		// designed load was never scheduled, so the bundle shows it.
 		r.rec.Add("arrivals.truncated", r.budget.truncated)
 	}
+	if r.budget.beyondEnd > 0 {
+		// A stages: profile longer than the run: the arrivals designed
+		// after the end are never scheduled. Each shard records its own
+		// share, so a fleet's merged counter is the whole cut.
+		r.rec.Add("arrivals.beyond_end", r.budget.beyondEnd)
+	}
 	r.clock = port.NewSystem()
 	if r.obs, err = newObserver(cfg, r.clock); err != nil {
 		return err

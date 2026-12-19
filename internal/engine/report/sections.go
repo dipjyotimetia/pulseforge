@@ -579,6 +579,7 @@ func arrivalRows(c map[string]uint64) []barRow {
 	add("dropped", "Arrivals dropped (queue full)", true)
 	add("in_flight_ceiling_hit", "Refused at the in-flight ceiling", true)
 	add("arrivals.truncated", "Never scheduled (arrival cap)", true)
+	add("arrivals.beyond_end", "Designed after the run's end (profile cut short)", true)
 	add("paused", "Skipped while paused", false)
 	if v := c["vu_iterations"]; v > 0 {
 		out = append(out, barRow{Name: "Closed-loop iterations", Count: fmtCount(v), Plain: true})

@@ -109,6 +109,19 @@ printed at the start.`,
 			}
 			applyDuration(plan, duration)
 			logIDs(cmd, controller.PlanRunID(plan), "")
+			// Workers do not print these (each sees only its shard), so
+			// the coordinator does, once.
+			source := run.PlanRunLengthSource(plan)
+			if duration > 0 {
+				source = "--duration"
+			}
+			cuts, err := run.ProfileWarnings(plan, run.PlanRunLength(plan, time.Now()), nil, source)
+			if err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
+			for _, w := range cuts {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
+			}
 			secret, err := randomSecret()
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -395,7 +408,7 @@ printed at the start.`,
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals (or --max-arrivals above it)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
-	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
+	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (a staged profile longer than this is cut, with a warning)")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")

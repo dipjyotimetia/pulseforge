@@ -301,6 +301,14 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		}
 		gen = append(gen, append(line, miss, drop))
 	}
+	// Designed load the run never scheduled: an explicit arrival cap, or a
+	// stages: profile that lasts longer than the run.
+	if v := c["arrivals.truncated"]; v > 0 {
+		gen = append(gen, []string{"not sent", p.red(fmtCount(v) + " cut by the arrival cap")})
+	}
+	if v := c["arrivals.beyond_end"]; v > 0 {
+		gen = append(gen, []string{"profile cut", p.red(fmtCount(v) + " designed after the run's end, never sent")})
+	}
 	if v := c["vu_iterations"]; v > 0 {
 		gen = append(gen, []string{"iterations", fmtCount(v) + " closed-loop"})
 	}

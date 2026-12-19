@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 )
 
 func TestStagesHoldAndRamp(t *testing.T) {
@@ -147,6 +149,73 @@ func TestVUsRampAndStages(t *testing.T) {
 		}
 		if ValidateWorkload(bad) == nil {
 			t.Errorf("%q validated", bad)
+		}
+	}
+}
+
+func TestProfileSpan(t *testing.T) {
+	for _, tc := range []struct {
+		workload string
+		span     time.Duration
+		ok       bool
+	}{
+		{"stages:0/s,2m:200/s,10m:200/s,1m:0/s", 13 * time.Minute, true},
+		{"stages:0/s,2m:200/s,weight=0.5", 2 * time.Minute, true},
+		{"stages:0/s,30s:10/s,gracefulStop=5s", 30 * time.Second, true},
+		{"vus:5,rampUp=30s", 30 * time.Second, true},
+		{"vustages:0,1m:8,30s:0", 90 * time.Second, true},
+		{"vus:5", 0, false},
+		{"constant:5/s", 0, false},
+		{"ramp:1-10/s", 0, false},
+		{"poisson:3/s", 0, false},
+	} {
+		span, ok, err := ProfileSpan(tc.workload)
+		if err != nil || ok != tc.ok || span != tc.span {
+			t.Errorf("ProfileSpan(%q) = %s %v %v, want %s %v", tc.workload, span, ok, err, tc.span, tc.ok)
+		}
+	}
+	if _, _, err := ProfileSpan("stages:bad"); err == nil {
+		t.Error("a bad workload must be an error")
+	}
+}
+
+func TestArrivalsBeyondCountsTheCut(t *testing.T) {
+	// 100/s for 200s is 20000 arrivals. A 1s window keeps indexes 0..100
+	// (the one at exactly 1s is offered and counted past_end), so 19899
+	// are never scheduled.
+	const w = "stages:100/s,200s:100/s"
+	got, err := ArrivalsBeyond(w, time.Second, 0, 1)
+	if err != nil || got != 19899 {
+		t.Fatalf("beyond = %d %v, want 19899", got, err)
+	}
+	if n, _ := ArrivalsBeyond(w, 200*time.Second, 0, 1); n != 0 {
+		t.Fatalf("a window as long as the profile cut %d", n)
+	}
+	if n, _ := ArrivalsBeyond(w, time.Hour, 0, 1); n != 0 {
+		t.Fatalf("a longer window cut %d", n)
+	}
+	// The budget and the cut account for every designed arrival once.
+	total, _, err := ExpectedArrivals(&planv0.Plan{Scenarios: []*planv0.Scenario{{WorkloadModel: w}}}, time.Second, nil)
+	if err != nil || total+got != 20000 {
+		t.Fatalf("expected %d + beyond %d != 20000 (%v)", total, got, err)
+	}
+	if n, _ := ArrivalsBeyond(w+",weight=0.5", time.Second, 0, 1); n != 9949 {
+		t.Fatalf("weighted beyond = %d, want 9949", n)
+	}
+	var sum uint64
+	for id := range uint32(3) {
+		n, err := ArrivalsBeyond(w, time.Second, id, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum += n
+	}
+	if sum != got {
+		t.Fatalf("shards sum to %d, want %d", sum, got)
+	}
+	for _, other := range []string{"constant:100/s", "vus:4,rampUp=1h", "ramp:1-100/s"} {
+		if n, err := ArrivalsBeyond(other, time.Second, 0, 1); n != 0 || err != nil {
+			t.Fatalf("%s: beyond %d %v", other, n, err)
 		}
 	}
 }

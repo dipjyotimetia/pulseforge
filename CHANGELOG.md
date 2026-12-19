@@ -25,6 +25,10 @@ First public release candidate.
   `capabilities:` entry.
 - `make adapters` builds the Pub/Sub and Temporal sidecars; the demo image
   (`docker build --target demo`) carries them.
+- A warning when a scenario's `stages:` or user ramp last longer than the
+  run, and the `arrivals.beyond_end` counter for the designed arrivals the
+  run's end cuts, in the evidence, the summary, the HTML report and as a
+  `--gate` signal.
 - A GitHub Action (`action.yml`), runnable examples under
   [examples/scenarios](examples/scenarios), SECURITY.md, STABILITY.md and a
   code of conduct.

@@ -492,6 +492,14 @@ scenarios:
     steps: [...]
 ```
 
+A run lasts `hardEnd` (30s when the plan sets none, or `--duration`), not
+the length of its stages, so give this plan `hardEnd: 13m` or more. When a
+scenario's stages or user ramp last longer than the run, `run` and `local`
+print a warning that names the scenario, and the arrivals designed after the
+end are counted as `arrivals.beyond_end` in the evidence and the summary. A
+short smoke run of a long profile still passes; to fail it in CI instead,
+add `--gate arrivals.beyond_end=lte:0`.
+
 Closed-loop users with a ramp: a fixed count started over a ramp-up, or a
 user target that follows stages. Users above a falling target finish their
 current iteration and stop.
@@ -732,7 +740,7 @@ counts failed requests, including ones a step allowed with
 | --- | --- |
 | `--duration 2m` | Override the plan's `hardEnd`. |
 | `--gate ci` | Loosen the timing gates for shared CI runners: p99 scheduler lag 10 ms, missed arrivals 1%. |
-| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`); the others keep their defaults. |
+| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`), or add one on a counter such as `arrivals.truncated` or `arrivals.beyond_end`; the others keep their defaults. |
 | `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `typhon history list DIR` prints them. |
 | `--out DIR` | Evidence directory. A directory that is not empty is refused unless `--force`, so earlier evidence is never mixed in. |
 | `--http-debug[=N]` | Print the first N (default 10) HTTP exchanges to stderr, with secrets, credential headers, query parameters and JSON or form fields redacted and bodies cut at 2 KiB. |
