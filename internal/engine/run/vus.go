@@ -112,7 +112,7 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 	defer setActive(false)
 	// Users stop starting iterations when the schedule ends; an iteration
 	// in flight then has the graceful stop to finish.
-	for iter := uint64(0); schedCtx.Err() == nil; {
+	for iter := uint64(0); !r.scheduleEnded(); {
 		if cfg.Pause != nil && cfg.Pause() {
 			// A paused user runs no iterations: count the time, so a
 			// closed-loop run shows (and the controller can judge) the
@@ -162,4 +162,12 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 			return
 		}
 	}
+}
+
+// scheduleEnded reports whether the schedule is over: its context is done,
+// or the monotonic clock has reached the schedule's end. The context is
+// cancelled by a timer that can fire a little late, so a user finishing an
+// iteration in that gap would otherwise start one more after the end.
+func (r *runner) scheduleEnded() bool {
+	return r.schedCtx.Err() != nil || (r.endMono > 0 && r.clock.Mono() >= r.endMono)
 }

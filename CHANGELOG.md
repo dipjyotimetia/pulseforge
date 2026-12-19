@@ -49,3 +49,8 @@ First public release candidate.
 - `TYPHON_PUBSUB_*`, `PUBSUB_EMULATOR_HOST` and `TYPHON_TEMPORAL_*`: use
   the sidecars' adapter options.
 - `hooks.sessionInit` (per-journey setup belongs in steps).
+
+### Fixed
+
+- A closed-loop user no longer starts one more iteration after the
+  schedule's end when the end's timer fires late.
