@@ -614,41 +614,19 @@ func LoadSummary(dir string) (verdict.Report, error) {
 	if err := json.Unmarshal(o, &rep.Objectives); err != nil {
 		return rep, err
 	}
-	for i := range rep.Validity {
-		if !rep.Validity[i].GetPassed() {
-			rep.Invalid = true
-		}
-	}
-	for i := range rep.Objectives {
-		if !rep.Objectives[i].GetPassed() {
-			rep.ObjectiveFail = true
-		}
-	}
-	switch {
-	case rep.Invalid:
-		rep.ExitCode = 2
-	case rep.ObjectiveFail:
-		rep.ExitCode = 1
-	default:
-		rep.ExitCode = 0
-	}
 	// The run's own exit code also covers what the records do not show:
 	// failed journeys (1) and tool errors (3). Bundles written before it
 	// was recorded fall back to the records.
+	var recorded *int
 	if raw, err := os.ReadFile(dir + "/run.json"); err == nil {
 		var info struct {
 			ExitCode *int `json:"exit_code"`
 		}
-		if json.Unmarshal(raw, &info) == nil && info.ExitCode != nil && *info.ExitCode > rep.ExitCode {
-			rep.ExitCode = *info.ExitCode
-			if rep.ExitCode == 1 {
-				// Exit 1 with every objective record passed: failed
-				// journeys failed the run, not an objective.
-				rep.JourneyFail = true
-			}
+		if json.Unmarshal(raw, &info) == nil {
+			recorded = info.ExitCode
 		}
 	}
-	return rep, nil
+	return verdict.FromRecords(rep.Validity, rep.Objectives, recorded), nil
 }
 
 // movedKinds are the kinds of the Pub/Sub and Temporal adapters, which

@@ -650,34 +650,8 @@ func LoadVerdict(dir string) (verdict.Report, error) {
 	if err := readMetadata(dir, &in); err != nil {
 		return verdict.Report{}, err
 	}
-	rep := verdict.Report{ExitCode: in.ExitCode, Validity: in.Validity, Objectives: in.Objectives, Invalid: in.ExitCode == 2}
-	for i := range rep.Validity {
-		rep.Invalid = rep.Invalid || !rep.Validity[i].Passed
-	}
-	for i := range rep.Objectives {
-		rep.ObjectiveFail = rep.ObjectiveFail || !rep.Objectives[i].Passed
-	}
-	if in.ExitCode == 1 && !rep.ObjectiveFail {
-		// Exit 1 with no failed objective record: failed journeys (or an
-		// abortOnFail threshold, which records no failed objective).
-		if hasThresholdAbort(in.Validity) {
-			rep.ObjectiveFail = true
-		} else {
-			rep.JourneyFail = true
-		}
-	}
-	return rep, nil
-}
-
-// hasThresholdAbort reports whether an abortOnFail threshold stopped the
-// run (its "threshold_abort" validity record).
-func hasThresholdAbort(val []evidencev0.ValidityRecord) bool {
-	for i := range val {
-		if val[i].GetSignal() == "threshold_abort" {
-			return true
-		}
-	}
-	return false
+	exit := in.ExitCode
+	return verdict.FromRecords(in.Validity, in.Objectives, &exit), nil
 }
 
 func readMetadata(dir string, in *Input) error {
@@ -825,17 +799,7 @@ func exitFromRecords(val []evidencev0.ValidityRecord, obj []evidencev0.Objective
 	if !have {
 		return 2
 	}
-	for i := range val {
-		if !val[i].GetPassed() {
-			return 2
-		}
-	}
-	for i := range obj {
-		if !obj[i].GetPassed() {
-			return 1
-		}
-	}
-	return 0
+	return verdict.FromRecords(val, obj, nil).ExitCode
 }
 
 type previous struct {

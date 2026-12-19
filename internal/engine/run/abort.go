@@ -86,7 +86,7 @@ func judgeAbort(report verdict.Report, reason string) verdict.Report {
 	invalid := false
 	for i := range report.Validity {
 		v := &report.Validity[i]
-		if !v.Passed && v.Signal != "interrupted_journey_rate" && v.Signal != "missed_arrival_rate" {
+		if !v.Passed && !verdict.AbortExcused(v.Signal) {
 			invalid = true
 		}
 	}
@@ -120,5 +120,5 @@ func hasSamples(series string, counters map[string]uint64, hists map[string]*hdr
 // abortSignal records that a threshold stopped the run. It is informational
 // (passed), so it never makes the verdict invalid on its own.
 func abortSignal() evidencev0.ValidityRecord {
-	return evidencev0.ValidityRecord{Signal: "threshold_abort", Observed: 1, Limit: 1, Comparison: "lte", Passed: true}
+	return evidencev0.ValidityRecord{Signal: verdict.ThresholdAbortSignal, Observed: 1, Limit: 1, Comparison: "lte", Passed: true}
 }
