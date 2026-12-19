@@ -187,7 +187,9 @@ func (t *journeyTally) op(op *interp.OpSample, hung bool) {
 	if !op.OK && !op.Tolerated {
 		t.failed = true
 	}
-	if !op.OK && op.ErrorClass != interp.CutOffClass && op.Completed > 0 && (t.firstFail == 0 || op.Completed < t.firstFail) {
+	// A tolerated failure (onError: continue) does not fail the journey,
+	// so it must not make a later cut look like the target's failure.
+	if !op.OK && !op.Tolerated && op.ErrorClass != interp.CutOffClass && op.Completed > 0 && (t.firstFail == 0 || op.Completed < t.firstFail) {
 		t.firstFail = op.Completed
 	}
 	if hung {

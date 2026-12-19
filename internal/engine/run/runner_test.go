@@ -175,6 +175,7 @@ func TestClassifyJourney(t *testing.T) {
 		{"cut off", interp.Result{Ops: []interp.OpSample{ok, unfinished}}, nil, true, false, true, true},
 		{"failed before cut", interp.Result{Ops: []interp.OpSample{failedEarly}}, nil, true, false, false, true},
 		{"failed after cut", interp.Result{Ops: []interp.OpSample{failedLate}}, nil, true, false, true, true},
+		{"tolerated failure then cut", interp.Result{Ops: []interp.OpSample{tolerated, unfinished}}, nil, true, false, true, true},
 		{"ok despite cancel", interp.Result{Status: done, Ops: []interp.OpSample{ok}}, nil, true, true, false, false},
 	}
 	for _, tc := range tests {
