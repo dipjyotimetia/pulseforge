@@ -181,7 +181,7 @@ func TestSplitCountRoundsAndConserves(t *testing.T) {
 	if fmt.Sprint(shares) != "[3 4 3]" {
 		t.Fatalf("shares %v, want [3 4 3]", shares)
 	}
-	for v := uint64(0); v < 50; v++ {
+	for v := range uint64(50) {
 		for total := int64(1); total < 23; total++ {
 			var sum, last uint64
 			for cum := int64(0); cum <= total; cum++ {
