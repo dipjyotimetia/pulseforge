@@ -117,7 +117,7 @@ Used by `typhon controller` and the controller inside `typhon local`.
 | `upload.received` | info | A worker's evidence was stored | `worker_id`, `bytes`, `fence`, `sha256`, `store_ms` |
 | `upload.refused` | warn | An upload was rejected (stale fencing token, expired lease, malformed bundle, ...) | `worker_id`, `bytes`, `fence`, `reason`, `code` (RPC errors) |
 | `run.finished` | info (warn when uploads are missing) | Evidence merged and written | `partial`, `uploads`, `slots`, `missing`, `failovers`, `span_ms`, `merge_ms`, `merged_dir` |
-| `verdict` | info (warn when the exit code is not 0) | The fleet verdict | `exit_code`, `invalid`, `objective_fail`, `invalid_signals`, `failed_objectives` (comma-separated) |
+| `verdict` | info (warn when the exit code is not 0) | The fleet verdict | `exit_code`, `invalid`, `objective_fail`, `journey_fail`, `invalid_signals`, `failed_objectives` (comma-separated) |
 
 ### Worker (`component=worker`)
 

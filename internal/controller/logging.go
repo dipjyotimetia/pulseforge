@@ -143,6 +143,7 @@ func (m *Manager) logVerdict(rep verdict.Report) {
 		slog.Int("exit_code", rep.ExitCode),
 		slog.Bool("invalid", rep.Invalid),
 		slog.Bool("objective_fail", rep.ObjectiveFail),
+		slog.Bool("journey_fail", rep.JourneyFail),
 		slog.String("invalid_signals", strings.Join(invalid, ",")),
 		slog.String("failed_objectives", strings.Join(failed, ",")),
 	)
