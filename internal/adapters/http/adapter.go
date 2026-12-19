@@ -526,10 +526,10 @@ type transports struct {
 	active   atomic.Int32
 	adaptive bool
 	inflight atomic.Int64
-	tls    *tlsconf.Set
-	mk     func(host string) *http.Transport
-	mu     sync.Mutex
-	hosts  map[string][]*http.Transport
+	tls      *tlsconf.Set
+	mk       func(host string) *http.Transport
+	mu       sync.Mutex
+	hosts    map[string][]*http.Transport
 	// perUser gives each connection group its own transports.
 	perUser bool
 	users   sync.Map // group -> *userTransports

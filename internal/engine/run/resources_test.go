@@ -114,4 +114,3 @@ func TestGenSamplerBaselinesGCPauses(t *testing.T) {
 	}
 	t.Fatal("a GC pause from before the baseline was reported in the first sample")
 }
-

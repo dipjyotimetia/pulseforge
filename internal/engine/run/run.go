@@ -203,7 +203,10 @@ type Summary struct {
 	Interrupted uint64
 	// Counters is the run's counter table, as written to the bundle.
 	Counters map[string]uint64
-	// Histograms are the run-total latency series, as written to the bundle.
+	// Histograms are the run-total latency series, as written to the
+	// bundle, except the per-step phase series
+	// (phase_nano:<phase>:<scenario>.<step>): read those from the bundle
+	// (BundleDir), where every series is.
 	Histograms map[string]*hdr.Histogram
 	// Duration is the send window: the run's start to its hard end, or to
 	// its natural finish before it. Rates are computed over it.
