@@ -235,10 +235,25 @@ type genSampler struct {
 }
 
 func newGenSampler() *genSampler {
-	return &genSampler{samples: []metrics.Sample{
+	s := &genSampler{samples: []metrics.Sample{
 		{Name: "/memory/classes/heap/objects:bytes"},
 		{Name: "/sched/pauses/total/gc:seconds"},
 	}}
+	s.baseline()
+	return s
+}
+
+// baseline takes the GC pauses so far as already seen, so the first
+// interval's longest pause is one of its own, not one from setup or from
+// before the run.
+func (s *genSampler) baseline() {
+	if s == nil {
+		return
+	}
+	metrics.Read(s.samples)
+	if v := s.samples[1].Value; v.Kind() == metrics.KindFloat64Histogram {
+		s.pauses = append(s.pauses[:0], v.Float64Histogram().Counts...)
+	}
 }
 
 // sample adds the generator gauges to g.

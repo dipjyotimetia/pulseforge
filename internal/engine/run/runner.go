@@ -537,6 +537,8 @@ func (r *runner) startTelemetry() error {
 
 // startTimeline fixes the run's schedule on the monotonic clock.
 func (r *runner) startTimeline() {
+	// GC pauses during setup are not the load's.
+	r.gen.baseline()
 	now := r.clock.Mono()
 	r.start = now
 	// A worker that joins a distributed run late (a failover replacement)

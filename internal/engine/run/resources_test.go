@@ -98,3 +98,20 @@ func TestGenSamplerReadsHealth(t *testing.T) {
 		t.Fatalf("no %s after a GC: %v", iev.GenGCPauseMax, g)
 	}
 }
+
+// The first interval's longest GC pause is its own: pauses before the
+// sampler's baseline (setup, compile) are not counted.
+func TestGenSamplerBaselinesGCPauses(t *testing.T) {
+	for range 3 {
+		runtime.GC()
+		s := newGenSampler()
+		g := map[string]uint64{}
+		s.sample(g)
+		if _, ok := g[iev.GenGCPauseMax]; !ok {
+			return
+		}
+		// Another GC may have run in between; try again.
+	}
+	t.Fatal("a GC pause from before the baseline was reported in the first sample")
+}
+
