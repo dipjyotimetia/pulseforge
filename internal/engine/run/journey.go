@@ -19,13 +19,9 @@ import (
 // sequential or unique data source ran out.
 //
 // ctx is the run's context, or for a closed-loop user the run's context
-// carrying the user's connection group (opmeta.WithConnGroup); nil is the
-// run's.
+// carrying the user's connection group (opmeta.WithConnGroup).
 func (r *runner) runJourney(ctx context.Context, rec *record.Recorder, scenario uint32, index uint64, intended int64) (exhausted bool) {
 	cfg := r.cfg
-	if ctx == nil {
-		ctx = r.ctx
-	}
 	enter(&r.live.inFlight, &r.live.inFlightPeak)
 	defer r.live.inFlight.Add(-1)
 	if int(scenario) < len(r.active) {

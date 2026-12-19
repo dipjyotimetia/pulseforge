@@ -175,7 +175,7 @@ func (r *runner) execute(rec *record.Recorder, q queuedArrival) {
 		return
 	}
 	rec.Observe(queueWaitSeries, max(r.clock.Mono()-q.sent, 0))
-	r.runJourney(nil, rec, d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono)
+	r.runJourney(r.ctx, rec, d.Arrival.Scenario, d.Arrival.Index, d.Arrival.IntendedMono)
 }
 
 // schedule runs the open-loop arrival scheduler until the schedule ends.

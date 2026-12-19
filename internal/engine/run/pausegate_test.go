@@ -1,7 +1,6 @@
 package run
 
 import (
-	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,8 +13,7 @@ func TestPauseGateBroadcastsResume(t *testing.T) {
 	var paused atomic.Bool
 	paused.Store(true)
 	var polls atomic.Int64
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	g := newPauseGate(ctx, func() bool { polls.Add(1); return paused.Load() })
 	const users = 1000
 	var resumed atomic.Int64
