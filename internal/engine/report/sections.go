@@ -645,6 +645,9 @@ func generatorCharts(ev *Evidence, tl *timeline, cs *chartSet) []chartCard {
 			if r.GetSignal() == "p99_scheduler_lag" && r.GetLimit() > 0 {
 				refs = append(refs, refLine{Y: r.GetLimit() / 1e6, Label: "lag gate " + fmtMs(r.GetLimit())})
 			}
+			if r.GetSignal() == "p99_queue_wait" && r.GetLimit() > 0 && ev.Histograms[queueWait] != nil && (len(refs) == 0 || refs[0].Y != r.GetLimit()/1e6) {
+				refs = append(refs, refLine{Y: r.GetLimit() / 1e6, Label: "queue wait gate " + fmtMs(r.GetLimit())})
+			}
 		}
 		out = append(out, chartCard{ID: "lag", Title: "Scheduler lag and queue wait",
 			Desc: "How late arrivals left the scheduler, and how long they queued for an executor (p99 per interval).",

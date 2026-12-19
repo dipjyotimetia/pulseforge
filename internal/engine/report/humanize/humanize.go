@@ -230,7 +230,7 @@ func StatisticUnit(stat string) Unit {
 // SignalUnit is the unit of a validity signal's observed value and limit.
 func SignalUnit(sig string) Unit {
 	switch {
-	case sig == "p99_scheduler_lag":
+	case sig == "p99_scheduler_lag", sig == "p99_queue_wait":
 		return UnitNanos
 	case strings.HasSuffix(sig, "_rate"), strings.HasSuffix(sig, "_fraction"):
 		return UnitFraction
@@ -248,6 +248,7 @@ func SignalUnit(sig string) Unit {
 var signalLabels = map[string]string{
 	"missed_arrival_rate":                "Missed arrivals (share of scheduled)",
 	"p99_scheduler_lag":                  "Scheduler lag p99",
+	"p99_queue_wait":                     "Executor queue wait p99",
 	"in_flight_ceiling_hit":              "Arrivals refused at the in-flight ceiling",
 	"adapter_backpressure_time_fraction": "Adapter backpressure (share of worker time)",
 	"clock_skew_uncertainty_ms":          "Clock skew uncertainty",

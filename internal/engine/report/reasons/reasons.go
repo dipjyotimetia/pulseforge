@@ -93,8 +93,8 @@ func Compute(in Input) []Reason {
 		out = append(out, Reason{
 			Kind: KindValidity, Severity: Invalid, Subject: v.GetSignal(),
 			Observed: &obs, Limit: &lim, Comparison: v.GetComparison(),
-			Message: fmt.Sprintf("%s was %s, limit %s %s: the generator did not deliver the load it promised.",
-				humanize.SignalLabel(v.GetSignal()), humanize.FormatUnit(u, obs), humanize.CmpSymbol(v.GetComparison()), humanize.FormatUnit(u, lim)),
+			Message: fmt.Sprintf("%s was %s, limit %s %s: the generator did not deliver the load it promised.%s",
+				humanize.SignalLabel(v.GetSignal()), humanize.FormatUnit(u, obs), humanize.CmpSymbol(v.GetComparison()), humanize.FormatUnit(u, lim), SignalHint(v.GetSignal())),
 		})
 	}
 	for _, id := range in.MissingWorkers {
@@ -164,6 +164,25 @@ func Compute(in Input) []Reason {
 			Message: fmt.Sprintf("The run exited %d, but the evidence records no failed objective, validity signal or journey.", in.ExitCode)})
 	}
 	return out
+}
+
+// signalHints say what to change when a validity signal fails, for the
+// signals whose fix is not obvious from their name.
+var signalHints = map[string]string{
+	"p99_queue_wait": "Arrivals queued for a free executor, so the target saw less than the planned rate. " +
+		"Raise --executors, or set the scenario's inFlight to the concurrency the rate needs (rate x latency), and run again.",
+	"no_load_offered": "The plan intended load but no arrival or iteration was offered before the hard end. " +
+		"Check that setup (hooks, data loading) does not take the whole run, or lengthen hardEnd.",
+	"p99_scheduler_lag": "The scheduler's own thread ran late; give the generator more CPU or spread the load over more workers.",
+}
+
+// SignalHint is the fix for a failed validity signal, with a leading
+// space, or "" when there is none.
+func SignalHint(sig string) string {
+	if h, ok := signalHints[sig]; ok {
+		return " " + h
+	}
+	return ""
 }
 
 func severityFor(exit int) Severity {

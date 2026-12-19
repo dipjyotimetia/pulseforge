@@ -1,6 +1,10 @@
 package cli
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+)
 
 func TestGateFlagsMergeOverDefaults(t *testing.T) {
 	g, err := parseGates([]string{"p99_scheduler_lag=lte:5000000"})
@@ -19,7 +23,7 @@ func TestGateFlagsMergeOverDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := g["in_flight_ceiling_hit"]; ok || len(g) != 4 {
+	if _, ok := g["in_flight_ceiling_hit"]; ok || len(g) != len(verdict.DefaultGates())-1 {
 		t.Fatalf("off: %v", g)
 	}
 	for _, bad := range []string{"p99_schedulr_lag=lte:1", "p99_scheduler_lag=less:1", "p99_scheduler_lag"} {

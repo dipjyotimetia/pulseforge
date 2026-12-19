@@ -282,7 +282,7 @@ func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringSliceVar(&f.allows, "allow", nil, "extra allowlisted host (repeatable)")
 	cmd.Flags().Uint64Var(&f.maxN, "max-arrivals", 0, "cap arrivals per scenario (0 schedules what the profile needs)")
 	cmd.Flags().StringVar(&f.metricsAt, "metrics-listen", "", "serve live Prometheus metrics at http://ADDR/metrics during the run")
-	cmd.Flags().IntVar(&f.executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
+	cmd.Flags().IntVar(&f.executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings, 256 a scenario without one, at most 4096); too few makes arrivals queue and fails the p99_queue_wait gate")
 	cmd.Flags().BoolVar(&f.lab, "lab", false, "permit lab targets that are also allowlisted")
 	cmd.Flags().BoolVar(&f.high, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals")
 	cmd.Flags().StringSliceVar(&f.gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
@@ -303,7 +303,11 @@ scenario whose stages or user ramp last longer is cut there, with a
 warning, and the arrivals cut are counted as arrivals.beyond_end.
 
 Exit codes: 0 pass, 1 objective failure, 2 invalid run, 3 tool or
-configuration error. A failed setup hook stops the run with 3. Every
+configuration error. A run is invalid when the generator did not deliver
+the plan's load: missed arrivals, scheduler lag or executor queue wait
+(p99_queue_wait, 2 ms) over their gates, or no load offered at all. When
+arrivals queue for an executor, raise --executors or set the scenario's
+inFlight. --gate overrides one gate. A failed setup hook stops the run with 3. Every
 teardown hook runs even when one fails; a failed one turns a run that
 would exit 0 into 3, and a run that already failed keeps its code.`
 	if debug {

@@ -41,10 +41,18 @@ type Report struct {
 
 // DefaultGates are the TIMING.md starting limits. Misses are per arrival,
 // interruptions per started journey, and backpressure per worker runtime.
+//
+// p99_queue_wait bounds how long arrivals wait for a free executor after
+// the scheduler hands them over, with the same 2 ms budget as scheduler
+// lag: together they are the generator's own delay before a request can be
+// sent. An executor pool that cannot keep up queues arrivals instead of
+// dropping them, so the rate the target sees falls below the plan while no
+// arrival counts as missed; this gate makes such a run invalid (ADR-022).
 func DefaultGates() map[string]Gate {
 	return map[string]Gate{
 		"missed_arrival_rate":                {Comparison: "lte", Limit: 0.001},
 		"p99_scheduler_lag":                  {Comparison: "lte", Limit: 2_000_000},
+		"p99_queue_wait":                     {Comparison: "lte", Limit: QueueWaitLimit},
 		"in_flight_ceiling_hit":              {Comparison: "lte", Limit: 0},
 		"adapter_backpressure_time_fraction": {Comparison: "lte", Limit: 0.01},
 		"interrupted_journey_rate":           {Comparison: "lte", Limit: 0.05},
@@ -52,11 +60,13 @@ func DefaultGates() map[string]Gate {
 }
 
 // CIGates are DefaultGates loosened for shared CI runners and laptops,
-// where timer jitter of a few milliseconds is normal: scheduler lag p99 up
-// to 10 ms and up to 1% missed arrivals. The other gates are unchanged.
+// where timer jitter of a few milliseconds is normal: scheduler lag and
+// queue wait p99 up to 10 ms and up to 1% missed arrivals. The other gates
+// are unchanged.
 func CIGates() map[string]Gate {
 	g := DefaultGates()
 	g["p99_scheduler_lag"] = Gate{Comparison: "lte", Limit: 10_000_000}
+	g["p99_queue_wait"] = Gate{Comparison: "lte", Limit: 10_000_000}
 	g["missed_arrival_rate"] = Gate{Comparison: "lte", Limit: 0.01}
 	return g
 }
@@ -324,7 +334,7 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 // signal would read an absent counter as zero and always pass.
 func KnownSignal(sig string) bool {
 	switch sig {
-	case "missed_arrival_rate", "p99_scheduler_lag", "adapter_backpressure_time_fraction", "interrupted_journey_rate":
+	case "missed_arrival_rate", "p99_scheduler_lag", "p99_queue_wait", "adapter_backpressure_time_fraction", "interrupted_journey_rate":
 		return true
 	}
 	if slices.Contains(gateCounters, sig) {
@@ -351,6 +361,13 @@ var gateCounters = []string{
 }
 
 var failureClasses = []string{"adapter_fault", "cancelled", "closed", "empty", "no_connection", "error", "generator_fault", "http_status", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
+
+// QueueWaitLimit is the default p99_queue_wait gate, in nanoseconds.
+const QueueWaitLimit = 2_000_000
+
+// QueueWaitSeries is the histogram of how long arrivals waited in the
+// executor queue before an executor picked them up.
+const QueueWaitSeries = "queue_wait_nano"
 
 // MinLagSamples is the sample count from which the p99 scheduler lag is a
 // real 99th percentile. Below it the nearest-rank p99 is the largest sample,
@@ -393,6 +410,7 @@ func countAbove(h *hdr.Histogram, limit float64) int64 {
 //   - p99_scheduler_lag with fewer than MinLagSamples samples passes when
 //     at most one sample is over the limit. Two or more is systematic lag
 //     and fails, so short runs are still guarded.
+//   - p99_queue_wait follows the same rule over queue_wait_nano.
 //   - interrupted_journey_rate passes while no more than
 //     MinInterruptedJourneys journeys were interrupted.
 func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
@@ -400,8 +418,12 @@ func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
 		return false
 	}
 	switch sig {
-	case "p99_scheduler_lag":
-		h := in.Histograms["scheduler_lag_nano"]
+	case "p99_scheduler_lag", "p99_queue_wait":
+		series := "scheduler_lag_nano"
+		if sig == "p99_queue_wait" {
+			series = QueueWaitSeries
+		}
+		h := in.Histograms[series]
 		if h == nil || h.TotalCount() >= MinLagSamples {
 			return false
 		}
@@ -434,6 +456,12 @@ func gateObserved(sig string, in Input) float64 {
 		var h *hdr.Histogram
 		if in.Histograms != nil {
 			h = in.Histograms["scheduler_lag_nano"]
+		}
+		return SchedulerLagP99(h)
+	case "p99_queue_wait":
+		var h *hdr.Histogram
+		if in.Histograms != nil {
+			h = in.Histograms[QueueWaitSeries]
 		}
 		return SchedulerLagP99(h)
 	case "interrupted_journey_rate":

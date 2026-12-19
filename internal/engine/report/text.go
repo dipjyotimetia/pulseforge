@@ -332,7 +332,13 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		gen = append(gen, line)
 	}
 	if h := ev.Histograms[queueWait]; h != nil && h.TotalCount() > 0 {
-		gen = append(gen, []string{"queue wait", "p99 " + pctl(h, 99), "max " + fmtMs(float64(h.Max()))})
+		line := []string{"queue wait", "p99 " + pctl(h, 99), "max " + fmtMs(float64(h.Max()))}
+		for i := range ev.Report.Validity {
+			if r := &ev.Report.Validity[i]; r.GetSignal() == "p99_queue_wait" {
+				line = append(line, "gate "+fmtMs(r.GetLimit())+" "+p.check(r.GetPassed()))
+			}
+		}
+		gen = append(gen, line)
 	}
 	if len(gen) > 0 {
 		p.section("GENERATOR  " + p.dim("latency counts from each request's intended send time"))
