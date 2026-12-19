@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -69,6 +70,21 @@ func (b *builder) dataColumns(doc *yNode) []string {
 		return nil
 	}
 	base := filepath.Dir(b.rootFile)
+	var root *os.Root
+	var relBase string
+	if b.dataRoot != "" {
+		r, err := os.OpenRoot(b.dataRoot)
+		rel, rerr := filepath.Rel(b.dataRoot, base)
+		if err != nil || rerr != nil || !filepath.IsLocal(rel) && rel != "." {
+			b.diagf(n, "PF009", "dataSources", "data files cannot be read: the scenario is outside the plan's directory")
+			if r != nil {
+				r.Close()
+			}
+			return nil
+		}
+		defer r.Close()
+		root, relBase = r, rel
+	}
 	var cols []string
 	for _, item := range n.items {
 		if item == nil || item.kind != yMap {
@@ -79,7 +95,18 @@ func (b *builder) dataColumns(doc *yNode) []string {
 		if format == "allow" {
 			continue
 		}
-		cols = append(cols, data.ColumnNames(&planv0.DataSource{Location: loc, Format: format}, base)...)
+		ds := &planv0.DataSource{Location: loc, Format: format}
+		if root == nil {
+			cols = append(cols, data.ColumnNames(ds, base)...)
+			continue
+		}
+		if f := strings.TrimSpace(format); f == "csv" || f == "jsonl" {
+			if rel := filepath.Join(relBase, loc); filepath.IsAbs(loc) || !filepath.IsLocal(rel) {
+				b.diagf(item.get("location"), "PF009", "dataSources.location", "%q must be a relative path inside the plan's files", loc)
+				continue
+			}
+		}
+		cols = append(cols, data.ColumnNamesIn(ds, root, relBase)...)
 	}
 	return cols
 }

@@ -771,8 +771,25 @@ func parseRange(location string) (int64, int64, error) {
 // Digest is a SHA-256 over the plan's file-backed data sources, in plan
 // order, as they read from baseDir. Workers of one run compare it so a
 // fleet never merges results drawn from different inputs. A plan with no
-// file sources has a nil digest.
+// file sources has a nil digest. Every source must be a regular file.
 func Digest(plan *planv0.Plan, baseDir string) ([]byte, error) {
+	return digest(plan, func(loc string) (*os.File, error) {
+		if !filepath.IsAbs(loc) {
+			loc = filepath.Join(baseDir, loc)
+		}
+		return os.Open(loc)
+	})
+}
+
+// DigestIn is Digest for a plan whose data must lie inside root: each
+// location is read relative to base (a directory inside root, as a
+// path relative to it), and os.Root refuses one that is absolute or
+// leaves root, through ".." or a symlink.
+func DigestIn(plan *planv0.Plan, root *os.Root, base string) ([]byte, error) {
+	return digest(plan, func(loc string) (*os.File, error) { return openIn(root, base, loc) })
+}
+
+func digest(plan *planv0.Plan, open func(string) (*os.File, error)) ([]byte, error) {
 	h := sha256.New()
 	found := false
 	for i, ds := range plan.GetDataSources() {
@@ -781,11 +798,7 @@ func Digest(plan *planv0.Plan, baseDir string) ([]byte, error) {
 		default:
 			continue
 		}
-		path := ds.GetLocation()
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(baseDir, path)
-		}
-		f, err := os.Open(path)
+		f, err := openRegular(open, ds.GetLocation())
 		if err != nil {
 			return nil, fmt.Errorf("data: source %d: %w", i, err)
 		}
@@ -803,12 +816,55 @@ func Digest(plan *planv0.Plan, baseDir string) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
+// openIn opens loc relative to base inside root. An absolute loc is
+// refused rather than read from the host.
+func openIn(root *os.Root, base, loc string) (*os.File, error) {
+	if filepath.IsAbs(loc) {
+		return nil, fmt.Errorf("location %q is absolute; it must be a relative path inside the plan", loc)
+	}
+	return root.Open(filepath.Join(base, loc))
+}
+
+// openRegular opens loc with open and refuses anything but a regular
+// file: a device such as /dev/zero or a FIFO would never end.
+func openRegular(open func(string) (*os.File, error), loc string) (*os.File, error) {
+	f, err := open(loc)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", loc)
+	}
+	return f, nil
+}
+
 // ColumnNames returns the column names a data source fills slots with, in
 // slot order, without loading its rows: "n" for a generator, the CSV
 // header, or the JSONL keys in first-seen order. The compiler uses it to
-// let scenarios refer to data columns by name. A file that cannot be read
-// yields nil.
+// let scenarios refer to data columns by name. A file that cannot be read,
+// or is not a regular file, yields nil.
 func ColumnNames(ds *planv0.DataSource, baseDir string) []string {
+	return columnNames(ds, func(loc string) (*os.File, error) {
+		if !filepath.IsAbs(loc) {
+			loc = filepath.Join(baseDir, loc)
+		}
+		return os.Open(loc)
+	})
+}
+
+// ColumnNamesIn is ColumnNames for a source that must lie inside root,
+// its location relative to base (see DigestIn).
+func ColumnNamesIn(ds *planv0.DataSource, root *os.Root, base string) []string {
+	return columnNames(ds, func(loc string) (*os.File, error) { return openIn(root, base, loc) })
+}
+
+func columnNames(ds *planv0.DataSource, open func(string) (*os.File, error)) []string {
 	switch strings.TrimSpace(ds.GetFormat()) {
 	case "generator":
 		return []string{"n"}
@@ -816,17 +872,24 @@ func ColumnNames(ds *planv0.DataSource, baseDir string) []string {
 	default:
 		return nil
 	}
-	path := ds.GetLocation()
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
-	}
-	f, err := os.Open(path)
+	f, err := openRegular(open, ds.GetLocation())
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
 	if strings.TrimSpace(ds.GetFormat()) == "csv" {
-		return csvHeader(f)
+		// A header is one line. One that does not end within the first
+		// MiB is not read (nil, so names are unresolved) rather than read
+		// cut short or without bound (a file of no newlines).
+		lr := &io.LimitedReader{R: f, N: maxHeaderBytes}
+		h := csvHeader(lr)
+		if lr.N == 0 {
+			return nil
+		}
+		return h
 	}
 	return jsonlKeys(f)
 }
+
+// maxHeaderBytes bounds the read of a CSV header for column names.
+const maxHeaderBytes = 1 << 20

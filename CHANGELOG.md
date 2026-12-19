@@ -286,5 +286,8 @@ Behaviour changes that can change a verdict or a script that reads one:
   a little late sends the arrivals already due with their lag measured.
   Fleet workers no longer stop their own share on `abortOnFail`; the
   fleet's verdict judges those thresholds, as it did for strict runs.
+- The column names of a CSV data source are read from regular files only,
+  with the header read bounded at 1 MiB, so a device path or a file with
+  no newline cannot stall compilation.
 - A journey cut off at the end after a tolerated (`onError: continue`)
   failure counted as failed, which could fail a passing run.

@@ -324,7 +324,11 @@ func (h *Host) CreateRun(req *workerv0.CreateRunRequest) (*workerv0.CreateRunRes
 	}()
 	plan, dataDigest, err := h.opts.Compile(planDir, scenarios, execID != "")
 	if err != nil {
-		return nil, h.refuse("plan", connect.CodeInvalidArgument, "plan: "+err.Error())
+		// Name the submitter's files by their paths in the plan, not by
+		// where the controller staged them.
+		msg := strings.ReplaceAll(err.Error(), planDir+string(filepath.Separator), "")
+		msg = strings.ReplaceAll(msg, planDir, ".")
+		return nil, h.refuse("plan", connect.CodeInvalidArgument, "plan: "+msg)
 	}
 	secret, err := randomHex(32)
 	if err != nil {
@@ -577,16 +581,16 @@ func (h *Host) stagePlan(req *workerv0.CreateRunRequest) (string, []string, erro
 	}
 	suffix, err := randomHex(8)
 	if err != nil {
-		return "", nil, connect.NewError(connect.CodeInternal, err.Error())
+		return "", nil, h.stageFailed(err)
 	}
 	dir := filepath.Join(h.opts.StateDir, "plans", suffix)
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", nil, connect.NewError(connect.CodeInternal, err.Error())
+		return "", nil, h.stageFailed(err)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", nil, connect.NewError(connect.CodeInternal, err.Error())
+		return "", nil, h.stageFailed(err)
 	}
 	defer root.Close()
 	for _, f := range files {
@@ -594,12 +598,12 @@ func (h *Host) stagePlan(req *workerv0.CreateRunRequest) (string, []string, erro
 		if d := path.Dir(p); d != "." {
 			if err := root.MkdirAll(d, 0o700); err != nil {
 				_ = os.RemoveAll(dir)
-				return "", nil, connect.NewError(connect.CodeInternal, err.Error())
+				return "", nil, h.stageFailed(err)
 			}
 		}
 		if err := root.WriteFile(p, f.GetContent(), 0o600); err != nil {
 			_ = os.RemoveAll(dir)
-			return "", nil, connect.NewError(connect.CodeInternal, err.Error())
+			return "", nil, h.stageFailed(err)
 		}
 	}
 	out := make([]string, len(clean))
@@ -607,6 +611,13 @@ func (h *Host) stagePlan(req *workerv0.CreateRunRequest) (string, []string, erro
 		out[i] = filepath.Join(dir, filepath.FromSlash(p))
 	}
 	return dir, out, nil
+}
+
+// stageFailed logs why a submitted plan could not be written and answers
+// without the state directory's path, which is the controller's own.
+func (h *Host) stageFailed(err error) error {
+	logging.Event(h.log, slog.LevelError, "serve.stage_failed", "could not stage a submitted plan", slog.String("error", err.Error()))
+	return connect.NewError(connect.CodeInternal, "could not stage the plan on the controller; see its log")
 }
 
 // cleanPlanPath is p cleaned, when it is a relative slash path that stays

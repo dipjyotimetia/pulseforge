@@ -25,6 +25,9 @@ type builder struct {
 	env           *pfcel.Env
 	diags         []Diagnostic
 	rootFile      string
+	// dataRoot confines data files (Options.DataRoot); empty reads them
+	// from anywhere.
+	dataRoot string
 	// secrets maps a declared secret's name to its secret:// URI, for
 	// {{secret.NAME}} in templates.
 	secrets map[string]string
@@ -99,11 +102,12 @@ func (b *builder) diagf(n *yNode, code, field, format string, args ...any) {
 	})
 }
 
-func build(doc *yNode, env *pfcel.Env) (*planv0.Plan, []Diagnostic) {
+func build(doc *yNode, env *pfcel.Env, dataRoot string) (*planv0.Plan, []Diagnostic) {
 	b := &builder{
 		plan:        &planv0.Plan{Header: &planv0.Header{ContractVersion: contracts.Version}},
 		env:         env,
 		cardinality: 32,
+		dataRoot:    dataRoot,
 	}
 	if doc != nil {
 		b.rootFile = doc.file

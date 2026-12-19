@@ -1273,7 +1273,10 @@ typhon controller submit checkout.yaml users.csv --controller ctrl:9090 --tls-ca
   --workers 20 --team payments --wait
 ```
 
-`submit` uploads the scenario and the files it reads, and prints the run's
+`submit` uploads the scenario and the files it reads (a data source's
+`location` must be a relative path among them: an absolute one, or one
+that leaves the uploaded files, is refused, and only regular files are
+read), and prints the run's
 `run_id`, `evidence_id`, `join_token`, `viewer_token` and
 `operator_token`. Start the workers with the join token
 (`typhon worker --token <join_token> ...`); a token of one run is refused

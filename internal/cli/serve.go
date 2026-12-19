@@ -59,7 +59,8 @@ token names and checks the token against that run's secret, so a token of
 one run can never register, upload or read on another. The run id is the
 plan name (or a suffixed one when a run of that plan is already in
 progress; workers take it from their join token), or the execution id for
-a strict run.
+a strict run. A plan's data sources must be among its submitted files: a
+location that is absolute or leaves them is refused.
 
 Each run is driven as controller --auto drives one: it waits for its
 workers (or --min-workers of them), starts, waits for the hard end and the
@@ -215,9 +216,12 @@ const metricsTokenEnv = "TYPHON_METRICS_TOKEN"
 
 // compileHostedPlan compiles a submitted plan for serve, and for a strict
 // run digests its data as the workers will read it (next to the first
-// scenario).
-func compileHostedPlan(_ string, scenarios []string, strict bool) (*planv0.Plan, []byte, error) {
-	plan, _, err := compiler.Compile(scenarios, compiler.Options{})
+// scenario). The plan's data files must be among its own files under dir:
+// a location that is absolute or leaves dir is refused, and data is read
+// only through an os.Root on dir, so a submitted plan cannot make the
+// controller read its host's files.
+func compileHostedPlan(dir string, scenarios []string, strict bool) (*planv0.Plan, []byte, error) {
+	plan, _, err := compiler.Compile(scenarios, compiler.Options{DataRoot: dir})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -227,7 +231,16 @@ func compileHostedPlan(_ string, scenarios []string, strict bool) (*planv0.Plan,
 	if !strict {
 		return plan, nil, nil
 	}
-	sum, err := data.Digest(plan, filepath.Dir(scenarios[0]))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	base, err := filepath.Rel(dir, filepath.Dir(scenarios[0]))
+	if err != nil {
+		return nil, nil, err
+	}
+	sum, err := data.DigestIn(plan, root, base)
 	if err != nil {
 		return nil, nil, err
 	}

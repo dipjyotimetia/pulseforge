@@ -111,6 +111,7 @@ Used by `typhon controller` and the controller inside `typhon local`.
 | `serve.run_admitted` | info | `controller serve`: a run was admitted (its tokens are never logged) | `run_id`, `evidence_id`, `team`, `workers`, `memory_reserved_bytes`, `evidence_reserved_bytes` |
 | `serve.quorum_start` | warn | `controller serve`: a hosted run's register timeout passed with at least `min_workers` registered | `run_id`, `registered`, `slots`, `min_workers` |
 | `serve.run_cancel` | warn | `controller serve`: CancelRun was called for a run | `run_id` |
+| `serve.stage_failed` | error | `controller serve`: a submitted plan could not be written to the state directory (the caller is told only that staging failed) | `error` |
 | `serve.run_finished` | info | `controller serve`: a hosted run ended and gave back its reservations | `run_id`, `evidence_id`, `verdict`, `exit_code`, `error` |
 | `run.finalizing` | info | The hard end passed; waiting for uploads | `hard_end` |
 | `upload.received` | info | A worker's evidence was stored | `worker_id`, `bytes`, `fence`, `sha256`, `store_ms` |
