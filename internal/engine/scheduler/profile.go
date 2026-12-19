@@ -383,12 +383,12 @@ func ArrivalsBeyond(workload string, window time.Duration, shardID, shardCount u
 	if within >= count {
 		return 0, nil
 	}
-	return shardOwned(count, shardID, shardCount) - shardOwned(within, shardID, shardCount), nil
+	return ShardOwned(count, shardID, shardCount) - ShardOwned(within, shardID, shardCount), nil
 }
 
-// shardOwned is how many of the indexes 0..n-1 shard id of count owns,
+// ShardOwned is how many of the indexes 0..n-1 shard id of count owns,
 // where a shard owns the indexes equal to its id modulo count.
-func shardOwned(n uint64, id, count uint32) uint64 {
+func ShardOwned(n uint64, id, count uint32) uint64 {
 	if count <= 1 {
 		return n
 	}

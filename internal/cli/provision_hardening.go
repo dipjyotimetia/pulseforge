@@ -106,6 +106,13 @@ func checkProvisionArrivals(in *provisioner.RenderInput) error {
 	if in.MaxArrivals > run.SafetyCap && !in.AllowHighLoad {
 		return fmt.Errorf("provision: --max-arrivals %d exceeds %d; pass --allow-high-load", in.MaxArrivals, run.SafetyCap)
 	}
+	if in.Plan != nil && in.Plan.GetHeader().GetHardEndUnixNano() < absoluteHardEndFloor {
+		cuts, err := profileCutWarnings(in.Plan, false)
+		if err != nil {
+			return fmt.Errorf("provision: %w", err)
+		}
+		in.Warnings = append(in.Warnings, cuts...)
+	}
 	if in.MaxArrivals > 0 || in.AllowHighLoad || in.Plan == nil {
 		return nil
 	}

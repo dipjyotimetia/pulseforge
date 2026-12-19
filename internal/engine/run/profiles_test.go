@@ -199,3 +199,31 @@ func TestVUShardsSplitIterations(t *testing.T) {
 		t.Fatalf("shards ran %d of %d planned, want 8 of 8", done, planned)
 	}
 }
+
+// Uncapped users in the same plan must not offset the capped users'
+// shortfall: not_run is counted per capped user.
+func TestCappedAndUncappedUsersCountedApart(t *testing.T) {
+	srv := latencyServer(t)
+	plan := compileYAML(t, "name: vus\nseed: 1\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: capped\n    users: {count: 2, iterations: 50, think: 400ms}\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n        timeout: 2s\n"+
+		"      - end: true\n"+
+		"  - name: free\n    users: {count: 2}\n    slots: 1\n    steps:\n"+
+		"      - name: get\n        op: http\n        kind: get\n        url: "+srv.URL+"/fast\n        timeout: 2s\n"+
+		"      - end: true\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "out"),
+		AllowHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := sum.Counters
+	// Each capped user starts about 3 iterations in 1s (one per 400ms), so
+	// at least 90 of the 100 are never started, however many the free
+	// users ran.
+	if c["vu_iterations_planned"] != 100 || c["vu_iterations_not_run"] < 90 || c["vu_iterations_not_run"] > 100 {
+		t.Fatalf("counters %v", c)
+	}
+	if c["vu_iterations"] < 100 {
+		t.Fatalf("the free users should run far more than 100 iterations: %v", c)
+	}
+}

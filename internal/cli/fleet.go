@@ -16,6 +16,30 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
 )
 
+// profileCutWarnings lists a warning for each scenario of plan whose
+// stages or user ramp last longer than the run. Fleet workers do not print
+// these (each sees only its shard), so the command that coordinates the
+// fleet does, once. byFlag says the run length came from --duration.
+func profileCutWarnings(plan *planv0.Plan, byFlag bool) ([]string, error) {
+	source := run.PlanRunLengthSource(plan)
+	if byFlag {
+		source = "--duration"
+	}
+	return run.ProfileWarnings(plan, run.PlanRunLength(plan, time.Now()), nil, source)
+}
+
+// warnProfileCuts prints profileCutWarnings to w.
+func warnProfileCuts(w io.Writer, plan *planv0.Plan, byFlag bool) error {
+	cuts, err := profileCutWarnings(plan, byFlag)
+	if err != nil {
+		return err
+	}
+	for _, c := range cuts {
+		fmt.Fprintf(w, "warning: %s\n", c)
+	}
+	return nil
+}
+
 // applyDuration overrides the plan's hard end with d, as `run --duration`
 // does. In a fleet every worker must apply the same override, since the
 // plan digest covers the hard end: `local` passes --duration on to its

@@ -13,8 +13,7 @@ import (
 // the schedule.
 func TestScheduleEndedByClockBeforeContext(t *testing.T) {
 	clock := port.NewSystem()
-	live, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	live := t.Context()
 
 	r := &runner{clock: clock, schedCtx: live, endMono: clock.Mono() - 1}
 	if !r.scheduleEnded() {

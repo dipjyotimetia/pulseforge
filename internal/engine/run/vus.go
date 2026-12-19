@@ -123,9 +123,20 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 		}
 	}
 	defer setActive(false)
+	var iter uint64
+	if u.vus.Iterations > 0 && !cfg.Debug {
+		// However the user stops (the end of the schedule, a signal, data
+		// running out), count the iterations of its cap it never started.
+		// Per user, so uncapped users in the same run cannot offset it.
+		defer func() {
+			if iter < u.vus.Iterations {
+				rec.Add("vu_iterations_not_run", u.vus.Iterations-iter)
+			}
+		}()
+	}
 	// Users stop starting iterations when the schedule ends; an iteration
 	// in flight then has the graceful stop to finish.
-	for iter := uint64(0); !r.scheduleEnded(); {
+	for !r.scheduleEnded() {
 		if u.vus.Iterations > 0 && iter >= u.vus.Iterations {
 			// The user has run its iterations and is done for good.
 			return

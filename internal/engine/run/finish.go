@@ -22,12 +22,6 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	// is weighted by worker runtime, never by the number of scheduled arrivals.
 	rec.Add("credit_window_nano", uint64(max(1, r.clock.Mono()-max(r.start, r.skipBefore))))
 	rec.Add("credit_wait_nano", r.pressure.elapsed)
-	// Every user has returned: capped users that did not start all their
-	// iterations before the end (or ran out of data) leave the rest
-	// undone. Count them, so a loop count cut short shows in the evidence.
-	if c := rec.Counters(); c["vu_iterations_planned"] > c["vu_iterations"] {
-		rec.Add("vu_iterations_not_run", c["vu_iterations_planned"]-c["vu_iterations"])
-	}
 	rec.SampleCPU()
 	metricsDone := r.obs.finish(context.Background(), rec)
 	r.mu.Lock()

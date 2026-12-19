@@ -109,18 +109,8 @@ printed at the start.`,
 			}
 			applyDuration(plan, duration)
 			logIDs(cmd, controller.PlanRunID(plan), "")
-			// Workers do not print these (each sees only its shard), so
-			// the coordinator does, once.
-			source := run.PlanRunLengthSource(plan)
-			if duration > 0 {
-				source = "--duration"
-			}
-			cuts, err := run.ProfileWarnings(plan, run.PlanRunLength(plan, time.Now()), nil, source)
-			if err != nil {
+			if err := warnProfileCuts(cmd.ErrOrStderr(), plan, duration > 0); err != nil {
 				return &ExitError{Code: 3, Err: err}
-			}
-			for _, w := range cuts {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 			}
 			secret, err := randomSecret()
 			if err != nil {

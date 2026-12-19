@@ -12,7 +12,7 @@ at least one minor release and a changelog entry:
 | Surface | What is promised |
 | --- | --- |
 | Scenario YAML | Fields documented in [docs/guide.md](docs/guide.md) keep their meaning. New fields are optional. The JSON Schema is [contracts/schemas/scenario.schema.json](contracts/schemas/scenario.schema.json). |
-| Exit codes | 0 pass, 1 objective failure, 2 invalid run, 3 tool error. |
+| Exit codes | 0 pass, 1 objective failure, 2 invalid run, 3 tool error (a failed setup or teardown hook counts as one). |
 | `summary.json` | `schema_version` is checked; existing keys keep their meaning. |
 | CLI | The commands under *Write and run a test*, *Results* and *Distributed runs* in `typhon --help`, and their documented flags, except those marked experimental. |
 | Plan contract | `typhon.plan.v0` is frozen on the wire, and the same plan keeps the same digest. |

@@ -28,11 +28,14 @@ First public release candidate.
 - `users: {count: N, iterations: K}` (`vus:N,iterations=K`): each user
   runs the journey at most K times, and the run ends when every user is
   done or at `hardEnd`. Iterations left undone are counted as
-  `vu_iterations_not_run` ([ADR-021](docs/adr/ADR-021.md)).
+  `vu_iterations_not_run`, and the run summary and report show how many
+  of the planned iterations the capped users ran
+  ([ADR-021](docs/adr/ADR-021.md)).
 - A warning when a scenario's `stages:` or user ramp last longer than the
   run, and the `arrivals.beyond_end` counter for the designed arrivals the
   run's end cuts, in the evidence, the summary, the HTML report and as a
-  `--gate` signal.
+  `--gate` signal. `typhon run`, `local`, `controller` and `provision`
+  print the warning.
 - A GitHub Action (`action.yml`), runnable examples under
   [examples/scenarios](examples/scenarios), SECURITY.md, STABILITY.md and a
   code of conduct.
@@ -63,5 +66,8 @@ First public release candidate.
 - A failing teardown hook no longer passes silently. Every teardown hook
   runs even after one fails (`typhon local` used to stop at the first), the
   failure is printed, and a run that would otherwise exit 0 exits 3.
+- `arrivals.truncated` is recorded per worker shard, so a fleet's merged
+  evidence no longer counts the arrivals an `--max-arrivals` cap cuts once
+  per worker. The text summary now shows it.
 - A closed-loop user no longer starts one more iteration after the
   schedule's end when the end's timer fires late.

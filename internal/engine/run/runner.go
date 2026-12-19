@@ -70,11 +70,14 @@ type runner struct {
 	sched *record.Recorder
 	// lanes are the lanes of rec that executors and closed-loop users
 	// record journeys into, shared round robin (see lane).
-	lanes   []*record.Recorder
-	clock   port.System
-	obs     *observer
-	pipe    *pfotel.Pipeline
-	adapter *markingPort
+	lanes []*record.Recorder
+	clock port.System
+	// teardownErr is what the plan's teardown hooks returned; Execute
+	// copies it into the Summary after the closers have run.
+	teardownErr error
+	obs         *observer
+	pipe        *pfotel.Pipeline
+	adapter     *markingPort
 	// closeJourney ends a journey's adapter sessions (HTTP cookie jar,
 	// WebSocket connections).
 	closeJourney func(key string)
@@ -123,9 +126,6 @@ type timeline struct {
 	skipBefore int64
 	// endMono is when the schedule ends.
 	endMono int64
-	// teardownErr is what the plan's teardown hooks returned; Execute
-	// copies it into the Summary after the closers have run.
-	teardownErr error
 	// deadlineMono is the hard cancellation, or zero without a deadline.
 	deadlineMono int64
 	// cutMono is when the run's context ended (hard end or cancel), so a
@@ -246,17 +246,12 @@ func (r *runner) setup() error {
 	}
 	r.sched = r.rec.Lane()
 	r.lanes = r.rec.Lanes(recorderLanes())
-	if r.budget.truncated > 0 {
+	if r.budget.truncatedShard > 0 {
 		// An explicit budget below the profile: record how much of the
 		// designed load was never scheduled, so the bundle shows it.
-		r.rec.Add("arrivals.truncated", r.budget.truncated)
+		r.rec.Add("arrivals.truncated", r.budget.truncatedShard)
 	}
-	if r.budget.beyondEnd > 0 {
-		// A stages: profile longer than the run: the arrivals designed
-		// after the end are never scheduled. Each shard records its own
-		// share, so a fleet's merged counter is the whole cut.
-		r.rec.Add("arrivals.beyond_end", r.budget.beyondEnd)
-	}
+
 	r.clock = port.NewSystem()
 	if r.obs, err = newObserver(cfg, r.clock); err != nil {
 		return err
@@ -510,6 +505,23 @@ func (r *runner) startTimeline() {
 		if schedMono := now + int64(time.Until(d)); schedMono < r.endMono {
 			r.endMono = schedMono
 		}
+	}
+	r.recordBeyondEnd()
+}
+
+// recordBeyondEnd counts the arrivals of a stages: profile designed after
+// the schedule's end, which are never scheduled. It uses the timeline the
+// profile really gets (setup time comes out of a standalone run's
+// schedule), so scheduled, past_end and beyond_end account for every
+// designed arrival once. Each shard records its own share, so a fleet's
+// merged counter is the whole cut.
+func (r *runner) recordBeyondEnd() {
+	if r.cfg.Debug || r.endMono <= r.start {
+		return
+	}
+	n, err := beyondEnd(r.cfg.Plan, time.Duration(r.endMono-r.start), r.cfg.Scenarios, r.cfg.ShardID, r.cfg.ShardCount)
+	if err == nil && n > 0 {
+		r.rec.Add("arrivals.beyond_end", n)
 	}
 }
 

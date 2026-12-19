@@ -296,14 +296,26 @@ func (f *runFlags) register(cmd *cobra.Command) {
 func newRun(debug bool) *cobra.Command {
 	use := "run <path...>"
 	short := "Execute a scenario and write an evidence bundle"
+	long := `Execute a scenario and write an evidence bundle.
+
+The run lasts the plan's hardEnd (30s when it sets none) or --duration; a
+scenario whose stages or user ramp last longer is cut there, with a
+warning, and the arrivals cut are counted as arrivals.beyond_end.
+
+Exit codes: 0 pass, 1 objective failure, 2 invalid run, 3 tool or
+configuration error. A failed setup hook stops the run with 3. Every
+teardown hook runs even when one fails; a failed one turns a run that
+would exit 0 into 3, and a run that already failed keeps its code.`
 	if debug {
 		use = "debug <path...>"
 		short = "Run one session and print source locations"
+		long = ""
 	}
 	var f runFlags
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
+		Long:  long,
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("graceful-stop") && f.graceful <= 0 {

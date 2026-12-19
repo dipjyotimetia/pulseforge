@@ -502,7 +502,9 @@ func hooksFrom(plan *planv0.Plan, fn func(context.Context, string) error) data.L
 			continue
 		}
 		cmd := strings.TrimPrefix(ds.GetLocation(), ds.GetSelectionMode()+":")
-		hook := data.Hook{Name: cmd, Fn: func(ctx context.Context) error {
+		// No Name: the Hook callback's error names the command already
+		// (the CLI's shellHook does), so a name would print it twice.
+		hook := data.Hook{Fn: func(ctx context.Context) error {
 			return fn(ctx, cmd)
 		}}
 		switch ds.GetSelectionMode() {

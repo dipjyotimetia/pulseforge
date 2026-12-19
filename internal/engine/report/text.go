@@ -311,10 +311,13 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 	}
 	if v := c["vu_iterations"]; v > 0 || c["vu_iterations_planned"] > 0 {
 		line := []string{"iterations", fmtCount(v) + " closed-loop"}
+		// Capped users: what they ran of their caps. vu_iterations also
+		// counts uncapped users, so it is not compared with planned.
 		if planned := c["vu_iterations_planned"]; planned > 0 {
-			line[1] += " of " + fmtCount(planned) + " planned"
-			if left := c["vu_iterations_not_run"]; left > 0 {
-				line = append(line, p.red(fmtCount(left)+" not run before the end"))
+			left := min(c["vu_iterations_not_run"], planned)
+			line = append(line, "capped users "+fmtCount(planned-left)+" of "+fmtCount(planned)+" planned")
+			if left > 0 {
+				line = append(line, p.red(fmtCount(left)+" never started"))
 			}
 		}
 		gen = append(gen, line)

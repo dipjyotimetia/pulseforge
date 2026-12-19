@@ -494,9 +494,12 @@ scenarios:
 
 A run lasts `hardEnd` (30s when the plan sets none, or `--duration`), not
 the length of its stages, so give this plan `hardEnd: 13m` or more. When a
-scenario's stages or user ramp last longer than the run, `run` and `local`
-print a warning that names the scenario, and the arrivals designed after the
-end are counted as `arrivals.beyond_end` in the evidence and the summary. A
+scenario's stages or user ramp last longer than the run, `run`, `local`,
+`controller` and `provision` print a warning that names the scenario, and
+the arrivals designed after the end are counted as `arrivals.beyond_end` in
+the evidence and the summary. Setup hooks, data loading and adapter
+start-up come out of the run's time, so the count is taken from the
+schedule the profile really got. A
 short smoke run of a long profile still passes; to fail it in CI instead,
 add `--gate arrivals.beyond_end=lte:0`.
 
@@ -527,9 +530,9 @@ and then stops it, so the run ends when every user is done or at
 `hardEnd`, whichever comes first. A failed iteration counts as one. The
 cap is per user, and in a distributed run each worker caps its own users.
 The evidence records `vu_iterations_planned`, and `vu_iterations_not_run`
-when the run ended before every iteration started. The summary shows
-`iterations N closed-loop of M planned`. A run cut short this way is not
-invalid by default; add `--gate vu_iterations_not_run=lte:0` to fail it.
+when the run ended before every iteration started. The summary shows how
+many of the planned iterations the capped users ran. A run cut short this
+way is not invalid by default; add `--gate vu_iterations_not_run=lte:0` to fail it.
 `iterations` goes with `count`, not with `stages`
 ([ADR-021](adr/ADR-021.md)).
 

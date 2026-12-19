@@ -108,3 +108,58 @@ func TestProfileWarningsForFleet(t *testing.T) {
 		t.Fatalf("warnings %q", got)
 	}
 }
+
+// Setup time comes out of a standalone run's schedule, so the cut is
+// counted over the schedule the profile really got: scheduled, past_end
+// and beyond_end account for every designed arrival.
+func TestBeyondEndCountsAfterSetupTime(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	src := strings.Replace(budgetPlan(t, srv.URL, "stages:10/s,10s:10/s", "2s"), "scenarios:\n", "hooks:\n  setup: [\"wait\"]\nscenarios:\n", 1)
+	plan := compileYAML(t, src)
+	sum, err := Execute(context.Background(), Config{
+		Plan: plan, OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"},
+		NoProgress: true,
+		Hook: func(context.Context, string) error {
+			time.Sleep(time.Second)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := sum.Counters
+	if got := c["scheduled"] + c["past_end"] + c["arrivals.beyond_end"]; got != 100 {
+		t.Fatalf("scheduled %d + past_end %d + beyond_end %d = %d, want 100 (counters %v)",
+			c["scheduled"], c["past_end"], c["arrivals.beyond_end"], got, c)
+	}
+	if c["arrivals.beyond_end"] < 85 {
+		t.Fatalf("about 1s of the 2s went to setup, so about 89 are cut; got %d", c["arrivals.beyond_end"])
+	}
+}
+
+// A cut tail that designs no arrivals (a last stage at 0/s) is no cut.
+func TestZeroRateTailIsNoCut(t *testing.T) {
+	plan := compileYAML(t, budgetPlan(t, "http://127.0.0.1:1", "stages:10/s,1s:10/s,1m:0/s,1m:0/s", "70s"))
+	got, err := ProfileWarnings(plan, 70*time.Second, nil, "x")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("warnings %q %v", got, err)
+	}
+}
+
+// --max-arrivals cuts are recorded per shard, so a fleet's merged counter
+// is the whole cut, not one copy per worker.
+func TestTruncatedShareSumsToTheCut(t *testing.T) {
+	plan := compileYAML(t, budgetPlan(t, "http://127.0.0.1:1", "constant:10/s", "10s"))
+	whole := truncatedShare(Config{Plan: plan}, 10*time.Second, 20)
+	if whole != 81 {
+		t.Fatalf("101 scheduled, capped at 20: cut %d, want 81", whole)
+	}
+	var sum uint64
+	for id := range uint32(3) {
+		sum += truncatedShare(Config{Plan: plan, ShardID: id, ShardCount: 3}, 10*time.Second, 20)
+	}
+	if sum != whole {
+		t.Fatalf("shards sum to %d, want %d", sum, whole)
+	}
+}

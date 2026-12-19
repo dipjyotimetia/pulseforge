@@ -579,13 +579,17 @@ func arrivalRows(c map[string]uint64) []barRow {
 	add("dropped", "Arrivals dropped (queue full)", true)
 	add("in_flight_ceiling_hit", "Refused at the in-flight ceiling", true)
 	add("arrivals.truncated", "Never scheduled (arrival cap)", true)
-	add("arrivals.beyond_end", "Designed after the run's end (profile cut short)", true)
 	add("paused", "Skipped while paused", false)
 	if v := c["vu_iterations"]; v > 0 {
 		out = append(out, barRow{Name: "Closed-loop iterations", Count: fmtCount(v), Plain: true})
 	}
 	if v := c["vu_iterations_planned"]; v > 0 {
 		out = append(out, barRow{Name: "Closed-loop iterations planned", Count: fmtCount(v), Plain: true})
+	}
+	// Designed after the end, so never scheduled: not a share of
+	// scheduled arrivals.
+	if v := c["arrivals.beyond_end"]; v > 0 {
+		out = append(out, barRow{Name: "Designed after the run's end (profile cut short)", Count: fmtCount(v), Class: "bad", Plain: true})
 	}
 	// Not a share of scheduled arrivals: users schedule none.
 	if v := c["vu_iterations_not_run"]; v > 0 {
