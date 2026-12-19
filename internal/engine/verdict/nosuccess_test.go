@@ -35,3 +35,22 @@ func TestLatencyObjectiveNeedsSuccesses(t *testing.T) {
 		t.Fatal("only latency statistics need successes")
 	}
 }
+
+// count is every operation of the step (.total), not only those with a
+// latency sample: an op that failed before it could be timed still ran.
+func TestCountReadsTotal(t *testing.T) {
+	const key = "s.get.latency_nano"
+	plan := &planv0.Plan{
+		Metrics:    []*planv0.MetricDef{{Scenario: "s", Step: "get", Measure: "latency_nano"}},
+		Thresholds: []*planv0.Threshold{{MetricId: 0, Statistic: "count", Comparison: "gte", Limit: 10}},
+	}
+	r := Evaluate(Input{Plan: plan, Counters: map[string]uint64{key: 6, key + ".total": 10, key + ".errors": 4}})
+	if r.ExitCode != 0 || r.Objectives[0].Observed != 10 {
+		t.Fatalf("count observed %v exit %d, want 10 and 0", r.Objectives[0].Observed, r.ExitCode)
+	}
+	// An older bundle without .total reads the series counter.
+	r = Evaluate(Input{Plan: plan, Counters: map[string]uint64{key: 10}})
+	if r.Objectives[0].Observed != 10 {
+		t.Fatalf("legacy count %v", r.Objectives[0].Observed)
+	}
+}

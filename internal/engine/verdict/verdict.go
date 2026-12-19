@@ -306,6 +306,12 @@ func statistic(stat, series string, in Input) (observed float64, known, empty bo
 	}
 	switch stat {
 	case "count":
+		// Every operation of the step, failures without a latency sample
+		// included (.total). The bare series counter counts only timed
+		// samples; bundles from before .total fall back to it.
+		if n, ok := in.Counters[series+".total"]; ok {
+			return float64(n), true, false
+		}
 		return float64(in.Counters[series]), true, false
 	case "errors":
 		// Like error_rate and the latency statistics: a step that ran no

@@ -33,7 +33,21 @@ type Options struct {
 	// ErrorTolerance is how far the error rate may rise, in absolute
 	// terms: 0.01 allows one more percentage point. Zero means 0.01.
 	ErrorTolerance float64
+	// ErrorRelTolerance is how far the error rate may rise relative to
+	// the baseline's: 1 lets it double. A rise past it is a regression
+	// even inside ErrorTolerance, once it is at least MinErrorRise and
+	// the candidate failed at least MinErrors ops, so 0.01% -> 0.9% is a
+	// regression while a couple of stray errors are not. Zero means 1.
+	ErrorRelTolerance float64
 }
+
+// MinErrorRise is the smallest absolute error-rate rise (0.1 percentage
+// point) the relative error tolerance can flag.
+const MinErrorRise = 0.001
+
+// MinErrors is how many failed ops a candidate needs before a relative
+// error-rate rise is a regression.
+const MinErrors = 5
 
 // Comparison is the outcome of comparing a candidate run with a baseline.
 type Comparison struct {
@@ -93,6 +107,9 @@ func (o Options) withDefaults() Options {
 	if o.ErrorTolerance <= 0 {
 		o.ErrorTolerance = 0.01
 	}
+	if o.ErrorRelTolerance <= 0 {
+		o.ErrorRelTolerance = 1
+	}
 	return o
 }
 
@@ -150,12 +167,49 @@ func (c *Comparison) compareLatency(baseline, candidate map[string]*hdr.Histogra
 	}
 }
 
+// compareErrorRate compares the run's error rate and each plan metric's
+// (step's) error rate.
 func (c *Comparison) compareErrorRate(baseline, candidate map[string]uint64, opt Options) {
 	bRate, bOK := errorRate(baseline)
 	cRate, cOK := errorRate(candidate)
 	if bOK && cOK {
-		c.add(cRate > bRate+opt.ErrorTolerance, "error rate %.2f%% -> %.2f%%", 100*bRate, 100*cRate)
+		c.add(errorRegression(bRate, cRate, candidate["ops.failed"], opt), "error rate %s -> %s", fmtErrPct(bRate), fmtErrPct(cRate))
 	}
+	var keys []string
+	for k, n := range baseline {
+		if s, ok := strings.CutSuffix(k, ".total"); ok && n > 0 && strings.Contains(s, "_nano") && !strings.Contains(s, "@") && candidate[k] > 0 {
+			keys = append(keys, s)
+		}
+	}
+	slices.Sort(keys)
+	for _, s := range keys {
+		b := float64(baseline[s+".errors"]) / float64(baseline[s+".total"])
+		cr := float64(candidate[s+".errors"]) / float64(candidate[s+".total"])
+		if b == cr {
+			continue
+		}
+		c.add(errorRegression(b, cr, candidate[s+".errors"], opt), "%s error rate %s -> %s", s, fmtErrPct(b), fmtErrPct(cr))
+	}
+}
+
+// errorRegression reports whether an error rate rising from b to cr is a
+// regression: by more than the absolute tolerance, or by more than the
+// relative tolerance once the rise is at least MinErrorRise and the
+// candidate had at least MinErrors failures.
+func errorRegression(b, cr float64, failed uint64, opt Options) bool {
+	if cr > b+opt.ErrorTolerance {
+		return true
+	}
+	return failed >= MinErrors && cr-b >= MinErrorRise && cr > b*(1+opt.ErrorRelTolerance)
+}
+
+// fmtErrPct prints an error rate with enough digits to show small rates
+// (0.01%) rather than rounding them to 0.00%.
+func fmtErrPct(r float64) string {
+	if r > 0 && r < 0.001 {
+		return fmt.Sprintf("%.3f%%", 100*r)
+	}
+	return fmt.Sprintf("%.2f%%", 100*r)
 }
 
 func (c *Comparison) compareThroughput(baseline, candidate Run, opt Options) {

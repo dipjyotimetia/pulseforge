@@ -551,18 +551,19 @@ func writeHTMLReportOpts(dir, path string, opts report.Options) error {
 }
 
 func newCompare() *cobra.Command {
-	var tol, errTol float64
+	var tol, errTol, errRel float64
 	var minDelta time.Duration
 	cmd := &cobra.Command{
 		Use:   "compare <baseline> <candidate>",
 		Short: "Compare a run with a baseline run and flag regressions",
 		Long: `Compare two evidence directories: latency percentiles per metric, error
-rate, throughput and objective verdicts. Exit 1 on a regression, 2 when
+rate (run-wide and per step, with an absolute and a relative tolerance),
+throughput (over each run's send window) and objective verdicts. Exit 1 on a regression, 2 when
 either run is invalid, 0 otherwise. Differences inside the tolerances are
 listed but do not fail the comparison.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := compareBundles(args[0], args[1], history.Options{Tolerance: tol, MinDelta: minDelta, ErrorTolerance: errTol})
+			res, err := compareBundles(args[0], args[1], history.Options{Tolerance: tol, MinDelta: minDelta, ErrorTolerance: errTol, ErrorRelTolerance: errRel})
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -580,7 +581,8 @@ listed but do not fail the comparison.`,
 	}
 	cmd.Flags().Float64Var(&tol, "tolerance", 0.10, "relative slack on latency and throughput (0.10 = 10%)")
 	cmd.Flags().DurationVar(&minDelta, "min-delta", time.Millisecond, "latency changes smaller than this are never regressions")
-	cmd.Flags().Float64Var(&errTol, "error-tolerance", 0.01, "how far the error rate may rise, absolute (0.01 = one point)")
+	cmd.Flags().Float64Var(&errTol, "error-tolerance", 0.01, "how far the error rate (run-wide and per step) may rise, absolute (0.01 = one point)")
+	cmd.Flags().Float64Var(&errRel, "error-relative-tolerance", 1, "how far the error rate may rise relative to the baseline (1 = it may double); applies once the rise is at least 0.1 point and the candidate has 5 or more errors")
 	return cmd
 }
 
