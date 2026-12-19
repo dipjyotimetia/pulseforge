@@ -77,7 +77,11 @@ type liveWindow struct {
 
 // enter adds one to a live gauge and raises its high-water mark.
 func enter(gauge, peak *atomic.Int64) {
-	n := gauge.Add(1)
+	raise(peak, gauge.Add(1))
+}
+
+// raise lifts peak to at least n.
+func raise(peak *atomic.Int64, n int64) {
 	for {
 		cur := peak.Load()
 		if n <= cur || peak.CompareAndSwap(cur, n) {
@@ -87,10 +91,14 @@ func enter(gauge, peak *atomic.Int64) {
 }
 
 // takePeak reads a gauge's high-water mark for the interval just ended
-// and starts the next interval's at the gauge's current level.
+// and starts the next interval's at the gauge's current level. A journey
+// that enters between reading the gauge and resetting the mark raised the
+// old mark, not the new one: the second raise gives the new interval that
+// unit back.
 func takePeak(gauge, peak *atomic.Int64) uint64 {
 	cur := gauge.Load()
 	p := peak.Swap(cur)
+	raise(peak, gauge.Load())
 	return uint64(max(p, cur, 0))
 }
 

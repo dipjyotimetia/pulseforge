@@ -20,6 +20,7 @@ func TestDeclareStepPreCreatesErrorSeries(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		`step="pay",status="503",error_class="http_status"`,
+		`step="pay",status="429",error_class="http_status"`,
 		`step="pay",status="error",error_class="timeout"`,
 		`step="pay",status="error",error_class="cut_off"`,
 		`step="pay",status="200",error_class=""`,
@@ -36,7 +37,7 @@ func TestDeclareStepPreCreatesErrorSeries(t *testing.T) {
 			t.Errorf("no zero series with %s:\n%s", want, out)
 		}
 	}
-	if n := strings.Count(out, NameRequests+"{"); n != 11+7 {
-		t.Errorf("%d request series, want 11 for the HTTP step and 7 for the other", n)
+	if n := strings.Count(out, NameRequests+"{"); n != 15+7 {
+		t.Errorf("%d request series, want 15 for the HTTP step and 7 for the other", n)
 	}
 }

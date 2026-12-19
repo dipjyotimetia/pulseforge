@@ -21,6 +21,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
 	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/engine/summary"
+	"github.com/dipjyotimetia/typhon/internal/extadapter"
 	"go.opentelemetry.io/otel/attribute"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
@@ -117,10 +118,11 @@ func newObserver(cfg Config, clock port.Clock) (*observer, error) {
 	o.reg.SetRunInfo(export.RunInfo{Plan: cfg.Plan.GetHeader().GetName(), Version: cfg.Observe.Version, Start: start})
 	o.reg.Declare(o.activeScenarios(cfg)...)
 	checks := scenarioChecks(cfg.Plan)
+	sidecars := sidecarIDs(cfg.Plan)
 	for i, name := range o.scenarios {
 		if scenarioActive(cfg.Scenarios, uint32(i)) {
 			o.reg.DeclareChecks(name, checks[i]...)
-			o.declareSteps(cfg.Plan, i, name)
+			o.declareSteps(cfg.Plan, i, name, sidecars)
 		}
 	}
 	if cfg.Observe.OutRequests != "" {
@@ -469,7 +471,12 @@ func closedChan() <-chan struct{} {
 }
 
 // declareSteps pre-creates the request series of scenario i's op steps.
-func (o *observer) declareSteps(plan *planv0.Plan, i int, scenario string) {
+//
+// A step is declared with HTTP statuses only when the HTTP adapter serves
+// it: an HTTP method kind on no plan-declared (sidecar) adapter. A sidecar
+// with a get or delete kind reports its own codes, so a "200" series there
+// would be a phantom that never moves.
+func (o *observer) declareSteps(plan *planv0.Plan, i int, scenario string, sidecars map[uint32]bool) {
 	steps := plan.GetSteps()
 	begin, end := scenarioRange(plan, i)
 	seen := map[string]bool{}
@@ -483,8 +490,23 @@ func (o *observer) declareSteps(plan *planv0.Plan, i int, scenario string) {
 			continue
 		}
 		seen[name] = true
-		o.reg.DeclareStep(scenario, name, httpMethods[strings.ToLower(st.GetKind())])
+		http := httpMethods[strings.ToLower(st.GetKind())] && !sidecars[st.GetAdapterId()]
+		o.reg.DeclareStep(scenario, name, http)
 	}
+}
+
+// sidecarIDs are the adapter ids of the plan's declared (sidecar)
+// adapters, whose ops never reach the HTTP adapter.
+func sidecarIDs(plan *planv0.Plan) map[uint32]bool {
+	decl, err := extadapter.FromPlan(plan)
+	if err != nil || len(decl) == 0 {
+		return nil
+	}
+	ids := make(map[uint32]bool, len(decl))
+	for _, d := range decl {
+		ids[d.ID] = true
+	}
+	return ids
 }
 
 // httpMethods are the op kinds the HTTP adapter serves.

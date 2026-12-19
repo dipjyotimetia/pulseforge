@@ -281,15 +281,17 @@ func (r *Registry) Declare(scenarios ...string) {
 var DeclaredErrorClasses = []string{"error", "timeout", "transport", "socket", "cancelled", "cut_off"}
 
 // DeclaredHTTPErrorStatuses are the HTTP statuses DeclareStep pre-creates
-// for an HTTP step, with error class http_status.
-var DeclaredHTTPErrorStatuses = []string{"500", "502", "503", "504"}
+// for an HTTP step, with error class http_status: the common 5xx, rate
+// limiting (429) and the client errors a broken token or route gives
+// (401, 403, 404).
+var DeclaredHTTPErrorStatuses = []string{"401", "403", "404", "429", "500", "502", "503", "504"}
 
 // DeclareStep pre-creates one op step's typhon_requests_total series at
 // zero: success ("200" for an HTTP step, else "ok"), the generic error
-// classes, and for an HTTP step the common 5xx statuses. A counter series
+// classes, and for an HTTP step the common error statuses. A counter series
 // that first appears at 1 is invisible to rate() and increase() for its
 // first scrape, so the first error burst of a run would not show on a
-// dashboard or fire an alert. That is at most 11 series a step.
+// dashboard or fire an alert. That is at most 15 series a step.
 func (r *Registry) DeclareStep(scenario, step string, http bool) {
 	if r == nil {
 		return

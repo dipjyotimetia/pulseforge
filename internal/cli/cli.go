@@ -617,7 +617,7 @@ func compareBundles(baseline, candidate string, opt history.Options) (history.Co
 }
 
 func bundleRun(b run.Bundle) history.Run {
-	return history.Run{Report: b.Report, Counters: b.Counters, Histograms: b.Histograms, Duration: b.Duration}
+	return history.Run{Report: b.Report, Counters: b.Counters, Histograms: b.Histograms, Duration: b.Duration, SendWindow: b.SendWindow, Collection: b.Collection}
 }
 
 func newAdapters() *cobra.Command {

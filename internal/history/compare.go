@@ -19,6 +19,12 @@ type Run struct {
 	Counters   map[string]uint64
 	Histograms map[string]*hdr.Histogram
 	Duration   time.Duration
+	// SendWindow is set when Duration is the run's send window rather
+	// than its collection window; Collection is the collection window
+	// (zero when unknown). Throughput is compared over the same kind of
+	// window for both runs.
+	SendWindow bool
+	Collection time.Duration
 }
 
 // Options tunes what counts as a regression.
@@ -175,7 +181,11 @@ func (c *Comparison) compareErrorRate(baseline, candidate map[string]uint64, opt
 	if bOK && cOK {
 		c.add(errorRegression(bRate, cRate, candidate["ops.failed"], opt), "error rate %s -> %s", fmtErrPct(bRate), fmtErrPct(cRate))
 	}
+	// Every measure of a step (latency_nano, ttfb_nano, ...) counts the
+	// same ops, so the step's error rate is read once, from its first
+	// measure in key order, and named by the step.
 	var keys []string
+	steps := map[string]bool{}
 	for k, n := range baseline {
 		if s, ok := strings.CutSuffix(k, ".total"); ok && n > 0 && strings.Contains(s, "_nano") && !strings.Contains(s, "@") && candidate[k] > 0 {
 			keys = append(keys, s)
@@ -183,12 +193,20 @@ func (c *Comparison) compareErrorRate(baseline, candidate map[string]uint64, opt
 	}
 	slices.Sort(keys)
 	for _, s := range keys {
+		step := s
+		if i := strings.LastIndexByte(s, '.'); i > 0 {
+			step = s[:i]
+		}
+		if steps[step] {
+			continue
+		}
+		steps[step] = true
 		b := float64(baseline[s+".errors"]) / float64(baseline[s+".total"])
 		cr := float64(candidate[s+".errors"]) / float64(candidate[s+".total"])
 		if b == cr {
 			continue
 		}
-		c.add(errorRegression(b, cr, candidate[s+".errors"], opt), "%s error rate %s -> %s", s, fmtErrPct(b), fmtErrPct(cr))
+		c.add(errorRegression(b, cr, candidate[s+".errors"], opt), "%s error rate %s -> %s", step, fmtErrPct(b), fmtErrPct(cr))
 	}
 }
 
@@ -212,13 +230,34 @@ func fmtErrPct(r float64) string {
 	return fmt.Sprintf("%.2f%%", 100*r)
 }
 
+// compareThroughput compares requests per second over the same kind of
+// window for both runs: the send window when both record it, else the
+// collection window (which holds the graceful drain), said in the line.
+// Mixing them would show a rise or fall that is only the drain.
 func (c *Comparison) compareThroughput(baseline, candidate Run, opt Options) {
-	if baseline.Duration <= 0 || candidate.Duration <= 0 || baseline.Counters["ops.total"] == 0 {
+	bd, cd, note := baseline.Duration, candidate.Duration, ""
+	if baseline.SendWindow != candidate.SendWindow {
+		bd, cd = windowOf(baseline), windowOf(candidate)
+		note = " over collection windows (one run predates send windows)"
+	}
+	if bd <= 0 || cd <= 0 || baseline.Counters["ops.total"] == 0 {
 		return
 	}
-	bt := float64(baseline.Counters["ops.total"]) / baseline.Duration.Seconds()
-	ct := float64(candidate.Counters["ops.total"]) / candidate.Duration.Seconds()
-	c.add(ct < bt*(1-opt.Tolerance), "throughput %.1f/s -> %.1f/s (%+.1f%%)", bt, ct, 100*(ct-bt)/bt)
+	bt := float64(baseline.Counters["ops.total"]) / bd.Seconds()
+	ct := float64(candidate.Counters["ops.total"]) / cd.Seconds()
+	c.add(ct < bt*(1-opt.Tolerance), "throughput %.1f/s -> %.1f/s (%+.1f%%)%s", bt, ct, 100*(ct-bt)/bt, note)
+}
+
+// windowOf is a run's collection window, or Duration when only that is
+// known (it is the collection window then).
+func windowOf(r Run) time.Duration {
+	if r.Collection > 0 {
+		return r.Collection
+	}
+	if r.SendWindow {
+		return 0
+	}
+	return r.Duration
 }
 
 // compareObjectives flags each objective the baseline passed and the

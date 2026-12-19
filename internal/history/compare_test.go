@@ -263,12 +263,38 @@ func TestErrorRateRelativeAndPerStep(t *testing.T) {
 	cand.Counters["s.get.latency_nano.total"], cand.Counters["s.get.latency_nano.errors"] = 1000, 50
 	cand.Counters["ops.failed"] = 50
 	b.Counters["ops.failed"] = 1
+	// A second measure of the same step counts the same ops: one line.
+	b.Counters["s.get.ttfb_nano.total"], b.Counters["s.get.ttfb_nano.errors"] = 1000, 1
+	cand.Counters["s.get.ttfb_nano.total"], cand.Counters["s.get.ttfb_nano.errors"] = 1000, 50
+	c := CompareRuns(b, cand, Options{})
+	found := 0
+	for _, l := range c.Lines {
+		if strings.HasPrefix(l, "s.get error rate") && strings.Contains(l, "REGRESSION") {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("step error rate 0.1%% -> 5%%: %d lines flagged, want 1: %q", found, c.Lines)
+	}
+}
+
+// A bundle from before send windows has only its collection window (with
+// the graceful drain): both runs are then compared over collection
+// windows, not one over each kind.
+func TestThroughputComparesLikeWindows(t *testing.T) {
+	b := Run{Counters: map[string]uint64{"ops.total": 1000}, Duration: 12 * time.Second}
+	cand := Run{Counters: map[string]uint64{"ops.total": 1000}, Duration: 10 * time.Second, SendWindow: true, Collection: 12 * time.Second}
 	c := CompareRuns(b, cand, Options{})
 	found := false
 	for _, l := range c.Lines {
-		found = found || (strings.Contains(l, "s.get.latency_nano error rate") && strings.Contains(l, "REGRESSION"))
+		if strings.HasPrefix(l, "throughput") {
+			found = true
+			if !strings.Contains(l, "+0.0%") || !strings.Contains(l, "collection windows") {
+				t.Fatalf("mixed windows: %q", l)
+			}
+		}
 	}
 	if !found {
-		t.Fatalf("step error rate 0.1%% -> 5%% not flagged: %q", c.Lines)
+		t.Fatalf("no throughput line: %q", c.Lines)
 	}
 }

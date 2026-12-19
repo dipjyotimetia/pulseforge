@@ -24,6 +24,11 @@ type Bundle struct {
 	// Duration is the run's send window (run.json send_window_nano), or
 	// for bundles that predate it the collection window (start to end).
 	Duration time.Duration
+	// SendWindow is set when Duration is the send window; Collection is
+	// the collection window (start to end) either way, so a comparison
+	// with an older bundle can put both runs over the same kind of window.
+	SendWindow bool
+	Collection time.Duration
 }
 
 // LoadBundle reads an evidence directory's verdict, counters and run-total
@@ -50,11 +55,12 @@ func LoadBundle(dir string) (Bundle, error) {
 			SendWindow int64 `json:"send_window_nano"`
 		}
 		if json.Unmarshal(raw, &info) == nil {
-			switch {
-			case info.SendWindow > 0:
-				b.Duration = time.Duration(info.SendWindow)
-			case info.End > info.Start:
-				b.Duration = time.Duration(info.End - info.Start)
+			if info.End > info.Start {
+				b.Collection = time.Duration(info.End - info.Start)
+			}
+			b.Duration = b.Collection
+			if info.SendWindow > 0 {
+				b.Duration, b.SendWindow = time.Duration(info.SendWindow), true
 			}
 		}
 	}

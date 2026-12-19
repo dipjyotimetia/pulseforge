@@ -206,8 +206,12 @@ type Summary struct {
 	// Drain is how long journeys in flight at the hard end ran on after
 	// it (the graceful stop actually used).
 	Drain time.Duration
-	RunID string
-	Trace []interp.StepTrace
+	// CollectionWindow is set when Duration is the collection window
+	// (start to end, the graceful drain included) because no send
+	// window is known, as for a fleet whose merge recorded none.
+	CollectionWindow bool
+	RunID            string
+	Trace            []interp.StepTrace
 	// StartedAt is when collection began.
 	StartedAt time.Time
 	// MetricsDone closes once /metrics has stopped serving (after

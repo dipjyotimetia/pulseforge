@@ -122,7 +122,8 @@ func fleetSummary(mgr *controller.Manager, runID string) (run.Summary, bool) {
 		Counters:    mgr.MergedCounters(),
 		Histograms:  mgr.MergedHistograms(),
 		// Rates read the send window, as a standalone run's do.
-		Duration: cmp.Or(mgr.MergedSendWindow(), span),
+		Duration:         cmp.Or(mgr.MergedSendWindow(), span),
+		CollectionWindow: mgr.MergedSendWindow() <= 0,
 		// The evidence id, unique per run; runID (the plan name) is
 		// shared by every run of the plan.
 		RunID:     cmp.Or(mgr.EvidenceID(), runID),
