@@ -13,6 +13,8 @@ import (
 	_ "embed"
 
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -164,6 +166,21 @@ func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*
 	}
 }
 
+// checkWatchRun refuses a Watch that names a run other than this one
+// (WatchRequest.run_id). Empty names this run, as older clients send.
+func (m *Manager) checkWatchRun(runID string) error {
+	if runID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	open := m.runID
+	m.unlock()
+	if runID != open {
+		return status.Error(codes.NotFound, "unknown run")
+	}
+	return nil
+}
+
 // watchDone reports whether the run has ended for a watcher: aborted or
 // failed (neither ever gets a verdict), or completed with its verdict ready.
 func watchDone(st *workerv0.RunStatus) bool {
@@ -179,6 +196,9 @@ func watchDone(st *workerv0.RunStatus) bool {
 // Watch is the grpc-go form of the operator status stream.
 func (m *Manager) Watch(req *workerv0.WatchRequest, stream workerv0.WorkerControl_WatchServer) error {
 	if _, err := m.authorizeCtx(stream.Context(), ActionRead); err != nil {
+		return err
+	}
+	if err := m.checkWatchRun(req.GetRunId()); err != nil {
 		return err
 	}
 	return m.watch(stream.Context(), time.Duration(req.GetIntervalNano()), stream.Send)
@@ -281,6 +301,26 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 		gauge("typhon_controller_fleet_latency_samples", "Operations the fleet latency quantiles are over.", float64(f.GetLatencySamples()), "")
+		if steps := f.GetSteps(); len(steps) > 0 {
+			// At most --live-steps steps, so the series stay bounded.
+			fmt.Fprintf(&b, "# HELP typhon_controller_fleet_step_latency_seconds Per-step fleet operation latency over the last %s, for the steps with the most operations (--live-steps).\n# TYPE typhon_controller_fleet_step_latency_seconds gauge\n", time.Duration(f.GetLatencyWindowNano()))
+			for _, s := range steps {
+				if s.GetSamples() == 0 {
+					continue
+				}
+				lbl := "scenario=" + quoteLabel(s.GetScenario()) + ",step=" + quoteLabel(s.GetStep())
+				for _, q := range []struct {
+					label string
+					v     int64
+				}{{"0.5", s.GetP50Nano()}, {"0.95", s.GetP95Nano()}, {"0.99", s.GetP99Nano()}} {
+					fmt.Fprintf(&b, "typhon_controller_fleet_step_latency_seconds{%s,quantile=%q} %g\n", lbl, q.label, float64(q.v)/1e9)
+				}
+			}
+			fmt.Fprintf(&b, "# HELP typhon_controller_fleet_step_latency_samples Operations each step's live quantiles are over.\n# TYPE typhon_controller_fleet_step_latency_samples gauge\n")
+			for _, s := range steps {
+				fmt.Fprintf(&b, "typhon_controller_fleet_step_latency_samples{scenario=%s,step=%s} %d\n", quoteLabel(s.GetScenario()), quoteLabel(s.GetStep()), s.GetSamples())
+			}
+		}
 		gauge("typhon_controller_worst_worker_p95_seconds", "The slowest worker's last-second p95 latency (not the fleet's p95).", float64(f.GetP95MaxNano())/1e9, "")
 	}
 	ready := 0.0

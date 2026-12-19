@@ -215,6 +215,23 @@ func TokenWorkerID(token string) string {
 	return sub
 }
 
+// TokenRun is the run a scoped token (join, or a worker, viewer or
+// operator token minted for one run) is good for, or "" for an unscoped
+// token or one it cannot parse. The MAC is not checked: a multi-run
+// controller routes a call by it and then checks the token against that
+// run's own secret, and a worker takes its run id from it.
+func TokenRun(token string) string {
+	_, sub, _, ok := splitToken(token)
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(sub, scopeSep)
+	if len(parts) != 3 {
+		return ""
+	}
+	return parts[1]
+}
+
 func splitToken(token string) (role, subject, mac string, ok bool) {
 	i := strings.IndexByte(token, ':')
 	j := strings.LastIndexByte(token, ':')

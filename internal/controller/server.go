@@ -326,6 +326,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			MaxUploadBytes:        int64(m.maxUploadLocked()),
 			UploadStream:          true,
 			SharedUploadDir:       m.sharedUploadDir,
+			LiveStepLimit:         uint32(min(m.liveStepsN*liveStepHeadroom, maxLiveStepLimit)),
 		},
 	}, nil
 }
@@ -568,6 +569,12 @@ func (m *Manager) Session(stream workerv0.WorkerControl_SessionServer) error {
 					}
 					// Kept out of the stored progress: it was counted.
 					p.WindowLatency = nil
+				}
+				if len(p.GetStepLatency()) > 0 || p.GetStepLatencyOmitted() > 0 {
+					if !w.evicted && m.liveStepsN > 0 {
+						m.liveSteps.add(p.GetStepLatency(), p.GetStepLatencyOmitted(), len(m.plan.GetMetrics()), m.liveStepsN*liveStepHeadroom, now)
+					}
+					p.StepLatency = nil
 				}
 				w.progress = p
 			}

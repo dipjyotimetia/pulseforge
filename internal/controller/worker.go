@@ -3,6 +3,7 @@ package controller
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,7 +81,26 @@ type WorkerConfig struct {
 	// (RunBinding.shared_upload_dir), the worker writes its bundle there
 	// and uploads its file:// URI instead of the bytes.
 	SharedUploadDir string
+	// Spare makes this worker a standby (N+k): while every slot is held
+	// by a live worker it keeps retrying Register, every second or so,
+	// until the run reaches its hard end, instead of giving up after two
+	// minutes. When a slot fails over (its holder's lease lapsed) the
+	// spare is the next to register and takes it over, already started
+	// and with its plan compiled. A spare that never got a slot returns
+	// ErrSpareUnused once the controller says the run is past its hard
+	// end. A spare that does get a slot runs exactly as any worker; the
+	// controller judges its takeover as any failover (ADR-024).
+	Spare bool
 }
+
+// ErrSpareUnused is RunWorker's answer for a spare worker (WorkerConfig.
+// Spare) that never got a slot: the run ended without needing it.
+var ErrSpareUnused = errors.New("controller: spare worker was not needed; the run ended")
+
+// spareRegisterRetry is a spare's Register policy: short backoff, so a
+// freed slot is taken within about a second, and no time bound of its own
+// (the controller ends it when the run reaches its hard end).
+var spareRegisterRetry = retryPolicy{giveUpAfter: 1 << 62, first: 250 * time.Millisecond, growBelow: time.Second, quiet: true}
 
 // ExecFunc runs one worker shard. A nil exec in RunWorker calls run.Execute.
 type ExecFunc func(context.Context, run.Config) (run.Summary, error)
@@ -91,6 +112,9 @@ type retryPolicy struct {
 	giveUpAfter time.Duration
 	first       time.Duration
 	growBelow   time.Duration
+	// quiet logs each retry at debug, not info: a spare retries for the
+	// whole run.
+	quiet bool
 }
 
 // next is the backoff after b.
@@ -179,6 +203,13 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		subject = cfg.InstanceID
 	}
 	runID := planRunID(plan)
+	if r := TokenRun(token); r != "" && cfg.ExecutionID == "" {
+		// A run-scoped token names the run: a multi-run controller may
+		// host two runs of one plan, so the run id is not always the plan
+		// name. A single-run controller scopes its tokens to the plan
+		// name, so nothing changes there.
+		runID = r
+	}
 	if cfg.ExecutionID != "" {
 		if err := execid.Check(cfg.ExecutionID); err != nil {
 			return fmt.Errorf("controller: %w", err)
@@ -206,6 +237,10 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	auth := http.Header{}
 	auth.Set("Authorization", "Bearer "+token)
 	retries := defaultWorkerRetries()
+	if cfg.Spare {
+		retries.register = spareRegisterRetry
+		logging.Event(log, slog.LevelInfo, evSpareWaiting, "spare worker: registering, and waiting for a free slot until the run ends")
+	}
 	logging.Event(log, slog.LevelDebug, evWorkerRegistering, "registering with the controller",
 		slog.String("controller", redactURL(controllerURL(addr, cfg.TLS != nil))))
 	reg, err := registerWithRetry(ctx, client, auth, retries.register, &workerv0.RegisterRequest{
@@ -219,6 +254,10 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		AcceptsStartBinding: true,
 	})
 	if err != nil {
+		if cfg.Spare && runEnded(err) {
+			logging.Event(log, slog.LevelInfo, evSpareUnused, "spare worker not needed; the run ended", slog.String("reason", err.Error()))
+			return ErrSpareUnused
+		}
 		return fmt.Errorf("controller: register: %w", err)
 	}
 	sessHeader := auth.Clone()
@@ -390,6 +429,9 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	rc.Observe.WorkerID = reg.GetWorkerId()
 	// Live load rides on the heartbeat for the controller's dashboard.
 	rc.OnProgress = sess.noteProgress
+	// Per-step live latency only when the controller asks for it.
+	sess.stepLimit.Store(int32(min(reg.GetBinding().GetLiveStepLimit(), maxLiveStepLimit)))
+	rc.LiveStepLatency = sess.stepLimit.Load() > 0
 	if tune != nil {
 		tune(&rc)
 	}
@@ -769,6 +811,11 @@ type workerSession struct {
 	// even when two progress windows fall between heartbeats.
 	pendingMu sync.Mutex
 	pending   *hdr.Histogram
+	// pendingSteps is the per-step latency not yet sent, by metric id, in
+	// live buckets; stepLimit how many steps one heartbeat may carry
+	// (RunBinding.live_step_limit).
+	pendingSteps map[uint32]map[int]uint64
+	stepLimit    atomic.Int32
 	// autonomousUntil and persistUntil are local Unix nanoseconds, zero
 	// unless the controller granted autonomy (RegisterResponse.
 	// autonomous_until_hard_end) and the run started: until
@@ -822,6 +869,69 @@ func (s *workerSession) noteProgress(p run.Progress) {
 		}
 		s.pendingMu.Unlock()
 	}
+	if len(p.StepLatency) > 0 {
+		s.pendingMu.Lock()
+		if s.pendingSteps == nil {
+			s.pendingSteps = p.StepLatency
+		} else {
+			for id, b := range p.StepLatency {
+				dst := s.pendingSteps[id]
+				if dst == nil {
+					s.pendingSteps[id] = b
+					continue
+				}
+				for k, v := range b {
+					dst[k] += v
+				}
+			}
+		}
+		s.pendingMu.Unlock()
+	}
+}
+
+// takeStepLatency returns the per-step latency not yet sent, at most
+// stepLimit steps (those with the most ops), and how many steps were left
+// out, and clears it. A step left out is dropped, not carried over: the
+// next heartbeat says by step_latency_omitted that steps were missing.
+func (s *workerSession) takeStepLatency() ([]*workerv0.StepLatency, uint32) {
+	s.pendingMu.Lock()
+	steps := s.pendingSteps
+	s.pendingSteps = nil
+	s.pendingMu.Unlock()
+	limit := int(s.stepLimit.Load())
+	if len(steps) == 0 || limit <= 0 {
+		return nil, 0
+	}
+	type entry struct {
+		id    uint32
+		total uint64
+	}
+	all := make([]entry, 0, len(steps))
+	for id, b := range steps {
+		var n uint64
+		for _, v := range b {
+			n += v
+		}
+		if n > 0 {
+			all = append(all, entry{id, n})
+		}
+	}
+	slices.SortFunc(all, func(a, b entry) int {
+		if a.total != b.total {
+			return cmp.Compare(b.total, a.total)
+		}
+		return cmp.Compare(a.id, b.id)
+	})
+	omitted := 0
+	if len(all) > limit {
+		omitted = len(all) - limit
+		all = all[:limit]
+	}
+	out := make([]*workerv0.StepLatency, 0, len(all))
+	for _, e := range all {
+		out = append(out, &workerv0.StepLatency{MetricId: e.id, Latency: encodeBuckets(steps[e.id])})
+	}
+	return out, uint32(omitted)
 }
 
 // takeLatency returns the latency not yet sent, encoded, and clears it.
@@ -1175,11 +1285,15 @@ func (s *workerSession) heartbeat() *workerv0.SessionFrame {
 		hb.ClockMeasured = true
 	}
 	hb.Progress = s.progress.Load()
-	if lat := s.takeLatency(); lat != nil && hb.Progress != nil {
+	lat := s.takeLatency()
+	steps, omitted := s.takeStepLatency()
+	if (lat != nil || len(steps) > 0 || omitted > 0) && hb.Progress != nil {
 		// A copy: the stored progress is shared with later heartbeats,
 		// and its latency goes out once.
 		p := proto.CloneOf(hb.Progress)
 		p.WindowLatency = lat
+		p.StepLatency = steps
+		p.StepLatencyOmitted = omitted
 		hb.Progress = p
 	}
 	hb.PreparedFencingToken = s.preparedFence.Load()
@@ -1215,10 +1329,21 @@ func registerWithRetry(ctx context.Context, client workerv0connect.WorkerControl
 		if code != connect.CodeUnavailable && code != connect.CodeResourceExhausted && code != connect.CodeAlreadyExists {
 			return false
 		}
-		logging.Event(logging.FromContext(ctx), slog.LevelInfo, evRegisterRetry, "registration not accepted yet; retrying",
+		level := slog.LevelInfo
+		if policy.quiet {
+			level = slog.LevelDebug
+		}
+		logging.Event(logging.FromContext(ctx), level, evRegisterRetry, "registration not accepted yet; retrying",
 			slog.String("code", code.String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
 		return true
 	})
+}
+
+// runEnded reports whether a Register error says the run is past its
+// hard end (finalizing, completed or aborted), so no slot will free up.
+func runEnded(err error) bool {
+	ce, ok := errors.AsType[*connect.Error](err)
+	return ok && ce.Code() == connect.CodeFailedPrecondition && strings.HasPrefix(ce.Message(), "run is ")
 }
 
 // startDelay is how long to wait for a scheduled start, capped at maxStartWait.

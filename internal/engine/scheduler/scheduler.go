@@ -44,6 +44,19 @@ type Arrival struct {
 	Scenario     uint32
 	Index        uint64
 	IntendedMono int64
+	// seq, when not zero, is one more than the arrival's position in its
+	// shard's dense sequence, for the sequence tracker, where Index is not
+	// dense (a sharded Poisson stream in time blocks, ADR-029). Zero:
+	// Index is the sequence position.
+	seq uint64
+}
+
+// trackIndex is the index the sequence tracker checks.
+func (a Arrival) trackIndex() uint64 {
+	if a.seq != 0 {
+		return a.seq - 1
+	}
+	return a.Index
 }
 
 // Miss is an arrival rejected by an overload rule or the end bound.
@@ -312,7 +325,7 @@ func (d *driver) loop(ctx context.Context, clock port.Clock) error {
 					return err
 				}
 				if d.inPause(arr.IntendedMono) {
-					d.seq.observe(arr.Scenario, arr.Index)
+					d.seq.observe(arr.Scenario, arr.trackIndex())
 					d.miss(arr, CausePaused)
 					skipped = true
 					break
@@ -435,7 +448,7 @@ const pausePoll = 5 * time.Millisecond
 //	else dispatch. A live dispatch holds the slot until Done.
 func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 	if d.cfg.EndMono > d.cfg.StartMono && arr.IntendedMono >= d.cfg.EndMono {
-		d.seq.observe(arr.Scenario, arr.Index)
+		d.seq.observe(arr.Scenario, arr.trackIndex())
 		d.miss(arr, CausePastEnd)
 		return false, nil
 	}
@@ -463,7 +476,7 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 		}
 		switch d.gens[arr.Scenario].pol {
 		case polDrop:
-			d.seq.observe(arr.Scenario, arr.Index)
+			d.seq.observe(arr.Scenario, arr.trackIndex())
 			if ceiling && !queueFull {
 				d.miss(arr, CauseInFlightCeiling)
 			} else {
@@ -478,7 +491,7 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 			return true, nil
 		default:
 			if !d.live {
-				d.seq.observe(arr.Scenario, arr.Index)
+				d.seq.observe(arr.Scenario, arr.trackIndex())
 				if ceiling && !queueFull {
 					d.miss(arr, CauseInFlightCeiling)
 				} else {
@@ -490,7 +503,7 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 				return true, err
 			}
 			if d.cfg.EndMono > d.cfg.StartMono && d.clock.Mono() >= d.cfg.EndMono {
-				d.seq.observe(arr.Scenario, arr.Index)
+				d.seq.observe(arr.Scenario, arr.trackIndex())
 				if arr.IntendedMono < d.cfg.EndMono {
 					d.miss(arr, CauseQueueBlocked)
 				} else {
@@ -504,7 +517,7 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 		}
 	}
 	if d.stall != nil && d.stall(ex, arr.Index) {
-		d.seq.observe(arr.Scenario, arr.Index)
+		d.seq.observe(arr.Scenario, arr.trackIndex())
 		d.occupy(ex, arr.Scenario)
 		d.miss(arr, CauseExecutorStalled)
 		return false, nil
@@ -523,7 +536,7 @@ func (d *driver) accept(ctx context.Context, arr Arrival) (bool, error) {
 	if d.keepDispatch {
 		d.dispatches = append(d.dispatches, dsp)
 	}
-	d.seq.observe(arr.Scenario, arr.Index)
+	d.seq.observe(arr.Scenario, arr.trackIndex())
 	return false, nil
 }
 

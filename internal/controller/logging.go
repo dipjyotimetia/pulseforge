@@ -46,6 +46,8 @@ const (
 	// Worker-side events.
 	evWorkerRegistering  = "worker.registering"
 	evRegisterRetry      = "worker.register_retry"
+	evSpareUnused        = "worker.spare_unused"
+	evSpareWaiting       = "worker.spare_waiting"
 	evSessionReconnect   = "session.reconnecting"
 	evWorkerStart        = "run.start_received"
 	evWorkerPaused       = "run.paused"

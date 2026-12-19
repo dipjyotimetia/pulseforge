@@ -211,6 +211,12 @@ type Options struct {
 	// slot. Workers that cannot apply a start binding are refused at
 	// Register while a quorum start is possible. Not with ExecutionID.
 	MinWorkers int
+	// LiveSteps is how many steps the live view (Watch, /api/status,
+	// /metrics, dashboard) shows fleet percentiles for: those with the
+	// most operations since the start. Zero uses DefaultLiveSteps; a
+	// negative value shows none and asks workers for no per-step
+	// histograms. At most 100.
+	LiveSteps int
 	// EngineVersion names this build in the merged run.json
 	// (typhon_version). Empty leaves it out.
 	EngineVersion string
@@ -234,6 +240,12 @@ type Options struct {
 	// Owner names the controller in the admission record. Empty uses the
 	// host name and process id.
 	Owner string
+	// RunID, when set, names a legacy (non-strict) run on the wire and in
+	// its tokens instead of the plan name. A multi-run controller (Host)
+	// sets it so that two runs of one plan can be in progress at once;
+	// workers then take the run id from their run-scoped join token.
+	// Strict executions use ExecutionID and ignore it.
+	RunID string
 	// EvidenceID names the run's evidence directory and merged run_id.
 	// Empty generates one (NewEvidenceID). Strict executions use
 	// ExecutionID and ignore it.
@@ -290,6 +302,7 @@ type Manager struct {
 	joinNonce   string
 	// Strict profile (Options.ExecutionID); execID is empty otherwise.
 	execID        string
+	runIDOpt      string
 	evidenceIDOpt string
 	image         string
 	dataDigest    []byte
@@ -378,6 +391,10 @@ type Manager struct {
 
 	// liveLat is the fleet's rolling live latency from the heartbeats.
 	liveLat liveLatency
+	// liveSteps is the per-step rolling latency, and liveStepsN how many
+	// steps the live view shows (0: none).
+	liveSteps  liveSteps
+	liveStepsN int
 
 	// baseLog is Options.Logger with component=controller; log adds the
 	// run id once a plan is open.
@@ -521,6 +538,7 @@ func New(opts Options) *Manager {
 		maxSkew:       opts.MaxClockSkew,
 		joinNonce:     opts.JoinNonce,
 		execID:        opts.ExecutionID,
+		runIDOpt:      opts.RunID,
 		evidenceIDOpt: opts.EvidenceID,
 		image:         opts.Image,
 		dataDigest:    bytes.Clone(opts.DataDigest),
@@ -535,7 +553,16 @@ func New(opts Options) *Manager {
 			}
 			return filepath.Clean(opts.SharedUploadDir)
 		}(),
-		planned:   opts.ExpectedWorkers,
+		planned: opts.ExpectedWorkers,
+		liveStepsN: func() int {
+			switch {
+			case opts.LiveSteps < 0:
+				return 0
+			case opts.LiveSteps == 0:
+				return DefaultLiveSteps
+			}
+			return min(opts.LiveSteps, maxLiveSteps)
+		}(),
 		gates:     opts.Gates,
 		uploads:   make(chan struct{}, upN),
 		phase:     PhaseCreated,
@@ -618,6 +645,9 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		}
 	}
 	runID := planRunID(plan)
+	if m.runIDOpt != "" {
+		runID = m.runIDOpt
+	}
 	var resumed *journal
 	if m.execID != "" {
 		// Strict: the execution id names the run, and the claim replaces

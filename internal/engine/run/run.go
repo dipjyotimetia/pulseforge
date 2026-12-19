@@ -180,6 +180,11 @@ type Config struct {
 	NoProgress bool
 	// OnProgress, when set, receives a live Progress about once a second.
 	OnProgress func(Progress)
+	// LiveStepLatency makes OnProgress also carry each step's latency over
+	// the window (Progress.StepLatency), for a fleet worker whose
+	// controller shows live per-step percentiles. Off, nothing per step is
+	// kept.
+	LiveStepLatency bool
 
 	// replacePorts, when set, may swap adapter ports (by adapter name)
 	// before they are prepared. Tests use it to put a fake adapter behind

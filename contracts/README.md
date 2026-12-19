@@ -6,7 +6,7 @@ package name is on the wire (RPC paths, `Any` type URLs).
 
 | Package | File | Between | Transport |
 |---|---|---|---|
-| `typhon.worker.v0` | [worker/v0/worker.proto](worker/v0/worker.proto) | controller ↔ workers, operators (`Watch`) | Connect, gRPC and gRPC-Web on one port |
+| `typhon.worker.v0` | [worker/v0/worker.proto](worker/v0/worker.proto) | controller ↔ workers, operators (`Watch`, `RunAdmin`) | Connect, gRPC and gRPC-Web on one port |
 | `typhon.adapter.v0` | [adapter/v0/adapter.proto](adapter/v0/adapter.proto) | engine host ↔ sidecar adapters | gRPC over a Unix socket |
 | `typhon.plan.v0` | [plan/v0/plan.proto](plan/v0/plan.proto) | compiler → engine, controller → workers (by digest) | binary file, digest-checked |
 | `typhon.evidence.v0` | [evidence/v0/evidence.proto](evidence/v0/evidence.proto) | engine → evidence bundle → report, controller | files in a bundle |
