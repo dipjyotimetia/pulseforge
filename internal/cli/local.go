@@ -100,8 +100,8 @@ The dashboard is served on the controller address; paste the viewer token
 printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (cmdErr error) {
-			if !cmd.Flags().Changed("finish-grace") {
-				finishGrace = controller.DefaultFinishGrace(finishGrace, processes+remote)
+			if finishGrace == 0 {
+				finishGrace = controller.DefaultFinishGrace(time.Minute, processes+remote)
 			}
 			if err := checkLocalFlags(processes, remote, maxArrivals, allowHigh, leaseTTL, joinTTL, duration); err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -470,7 +470,7 @@ printed at the start.`,
 	otel.register(cmd)
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not echo worker output or print the summary")
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 2*time.Minute, "how long to wait for every worker to register")
-	cmd.Flags().DurationVar(&finishGrace, "finish-grace", time.Minute, "how long after the hard end to wait for uploads (unset: 1m plus 250ms per worker)")
+	cmd.Flags().DurationVar(&finishGrace, "finish-grace", 0, "how long after the hard end to wait for uploads (0 or unset: 1m plus 250ms per worker)")
 	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat (0 is 3 heartbeats, at least 5s)")
 	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
 	cmd.Flags().DurationVar(&joinTTL, "join-ttl", controller.DefaultJoinTTL, "how long the printed remote join token stays good")
