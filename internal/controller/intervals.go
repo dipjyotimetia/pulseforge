@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
@@ -20,154 +18,6 @@ import (
 
 // maxBundleIntervals caps the interval snapshots read from one bundle.
 const maxBundleIntervals = 100_000
-
-// IntervalPart is one worker's interval time series and the offset that
-// maps its wall clock onto the controller's (controller minus worker).
-type IntervalPart struct {
-	Snapshots []*evidencev0.IntervalSnapshot
-	Offset    time.Duration
-	// Worker, when set, adds the worker's own request and failure counts
-	// to each bucket as worker:<id>:ops.total and worker:<id>:ops.failed,
-	// so a fleet report can chart each worker over time.
-	Worker string
-}
-
-// perWorkerCounters are the counters copied per worker into merged buckets.
-var perWorkerCounters = []string{"ops.total", "ops.failed"}
-
-// WorkerCounterKey is the merged interval key of one worker's counter.
-func WorkerCounterKey(worker, counter string) string {
-	return "worker:" + worker + ":" + counter
-}
-
-// MergeIntervals merges per-worker interval snapshots into one fleet time
-// series in the single-run format. Workers cut their intervals on their
-// own clocks, so each snapshot is first moved onto the controller clock
-// (by the worker's measured offset) and then placed in the time bucket that
-// holds its midpoint. Buckets are as wide as the typical worker interval
-// and start at origin (unix nanoseconds), or at the earliest snapshot when
-// that is zero or a snapshot starts well before it.
-// Counters in a bucket are summed and histograms merged, so the merged
-// series sums to the merged run totals just as each worker's does.
-func MergeIntervals(parts []IntervalPart, origin int64) ([]*evidencev0.IntervalSnapshot, error) {
-	type shifted struct {
-		start, end int64
-		snap       *evidencev0.IntervalSnapshot
-		worker     string
-	}
-	var all []shifted
-	var widths []int64
-	for _, p := range parts {
-		for _, s := range p.Snapshots {
-			if s == nil {
-				continue
-			}
-			st := s.GetStartUnixNano() + int64(p.Offset)
-			en := max(s.GetEndUnixNano()+int64(p.Offset), st)
-			all = append(all, shifted{st, en, s, p.Worker})
-			if en > st {
-				widths = append(widths, en-st)
-			}
-		}
-	}
-	if len(all) == 0 {
-		return nil, nil
-	}
-	width := int64(10 * time.Second)
-	if len(widths) > 0 {
-		slices.Sort(widths)
-		// The upper median: each worker's last interval is partial.
-		width = widths[len(widths)/2]
-	}
-	if width < int64(time.Millisecond) {
-		width = int64(time.Millisecond)
-	}
-	earliest := all[0].start
-	for _, s := range all {
-		earliest = min(earliest, s.start)
-	}
-	// Snapshots from well before the given origin (a worker that started
-	// before the shared start, or no origin at all) move the origin back,
-	// so no data piles into the first bucket.
-	if origin == 0 || earliest < origin-width/2 {
-		origin = earliest
-	}
-	// Place every snapshot first, then build one bucket at a time. A
-	// decoded histogram is ~200 KB, so holding every bucket's decoded
-	// histograms at once took buckets x series x 200 KB: gigabytes for an
-	// hour-long run, hundreds for a day. Only one bucket is decoded now.
-	idxs := make([]int, len(all))
-	maxIdx := 0
-	for i, s := range all {
-		mid := s.start + (s.end-s.start)/2
-		idx := 0
-		if mid > origin {
-			idx = int((mid - origin) / width)
-		}
-		if idx > maxBundleIntervals {
-			return nil, fmt.Errorf("controller: interval at %d is too far past the run start", s.start)
-		}
-		idxs[i] = idx
-		maxIdx = max(maxIdx, idx)
-	}
-	order := make([]int, len(all))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(idxs[a], idxs[b]) })
-
-	// Buckets merge independently, so they run in parallel, bounded by
-	// GOMAXPROCS. groups[idx] lists the snapshots of bucket idx.
-	groups := make([][]int, maxIdx+1)
-	for _, i := range order {
-		groups[idxs[i]] = append(groups[idxs[i]], i)
-	}
-	out := make([]*evidencev0.IntervalSnapshot, maxIdx+1)
-	err := forEachParallel(len(groups), func(idx int) error {
-		counters := map[string]uint64{}
-		hists := map[string][][]byte{}
-		var maxEnd int64
-		for _, i := range groups[idx] {
-			s := all[i]
-			maxEnd = max(maxEnd, s.end)
-			values := s.snap.GetCounters().GetValues()
-			for k, v := range values {
-				counters[k] += v
-			}
-			if s.worker != "" {
-				for _, k := range perWorkerCounters {
-					if v := values[k]; v > 0 {
-						counters[WorkerCounterKey(s.worker, k)] += v
-					}
-				}
-			}
-			for _, hm := range s.snap.GetHistograms() {
-				hists[hm.GetSeriesKey()] = append(hists[hm.GetSeriesKey()], hm.GetHdrCompressed())
-			}
-		}
-		start := origin + int64(idx)*width
-		end := start + width
-		if idx == maxIdx && maxEnd > start && maxEnd < end {
-			end = maxEnd
-		}
-		snap := &evidencev0.IntervalSnapshot{
-			StartUnixNano: start,
-			EndUnixNano:   end,
-			Counters:      &evidencev0.Counters{Values: counters},
-		}
-		hs, err := mergeSeries(hists)
-		if err != nil {
-			return err
-		}
-		snap.Histograms = hs
-		out[idx] = snap
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
 
 // accumulators are reused HDR accumulators, one per merging goroutine.
 var accumulators = sync.Pool{New: func() any { return iev.NewAccumulator() }}
@@ -243,16 +93,17 @@ func forEachParallel(n int, fn func(i int) error) error {
 }
 
 // writeMergedBundle writes the merged directory's single-run-format
-// files: intervals/NNN.pb (the fleet time series), counters.pb,
+// files: intervals/NNN.pb (the fleet time series), worker_intervals.json
+// (each worker's own counts per bucket), counters.pb,
 // validity.json, objectives.json and run.json.
 func writeMergedBundle(dir string, in *finishInput, counters map[string]uint64, report verdict.Report) error {
 	parts := make([]IntervalPart, len(in.ids))
 	for i, id := range in.ids {
-		parts[i] = IntervalPart{Snapshots: in.bundles[i].intervals, Worker: id, Offset: in.offsets[i]}
-	}
-	ivs, err := MergeIntervals(parts, in.window[0])
-	if err != nil {
-		return err
+		b := in.bundles[i]
+		parts[i] = IntervalPart{Worker: id, Offset: in.offsets[i], bundle: b.bundle, refs: b.intervals}
+		if b.bundle == "" {
+			parts[i].refs = nil
+		}
 	}
 	ivDir := filepath.Join(dir, "intervals")
 	if err := os.RemoveAll(ivDir); err != nil {
@@ -262,12 +113,38 @@ func writeMergedBundle(dir string, in *finishInput, counters map[string]uint64, 
 		return err
 	}
 	opts := proto.MarshalOptions{Deterministic: true}
-	for i, snap := range ivs {
+	chart := chartWorkers(parts)
+	wiv := WorkerIntervals{Workers: map[string]map[string][]uint64{}}
+	for _, id := range in.ids {
+		wiv.Workers[id] = map[string][]uint64{}
+	}
+	// Each bucket is written as it is merged: the merged series is never
+	// held whole, nor are the workers' series it is merged from.
+	n, err := mergeIntervalStream(parts, in.window[0], func(idx int, snap *evidencev0.IntervalSnapshot, pw map[string][2]uint64) error {
+		wiv.StartUnixNano = append(wiv.StartUnixNano, snap.GetStartUnixNano())
+		for _, id := range in.ids {
+			for j, k := range perWorkerCounters {
+				wiv.Workers[id][k] = append(wiv.Workers[id][k], pw[id][j])
+			}
+		}
+		if chart {
+			addChartKeys(snap, pw)
+		}
 		b, err := opts.Marshal(snap)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(ivDir, fmt.Sprintf("%03d.pb", i)), b, 0o644); err != nil {
+		return os.WriteFile(filepath.Join(ivDir, fmt.Sprintf("%03d.pb", idx)), b, 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		raw, err := json.Marshal(wiv)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "worker_intervals.json"), raw, 0o644); err != nil {
 			return err
 		}
 	}

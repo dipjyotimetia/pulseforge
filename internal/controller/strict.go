@@ -351,6 +351,7 @@ func (m *Manager) uploadStrict(req *workerv0.UploadEvidenceRequest) (*workerv0.U
 		m.receipts = make(map[int]*uploadReceipt)
 	}
 	m.receipts[slot] = rec
+	ev.bundle = filepath.Join(m.execDir(), "workers", slotName(slot)+bundleSuffix)
 	m.bundles[w.id] = ev
 	m.slots[slot].uploaded = true
 	m.slots[slot].committing = false

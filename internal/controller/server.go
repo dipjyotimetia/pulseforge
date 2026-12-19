@@ -722,6 +722,7 @@ func (m *Manager) uploadEvidence(ctx context.Context, req *workerv0.UploadEviden
 	if m.bundles == nil {
 		m.bundles = make(map[string]storedEvidence)
 	}
+	ev.bundle = path
 	m.bundles[req.GetWorkerId()] = ev
 	if w := m.workers[req.GetWorkerId()]; w != nil && w.slot >= 0 && w.slot < len(m.slots) && m.slots[w.slot].holder == w.id {
 		m.slots[w.slot].uploaded = true

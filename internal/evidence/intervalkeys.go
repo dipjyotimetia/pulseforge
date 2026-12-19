@@ -27,3 +27,11 @@ const (
 func IsPeakGauge(key string) bool {
 	return key == InFlightPeak || key == VUsPeak
 }
+
+// IsSampledGauge reports whether an interval key is a gauge read at the end
+// of the interval (in_flight, vus, active.<scenario>): it holds a level,
+// not a count, so combining two workers' intervals sums their latest
+// readings, and splitting an interval in time does not divide it.
+func IsSampledGauge(key string) bool {
+	return key == "in_flight" || key == "vus" || strings.HasPrefix(key, "active.")
+}

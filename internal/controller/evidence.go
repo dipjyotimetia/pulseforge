@@ -41,8 +41,13 @@ type storedEvidence struct {
 	journeys *evidencev0.JourneyOutcomes
 	// failedValidity holds the worker's own failed validity signals.
 	failedValidity []string
-	// intervals is the worker's time series (intervals/NNN.pb).
-	intervals []*evidencev0.IntervalSnapshot
+	// intervals indexes the worker's time series (intervals/NNN.pb) in
+	// its bundle on disk, at bundle. The snapshots themselves stay on
+	// disk until the fleet merges, a window of buckets at a time: held in
+	// memory from upload to finish they took ~500 bytes per histogram,
+	// 72 GB for 500 workers x 1,440 intervals x 100 series.
+	intervals []intervalRef
+	bundle    string
 }
 
 // validityLine is one record of a worker's validity.json.
@@ -93,7 +98,7 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		return storedEvidence{}, errors.New("bundle has no counters.pb")
 	}
 	var total uint64
-	for _, f := range zr.File {
+	for member, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
 		}
@@ -103,7 +108,7 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 		isHist := strings.HasPrefix(f.Name, "histograms/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "histograms/"), "/")
 		isJourneys := f.Name == "journeys.pb"
 		isValidity := f.Name == "validity.json"
-		isInterval := strings.HasPrefix(f.Name, "intervals/") && strings.HasSuffix(base, ".pb") && !strings.Contains(strings.TrimPrefix(f.Name, "intervals/"), "/")
+		isInterval := isIntervalMember(f.Name)
 		if !isCounters && !isPlan && !isHist && !isJourneys && !isValidity && !isInterval {
 			continue
 		}
@@ -156,7 +161,11 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 					return storedEvidence{}, fmt.Errorf("%s: invalid histogram series %q", f.Name, hm.GetSeriesKey())
 				}
 			}
-			out.intervals = append(out.intervals, &msg)
+			out.intervals = append(out.intervals, intervalRef{
+				member: member, name: f.Name,
+				start: msg.GetStartUnixNano(), end: msg.GetEndUnixNano(),
+				size: int64(len(buf)),
+			})
 		case isPlan:
 			sum := sha256.Sum256(buf)
 			out.files = append(out.files, FileDigest{Path: "plan.pb", Digest: hex.EncodeToString(sum[:])})
