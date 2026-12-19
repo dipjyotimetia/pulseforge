@@ -36,7 +36,8 @@ func TestLocalSpreadsVirtualUsersOverWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	evidence := filepath.Join(dir, "evidence")
-	code := cli.Execute([]string{"local", "--processes", "3", "--quiet", "--gate", "p99_scheduler_lag=lte:50000000", "--evidence-dir", evidence, scenario})
+	// Sharding, not generator timing: the timing gates are off.
+	code := cli.Execute([]string{"local", "--processes", "3", "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off", "--gate", "missed_arrival_rate=off", "--evidence-dir", evidence, scenario})
 	if code != 0 {
 		t.Fatalf("local exit %d", code)
 	}

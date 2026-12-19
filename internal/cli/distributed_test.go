@@ -135,7 +135,10 @@ func TestAutoDistributedRun(t *testing.T) {
 	t.Setenv("TYPHON_SECRET", "fleet-secret-0123456789abcdef0123456789")
 	ctrl := make(chan int, 1)
 	go func() {
+		// The fleet's plumbing, not generator timing: the timing gates
+		// (which hang on a busy test machine's CPU) are off.
 		ctrl <- cli.Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "2",
+			"--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off", "--gate", "missed_arrival_rate=off",
 			"--evidence-dir", evidence, "--register-timeout", "30s", "--finish-grace", "30s", scenario})
 	}()
 	workers := make(chan int, 2)
@@ -183,18 +186,11 @@ func TestAutoDistributedRun(t *testing.T) {
 	if code != summary.ExitCode {
 		t.Fatalf("controller exit %d, summary exit %d", code, summary.ExitCode)
 	}
-	if code != 0 && code != 2 {
+	if code != 0 {
 		t.Fatalf("controller exit %d\n%s", code, rawSummary)
 	}
-	// Timing gates (and their per-worker records) depend on the CPU the
-	// test machine has left, not on the code under test.
-	timing := map[string]bool{"missed_arrival_rate": true, "p99_scheduler_lag": true, "p99_queue_wait": true}
 	for _, v := range summary.Validity {
-		sig := v.Signal
-		if i := strings.LastIndexByte(sig, ':'); i >= 0 {
-			sig = sig[i+1:]
-		}
-		if !v.Passed && !timing[sig] {
+		if !v.Passed {
 			t.Fatalf("validity %s failed\n%s", v.Signal, rawSummary)
 		}
 	}
