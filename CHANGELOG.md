@@ -122,6 +122,10 @@ Behaviour changes that can change a verdict or a script that reads one:
 - Every process raises its open-files soft limit to the hard limit at
   start, and in a container with a memory limit and no `GOMEMLIMIT` sets
   the Go memory limit to 90% of it.
+- A run holds a 32 MiB heap reserve that is never written, unless `GOGC`
+  is set or the Go memory limit is under 1 GiB: with the smaller heaps of
+  sparse histograms a fleet worker collected garbage about 3.5 times as
+  often as before and its scheduler lag tail grew.
 - `typhon_request_duration_seconds` gains 120 s and 300 s buckets.
 - Named variables in scenarios: data columns by header, `vars:`, captures
   with `as:` and `set: {var: ...}`, used as `{{name}}` in templates and

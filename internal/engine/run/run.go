@@ -309,6 +309,7 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 		r.setupCtx = setupCtx
 		r.onClose(cancel)
 	}
+	r.onClose(holdGCFloor())
 	if err := r.setup(); err != nil {
 		return Summary{ExitCode: 3}, err
 	}

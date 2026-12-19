@@ -1330,7 +1330,11 @@ against `typhon mock-server` before a big test.
   90% of it unless `GOMEMLIMIT` is set; on a VM or bare host, set
   `GOMEMLIMIT` to about 90% of the memory you give the process. The
   elastic executor pool also takes its ceiling from it (64 KiB per
-  journey).
+  journey). Unless `GOGC` is set or the memory limit is under 1 GiB, a
+  run also holds a 32 MiB heap reserve that is never written (no resident
+  memory), so the garbage collector does not run several times a second
+  on a small heap and add to scheduler lag; it counts against
+  `GOMEMLIMIT`.
 - **Open files.** One per connection: per closed-loop user and per journey
   in flight (rate x latency for an open-loop scenario), plus about 80.
   Every Typhon process raises its soft limit to the hard limit at start
