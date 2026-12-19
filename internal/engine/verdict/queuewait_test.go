@@ -97,6 +97,17 @@ func TestInterruptedRateOverFinalWindow(t *testing.T) {
 	if r := Evaluate(Input{Counters: long, Gates: DefaultGates()}); r.ExitCode != 0 {
 		t.Fatalf("no window recorded: exit %d, want 0 (0.3%%)", r.ExitCode)
 	}
+	// Journeys cut while pausing or between ops (an edge effect) are
+	// not in the window's numerator: they count run-wide only, so a
+	// healthy run of long journeys passes on its run-wide 4%.
+	edge := map[string]uint64{"started": 400, "interrupted": 16, StartedFinalWindow: 124, InterruptedFinalWindow: 0}
+	if r := Evaluate(Input{Counters: edge, Gates: DefaultGates()}); r.ExitCode != 0 || r.Validity[3].Observed != 0.04 {
+		t.Fatalf("edge cuts only: exit %d observed %v, want 0 and the run-wide 4%%", r.ExitCode, r.Validity)
+	}
+	edge["interrupted"] = 40
+	if r := Evaluate(Input{Counters: edge, Gates: DefaultGates()}); r.ExitCode != 2 {
+		t.Fatalf("10%% run-wide: exit %d, want 2 (the run-wide rule still applies)", r.ExitCode)
+	}
 	// A short run's window holds every journey: same as before.
 	short := map[string]uint64{"started": 100, "interrupted": 4, StartedFinalWindow: 100, InterruptedFinalWindow: 4}
 	if r := Evaluate(Input{Counters: short, Gates: DefaultGates()}); r.ExitCode != 0 {

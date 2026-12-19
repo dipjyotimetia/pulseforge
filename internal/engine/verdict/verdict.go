@@ -475,30 +475,42 @@ func smallSampleAllowance(sig, cmp string, limit float64, in Input) bool {
 		}
 		return countAbove(h, limit) <= 1
 	case "interrupted_journey_rate":
-		n, _ := interruptedCounts(in.Counters)
-		return n <= MinInterruptedJourneys
+		return in.Counters["interrupted"] <= MinInterruptedJourneys
 	}
 	return false
 }
 
 // StartedFinalWindow and InterruptedFinalWindow count the journeys started
 // in the run's final window (the op timeout plus the graceful stop before
-// the hard end), and those of them the hard end cut off. When the engine
-// records them, interrupted_journey_rate is judged over that window: only
-// those journeys could still be in flight at the cut, so a long run's
-// earlier journeys do not dilute the rate.
+// the hard end), and those of them the hard end cut off while a request
+// was outstanding through the whole graceful stop (a request the target
+// left hanging: a counted cut_off op). Only journeys started in that
+// window can still be in flight at the cut, so a long run's earlier
+// journeys do not dilute that rate.
+//
+// Journeys cut while pausing, between ops, or with a request sent late in
+// the graceful stop are an edge effect of where the hard end fell, not of
+// the target: they count in the run-wide rate only (interrupted over
+// started), as before the window existed. Counting them in the window too
+// made a healthy run of long journeys (a 10 s pause, 200 s hard end)
+// invalid at 12.9% while 4% of all its journeys were cut.
 const (
 	StartedFinalWindow     = "started.final_window"
 	InterruptedFinalWindow = "interrupted.final_window"
 )
 
-// interruptedCounts are the interrupted_journey_rate numerator and
-// denominator: the final window's when it holds journeys, else the run's.
-func interruptedCounts(c map[string]uint64) (interrupted, started uint64) {
-	if n := c[StartedFinalWindow]; n > 0 {
-		return c[InterruptedFinalWindow], n
+// interruptedRate is interrupted_journey_rate: the larger of the run-wide
+// rate and, when the engine records the final window, the window's rate of
+// journeys cut with a request left hanging.
+func interruptedRate(c map[string]uint64) float64 {
+	var rate float64
+	if started := journeysStarted(c); started > 0 {
+		rate = float64(c["interrupted"]) / float64(started)
 	}
-	return c["interrupted"], journeysStarted(c)
+	if n := c[StartedFinalWindow]; n > 0 {
+		rate = max(rate, float64(c[InterruptedFinalWindow])/float64(n))
+	}
+	return rate
 }
 
 // journeysStarted is the interrupted_journey_rate denominator: the
@@ -532,11 +544,7 @@ func gateObserved(sig string, in Input) float64 {
 		}
 		return SchedulerLagP99(h)
 	case "interrupted_journey_rate":
-		interrupted, started := interruptedCounts(in.Counters)
-		if started == 0 {
-			return 0
-		}
-		return float64(interrupted) / float64(started)
+		return interruptedRate(in.Counters)
 	case GeneratorResourceFaults:
 		return float64(in.Counters["ops.failed.generator_fault"])
 	case "adapter_backpressure_time_fraction":

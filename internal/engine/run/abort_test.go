@@ -61,8 +61,8 @@ func TestAbortIgnoresFirstFailedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range sum.Report.Validity {
-		if v.Signal == "threshold_abort" {
+	for i := range sum.Report.Validity {
+		if sum.Report.Validity[i].Signal == "threshold_abort" {
 			t.Fatalf("aborted on the first failed request: %+v", sum.Report)
 		}
 	}

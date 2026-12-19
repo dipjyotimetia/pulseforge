@@ -68,10 +68,13 @@ func (r *runner) runJourney(ctx context.Context, rec *record.Recorder, scenario 
 	})
 	r.started.Add(1)
 	ok, interrupted := classifyJourney(res, err, ctx.Err() != nil, r.cutAt)
-	r.recordJourney(rec, ctx, scenario, res, err, ok, interrupted, intended)
+	hung := false
 	for _, op := range res.Ops {
-		r.recordOp(rec, sctx, scenario, index, op)
+		if r.recordOp(rec, sctx, scenario, index, op) {
+			hung = true
+		}
 	}
+	r.recordJourney(rec, ctx, scenario, res, err, ok, interrupted && hung, interrupted, intended)
 	if cfg.Debug && len(res.Trace) > 0 {
 		r.mu.Lock()
 		r.traces = append(r.traces, res.Trace...)
@@ -183,7 +186,11 @@ func classifyJourney(res interp.Result, err error, cancelled bool, cutAt func() 
 
 // recordJourney counts the journey's outcome, its end-to-end time and its
 // checks into rec, the caller's lane.
-func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenario uint32, res interp.Result, err error, ok, interrupted bool, intended int64) {
+//
+// hung is set when the journey was cut with a request the target left
+// unanswered through the graceful stop (a counted cut_off op); only such
+// journeys count against the final window (verdict.InterruptedFinalWindow).
+func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenario uint32, res interp.Result, err error, ok, hung, interrupted bool, intended int64) {
 	switch {
 	case ok:
 		r.done.Add(1)
@@ -223,7 +230,7 @@ func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenar
 			var in, cut uint64
 			if intended >= fw {
 				in = 1
-				if interrupted {
+				if hung {
 					cut = 1
 				}
 			}
@@ -248,7 +255,10 @@ func (r *runner) recordJourney(rec *record.Recorder, ctx context.Context, scenar
 // censored at the cut (at least cut time minus intended time), so the
 // percentiles are a lower bound rather than missing the slowest requests.
 // Its journey still counts as interrupted, not failed.
-func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario uint32, index uint64, op interp.OpSample) {
+//
+// It reports whether the op was a counted cut-off: a request the target
+// left unanswered through the graceful stop.
+func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario uint32, index uint64, op interp.OpSample) (hung bool) {
 	// Extra phase names beyond the run's cap are dropped before any sink
 	// sees them, so evidence, /metrics and OTLP agree.
 	r.phaseNames.Filter(&op.Phases)
@@ -265,10 +275,11 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 			// answer: counted apart, outside the requests and their
 			// latency (see cutOffCounts).
 			rec.Add(CutOffEdgeKey, 1)
-			return
+			return false
 		}
 		op.OK = false
 		op.Completed = max(op.Completed, cut)
+		hung = true
 	}
 	r.obs.op(sctx, scenario, int64(index), &op)
 	timed := !(op.Intended <= 0 || op.Completed < op.Intended)
@@ -301,7 +312,7 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 		}
 	})
 	if !timed {
-		return
+		return hung
 	}
 	for _, m := range ms {
 		if v, ok := m.value(op); ok {
@@ -311,6 +322,7 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 	// Scheduler lag is taken where the scheduler hands the arrival over
 	// (see dispatch), not here: the op's dispatch time also holds the
 	// executor queue wait, hooks, data and rendering.
+	return hung
 }
 
 // CutOffEdgeKey counts requests that were in flight when the run ended

@@ -99,3 +99,30 @@ func TestNoGraceCutOffsAreNotErrors(t *testing.T) {
 		t.Fatalf("exit %d: %+v", sum.ExitCode, sum.Report)
 	}
 }
+
+// Journeys cut while pausing are an edge effect of where the hard end
+// fell: they count in the run-wide interrupted rate, not in the final
+// window's, which counts only journeys cut with a request left hanging.
+func TestFinalWindowCountsOnlyHungJourneys(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	plan := compileYAML(t, "name: cut\nseed: 1\nhardEnd: 3s\nallowHosts: [127.0.0.1]\nscenarios:\n"+
+		"  - name: s\n    workload: constant:10/s\n    gracefulStop: 200ms\n    steps:\n"+
+		"      - {name: a, op: http, kind: get, url: '"+srv.URL+"/a'}\n"+
+		"      - pause: 1s\n"+
+		"      - {name: b, op: http, kind: get, url: '"+srv.URL+"/b'}\n")
+	sum, err := Execute(context.Background(), Config{Plan: plan, OutDir: filepath.Join(t.TempDir(), "o"), AllowHosts: []string{"127.0.0.1"}, Gates: sloTestGates(), OpTimeout: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := sum.Counters
+	if sum.Interrupted == 0 || c["started.final_window"] == 0 {
+		t.Fatalf("interrupted %d window %d: want journeys cut while pausing", sum.Interrupted, c["started.final_window"])
+	}
+	if n := c["interrupted.final_window"]; n != 0 {
+		t.Fatalf("interrupted.final_window %d: journeys cut while pausing left nothing hanging", n)
+	}
+	if c["ops.failed"] != 0 {
+		t.Fatalf("ops.failed %d on a healthy target", c["ops.failed"])
+	}
+}
