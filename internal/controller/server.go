@@ -301,14 +301,14 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		}
 	}
 	return &workerv0.RegisterResponse{
-		WorkerId:                workerID,
-		SessionToken:            sessionToken,
-		FencingToken:            token,
-		LeaseExpiryUnixNano:     exp.UnixNano(),
-		PrepareBeforeStart:      m.execID != "",
+		WorkerId:            workerID,
+		SessionToken:        sessionToken,
+		FencingToken:        token,
+		LeaseExpiryUnixNano: exp.UnixNano(),
+		PrepareBeforeStart:  m.execID != "",
 		// A resumable strict execution never hands a started slot on, so
 		// a worker may keep its load through a controller outage.
-		AutonomousUntilHardEnd: m.resume,
+		AutonomousUntilHardEnd:  m.resume,
 		PreparationMaxArrivals:  m.budget,
 		PreparationDurationNano: int64(m.hardEnd),
 		Binding: &workerv0.RunBinding{
