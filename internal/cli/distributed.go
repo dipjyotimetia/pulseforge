@@ -195,6 +195,9 @@ keeps what was committed, and the execution is never run again.`,
 				return &ExitError{Code: 3, Err: err}
 			}
 			warnHooks(cmd.ErrOrStderr(), plan, "typhon controller")
+			if err := warnProfileCuts(cmd.ErrOrStderr(), plan, false); err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
 			executionID, err = resolveExecution(executionID)
 			if err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}

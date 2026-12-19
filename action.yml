@@ -43,7 +43,7 @@ inputs:
 
 outputs:
   exit-code:
-    description: Typhon's exit code (0 pass, 1 objective failed, 2 invalid run, 3 tool error).
+    description: Typhon's exit code (0 pass, 1 objective failed, 2 invalid run, 3 tool error or a failed hook).
     value: ${{ steps.run.outputs.exit-code }}
 
 runs:
@@ -82,7 +82,7 @@ runs:
           {
             echo "### Typhon: $(basename "$SCENARIO")"
             echo
-            echo "Exit code $code (0 pass, 1 objective failed, 2 invalid run, 3 tool error)."
+            echo "Exit code $code (0 pass, 1 objective failed, 2 invalid run, 3 tool error or a failed hook)."
           } >> "$GITHUB_STEP_SUMMARY"
         fi
         exit $code

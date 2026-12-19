@@ -301,8 +301,26 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 		}
 		gen = append(gen, append(line, miss, drop))
 	}
-	if v := c["vu_iterations"]; v > 0 {
-		gen = append(gen, []string{"iterations", fmtCount(v) + " closed-loop"})
+	// Designed load the run never scheduled: an explicit arrival cap, or a
+	// stages: profile that lasts longer than the run.
+	if v := c["arrivals.truncated"]; v > 0 {
+		gen = append(gen, []string{"not sent", p.red(fmtCount(v) + " cut by the arrival cap")})
+	}
+	if v := c["arrivals.beyond_end"]; v > 0 {
+		gen = append(gen, []string{"profile cut", p.red(fmtCount(v) + " designed after the run's end, never sent")})
+	}
+	if v := c["vu_iterations"]; v > 0 || c["vu_iterations_planned"] > 0 {
+		line := []string{"iterations", fmtCount(v) + " closed-loop"}
+		// Capped users: what they ran of their caps. vu_iterations also
+		// counts uncapped users, so it is not compared with planned.
+		if planned := c["vu_iterations_planned"]; planned > 0 {
+			left := min(c["vu_iterations_not_run"], planned)
+			line = append(line, "capped users "+fmtCount(planned-left)+" of "+fmtCount(planned)+" planned")
+			if left > 0 {
+				line = append(line, p.red(fmtCount(left)+" never started"))
+			}
+		}
+		gen = append(gen, line)
 	}
 	if h := ev.Histograms[schedulerLag]; h != nil && h.TotalCount() > 0 {
 		line := []string{"scheduler lag", "p99 " + pctl(h, 99), "max " + fmtMs(float64(h.Max()))}

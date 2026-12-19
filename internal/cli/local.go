@@ -50,7 +50,8 @@ func newLocal() *cobra.Command {
 		Long: `Run a distributed test without Kubernetes: one command starts a controller
 in this process and --processes worker processes on this machine, shards the
 plan across them, merges their evidence and exits with the fleet verdict
-code (0 pass, 1 objective fail, 2 invalid, 3 tool error).
+code (0 pass, 1 objective fail, 2 invalid, 3 tool error or a failed setup
+or teardown hook).
 
 Worker processes spread the load over CPU cores and give each its own
 connection pools and garbage collector, as Locust's --processes does. A
@@ -79,7 +80,7 @@ files differ.
 The dashboard is served on the controller address; paste the viewer token
 printed at the start.`,
 		Args: cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (cmdErr error) {
 			if err := checkLocalFlags(processes, remote, maxArrivals, allowHigh, leaseTTL, joinTTL, duration); err != nil {
 				return &ExitError{Code: 3, Err: err}
 			}
@@ -108,6 +109,9 @@ printed at the start.`,
 			}
 			applyDuration(plan, duration)
 			logIDs(cmd, controller.PlanRunID(plan), "")
+			if err := warnProfileCuts(cmd.ErrOrStderr(), plan, duration > 0); err != nil {
+				return &ExitError{Code: 3, Err: err}
+			}
 			secret, err := randomSecret()
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
@@ -259,9 +263,8 @@ printed at the start.`,
 				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
 			}
 			defer func() {
-				if err := runHooks(context.WithoutCancel(cmd.Context()), plan, "teardown", hookDir, errOut, runID); err != nil {
-					fmt.Fprintf(errOut, "warning: %v\n", err)
-				}
+				err := runTeardownHooks(context.WithoutCancel(cmd.Context()), plan, hookDir, errOut, runID)
+				cmdErr = teardownExit(errOut, cmdErr, err)
 			}()
 
 			// Workers are this binary in worker mode, each with its own
@@ -395,7 +398,7 @@ printed at the start.`,
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals (or --max-arrivals above it)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
-	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd")
+	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (a staged profile longer than this is cut, with a warning)")
 	cmd.Flags().StringSliceVar(&gates, "gate", nil, "override one validity gate: signal=lte:LIMIT, or signal=off; the other default gates stay. --gate ci loosens the timing gates for shared CI runners")
 	cmd.Flags().StringVar(&htmlPath, "html", "", "also write an HTML report of the merged evidence")
 	cmd.Flags().DurationVar(&apdexT, "apdex-t", report.DefaultApdexT, "APDEX satisfied threshold T for the --html report")

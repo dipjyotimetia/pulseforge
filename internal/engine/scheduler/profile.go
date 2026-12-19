@@ -157,6 +157,11 @@ type VUs struct {
 	ThinkMax time.Duration
 	Start    int
 	Stages   []VUStage
+	// Iterations caps how many times each user runs the journey; 0 is no
+	// cap. A capped user stops for good after its last iteration, so the
+	// run ends when every user is done or at the hard end, whichever is
+	// first.
+	Iterations uint64
 }
 
 // VUStage moves the user target linearly to Target over Dur.
@@ -167,7 +172,7 @@ type VUStage struct {
 
 // ParseVUs reads the closed-loop forms:
 //
-//	vus:N[,think=DUR][,rampUp=DUR]          N users, optionally started evenly over rampUp
+//	vus:N[,think=DUR][,rampUp=DUR][,iterations=K]  N users, optionally started evenly over rampUp, each running at most K iterations
 //	vustages:START,DUR:N[,DUR:N...][,think=DUR]  user target following stages
 //
 // think may be a range, "think=1s-3s": each pause is drawn uniformly from
@@ -209,6 +214,12 @@ func ParseVUs(workload string) (VUs, bool, error) {
 				v.Start = 0
 				v.Stages = []VUStage{{Dur: d, Target: n}}
 			}
+		case "iterations":
+			k, err := strconv.ParseUint(val, 10, 64)
+			if err != nil || k == 0 {
+				return VUs{}, true, fmt.Errorf("scheduler: bad iterations in %q: want a positive whole number", workload)
+			}
+			v.Iterations = k
 		default:
 			return VUs{}, true, fmt.Errorf("scheduler: unknown vus option in %q", workload)
 		}
@@ -322,4 +333,65 @@ func ShardUsers(users int, shardID, shardCount uint32) int {
 func ValidateWorkload(workload string) error {
 	_, err := parseWorkload(workload)
 	return err
+}
+
+// ProfileSpan is how long a workload's designed shape lasts: the sum of
+// the stage durations of a stages: profile, or of a closed-loop user ramp
+// (vus: with rampUp, or vustages:). ok is false for a workload with no
+// length of its own (constant, poisson, ramp, closed, plain vus:N), which
+// simply runs for as long as the run does.
+func ProfileSpan(workload string) (span time.Duration, ok bool, err error) {
+	rest, _, _, gerr := splitGraceful(workload)
+	if gerr != nil {
+		return 0, false, gerr
+	}
+	if vus, isVUs, verr := ParseVUs(rest); isVUs {
+		if verr != nil {
+			return 0, false, verr
+		}
+		for _, st := range vus.Stages {
+			span += st.Dur
+		}
+		return span, len(vus.Stages) > 0, nil
+	}
+	m, err := parseWorkload(rest)
+	if err != nil {
+		return 0, false, err
+	}
+	if m.kind != modelStages {
+		return 0, false, nil
+	}
+	for _, st := range m.prof.stages {
+		span += time.Duration(st.dur)
+	}
+	return span, true, nil
+}
+
+// ArrivalsBeyond is how many of a stages: profile's designed arrivals fall
+// after window and are never scheduled, counting only the arrival indexes
+// shard shardID of shardCount owns (index mod count). The arrivals at or
+// before the window's end are the ones ExpectedArrivals sizes the budget
+// for, so the two never count the same arrival. It is zero for every
+// other workload.
+func ArrivalsBeyond(workload string, window time.Duration, shardID, shardCount uint32) (uint64, error) {
+	m, err := parseWorkload(workload)
+	if err != nil || m.kind != modelStages || window <= 0 {
+		return 0, err
+	}
+	count := m.prof.count()
+	within := uint64(min(math.Ceil(m.prof.arrivalsBy(int64(window))-1e-9)+1, float64(count)))
+	if within >= count {
+		return 0, nil
+	}
+	return ShardOwned(count, shardID, shardCount) - ShardOwned(within, shardID, shardCount), nil
+}
+
+// ShardOwned is how many of the indexes 0..n-1 shard id of count owns,
+// where a shard owns the indexes equal to its id modulo count.
+func ShardOwned(n uint64, id, count uint32) uint64 {
+	if count <= 1 {
+		return n
+	}
+	c := uint64(count)
+	return (n + c - 1 - uint64(id)) / c
 }

@@ -84,9 +84,124 @@ type arrivalBudget struct {
 	expectPer uint64
 	// planned is the total the scheduler will offer under maxArrivals.
 	planned uint64
-	// truncated is how many designed arrivals an explicit budget cuts.
+	// truncated is how many designed arrivals an explicit budget cuts,
+	// over the whole run (for the warning).
 	truncated uint64
-	explicit  bool
+	// truncatedShard is this shard's share of truncated: the cut arrival
+	// indexes it owns. It is what the evidence records, so a fleet's
+	// merged counter is the whole cut, not one copy per worker.
+	truncatedShard uint64
+	explicit       bool
+	// cuts lists the scenarios whose designed shape the run's end cuts.
+	cuts []profileCut
+}
+
+// profileCut is one scenario whose designed shape (a stages: profile or a
+// user ramp) lasts longer than the run.
+type profileCut struct {
+	scenario   string
+	span       time.Duration
+	closedLoop bool
+	// beyond is about how many designed arrivals are never scheduled,
+	// for the whole run; zero for closed-loop users.
+	beyond uint64
+}
+
+// profileCuts lists the selected scenarios whose shape lasts longer than
+// window: a user ramp, or a stages: profile that still designs arrivals
+// after window.
+func profileCuts(plan *planv0.Plan, window time.Duration, only []uint32) ([]profileCut, error) {
+	var cuts []profileCut
+	names := scenarioNames(plan)
+	for i, sc := range plan.GetScenarios() {
+		if sc == nil || !scenarioSelected(only, uint32(i)) {
+			continue
+		}
+		span, ok, err := scheduler.ProfileSpan(sc.GetWorkloadModel())
+		if err != nil {
+			return nil, err
+		}
+		if !ok || span <= window {
+			continue
+		}
+		_, closed, _ := scheduler.ParseVUs(sc.GetWorkloadModel())
+		beyond, err := scheduler.ArrivalsBeyond(sc.GetWorkloadModel(), window, 0, 1)
+		if err != nil {
+			return nil, err
+		}
+		if !closed && beyond == 0 {
+			// The cut tail designs nothing (a final stage at 0/s).
+			continue
+		}
+		cuts = append(cuts, profileCut{scenario: names[i], span: span, closedLoop: closed, beyond: beyond})
+	}
+	return cuts, nil
+}
+
+// beyondEnd is how many designed arrivals of the selected stages:
+// scenarios that shard id of count owns fall after window.
+func beyondEnd(plan *planv0.Plan, window time.Duration, only []uint32, id, count uint32) (uint64, error) {
+	var total uint64
+	for i, sc := range plan.GetScenarios() {
+		if sc == nil || !scenarioSelected(only, uint32(i)) {
+			continue
+		}
+		n, err := scheduler.ArrivalsBeyond(sc.GetWorkloadModel(), window, id, count)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// warning is the warning for the cut; source says where the run's length
+// came from.
+func (c profileCut) warning(window time.Duration, source string) string {
+	if c.closedLoop {
+		return fmt.Sprintf("scenario %s: its user ramp lasts %s but the run ends after %s (%s): later user targets are never reached", c.scenario, c.span, window.Round(time.Millisecond), source)
+	}
+	return fmt.Sprintf("scenario %s: its stages last %s but the run ends after %s (%s): about %d arrivals designed after that are never sent", c.scenario, c.span, window.Round(time.Millisecond), source, c.beyond)
+}
+
+// hardEndSource says where a run's length came from, for a warning.
+func hardEndSource(cfg Config) string {
+	switch {
+	case cfg.HardEnd > 0:
+		return "--duration"
+	case cfg.Plan.GetHeader().GetHardEndUnixNano() > 0:
+		return "the plan's hardEnd"
+	default:
+		return fmt.Sprintf("no hardEnd is set, so the %s default applies", defaultHardEnd)
+	}
+}
+
+// PlanRunLength is how long a run of plan lasts from now with no override:
+// the plan's hard end (an absolute one counted as the time left), else the
+// default.
+func PlanRunLength(plan *planv0.Plan, now time.Time) time.Duration {
+	return planHardEnd(Config{Plan: plan}, now)
+}
+
+// PlanRunLengthSource says where PlanRunLength came from, for a warning.
+func PlanRunLengthSource(plan *planv0.Plan) string {
+	return hardEndSource(Config{Plan: plan})
+}
+
+// ProfileWarnings lists a warning for each selected scenario whose stages
+// or user ramp last longer than a run of length hard, where source says
+// where hard came from. A fleet's coordinator prints these once; its
+// workers do not.
+func ProfileWarnings(plan *planv0.Plan, hard time.Duration, only []uint32, source string) ([]string, error) {
+	cuts, err := profileCuts(plan, hard, only)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(cuts))
+	for _, c := range cuts {
+		out = append(out, c.warning(hard, source))
+	}
+	return out, nil
 }
 
 // planBudget sizes the arrival budget: every open-loop scenario gets what
@@ -118,8 +233,32 @@ func planBudget(cfg Config, now time.Time) (arrivalBudget, error) {
 	}
 	if b.explicit && !cfg.Debug && b.maxArrivals < expectPer {
 		b.truncated = expectTotal - b.planned
+		b.truncatedShard = truncatedShare(cfg, b.window, b.maxArrivals)
+	}
+	if !cfg.Debug {
+		if b.cuts, err = profileCuts(cfg.Plan, b.window, cfg.Scenarios); err != nil {
+			return arrivalBudget{}, err
+		}
 	}
 	return b, nil
+}
+
+// truncatedShare is how many of the arrival indexes an explicit cap of
+// limit per scenario cuts (indexes limit and up, below what the profile
+// schedules over window) shard cfg.ShardID of cfg.ShardCount owns.
+func truncatedShare(cfg Config, window time.Duration, limit uint64) uint64 {
+	var total uint64
+	for i, sc := range cfg.Plan.GetScenarios() {
+		if sc == nil || !scenarioSelected(cfg.Scenarios, uint32(i)) {
+			continue
+		}
+		_, n, err := scheduler.ExpectedArrivals(&planv0.Plan{Scenarios: []*planv0.Scenario{sc}}, window, nil)
+		if err != nil || n <= limit {
+			continue
+		}
+		total += scheduler.ShardOwned(n, cfg.ShardID, cfg.ShardCount) - scheduler.ShardOwned(limit, cfg.ShardID, cfg.ShardCount)
+	}
+	return total
 }
 
 // overSafetyCap reports whether the budget passes the local safety cap.
@@ -142,6 +281,13 @@ func (b arrivalBudget) check(cfg Config) error {
 	}
 	if b.truncated > 0 && cfg.Status != nil {
 		fmt.Fprintf(cfg.Status, "warning: --max-arrivals %d stops a scenario early: the profile schedules about %d arrivals over %s, so about %d are never sent\n", b.maxArrivals, b.expectPer, b.window.Round(time.Millisecond), b.truncated)
+	}
+	// A fleet worker sees only its shard and every worker would print the
+	// same warning; the coordinator (typhon local) prints it once.
+	if cfg.AwaitStart == nil && cfg.HardEndUnix == 0 && cfg.Status != nil {
+		for _, c := range b.cuts {
+			fmt.Fprintf(cfg.Status, "warning: %s\n", c.warning(b.window, hardEndSource(cfg)))
+		}
 	}
 	return nil
 }

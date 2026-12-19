@@ -321,8 +321,14 @@ hooks:
 `typhon run` and `typhon local` run `hooks.setup` before the load and
 `hooks.teardown` after it, each as a shell command in the scenario's
 directory with `TYPHON_RUN_ID` set. A failing setup stops the run with
-exit 3; teardown runs even when the load fails. `typhon controller` does
-not run hooks and warns that it skipped them.
+exit 3; teardown runs even when the load fails. Every teardown hook runs,
+even after an earlier one fails. A failed teardown hook is printed as
+`teardown hook failed`, and a run that would otherwise exit 0 exits 3, since
+the next run would start from an environment this one did not clean up. A
+run that already failed keeps its exit code. The verdict and the evidence
+bundle are written before teardown and do not change. To ignore a hook's
+failure, end its command with `|| true`. `typhon controller` does not run
+hooks and warns that it skipped them.
 
 **Checks** are reported as `checks 98.5% (985/1000)` with one line per check
 in the run summary. Use the `checks` metric (all checks) or `checks.<name>`
@@ -459,7 +465,7 @@ hosts).
 | `poisson:N/s` | Open loop, random (seeded) gaps | Realistic independent users |
 | `ramp:A-B/s` | Open loop, rate moves from A to B across the arrival budget | |
 | `stages:` | Open loop, rate follows a piecewise-linear curve over time | k6 ramping-arrival-rate |
-| `vus:N[,think=DUR][,rampUp=DUR]` | Closed loop: N users repeat the journey, optionally started evenly over `rampUp`; `think` may be a range such as `1s-3s` | Locust users, JMeter thread groups with ramp-up, k6 constant-vus |
+| `vus:N[,think=DUR][,rampUp=DUR][,iterations=K]` | Closed loop: N users repeat the journey, optionally started evenly over `rampUp`, each at most K times when `iterations` is set; `think` may be a range such as `1s-3s` | Locust users, JMeter thread groups with ramp-up and a loop count, k6 constant-vus and per-vu-iterations |
 | `users:` with `stages` | Closed loop: the user count follows a piecewise-linear target | k6 ramping-vus, Locust load shapes |
 | `closed:N` | A fixed batch: all N arrivals are due at t=0 (a burst), none after. Not a closed loop; `run` warns. For N repeating users use `users: {count: N}` | k6 shared-iterations |
 
@@ -486,6 +492,17 @@ scenarios:
     steps: [...]
 ```
 
+A run lasts `hardEnd` (30s when the plan sets none, or `--duration`), not
+the length of its stages, so give this plan `hardEnd: 13m` or more. When a
+scenario's stages or user ramp last longer than the run, `run`, `local`,
+`controller` and `provision` print a warning that names the scenario, and
+the arrivals designed after the end are counted as `arrivals.beyond_end` in
+the evidence and the summary. Setup hooks, data loading and adapter
+start-up come out of the run's time, so the count is taken from the
+schedule the profile really got. A
+short smoke run of a long profile still passes; to fail it in CI instead,
+add `--gate arrivals.beyond_end=lte:0`.
+
 Closed-loop users with a ramp: a fixed count started over a ramp-up, or a
 user target that follows stages. Users above a falling target finish their
 current iteration and stop.
@@ -506,6 +523,18 @@ scenarios:
         - {duration: 30s, target: 0}
     steps: [...]
 ```
+
+`iterations` caps how many times each user runs the journey:
+`users: {count: 50, iterations: 10}` runs each of the 50 users 10 times
+and then stops it, so the run ends when every user is done or at
+`hardEnd`, whichever comes first. A failed iteration counts as one. The
+cap is per user, and in a distributed run each worker caps its own users.
+The evidence records `vu_iterations_planned`, and `vu_iterations_not_run`
+when the run ended before every iteration started. The summary shows how
+many of the planned iterations the capped users ran. A run cut short this
+way is not invalid by default; add `--gate vu_iterations_not_run=lte:0` to fail it.
+`iterations` goes with `count`, not with `stages`
+([ADR-021](adr/ADR-021.md)).
 
 Think time and pauses may be ranges: `think: 1s-3s` on users, or a step
 `pause: 1s-3s`, waits a uniformly drawn time in the range (Locust's
@@ -595,7 +624,7 @@ summary, so a short run never passes for a full one.
 | 0 | Valid run, every objective passed |
 | 1 | Valid run, an objective (threshold) failed or journeys failed |
 | 2 | Invalid run: the generator could not keep its promises (missed arrivals over 0.1%, p99 scheduler lag over 2 ms, more than 5% of journeys interrupted at the hard end, a worker lost, and so on) |
-| 3 | Tool or configuration error |
+| 3 | Tool or configuration error, or a setup or teardown hook failed |
 
 Scheduler lag is measured from an arrival's intended time to when the
 scheduler hands it to the executor queue; the wait for a free executor is a
@@ -726,7 +755,7 @@ counts failed requests, including ones a step allowed with
 | --- | --- |
 | `--duration 2m` | Override the plan's `hardEnd`. |
 | `--gate ci` | Loosen the timing gates for shared CI runners: p99 scheduler lag 10 ms, missed arrivals 1%. |
-| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`); the others keep their defaults. |
+| `--gate signal=lte:LIMIT` / `--gate signal=off` | Change or drop one validity gate (`missed_arrival_rate`, `p99_scheduler_lag` in ns, `in_flight_ceiling_hit`, `adapter_backpressure_time_fraction`, `interrupted_journey_rate`), or add one on a counter such as `arrivals.truncated`, `arrivals.beyond_end` or `vu_iterations_not_run`; the others keep their defaults. |
 | `--history DIR` | Append the run's summary to `DIR/history.jsonl`; `typhon history list DIR` prints them. |
 | `--out DIR` | Evidence directory. A directory that is not empty is refused unless `--force`, so earlier evidence is never mixed in. |
 | `--http-debug[=N]` | Print the first N (default 10) HTTP exchanges to stderr, with secrets, credential headers, query parameters and JSON or form fields redacted and bodies cut at 2 KiB. |

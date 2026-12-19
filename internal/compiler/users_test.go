@@ -43,6 +43,13 @@ func TestUsersBlock(t *testing.T) {
 		{"empty stages", "    users:\n      stages: []\n", "", "PF009"},
 		{"never any user", "    users:\n      stages:\n        - {duration: 1s, target: 0}\n", "", "PF016"},
 		{"not a mapping", "    users: 5\n", "", "PF009"},
+		{"iterations", "    users: {count: 5, iterations: 10}\n", "vus:5,iterations=10", ""},
+		{"iterations with ramp", "    users: {count: 5, rampUp: 30s, think: 1s, iterations: 10}\n", "vus:5,think=1s,rampUp=30s,iterations=10", ""},
+		{"raw iterations token", "    workload: vus:2,iterations=3\n", "vus:2,iterations=3", ""},
+		{"zero iterations", "    users: {count: 5, iterations: 0}\n", "", "PF009"},
+		{"negative iterations", "    users: {count: 5, iterations: -1}\n", "", "PF009"},
+		{"text iterations", "    users: {count: 5, iterations: many}\n", "", "PF009"},
+		{"iterations with stages", "    users:\n      iterations: 3\n      stages:\n        - {duration: 1s, target: 2}\n", "", "PF016"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, diags := compileUsers(t, tc.users)

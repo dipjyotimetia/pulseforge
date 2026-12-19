@@ -105,7 +105,7 @@
         "name": { "type": "string" },
         "workload": {
           "type": "string",
-          "description": "constant:N/s, poisson:N/s, ramp:A-B/s, stages:..., vus:N[,think=DUR] or vustages:..., with options such as ,weight=N and ,gracefulStop=DUR. The stages and users keys are the readable forms."
+          "description": "constant:N/s, poisson:N/s, ramp:A-B/s, stages:..., vus:N[,think=DUR][,rampUp=DUR][,iterations=K] or vustages:..., with options such as ,weight=N and ,gracefulStop=DUR. The stages and users keys are the readable forms."
         },
         "stages": {
           "type": "array",
@@ -117,9 +117,10 @@
         "users": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Closed-loop users: {count, rampUp, think} or {start, think, stages}.",
+          "description": "Closed-loop users: {count, rampUp, think, iterations} or {start, think, stages}.",
           "properties": {
             "count": { "type": "integer", "minimum": 1 },
+            "iterations": { "type": "integer", "minimum": 1, "description": "With count: each user runs the journey at most this many times, then stops. The run ends when every user is done or at hardEnd, whichever is first." },
             "rampUp": { "type": "string" },
             "think": { "type": "string" },
             "start": { "type": "integer", "minimum": 0 },

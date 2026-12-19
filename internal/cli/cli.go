@@ -273,7 +273,7 @@ type runFlags struct {
 func (f *runFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.histDir, "history", "", "append this run's summary to DIR/history.jsonl")
 	cmd.Flags().BoolVar(&f.quiet, "quiet", false, "print only the JSON verdict, not the readable summary")
-	cmd.Flags().DurationVar(&f.duration, "duration", 0, "override the plan's hardEnd")
+	cmd.Flags().DurationVar(&f.duration, "duration", 0, "override the plan's hardEnd (a staged profile longer than this is cut, with a warning)")
 	cmd.Flags().DurationVar(&f.graceful, "graceful-stop", 0, "how long journeys in flight at the end may finish before they are cancelled (default: the plan's gracefulStop, else 30s; 0s cancels at once)")
 	cmd.Flags().StringVar(&f.outDir, "out", "evidence", "evidence directory (must be empty or new, unless --force)")
 	cmd.Flags().BoolVar(&f.force, "force", false, "replace an earlier run's evidence in --out")
@@ -296,14 +296,26 @@ func (f *runFlags) register(cmd *cobra.Command) {
 func newRun(debug bool) *cobra.Command {
 	use := "run <path...>"
 	short := "Execute a scenario and write an evidence bundle"
+	long := `Execute a scenario and write an evidence bundle.
+
+The run lasts the plan's hardEnd (30s when it sets none) or --duration; a
+scenario whose stages or user ramp last longer is cut there, with a
+warning, and the arrivals cut are counted as arrivals.beyond_end.
+
+Exit codes: 0 pass, 1 objective failure, 2 invalid run, 3 tool or
+configuration error. A failed setup hook stops the run with 3. Every
+teardown hook runs even when one fails; a failed one turns a run that
+would exit 0 into 3, and a run that already failed keeps its code.`
 	if debug {
 		use = "debug <path...>"
 		short = "Run one session and print source locations"
+		long = ""
 	}
 	var f runFlags
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
+		Long:  long,
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("graceful-stop") && f.graceful <= 0 {
@@ -351,9 +363,33 @@ func (f *runFlags) run(cmd *cobra.Command, args []string, debug bool) error {
 		if code == 0 {
 			code = 3
 		}
+		warnTeardown(cmd.ErrOrStderr(), summary.TeardownErr)
 		return &ExitError{Code: code, Err: err}
 	}
-	return f.report(cmd, plan, summary, debug)
+	return teardownExit(cmd.ErrOrStderr(), f.report(cmd, plan, summary, debug), summary.TeardownErr)
+}
+
+// warnTeardown prints a failed teardown hook to w; nil prints nothing.
+func warnTeardown(w io.Writer, err error) {
+	if err != nil {
+		fmt.Fprintf(w, "warning: teardown hook failed: %v\n", err)
+	}
+}
+
+// teardownExit is the command's result once teardown hooks have run: a
+// run that would otherwise succeed fails with exit 3 when a teardown hook
+// failed, since the next run starts from an environment it did not leave
+// clean. A run that already fails keeps its own code, and the teardown
+// failure is printed as a warning.
+func teardownExit(w io.Writer, runErr, teardownErr error) error {
+	if teardownErr == nil {
+		return runErr
+	}
+	if runErr == nil {
+		return &ExitError{Code: 3, Err: fmt.Errorf("teardown hook failed: %w", teardownErr)}
+	}
+	warnTeardown(w, teardownErr)
+	return runErr
 }
 
 // config builds the run.Config from the flags, the allow file next to the

@@ -2074,9 +2074,10 @@ func (b *builder) stagesWorkload(item, n *yNode, field string) (string, bool) {
 // usersWorkload lowers a closed-loop users block. Either a fixed count,
 // optionally started evenly over rampUp (JMeter's ramp-up):
 //
-//	users: {count: 50, rampUp: 30s, think: 1s}
+//	users: {count: 50, rampUp: 30s, think: 1s, iterations: 10}
 //
-// or a user target that follows stages (k6 ramping-vus):
+// where the optional iterations caps each user's journeys (JMeter's loop
+// count, k6's per-vu-iterations), or a user target that follows stages (k6 ramping-vus):
 //
 //	users:
 //	  start: 0
@@ -2090,7 +2091,7 @@ func (b *builder) usersWorkload(n *yNode, field string) (string, bool) {
 		b.diagf(n, "PF009", field, "users must be a mapping")
 		return "", false
 	}
-	b.unknownKeys(n, field, map[string]bool{"count": true, "rampUp": true, "think": true, "start": true, "stages": true})
+	b.unknownKeys(n, field, map[string]bool{"count": true, "rampUp": true, "think": true, "start": true, "stages": true, "iterations": true})
 	think, ok := b.usersDuration(n, field, "think")
 	if !ok {
 		return "", false
@@ -2135,6 +2136,10 @@ func (b *builder) usersStagesWorkload(n, stages *yNode, field, think string) (st
 	}
 	if r := n.get("rampUp"); r != nil {
 		b.diagf(r, "PF016", field+".rampUp", "rampUp goes with count; stages set their own ramps")
+		return "", false
+	}
+	if it := n.get("iterations"); it != nil {
+		b.diagf(it, "PF016", field+".iterations", "iterations goes with count")
 		return "", false
 	}
 	start := uint32(0)
@@ -2195,6 +2200,14 @@ func (b *builder) usersCountWorkload(n *yNode, field, think string) (string, boo
 	}
 	if ramp != "" {
 		s += ",rampUp=" + ramp
+	}
+	if it := n.get("iterations"); it != nil {
+		k, ok := it.uint64()
+		if !ok || k == 0 {
+			b.diagf(it, "PF009", field+".iterations", "iterations must be a positive whole number")
+			return "", false
+		}
+		s += fmt.Sprintf(",iterations=%d", k)
 	}
 	return s, true
 }
