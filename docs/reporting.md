@@ -2,6 +2,9 @@
 
 How to read a typhon run while it runs and after it ends. Metric names,
 remote-write and OTLP details are in [observability.md](observability.md).
+For every report read from one real run, with its numbers, see the
+[demo run walkthrough](demo-walkthrough.md). The pictures on this page come
+from its runs.
 
 ## Live console
 

@@ -66,6 +66,11 @@ Behaviour changes that can change a verdict or a script that reads one:
 
 ### Added
 
+- [docs/demo-walkthrough.md](docs/demo-walkthrough.md): every report
+  read from one real 30-minute run of the demo stack across all seven
+  protocols (and a 3-worker run for the fleet views), with the run's
+  summaries and `mock-server verify` table in docs/demo-run/. The report
+  and Grafana pictures in the README and docs now come from that run.
 - `typhon controller serve`: one controller that hosts many runs for
   many teams, each with its own plan, secret, run-scoped tokens, evidence
   directory and fleet. `typhon controller submit` (with `--wait`),
@@ -226,6 +231,17 @@ Behaviour changes that can change a verdict or a script that reads one:
 
 ### Fixed
 
+- HTML report: a long objective or validity label (such as "Requests
+  failed for lack of generator resources (files, ports)") pushed the
+  Result column out of its card at 1440 px; the labels now wrap.
+- HTML report: the Load balance card said an even split means every
+  worker kept up, so a healthy uneven split read as a worker falling
+  behind. It now says that shares follow how the plan was split, and that
+  a worker that fell behind shows as missed arrivals and a throughput drop.
+- The demo plan (deploy/demo/plans/shop.yaml) ran out of data after
+  about 15 minutes: its sequential `range:1-100000` source does not wrap,
+  so in any longer run every new journey failed as `data_exhausted`. The
+  range now lasts for days.
 - An open-loop run whose executor pool could not keep up queued arrivals
   and passed while the target saw about half the planned rate; it is now
   invalid on `p99_queue_wait`, and with the elastic pool it keeps up.

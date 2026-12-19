@@ -166,7 +166,12 @@ request phases and, with tracing on, exemplars that link latency to traces.
 ![Grafana dashboard: run overview](docs/images/grafana-overview.png)
 
 More in [docs/reporting.md](docs/reporting.md) and
-[docs/observability.md](docs/observability.md).
+[docs/observability.md](docs/observability.md). The
+[demo run walkthrough](docs/demo-walkthrough.md) reads every one of these
+reports, Grafana, Jaeger and the controller dashboard from one real
+30-minute run across all seven protocols: 421,390 requests at 234/s, a
+valid run, and every endpoint's count and percentiles matching the
+mock server's own record.
 
 ## Try the demo stack
 
@@ -183,6 +188,8 @@ docker compose -f deploy/demo/docker-compose.yaml up -d --build
 The mock server records every request it serves, and
 `typhon mock-server verify` checks the run's counts and percentiles
 against that record. CI runs the same check on every engine change.
+[docs/demo-walkthrough.md](docs/demo-walkthrough.md) goes through a
+30-minute run of this stack report by report.
 
 ## Extend it
 
@@ -245,6 +252,7 @@ Details in [docs/architecture.md](docs/architecture.md#repository-layout).
 | --- | --- |
 | User guide | [docs/guide.md](docs/guide.md) |
 | Reports, dashboards, Grafana | [docs/reporting.md](docs/reporting.md) |
+| Every report from one real run, explained | [docs/demo-walkthrough.md](docs/demo-walkthrough.md) |
 | Metrics, remote-write, OTLP | [docs/observability.md](docs/observability.md) |
 | Your own adapters (databases, cloud SDKs) | [docs/adapters.md](docs/adapters.md) |
 | What each adapter measures | [docs/observability-adapters.md](docs/observability-adapters.md) |

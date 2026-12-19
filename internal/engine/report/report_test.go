@@ -141,6 +141,10 @@ func TestHTMLReportSingleRun(t *testing.T) {
 		`Peak in flight`,  // gauges
 		`Not trustworthy`, // correctness verdict
 		`p99 ≤ 250 ms`,    // objective drawn on the step chart
+		// Long objective and validity labels wrap, so the Result column
+		// stays inside its card at 1440 px.
+		`<td class="l wrap" title=`,
+		`td.wrap { white-space: normal;`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q", want)
@@ -241,10 +245,15 @@ func TestHTMLReportFleetDir(t *testing.T) {
 	}
 	out := render(t, filepath.Join(root, "run-7"))
 	for _, want := range []string{`<table id="workers"`, `w-1`, `&#43;1.5 ms`, `310 ms`, `≤ 250 ms`, `FAIL`, `run-7`,
-		`browse / list p95 was 320 ms, limit ≤ 250 ms.`, `1 worker failed over`, `class="segbar"`, `60%`} {
+		`browse / list p95 was 320 ms, limit ≤ 250 ms.`, `1 worker failed over`, `class="segbar"`, `60%`,
+		// An uneven split is not, by itself, a worker that fell behind.
+		`An uneven split alone is not a problem`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("fleet report lacks %q", want)
 		}
+	}
+	if strings.Contains(out, "An even split means every worker kept up") {
+		t.Error("load balance still reads an uneven split as a worker falling behind")
 	}
 }
 
