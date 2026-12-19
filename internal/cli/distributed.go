@@ -109,6 +109,7 @@ func newController() *cobra.Command {
 	var gates []string
 	var allowPause, force bool
 	var maxUploads, maxUploadMiB, maxBundleMiB, maxBundleSeries int
+	var maxLost float64
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -136,6 +137,15 @@ run_name. The run id workers and join tokens use is still the plan name.
 --out copies the merged evidence to a directory that, as in ` + "`run`" + `, must be
 empty or new unless --force replaces an earlier run's evidence there; it is
 checked before the run starts.
+
+By default a worker lost after the start (its slot failed over to a
+replacement, or never uploaded) makes the fleet invalid. --max-lost-share F
+(0 < F < 1) tolerates it: the verdict then computes the share of the plan's
+load the lost slots owned over the windows that have no evidence
+(lost_load_share, the worst scenario's) and is invalid only when it exceeds
+F. The share is stated in the verdict and in fleet.json; nothing measured is
+scaled up to stand for the lost load. A strict run with a tolerance keeps
+the rest of the fleet running when a worker is lost.
 
 A pause skips arrivals, so a paused run is invalid (paused_arrival_rate)
 unless --allow-pause is set.
@@ -195,6 +205,9 @@ keeps what was committed, and the execution is never run again.`,
 			parsedGates, err := parseGates(gates)
 			if err != nil {
 				return &ExitError{Code: 3, Err: err}
+			}
+			if err := checkMaxLostShare(maxLost); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
 			}
 			if maxArrivals > run.SafetyCap && !allowHigh {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)}
@@ -259,6 +272,7 @@ keeps what was committed, and the execution is never run again.`,
 				DataDigest:           dataDigest,
 				AllowPausedLoad:      allowPause,
 				Gates:                parsedGates,
+				MaxLostShare:         maxLost,
 				Logger:               logging.FromContext(cmd.Context()),
 				MaxConcurrentUploads: maxUploads,
 				MaxUploadBytes:       maxUploadMiB << 20,
@@ -375,7 +389,19 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().DurationVar(&linger, "linger", 0, "stay up this long after the verdict (evidence can be copied; SIGTERM ends it early)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
 	cmd.Flags().StringVar(&image, "image", "", "strict profile: the container image, recorded in the admission record")
+	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
 	return cmd
+}
+
+// maxLostShareHelp is the --max-lost-share help on controller and local.
+const maxLostShareHelp = "tolerate lost workers: the fleet is invalid only when the share of the plan's load lost workers owned over windows with no evidence exceeds this fraction (0, the default, makes any lost worker invalid)"
+
+// checkMaxLostShare accepts 0 (no tolerance) up to, not including, 1.
+func checkMaxLostShare(f float64) error {
+	if !(f >= 0 && f < 1) {
+		return fmt.Errorf("--max-lost-share must be at least 0 and under 1 (got %g)", f)
+	}
+	return nil
 }
 
 // shutdownGrace bounds how long the controller waits, as it exits, for
@@ -632,8 +658,13 @@ func printVerdict(cmd *cobra.Command, mgr *controller.Manager) {
 	fmt.Fprintf(out, "verdict exit=%d invalid=%t objective_fail=%t journey_fail=%t\n", rep.ExitCode, rep.Invalid, rep.ObjectiveFail, rep.JourneyFail)
 	for i := range rep.Validity {
 		v := &rep.Validity[i]
-		if !v.Passed {
+		switch {
+		case !v.Passed:
 			fmt.Fprintf(out, "  invalid: %s observed=%g limit=%g\n", v.Signal, v.Observed, v.Limit)
+		case v.Signal == controller.LostLoadShare:
+			// A tolerated loss is still stated: the verdict covers less
+			// than the plan's load.
+			fmt.Fprintf(out, "  tolerated: %s observed=%g limit=%g\n", v.Signal, v.Observed, v.Limit)
 		}
 	}
 	for i := range rep.Objectives {

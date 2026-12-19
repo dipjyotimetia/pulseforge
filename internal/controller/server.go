@@ -903,6 +903,7 @@ func (m *Manager) assignLocked(workerID string, now time.Time) (int, slotBinding
 			// Start does a lost share of the load invalidate the verdict.
 			if m.startedLocked() {
 				m.failovers++
+				m.slots[i].takeoverAt = now
 				m.eventLocked(slog.LevelWarn, evFailover, "worker slot failed over to a replacement",
 					slog.Int("slot", i),
 					workerAttr(workerID),

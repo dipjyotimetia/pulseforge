@@ -186,6 +186,13 @@ type Options struct {
 	// already shift the scheduled start by the measured offset; this bound
 	// is on what remains. Zero only records the measurements.
 	MaxClockSkew time.Duration
+	// MaxLostShare tolerates lost workers: a worker slot that failed over
+	// or never uploaded no longer makes the fleet invalid by itself;
+	// instead the share of the plan's load those slots owned over the
+	// windows with no evidence (lost_load_share) must not exceed it. A
+	// strict run keeps running when a worker is lost. Zero (the default)
+	// keeps the fail-closed behaviour: any loss is invalid.
+	MaxLostShare float64
 	// EngineVersion names this build in the merged run.json
 	// (typhon_version). Empty leaves it out.
 	EngineVersion string
@@ -272,6 +279,8 @@ type Manager struct {
 	// receipts are the strict slots' committed uploads, by slot.
 	receipts   map[int]*uploadReceipt
 	allowPause bool
+	// maxLost is Options.MaxLostShare.
+	maxLost float64
 	// wasPaused records that the run was paused at least once. The
 	// verdict judges it even when no worker counted a paused arrival: a
 	// closed-loop (vus) shard skips iterations, not arrivals.
@@ -356,6 +365,10 @@ type slotState struct {
 	// with the lock released. The lease may run out meanwhile; the
 	// evidence is arriving, so that is not a loss.
 	committing bool
+	// takeoverAt is when the slot last failed over to a replacement after
+	// the start; zero when it never did. The slot's evidence covers only
+	// what its final holder ran from then on.
+	takeoverAt time.Time
 }
 
 type workerState struct {
@@ -479,6 +492,7 @@ func New(opts Options) *Manager {
 		dataDigest:    bytes.Clone(opts.DataDigest),
 		owner:         opts.Owner,
 		allowPause:    opts.AllowPausedLoad,
+		maxLost:       max(opts.MaxLostShare, 0),
 		gates:         opts.Gates,
 		uploads:       make(chan struct{}, upN),
 		phase:         PhaseCreated,
@@ -829,6 +843,10 @@ func (m *Manager) stopOnWorkerLossLocked(now time.Time) {
 		lost = append(lost, i)
 	}
 	if len(lost) == 0 {
+		return
+	}
+	if m.maxLost > 0 {
+		m.tolerateLossLocked(lost)
 		return
 	}
 	m.workerLost = true

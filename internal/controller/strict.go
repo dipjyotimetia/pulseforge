@@ -89,6 +89,11 @@ type admissionRecord struct {
 	Owner            string `json:"owner"`
 	AdmittedUnixNano int64  `json:"admitted_unix_nano"`
 	HardEndNano      int64  `json:"hard_end_nano"`
+	// MaxLostShare is the lost-worker tolerance the execution was
+	// admitted with (Options.MaxLostShare); absent is none. It is bound
+	// here, before any load, so a result cannot be judged against a
+	// tolerance chosen afterwards.
+	MaxLostShare float64 `json:"max_lost_share,omitempty"`
 }
 
 // startIntent is start-intent.json. Once it exists the execution may have
@@ -128,16 +133,20 @@ type finalFile struct {
 
 // finalManifest is final.json, the commit point of an execution's result.
 type finalManifest struct {
-	Schema            string          `json:"schema"`
-	ExecutionID       string          `json:"execution_id"`
-	PlanDigest        string          `json:"plan_digest"`
-	ExitCode          int             `json:"exit_code"`
-	Verdict           string          `json:"verdict"`
-	Invalid           bool            `json:"invalid"`
-	Partial           bool            `json:"partial"`
-	Slots             int             `json:"slots"`
-	MissingSlots      int             `json:"missing_slots"`
-	Failovers         int             `json:"failovers"`
+	Schema       string `json:"schema"`
+	ExecutionID  string `json:"execution_id"`
+	PlanDigest   string `json:"plan_digest"`
+	ExitCode     int    `json:"exit_code"`
+	Verdict      string `json:"verdict"`
+	Invalid      bool   `json:"invalid"`
+	Partial      bool   `json:"partial"`
+	Slots        int    `json:"slots"`
+	MissingSlots int    `json:"missing_slots"`
+	Failovers    int    `json:"failovers"`
+	// LostLoadShare is the fleet's lost_load_share when slots are missing
+	// (see lossValidity); a pass or fail with missing slots is accepted
+	// only when it is within the admission's max_lost_share.
+	LostLoadShare     float64         `json:"lost_load_share,omitempty"`
 	Receipts          []uploadReceipt `json:"receipts"`
 	Files             []finalFile     `json:"files"`
 	CommittedUnixNano int64           `json:"committed_unix_nano"`
@@ -200,6 +209,7 @@ func (m *Manager) admit(plan *planv0.Plan, sum [32]byte, hard time.Duration) err
 		Owner:            m.owner,
 		AdmittedUnixNano: m.now().UnixNano(),
 		HardEndNano:      int64(hard),
+		MaxLostShare:     m.maxLost,
 	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -500,6 +510,9 @@ func commitFinal(in *finishInput, run *mergedRun, now time.Time) error {
 		Receipts:          s.receipts,
 		Files:             files,
 		CommittedUnixNano: now.UnixNano(),
+	}
+	if run.loss != nil {
+		man.LostLoadShare = run.loss.Share
 	}
 	if man.Receipts == nil {
 		man.Receipts = []uploadReceipt{}

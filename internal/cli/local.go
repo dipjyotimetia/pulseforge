@@ -42,6 +42,7 @@ func newLocal() *cobra.Command {
 	var leaseTTL, joinTTL, duration time.Duration
 	var tlsCert, tlsKey, tlsClientCA string
 	var gates, allows []string
+	var maxLost float64
 	var htmlPath, histDir, outDir, metricsBase string
 	var otel localOTel
 	cmd := &cobra.Command{
@@ -55,7 +56,9 @@ or teardown hook).
 
 Worker processes spread the load over CPU cores and give each its own
 connection pools and garbage collector, as Locust's --processes does. A
-worker that dies mid-run makes the verdict invalid, as in any fleet run.
+worker that dies mid-run makes the verdict invalid, as in any fleet run,
+unless --max-lost-share tolerates the share of the load it owned (see
+` + "`typhon controller --help`" + `).
 Worker processes run in their own process group and are stopped when
 ` + "`local`" + ` exits or is killed. SIGINT or SIGTERM stops the load, merges what
 the workers measured and exits 2 (an interrupted run is invalid); a second
@@ -91,6 +94,9 @@ printed at the start.`,
 				if err := checkFleetOutDir(outDir, force); err != nil {
 					return err
 				}
+			}
+			if err := checkMaxLostShare(maxLost); err != nil {
+				return &ExitError{Code: 3, Err: fmt.Errorf("local: %w", err)}
 			}
 			parsedGates, err := parseGates(gates)
 			if err != nil {
@@ -160,6 +166,7 @@ printed at the start.`,
 				TLS:             tlsCfg,
 				JoinNonce:       nonce,
 				Gates:           parsedGates,
+				MaxLostShare:    maxLost,
 				Logger:          logging.FromContext(cmd.Context()),
 			})
 			op := controller.Identity{Role: controller.RoleOperator, Subject: "local"}
@@ -412,6 +419,7 @@ printed at the start.`,
 	cmd.Flags().DurationVar(&registerTimeout, "register-timeout", 2*time.Minute, "how long to wait for every worker to register")
 	cmd.Flags().DurationVar(&finishGrace, "finish-grace", time.Minute, "how long after the hard end to wait for uploads (unset: 1m plus 250ms per worker)")
 	cmd.Flags().DurationVar(&leaseTTL, "lease-ttl", 0, "how long a worker's lease outlives its last heartbeat (0 is 3 heartbeats, at least 5s)")
+	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
 	cmd.Flags().DurationVar(&joinTTL, "join-ttl", controller.DefaultJoinTTL, "how long the printed remote join token stays good")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "serve the --listen address with TLS using this PEM certificate")
 	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "PEM private key for --tls-cert")
