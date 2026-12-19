@@ -578,6 +578,12 @@ func (r *runner) startTimeline() {
 	// a full hard end from here would plan arrivals past the deadline that
 	// are then never offered or counted.
 	r.endMono = now + int64(r.hard)
+	// A fleet worker's schedule is the shared window exactly, measured
+	// from the anchored start: two clock readings a few microseconds
+	// apart must not let the arrival due at the hard end in.
+	if r.cfg.StartUnixNano > 0 && r.cfg.HardEndUnix > r.cfg.StartUnixNano {
+		r.endMono = min(r.endMono, r.start+(r.cfg.HardEndUnix-r.cfg.StartUnixNano))
+	}
 	if d, ok := r.schedCtx.Deadline(); ok {
 		if schedMono := now + int64(time.Until(d)); schedMono < r.endMono {
 			r.endMono = schedMono

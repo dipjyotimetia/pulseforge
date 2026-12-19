@@ -97,7 +97,7 @@ func TestSlowSetupWorkerAccountsForEveryArrival(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := sum.Counters
-	if got := c["scheduled"]; got < 199 || got > 201 {
+	if got := c["scheduled"]; got != 200 {
 		t.Fatalf("designed 200 arrivals, scheduled %d + past_end %d (missed %d)", c["scheduled"], c["past_end"], c["missed"])
 	}
 	if c["late_join_skipped_nano"] != 0 {
