@@ -1,9 +1,11 @@
 package run
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
 	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 )
@@ -141,6 +143,10 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 		}
 	}
 	defer setActive(false)
+	// The user's iterations share a connection group, so the HTTP
+	// adapter keeps the user on the same connections (and, with
+	// connectionMode perUser, on connections of its own).
+	uctx := opmeta.WithConnGroup(r.ctx, "u-"+strconv.FormatUint(uint64(u.scenario), 10)+"-"+strconv.Itoa(u.global))
 	var iter uint64
 	if u.vus.Iterations > 0 && !cfg.Debug {
 		// However the user stops (the end of the schedule, a signal, data
@@ -190,7 +196,7 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 		index := u.journeyIndex(iter, id, count)
 		iter++
 		rec.Add("vu_iterations", 1)
-		if r.runJourney(rec, u.scenario, index, clock.Mono()) {
+		if r.runJourney(uctx, rec, u.scenario, index, clock.Mono()) {
 			// The data ran out: every later iteration would fail the
 			// same way, so the user stops after recording this one
 			// rather than loop on data_exhausted (hot, with no think

@@ -66,6 +66,29 @@ func IdempotencyKey(ctx context.Context) string {
 	return ""
 }
 
+type connGroupKey struct{}
+
+// WithConnGroup returns ctx naming the connection group of the calls made
+// under it: a closed-loop user's iterations share one, so an adapter that
+// keeps connections per user (the HTTP adapter's connectionMode: perUser)
+// or spreads users over connection pools keeps a user on the same ones.
+func WithConnGroup(ctx context.Context, group string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, connGroupKey{}, group)
+}
+
+// ConnGroup is the connection group from ctx, or "" when the caller set
+// none (each journey is its own).
+func ConnGroup(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	g, _ := ctx.Value(connGroupKey{}).(string)
+	return g
+}
+
 // AddBytes adds request and response bytes to the operation in ctx. It is a
 // no-op when ctx carries no operation.
 func AddBytes(ctx context.Context, sent, recv int64) {

@@ -20,6 +20,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,8 +61,7 @@ type Adapter struct {
 	pol atomic.Pointer[policy]
 	tr  atomic.Pointer[transports]
 
-	dnsMu sync.Mutex
-	dns   map[string]dnsEntry
+	dns dnsCache
 
 	// clock is read for every phase timestamp (several per request), so
 	// it is an atomic, not a field under mu: an adapter-wide lock there
@@ -88,11 +88,6 @@ func (a *Adapter) now() int64 {
 	return time.Now().UnixNano()
 }
 
-type dnsEntry struct {
-	ips []net.IP
-	exp time.Time
-}
-
 type policy struct {
 	allow     netguard.Allowlist
 	lab       bool
@@ -106,6 +101,9 @@ type policy struct {
 	captureAlways bool
 	// timeout bounds a request whose op carries no deadline of its own.
 	timeout time.Duration
+	// local rotates connections over source addresses (localAddrs); nil
+	// lets the kernel pick.
+	local *localAddrs
 }
 
 // defaultRequestTimeout bounds requests from steps that set no timeout, as
@@ -415,7 +413,12 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if err != nil {
 		return err
 	}
+	local, err := parseLocalAddrs(config["local_addrs"])
+	if err != nil {
+		return err
+	}
 	pol := policy{
+		local:         local,
 		allow:         allow,
 		lab:           netguard.Lab(config),
 		synthetic:     !flagFalsePresent(config, "synthetic"),
@@ -461,7 +464,28 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 			DisableCompression: true,
 		}
 	}
-	trs := &transports{def: newTransport(""), hosts: map[string]*http.Transport{}, tls: tlsSet, mk: newTransport}
+	shards, err := intConfig(config, "transport_shards", runtime.GOMAXPROCS(0))
+	if err != nil {
+		return err
+	}
+	if _, set := config["transport_shards"]; maxConns > 0 && !set {
+		// max_conns_per_host caps each transport: keep one, so the cap is
+		// the adapter's, as written.
+		shards = 1
+	}
+	shards = max(shards, 1)
+	perUser := false
+	switch mode := strings.TrimSpace(config["connection_mode"]); mode {
+	case "", "shared":
+	case "per_user":
+		perUser = true
+	default:
+		return fmt.Errorf("connection_mode: %q is not shared or per_user", mode)
+	}
+	trs := &transports{hosts: map[string][]*http.Transport{}, tls: tlsSet, mk: newTransport, perUser: perUser}
+	for range shards {
+		trs.shards = append(trs.shards, newTransport(""))
+	}
 	if old := a.transport(); old != nil {
 		old.CloseIdleConnections()
 	}
@@ -470,59 +494,196 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	return nil
 }
 
-// transports keeps one http.Transport for the adapter-wide TLS settings
-// and one per host that has its own tls.hosts.<host> block, and routes
-// each request (and each redirect hop) by its host.
+// transports keeps the adapter's http.Transports: shards of them for the
+// adapter-wide TLS settings, and shards per host that has its own
+// tls.hosts.<host> block, and routes each request (and each redirect hop)
+// by its host. A journey (or a closed-loop user, by its connection group)
+// sticks to one shard, so its connections are reused, while the shards
+// spread the transports' idle-pool locks and HTTP/2 connections: one
+// shared transport was the run's most contended lock at 20,000 requests a
+// second, and multiplexed 200 TLS users over two connections. With
+// connectionMode perUser every group gets transports of its own instead.
 type transports struct {
-	def   *http.Transport
-	tls   *tlsconf.Set
-	mk    func(host string) *http.Transport
+	shards []*http.Transport
+	tls    *tlsconf.Set
+	mk     func(host string) *http.Transport
+	mu     sync.Mutex
+	hosts  map[string][]*http.Transport
+	// perUser gives each connection group its own transports.
+	perUser bool
+	users   sync.Map // group -> *userTransports
+}
+
+// userTransports are one connection group's own transports (perUser).
+type userTransports struct {
+	def   atomic.Pointer[http.Transport]
 	mu    sync.Mutex
 	hosts map[string]*http.Transport
 }
 
-func (t *transports) pick(host string) *http.Transport {
+// route is the transport choice of one request: a shard, or a group's
+// own transports. It is the http.Client's RoundTripper, so redirects
+// follow the same choice.
+type route struct {
+	t     *transports
+	shard int
+	user  *userTransports
+}
+
+// RoundTrip sends req on the route's transport for req's host.
+func (r route) RoundTrip(req *http.Request) (*http.Response, error) {
+	return r.t.pick(req.URL.Hostname(), r).RoundTrip(req)
+}
+
+// route picks the transports for a request of group (a closed-loop
+// user's connection group, else the journey's session key).
+func (t *transports) route(group string) route {
+	if group == "" {
+		// No session: the first shard, so such requests still reuse
+		// each other's connections.
+		return route{t: t}
+	}
+	if t.perUser {
+		v, ok := t.users.Load(group)
+		if !ok {
+			v, _ = t.users.LoadOrStore(group, &userTransports{})
+		}
+		return route{t: t, user: v.(*userTransports)}
+	}
+	return route{t: t, shard: int(fnv32(group) % uint32(len(t.shards)))}
+}
+
+func (t *transports) pick(host string, r route) *http.Transport {
 	host = netguard.Host(host)
-	if !t.tls.HostOverride(host) {
-		return t.def
+	override := t.tls.HostOverride(host)
+	if u := r.user; u != nil {
+		if !override {
+			if tr := u.def.Load(); tr != nil {
+				return tr
+			}
+			tr := t.mk("")
+			if !u.def.CompareAndSwap(nil, tr) {
+				return u.def.Load()
+			}
+			return tr
+		}
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		if u.hosts == nil {
+			u.hosts = map[string]*http.Transport{}
+		}
+		tr := u.hosts[host]
+		if tr == nil {
+			tr = t.mk(host)
+			u.hosts[host] = tr
+		}
+		return tr
+	}
+	if !override {
+		return t.shards[r.shard]
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tr := t.hosts[host]
-	if tr == nil {
-		tr = t.mk(host)
-		t.hosts[host] = tr
+	trs := t.hosts[host]
+	if trs == nil {
+		trs = make([]*http.Transport, len(t.shards))
+		t.hosts[host] = trs
 	}
-	return tr
+	if trs[r.shard] == nil {
+		trs[r.shard] = t.mk(host)
+	}
+	return trs[r.shard]
 }
 
-func (t *transports) RoundTrip(req *http.Request) (*http.Response, error) {
-	return t.pick(req.URL.Hostname()).RoundTrip(req)
+// closeGroup closes a perUser group's connections when its journey ends.
+func (t *transports) closeGroup(group string) {
+	if !t.perUser {
+		return
+	}
+	if v, ok := t.users.LoadAndDelete(group); ok {
+		v.(*userTransports).closeIdle()
+	}
 }
 
-// CloseIdleConnections closes idle connections on every transport.
-func (t *transports) CloseIdleConnections() {
-	t.def.CloseIdleConnections()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, tr := range t.hosts {
+func (u *userTransports) closeIdle() {
+	if tr := u.def.Load(); tr != nil {
+		tr.CloseIdleConnections()
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, tr := range u.hosts {
 		tr.CloseIdleConnections()
 	}
 }
 
-// OpenSession creates the session cookie jar.
-func (a *Adapter) OpenSession(_ context.Context, key string, _ map[string]string) error {
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return err
+// CloseIdleConnections closes idle connections on every transport.
+func (t *transports) CloseIdleConnections() {
+	for _, tr := range t.shards {
+		tr.CloseIdleConnections()
 	}
-	a.sessions.Store(key, jar)
+	t.mu.Lock()
+	for _, trs := range t.hosts {
+		for _, tr := range trs {
+			if tr != nil {
+				tr.CloseIdleConnections()
+			}
+		}
+	}
+	t.mu.Unlock()
+	t.users.Range(func(_, v any) bool {
+		v.(*userTransports).closeIdle()
+		return true
+	})
+}
+
+// fnv32 is the FNV-1a hash of s.
+func fnv32(s string) uint32 {
+	h := uint32(2166136261)
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= 16777619
+	}
+	return h
+}
+
+// parseLocalAddrs reads local_addrs: comma-separated source IP addresses
+// new connections are spread over.
+func parseLocalAddrs(raw string) (*localAddrs, error) {
+	var l localAddrs
+	for s := range strings.SplitSeq(raw, ",") {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		ip := net.ParseIP(s)
+		if ip == nil {
+			return nil, fmt.Errorf("local_addrs: %q is not an IP address", s)
+		}
+		if ip.To4() != nil {
+			l.v4 = append(l.v4, ip)
+		} else {
+			l.v6 = append(l.v6, ip)
+		}
+	}
+	if len(l.v4)+len(l.v6) == 0 {
+		return nil, nil
+	}
+	return &l, nil
+}
+
+// OpenSession needs no work: a session's cookie jar is made when its
+// first response sets a cookie.
+func (a *Adapter) OpenSession(context.Context, string, map[string]string) error {
 	return nil
 }
 
-// CloseSession drops the session cookie jar.
+// CloseSession drops the session's cookie jar and, with connectionMode
+// perUser, its own connections.
 func (a *Adapter) CloseSession(_ context.Context, key string) error {
 	a.sessions.Delete(key)
+	if tr := a.transport(); tr != nil {
+		tr.closeGroup(key)
+	}
 	return nil
 }
 
@@ -617,8 +778,12 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		return a.finish(ctx, op, nil, err, pt, dispatched, nil), nil
 	}
 
+	group := opmeta.ConnGroup(ctx)
+	if group == "" {
+		group = sessionKey
+	}
 	client := &http.Client{
-		Transport:     tr,
+		Transport:     tr.route(group),
 		Jar:           a.jar(sessionKey),
 		CheckRedirect: a.checkRedirect,
 	}
@@ -791,19 +956,44 @@ func (a *Adapter) authorize(ctx context.Context, u *url.URL) error {
 	return nil
 }
 
+// jar is the session's cookie jar. The jar itself is made when the first
+// response sets a cookie, so a cookie-less plan never builds one.
 func (a *Adapter) jar(key string) http.CookieJar {
 	if key == "" {
 		return nil
 	}
-	if j, ok := a.sessions.Load(key); ok {
-		return j.(http.CookieJar)
+	return sessionJar{a: a, key: key}
+}
+
+// sessionJar is a session's cookie jar, made on first use.
+type sessionJar struct {
+	a   *Adapter
+	key string
+}
+
+// SetCookies stores cookies in the session's jar, making it if needed.
+func (s sessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if len(cookies) == 0 {
+		return
 	}
-	j, err := cookiejar.New(nil)
-	if err != nil {
+	j, ok := s.a.sessions.Load(s.key)
+	if !ok {
+		nj, err := cookiejar.New(nil)
+		if err != nil {
+			return
+		}
+		j, _ = s.a.sessions.LoadOrStore(s.key, http.CookieJar(nj))
+	}
+	j.(http.CookieJar).SetCookies(u, cookies)
+}
+
+// Cookies are the session's cookies for u; none before any was set.
+func (s sessionJar) Cookies(u *url.URL) []*http.Cookie {
+	j, ok := s.a.sessions.Load(s.key)
+	if !ok {
 		return nil
 	}
-	got, _ := a.sessions.LoadOrStore(key, http.CookieJar(j))
-	return got.(http.CookieJar)
+	return j.(http.CookieJar).Cookies(u)
 }
 
 func (a *Adapter) policy() policy {

@@ -16,9 +16,15 @@ import (
 // no lag. rec is the calling executor's or user's lane of the run's
 // recorder. It reports whether the journey could not start because a
 // sequential or unique data source ran out.
-func (r *runner) runJourney(rec *record.Recorder, scenario uint32, index uint64, intended int64) (exhausted bool) {
+//
+// ctx is the run's context, or for a closed-loop user the run's context
+// carrying the user's connection group (opmeta.WithConnGroup); nil is the
+// run's.
+func (r *runner) runJourney(ctx context.Context, rec *record.Recorder, scenario uint32, index uint64, intended int64) (exhausted bool) {
 	cfg := r.cfg
-	ctx := r.ctx
+	if ctx == nil {
+		ctx = r.ctx
+	}
 	enter(&r.live.inFlight, &r.live.inFlightPeak)
 	defer r.live.inFlight.Add(-1)
 	if int(scenario) < len(r.active) {
