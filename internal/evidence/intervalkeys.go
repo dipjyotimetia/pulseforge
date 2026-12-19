@@ -42,6 +42,15 @@ func IsPeakGauge(key string) bool {
 	return false
 }
 
+// IsWorkerMax reports whether a peak gauge combines across a fleet's
+// workers by its maximum rather than its sum: the longest GC pause is a
+// per-process duration (two workers' 3 ms pauses are not a 6 ms pause),
+// while open files, heap bytes and the in-flight and user peaks add up
+// over the fleet (an upper bound of its peak).
+func IsWorkerMax(key string) bool {
+	return key == GenGCPauseMax
+}
+
 // IsSampledGauge reports whether an interval key is a gauge read at the end
 // of the interval (in_flight, vus, active.<scenario>): it holds a level,
 // not a count, so combining two workers' intervals sums their latest

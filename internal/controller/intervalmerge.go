@@ -419,7 +419,11 @@ func mergeBucket(g ivGrid, idx int, parts []IntervalPart, items []ivItem, its []
 	}
 	for _, pk := range peaks {
 		for k, v := range pk {
-			counters[k] += v
+			if iev.IsWorkerMax(k) {
+				counters[k] = max(counters[k], v)
+			} else {
+				counters[k] += v
+			}
 		}
 	}
 	start := g.origin + int64(idx)*g.width

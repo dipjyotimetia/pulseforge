@@ -143,3 +143,24 @@ func TestMergeIntervalsSplitIsExact(t *testing.T) {
 		}
 	}
 }
+
+// The longest GC pause is a per-process duration: merged over workers it
+// is the largest one, not their sum (M1). Open files still add up.
+func TestMergeIntervalsGCPauseIsMaxAcrossWorkers(t *testing.T) {
+	origin := time.Unix(1_700_000_000, 0)
+	a := flatWorker(origin, 3, 10, map[string]uint64{"gen_gc_pause_max_nano": 3_000_000, "gen_open_files": 40})
+	b := flatWorker(origin, 3, 10, map[string]uint64{"gen_gc_pause_max_nano": 5_000_000, "gen_open_files": 60})
+	got, err := MergeIntervals([]IntervalPart{{Snapshots: a}, {Snapshots: b}}, origin.UnixNano())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, snap := range got {
+		c := snap.GetCounters().GetValues()
+		if c["gen_gc_pause_max_nano"] != 5_000_000 {
+			t.Errorf("bucket %d gc pause %d, want 5ms (the larger worker's)", i, c["gen_gc_pause_max_nano"])
+		}
+		if c["gen_open_files"] != 100 {
+			t.Errorf("bucket %d open files %d, want 100", i, c["gen_open_files"])
+		}
+	}
+}
