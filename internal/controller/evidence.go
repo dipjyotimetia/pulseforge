@@ -67,7 +67,13 @@ const (
 // worker zip. A payload that is not a zip has no counters and no files.
 func inspectBundle(body []byte) (storedEvidence, error) {
 	out := storedEvidence{counters: map[string]uint64{}, histograms: map[string][]byte{}}
-	var latency *hdr.Histogram
+	// latency sums the worker's op latency series for its p99; check
+	// validates every other histogram.
+	latency := accumulators.Get().(*iev.Accumulator)
+	check := accumulators.Get().(*iev.Accumulator)
+	latency.Reset()
+	defer accumulators.Put(latency)
+	defer accumulators.Put(check)
 	if len(body) < 4 || body[0] != 'P' || body[1] != 'K' {
 		return storedEvidence{}, errors.New("bundle is not a zip archive")
 	}
@@ -159,10 +165,6 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 			if err := proto.Unmarshal(buf, &msg); err != nil {
 				return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
 			}
-			h, err := iev.Decompress(msg.GetHdrCompressed())
-			if err != nil {
-				return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
-			}
 			series := msg.GetSeriesKey()
 			if series == "" {
 				series = strings.TrimSuffix(base, ".pb")
@@ -170,38 +172,78 @@ func inspectBundle(body []byte) (storedEvidence, error) {
 			if !validSeries(series) {
 				return storedEvidence{}, fmt.Errorf("invalid histogram series %q", series)
 			}
-			out.histograms[series] = msg.GetHdrCompressed()
+			// Check the histogram without decoding it densely: the
+			// accumulator refuses exactly what a decode refuses.
 			if strings.HasSuffix(series, ".latency_nano") && !strings.Contains(series, "@") {
-				if latency == nil {
-					latency = h
-				} else {
-					latency.Merge(h)
+				if err := latency.Add(msg.GetHdrCompressed()); err != nil {
+					return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
+				}
+			} else {
+				check.Reset()
+				if err := check.Add(msg.GetHdrCompressed()); err != nil {
+					return storedEvidence{}, fmt.Errorf("%s: %w", f.Name, err)
 				}
 			}
+			out.histograms[series] = msg.GetHdrCompressed()
 		}
 	}
-	if latency != nil && latency.TotalCount() > 0 {
-		out.p99Nano = latency.ValueAtPercentile(99)
+	if latency.Count() > 0 {
+		b, err := latency.Encode()
+		if err != nil {
+			return storedEvidence{}, err
+		}
+		h, err := iev.Decompress(b)
+		if err != nil {
+			return storedEvidence{}, err
+		}
+		out.p99Nano = h.ValueAtPercentile(99)
 	}
 	return out, nil
 }
 
-// mergeStoredHistograms decodes each worker's run-total series and merges
-// them by series key, holding one decoded worker histogram at a time.
+// mergeStoredHistograms merges each worker's run-total series by series
+// key. Each series is merged from the encoded bytes (iev.Accumulator) and
+// decoded once, so a fleet costs one dense histogram per series, not one
+// per worker and series. Series merge in parallel.
 func mergeStoredHistograms(parts ...map[string][]byte) (map[string]*hdr.Histogram, error) {
-	out := make(map[string]*hdr.Histogram)
+	bySeries := map[string][][]byte{}
 	for _, part := range parts {
 		for k, raw := range part {
-			h, err := iev.Decompress(raw)
-			if err != nil {
-				return nil, fmt.Errorf("controller: histogram %q: %w", k, err)
-			}
-			if dst, ok := out[k]; ok {
-				dst.Merge(h)
-				continue
-			}
-			out[k] = h
+			bySeries[k] = append(bySeries[k], raw)
 		}
+	}
+	keys := make([]string, 0, len(bySeries))
+	for k := range bySeries {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	hists := make([]*hdr.Histogram, len(keys))
+	err := forEachParallel(len(keys), func(i int) error {
+		acc := accumulators.Get().(*iev.Accumulator)
+		defer accumulators.Put(acc)
+		acc.Reset()
+		for _, raw := range bySeries[keys[i]] {
+			if err := acc.Add(raw); err != nil {
+				return fmt.Errorf("controller: histogram %q: %w", keys[i], err)
+			}
+		}
+		b, err := acc.Encode()
+		if err != nil {
+			return err
+		}
+		h, err := iev.Decompress(b)
+		if err != nil {
+			return fmt.Errorf("controller: histogram %q: %w", keys[i], err)
+		}
+		hists[i] = h
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*hdr.Histogram, len(keys))
+	for i, k := range keys {
+		out[k] = hists[i]
 	}
 	return out, nil
 }
