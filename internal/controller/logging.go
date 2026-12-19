@@ -29,6 +29,7 @@ const (
 	evWorkerRefused     = "worker.register_refused"
 	evWorkerReconnected = "worker.reconnected"
 	evWorkerLost        = "worker.lost"
+	evRunQuorum         = "run.quorum_start"
 	evWorkerFenced      = "worker.fenced"
 	evLeaseExpired      = "lease.expired"
 	evSessionSuperseded = "session.superseded"

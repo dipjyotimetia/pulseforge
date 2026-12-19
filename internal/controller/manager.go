@@ -193,6 +193,13 @@ type Options struct {
 	// strict run keeps running when a worker is lost. Zero (the default)
 	// keeps the fail-closed behaviour: any loss is invalid.
 	MaxLostShare float64
+	// MinWorkers enables a quorum start: when fewer than ExpectedWorkers
+	// hold a live slot at Start but at least MinWorkers do, Start re-shards
+	// the plan over the workers that registered and sends each its new
+	// binding with StartScenario. Zero (or ExpectedWorkers) needs every
+	// slot. Workers that cannot apply a start binding are refused at
+	// Register while a quorum start is possible. Not with ExecutionID.
+	MinWorkers int
 	// EngineVersion names this build in the merged run.json
 	// (typhon_version). Empty leaves it out.
 	EngineVersion string
@@ -281,6 +288,12 @@ type Manager struct {
 	allowPause bool
 	// maxLost is Options.MaxLostShare.
 	maxLost float64
+	// minWorkers is Options.MinWorkers; planned the expected worker count
+	// before a quorum start, and rebound is set once Start re-sharded the
+	// plan over fewer workers (start frames then carry each binding).
+	minWorkers int
+	planned    int
+	rebound    bool
 	// wasPaused records that the run was paused at least once. The
 	// verdict judges it even when no worker counted a paused arrival: a
 	// closed-loop (vus) shard skips iterations, not arrivals.
@@ -493,6 +506,8 @@ func New(opts Options) *Manager {
 		owner:         opts.Owner,
 		allowPause:    opts.AllowPausedLoad,
 		maxLost:       max(opts.MaxLostShare, 0),
+		minWorkers:    max(opts.MinWorkers, 0),
+		planned:       opts.ExpectedWorkers,
 		gates:         opts.Gates,
 		uploads:       make(chan struct{}, upN),
 		phase:         PhaseCreated,
@@ -539,6 +554,10 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	}
 	if err := CheckSecret(m.secret); err != nil {
 		return fmt.Errorf("controller: %w", err)
+	}
+	if m.execID != "" && m.minWorkers > 0 && m.minWorkers < m.expected {
+		// A strict execution binds its roster and shards at admission.
+		return errors.New("controller: a strict execution starts with every slot; --min-workers is not supported with --execution-id")
 	}
 	sum, err := canonical.Digest(plan)
 	if err != nil {
@@ -668,6 +687,11 @@ func (m *Manager) Start(id Identity, runID string) error {
 			return nil
 		}
 	}
+	if m.execID == "" {
+		if err := m.quorumRebind(runID); err != nil {
+			return err
+		}
+	}
 	var at time.Time
 	var workers int
 	err := m.mutateLife(runID, PhaseValidated, PhaseRunning, func() []delivery {
@@ -679,11 +703,11 @@ func (m *Manager) Start(id Identity, runID string) error {
 			ds = make([]delivery, 0, len(m.slots))
 			for _, slot := range m.slots {
 				w := m.workers[slot.holder]
-				ds = append(ds, delivery{inbox: w.inbox, id: w.id, frame: startFrame(w.scenario, at, m.hardEnd, m.budget)})
+				ds = append(ds, delivery{inbox: w.inbox, id: w.id, frame: m.startFrameLocked(w, at)})
 			}
 		} else {
 			ds = m.collectLocked(func(w *workerState) *workerv0.SessionFrame {
-				return startFrame(w.scenario, at, m.hardEnd, m.budget)
+				return m.startFrameLocked(w, at)
 			})
 		}
 		workers = len(ds)
@@ -1237,7 +1261,7 @@ func (m *Manager) desiredStateLocked(w *workerState, ack *workerv0.HeartbeatAck)
 	switch m.phase {
 	case PhaseRunning, PhasePaused, PhaseFinalizing:
 		if !m.startAt.IsZero() && w.bound && !w.evicted {
-			ack.Start = startFrame(w.scenario, m.startAt, m.hardEnd, m.budget).GetScenarioCommand().GetStart()
+			ack.Start = m.startFrameLocked(w, m.startAt).GetScenarioCommand().GetStart()
 		}
 		ack.Paused = m.phase == PhasePaused
 	case PhaseAborted, PhaseFailed, PhaseCompleted:

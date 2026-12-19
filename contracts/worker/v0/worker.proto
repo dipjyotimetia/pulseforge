@@ -181,6 +181,12 @@ message RegisterRequest {
   // so the controller refuses one that does not match the fleet. Empty
   // (older workers) is not checked.
   bytes data_digest = 7;
+  // The worker runs StartScenario.binding when the controller sends one,
+  // so a quorum start can re-shard the plan over the workers that came.
+  // False (older workers): the controller refuses the worker when it may
+  // start with fewer workers than expected (controller --min-workers),
+  // since such a worker would run its share of the larger fleet.
+  bool accepts_start_binding = 8;
 }
 
 // WorkerResources describes the worker's host.
@@ -369,6 +375,15 @@ message StartScenario {
   // the controller, so it lifts the worker's local safety cap. Zero keeps
   // the worker's default cap.
   uint64 max_arrivals = 4;
+  // The binding the worker runs, replacing the scenario filter and the
+  // open-loop, closed-loop and data shards of RegisterResponse.binding: a
+  // quorum start (controller --min-workers) re-shards the plan over the
+  // workers that registered, so shard_count is the started fleet's size
+  // and the shard ids this worker's index in it. Its run id, plan digest,
+  // heartbeat interval and upload limit are those of the register binding.
+  // Unset: the register binding stands. Sent only to workers that set
+  // RegisterRequest.accepts_start_binding.
+  RunBinding binding = 5;
 }
 
 // PauseScenario pauses arrivals. Arrivals due while paused are skipped and

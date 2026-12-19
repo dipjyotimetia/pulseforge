@@ -110,6 +110,7 @@ func newController() *cobra.Command {
 	var allowPause, force bool
 	var maxUploads, maxUploadMiB, maxBundleMiB, maxBundleSeries int
 	var maxLost float64
+	var minWorkers int
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -146,6 +147,15 @@ load the lost slots owned over the windows that have no evidence
 F. The share is stated in the verdict and in fleet.json; nothing measured is
 scaled up to stand for the lost load. A strict run with a tolerance keeps
 the rest of the fleet running when a worker is lost.
+
+--min-workers N starts a quorum: with --auto, when --register-timeout
+passes and at least N of the --workers slots are registered, the run starts
+with those workers. The controller re-shards the whole plan over them (each
+worker gets its new binding with the start), so the target still sees the
+plan's load from fewer generators; the verdict records workers_started and
+fleet.json planned_workers and started_workers. Workers of a build that
+cannot take a binding at start are refused while a quorum start is possible.
+Not available with --execution-id.
 
 A pause skips arrivals, so a paused run is invalid (paused_arrival_rate)
 unless --allow-pause is set.
@@ -208,6 +218,9 @@ keeps what was committed, and the execution is never run again.`,
 			}
 			if err := checkMaxLostShare(maxLost); err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
+			}
+			if minWorkers < 0 || minWorkers > workers {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --min-workers must be between 0 and --workers (%d)", workers)}
 			}
 			if maxArrivals > run.SafetyCap && !allowHigh {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --max-arrivals %d exceeds %d; pass --allow-high-load", maxArrivals, run.SafetyCap)}
@@ -273,6 +286,7 @@ keeps what was committed, and the execution is never run again.`,
 				AllowPausedLoad:      allowPause,
 				Gates:                parsedGates,
 				MaxLostShare:         maxLost,
+				MinWorkers:           minWorkers,
 				Logger:               logging.FromContext(cmd.Context()),
 				MaxConcurrentUploads: maxUploads,
 				MaxUploadBytes:       maxUploadMiB << 20,
@@ -312,7 +326,7 @@ keeps what was committed, and the execution is never run again.`,
 			var runErr error
 			var endPhase controller.Phase
 			if auto {
-				runErr = runAuto(ctx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil)
+				runErr = runAuto(ctx, cmd.Context(), cmd, mgr, op, runID, registerTimeout, finishGrace, nil, minWorkers)
 			} else {
 				endPhase = runInteractive(ctx, cmd.Context(), cmd, mgr, op, runID, finishGrace)
 			}
@@ -390,6 +404,7 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
 	cmd.Flags().StringVar(&image, "image", "", "strict profile: the container image, recorded in the admission record")
 	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
+	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "--auto: when --register-timeout passes with at least this many of --workers registered, start with them and re-shard the plan over them (0: wait for every worker); not with --execution-id")
 	return cmd
 }
 
@@ -569,7 +584,11 @@ func interruptRun(cmd *cobra.Command, mgr *controller.Manager, op controller.Ide
 // their uploads and finishes partially, so the verdict is invalid.
 // When sig ends (SIGINT/SIGTERM) the run is interrupted: see interruptRun.
 // It then returns nil, and the verdict (invalid) says how the run ended.
-func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration, lost func() int) error {
+//
+// minWorkers > 0 allows a quorum start: when the register timeout passes
+// with at least that many workers registered, the run starts with them
+// (the controller re-shards the plan over them).
+func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, registerTimeout, finishGrace time.Duration, lost func() int, minWorkers int) error {
 	if lost == nil {
 		lost = func() int { return 0 }
 	}
@@ -615,6 +634,10 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 	})
 	if err != nil {
 		return abort(err)
+	}
+	if !ok && minWorkers > 0 && !p.RequiresPrepare && p.Registered >= minWorkers {
+		fmt.Fprintf(cmd.ErrOrStderr(), "controller: %d of %d workers registered within %s; starting with them (--min-workers %d)\n", p.Registered, p.Slots, registerTimeout, minWorkers)
+		ok = true
 	}
 	if !ok {
 		if p.RequiresPrepare {

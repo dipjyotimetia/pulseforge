@@ -97,6 +97,7 @@ Used by `typhon controller` and the controller inside `typhon local`.
 | `worker.heartbeat` | debug | A heartbeat arrived | `worker_id`, `in_flight`, `cpu`, `clock_offset_ms`, `clock_rtt_ms` |
 | `clock.offset` | info (warn when the uncertainty exceeds `--max-clock-skew`) | A worker's clock offset was first measured | `worker_id`, `offset_ms` (controller minus worker), `rtt_ms`, `uncertainty_ms` (rtt/2), `skew_bound_ms` |
 | `worker.lost` | warn | A worker's lease expired before it uploaded evidence | `worker_id`, `lease_ttl_ms`, `phase`, `last_heartbeat` |
+| `run.quorum_start` | warn | `--min-workers`: fewer workers than expected registered, and Start re-sharded the plan over those that did | `planned_workers`, `started_workers`, `min_workers` |
 | `lease.expired` | debug | A lease expired after the worker uploaded, or after the run ended | same as `worker.lost` |
 | `worker.fenced` | warn | A lease renewal was refused (expired, or the slot moved on); the worker must stop | `worker_id`, `reason` |
 | `failover` | warn | A lost worker's slot was given to a new worker | `slot`, `worker_id` (new holder), `previous_worker_id`, `failovers`, `phase` |

@@ -33,6 +33,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/run"
 	"github.com/dipjyotimetia/typhon/internal/execid"
 	"github.com/dipjyotimetia/typhon/internal/logging"
+	"google.golang.org/protobuf/proto"
 )
 
 // DialFunc opens a connection for RunWorker. Tests use it with a bufconn listener.
@@ -202,6 +203,8 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		EngineVersion:     cfg.EngineVersion,
 		DataDigest:        dataSum,
 		Resources:         resources,
+		// RunWorker applies StartScenario.binding (quorum starts).
+		AcceptsStartBinding: true,
 	})
 	if err != nil {
 		return fmt.Errorf("controller: register: %w", err)
@@ -272,7 +275,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		return fmt.Errorf("controller: temp dir: %w", err)
 	}
 	defer os.RemoveAll(outDir)
-	binding := reg.GetBinding()
+	binding := startBinding(reg.GetBinding(), start)
 	shardID := binding.GetShardId()
 	shardCount := binding.GetShardCount()
 	if shardCount == 0 {
@@ -536,6 +539,26 @@ func (s *workerSession) waitWindow(ctx context.Context, start *workerv0.StartSce
 	logging.Event(s.logger(), slog.LevelInfo, evWorkerShardStart, "shard starting",
 		logging.Millis("start_wait_ms", wait), logging.Millis("clock_offset_ms", offset))
 	return window, nil
+}
+
+// startBinding is the binding the worker runs: the register binding, with
+// its scenario filter and shards replaced by those StartScenario carries
+// after a quorum start re-sharded the plan.
+func startBinding(reg *workerv0.RunBinding, start *workerv0.StartScenario) *workerv0.RunBinding {
+	sb := start.GetBinding()
+	if sb == nil {
+		return reg
+	}
+	out := &workerv0.RunBinding{}
+	if reg != nil {
+		out = proto.CloneOf(reg)
+	}
+	out.ScenarioIndex = sb.GetScenarioIndex()
+	out.ShardId, out.ShardCount = sb.GetShardId(), sb.GetShardCount()
+	out.ScenarioIndices = append([]uint32(nil), sb.GetScenarioIndices()...)
+	out.VuShardId, out.VuShardCount = sb.GetVuShardId(), sb.GetVuShardCount()
+	out.DataShardId, out.DataShardCount = sb.GetDataShardId(), sb.GetDataShardCount()
+	return out
 }
 
 func dataShard(b *workerv0.RunBinding) (id, count uint32) {

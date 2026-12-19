@@ -598,9 +598,15 @@ type RegisterRequest struct {
 	// loaded them. Workers whose files differ would merge different inputs,
 	// so the controller refuses one that does not match the fleet. Empty
 	// (older workers) is not checked.
-	DataDigest    []byte `protobuf:"bytes,7,opt,name=data_digest,json=dataDigest,proto3" json:"data_digest,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DataDigest []byte `protobuf:"bytes,7,opt,name=data_digest,json=dataDigest,proto3" json:"data_digest,omitempty"`
+	// The worker runs StartScenario.binding when the controller sends one,
+	// so a quorum start can re-shard the plan over the workers that came.
+	// False (older workers): the controller refuses the worker when it may
+	// start with fewer workers than expected (controller --min-workers),
+	// since such a worker would run its share of the larger fleet.
+	AcceptsStartBinding bool `protobuf:"varint,8,opt,name=accepts_start_binding,json=acceptsStartBinding,proto3" json:"accepts_start_binding,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RegisterRequest) Reset() {
@@ -680,6 +686,13 @@ func (x *RegisterRequest) GetDataDigest() []byte {
 		return x.DataDigest
 	}
 	return nil
+}
+
+func (x *RegisterRequest) GetAcceptsStartBinding() bool {
+	if x != nil {
+		return x.AcceptsStartBinding
+	}
+	return false
 }
 
 // WorkerResources describes the worker's host.
@@ -1570,7 +1583,16 @@ type StartScenario struct {
 	// Per-scenario arrival budget for the whole fleet. The operator set it on
 	// the controller, so it lifts the worker's local safety cap. Zero keeps
 	// the worker's default cap.
-	MaxArrivals   uint64 `protobuf:"varint,4,opt,name=max_arrivals,json=maxArrivals,proto3" json:"max_arrivals,omitempty"`
+	MaxArrivals uint64 `protobuf:"varint,4,opt,name=max_arrivals,json=maxArrivals,proto3" json:"max_arrivals,omitempty"`
+	// The binding the worker runs, replacing the scenario filter and the
+	// open-loop, closed-loop and data shards of RegisterResponse.binding: a
+	// quorum start (controller --min-workers) re-shards the plan over the
+	// workers that registered, so shard_count is the started fleet's size
+	// and the shard ids this worker's index in it. Its run id, plan digest,
+	// heartbeat interval and upload limit are those of the register binding.
+	// Unset: the register binding stands. Sent only to workers that set
+	// RegisterRequest.accepts_start_binding.
+	Binding       *RunBinding `protobuf:"bytes,5,opt,name=binding,proto3" json:"binding,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1631,6 +1653,13 @@ func (x *StartScenario) GetMaxArrivals() uint64 {
 		return x.MaxArrivals
 	}
 	return 0
+}
+
+func (x *StartScenario) GetBinding() *RunBinding {
+	if x != nil {
+		return x.Binding
+	}
+	return nil
 }
 
 // PauseScenario pauses arrivals. Arrivals due while paused are skipped and
@@ -2321,7 +2350,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\bprogress\x18\x10 \x01(\v2 .typhon.worker.v0.ProgressUpdateR\bprogress\x12\x1e\n" +
 	"\vvu_shard_id\x18\x11 \x01(\rR\tvuShardId\x12$\n" +
 	"\x0evu_shard_count\x18\x12 \x01(\rR\fvuShardCount\x12\x1a\n" +
-	"\bprepared\x18\x13 \x01(\bR\bprepared\"\xb6\x02\n" +
+	"\bprepared\x18\x13 \x01(\bR\bprepared\"\xea\x02\n" +
 	"\x0fRegisterRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12,\n" +
 	"\x12worker_instance_id\x18\x02 \x01(\tR\x10workerInstanceId\x12.\n" +
@@ -2330,7 +2359,8 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\tresources\x18\x05 \x01(\v2!.typhon.worker.v0.WorkerResourcesR\tresources\x12%\n" +
 	"\x0eadapter_images\x18\x06 \x03(\tR\radapterImages\x12\x1f\n" +
 	"\vdata_digest\x18\a \x01(\fR\n" +
-	"dataDigest\"}\n" +
+	"dataDigest\x122\n" +
+	"\x15accepts_start_binding\x18\b \x01(\bR\x13acceptsStartBinding\"}\n" +
 	"\x0fWorkerResources\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12*\n" +
@@ -2393,12 +2423,13 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x06resume\x18\x03 \x01(\v2 .typhon.worker.v0.ResumeScenarioH\x00R\x06resume\x127\n" +
 	"\x05abort\x18\x04 \x01(\v2\x1f.typhon.worker.v0.AbortScenarioH\x00R\x05abort\x12#\n" +
 	"\rstate_version\x18\x05 \x01(\x04R\fstateVersionB\t\n" +
-	"\acommand\"\xc1\x01\n" +
+	"\acommand\"\xf9\x01\n" +
 	"\rStartScenario\x12%\n" +
 	"\x0escenario_index\x18\x01 \x01(\rR\rscenarioIndex\x129\n" +
 	"\x19scheduled_start_unix_nano\x18\x02 \x01(\x03R\x16scheduledStartUnixNano\x12+\n" +
 	"\x12hard_end_unix_nano\x18\x03 \x01(\x03R\x0fhardEndUnixNano\x12!\n" +
-	"\fmax_arrivals\x18\x04 \x01(\x04R\vmaxArrivals\"'\n" +
+	"\fmax_arrivals\x18\x04 \x01(\x04R\vmaxArrivals\x126\n" +
+	"\abinding\x18\x05 \x01(\v2\x1c.typhon.worker.v0.RunBindingR\abinding\"'\n" +
 	"\rPauseScenario\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x10\n" +
 	"\x0eResumeScenario\"'\n" +
@@ -2506,19 +2537,20 @@ var file_contracts_worker_v0_worker_proto_depIdxs = []int32{
 	13, // 15: typhon.worker.v0.ScenarioCommand.pause:type_name -> typhon.worker.v0.PauseScenario
 	14, // 16: typhon.worker.v0.ScenarioCommand.resume:type_name -> typhon.worker.v0.ResumeScenario
 	15, // 17: typhon.worker.v0.ScenarioCommand.abort:type_name -> typhon.worker.v0.AbortScenario
-	4,  // 18: typhon.worker.v0.WorkerControl.Register:input_type -> typhon.worker.v0.RegisterRequest
-	8,  // 19: typhon.worker.v0.WorkerControl.Session:input_type -> typhon.worker.v0.SessionFrame
-	20, // 20: typhon.worker.v0.WorkerControl.UploadEvidence:input_type -> typhon.worker.v0.UploadEvidenceRequest
-	0,  // 21: typhon.worker.v0.WorkerControl.Watch:input_type -> typhon.worker.v0.WatchRequest
-	6,  // 22: typhon.worker.v0.WorkerControl.Register:output_type -> typhon.worker.v0.RegisterResponse
-	8,  // 23: typhon.worker.v0.WorkerControl.Session:output_type -> typhon.worker.v0.SessionFrame
-	21, // 24: typhon.worker.v0.WorkerControl.UploadEvidence:output_type -> typhon.worker.v0.UploadEvidenceResponse
-	1,  // 25: typhon.worker.v0.WorkerControl.Watch:output_type -> typhon.worker.v0.RunStatus
-	22, // [22:26] is the sub-list for method output_type
-	18, // [18:22] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	7,  // 18: typhon.worker.v0.StartScenario.binding:type_name -> typhon.worker.v0.RunBinding
+	4,  // 19: typhon.worker.v0.WorkerControl.Register:input_type -> typhon.worker.v0.RegisterRequest
+	8,  // 20: typhon.worker.v0.WorkerControl.Session:input_type -> typhon.worker.v0.SessionFrame
+	20, // 21: typhon.worker.v0.WorkerControl.UploadEvidence:input_type -> typhon.worker.v0.UploadEvidenceRequest
+	0,  // 22: typhon.worker.v0.WorkerControl.Watch:input_type -> typhon.worker.v0.WatchRequest
+	6,  // 23: typhon.worker.v0.WorkerControl.Register:output_type -> typhon.worker.v0.RegisterResponse
+	8,  // 24: typhon.worker.v0.WorkerControl.Session:output_type -> typhon.worker.v0.SessionFrame
+	21, // 25: typhon.worker.v0.WorkerControl.UploadEvidence:output_type -> typhon.worker.v0.UploadEvidenceResponse
+	1,  // 26: typhon.worker.v0.WorkerControl.Watch:output_type -> typhon.worker.v0.RunStatus
+	23, // [23:27] is the sub-list for method output_type
+	19, // [19:23] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_contracts_worker_v0_worker_proto_init() }

@@ -418,6 +418,8 @@ type finishInput struct {
 	window [2]int64
 	// loss lists the slots' lost windows and the tolerance.
 	loss *lossInput
+	// quorum is set when the run started with fewer workers than planned.
+	quorum *quorumRecord
 	// strict is set for a strict execution: Finish then publishes
 	// final.json after the merged files.
 	strict *strictInput
@@ -475,6 +477,9 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 		span:          m.mergedSpan,
 		strict:        m.strictInputLocked(partial),
 		loss:          m.lossInputLocked(),
+	}
+	if m.rebound {
+		in.quorum = &quorumRecord{Planned: m.planned, Started: m.expected, Min: m.minWorkers}
 	}
 	if m.dir != "" && m.evidenceID != "" {
 		in.dir = filepath.Join(m.dir, m.evidenceID, "merged")
@@ -536,6 +541,13 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 	}
 	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers, tol)
 	loss := lossValidity(&report, in.plan, in.hardEnd, in.loss)
+	if q := in.quorum; q != nil {
+		// A quorum start re-sharded the whole plan over fewer workers:
+		// the load is the plan's, sent by fewer generators. Say so.
+		report.Validity = append(report.Validity, evidencev0.ValidityRecord{
+			Signal: "workers_started", Observed: float64(q.Started), Limit: float64(q.Min), Comparison: "gte", Passed: q.Started >= q.Min,
+		})
+	}
 	if err := workerHealthValidity(&report, in.gates, in.ids, in.bundles); err != nil {
 		return nil, err
 	}
@@ -742,6 +754,7 @@ func writeMerged(in *finishInput, run *mergedRun) error {
 		"end_unix_nano":        in.window[1],
 		"per_worker":           in.perWorker,
 		"lost":                 run.loss,
+		"quorum":               in.quorum,
 	}, "", "  ")
 	if err != nil {
 		return err

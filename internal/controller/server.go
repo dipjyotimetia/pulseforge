@@ -182,6 +182,12 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 			return nil, err
 		}
 	}
+	if m.quorumPossibleLocked() && !req.GetAcceptsStartBinding() {
+		// The run may start with fewer workers than expected and then
+		// re-shard at Start; a worker that ignores the start binding
+		// would run its share of the larger fleet.
+		return nil, status.Error(codes.FailedPrecondition, "this run may start with fewer workers (--min-workers) and this worker cannot take a binding at start; run the controller's build")
+	}
 	workerID := req.GetWorkerInstanceId()
 	join := id.Role == RoleJoin
 	if join {
@@ -285,7 +291,7 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		// A worker that joins after Start (late, or as a replacement) would
 		// otherwise wait forever for a StartScenario that was only queued to
 		// workers known at Start time. A paused run pauses it straight away.
-		start := startFrame(w.scenario, m.startAt, m.hardEnd, m.budget)
+		start := m.startFrameLocked(w, m.startAt)
 		start.GetScenarioCommand().StateVersion = m.stateVersion
 		w.inbox.push(start)
 		if m.phase == PhasePaused {
