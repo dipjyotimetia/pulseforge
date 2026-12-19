@@ -468,7 +468,8 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	if err != nil {
 		return err
 	}
-	if _, set := config["transport_shards"]; maxConns > 0 && !set {
+	_, shardsSet := config["transport_shards"]
+	if maxConns > 0 && !shardsSet {
 		// max_conns_per_host caps each transport: keep one, so the cap is
 		// the adapter's, as written.
 		shards = 1
@@ -485,6 +486,13 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 	trs := &transports{hosts: map[string][]*http.Transport{}, tls: tlsSet, mk: newTransport, perUser: perUser}
 	for range shards {
 		trs.shards = append(trs.shards, newTransport(""))
+	}
+	// Without an explicit transport_shards, requests start on one shard
+	// and spread over more only as concurrency grows (see grow).
+	trs.adaptive = !shardsSet
+	trs.active.Store(int32(shards))
+	if trs.adaptive {
+		trs.active.Store(1)
 	}
 	if old := a.transport(); old != nil {
 		old.CloseIdleConnections()
@@ -503,8 +511,21 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 // shared transport was the run's most contended lock at 20,000 requests a
 // second, and multiplexed 200 TLS users over two connections. With
 // connectionMode perUser every group gets transports of its own instead.
+//
+// Each shard has its own idle pool, so a journey hashed to a shard whose
+// pool is empty dials even when another shard holds idle connections. A
+// fixed shard per CPU made a 20 requests/s run on a 64-core box dial for
+// most journeys. So, unless the plan sets transportShards, requests use
+// only the first active shards, starting at one, and active grows (never
+// shrinks, so journeys keep finding their pool) by one shard per
+// shardLoad requests in flight, up to one shard per CPU.
 type transports struct {
 	shards []*http.Transport
+	// active is how many of shards requests are spread over; adaptive is
+	// whether it grows with the requests in flight (inflight).
+	active   atomic.Int32
+	adaptive bool
+	inflight atomic.Int64
 	tls    *tlsconf.Set
 	mk     func(host string) *http.Transport
 	mu     sync.Mutex
@@ -532,7 +553,29 @@ type route struct {
 
 // RoundTrip sends req on the route's transport for req's host.
 func (r route) RoundTrip(req *http.Request) (*http.Response, error) {
+	if r.user == nil && r.t.adaptive {
+		r.t.grow(r.t.inflight.Add(1))
+		defer r.t.inflight.Add(-1)
+	}
 	return r.t.pick(req.URL.Hostname(), r).RoundTrip(req)
+}
+
+// shardLoad is how many requests in flight one shard carries before an
+// adaptive transports opens another: well under the point where one
+// transport's idle-pool lock was the contended one (thousands of
+// requests in flight), and enough that a run of tens of concurrent
+// journeys keeps all of them on one pool.
+const shardLoad = 64
+
+// grow raises active to fit inflight requests at shardLoad per shard.
+func (t *transports) grow(inflight int64) {
+	want := int32(min(int64(len(t.shards)), inflight/shardLoad+1))
+	for {
+		cur := t.active.Load()
+		if want <= cur || t.active.CompareAndSwap(cur, want) {
+			return
+		}
+	}
 }
 
 // route picks the transports for a request of group (a closed-loop
@@ -550,7 +593,7 @@ func (t *transports) route(group string) route {
 		}
 		return route{t: t, user: v.(*userTransports)}
 	}
-	return route{t: t, shard: int(fnv32(group) % uint32(len(t.shards)))}
+	return route{t: t, shard: int(fnv32(group) % uint32(max(t.active.Load(), 1)))}
 }
 
 func (t *transports) pick(host string, r route) *http.Transport {

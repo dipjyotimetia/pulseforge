@@ -68,6 +68,42 @@ func TestTransportShardsBySession(t *testing.T) {
 	}
 }
 
+// Without transportShards, a low-concurrency run uses one pool whatever
+// the core count: 40 sequential journeys reuse one connection (H3). The
+// pool spreads over more shards only as requests in flight grow.
+func TestDefaultShardsFollowConcurrency(t *testing.T) {
+	srv, conns, _ := connCounter(t)
+	a := New()
+	if err := a.Prepare(context.Background(), nil, map[string]string{"allow_hosts": "127.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	tr := a.transport()
+	tr.shards = append(tr.shards, tr.mk(""), tr.mk(""), tr.mk("")) // as if on a many-core box
+	for i := range 40 {
+		if out := mustExec(t, a, fmt.Sprintf("s-%d", i), "get", map[string]any{"url": srv.URL}); out.GetStatus() != adapterv0.Status_OK {
+			t.Fatalf("status %s", out.GetStatus())
+		}
+	}
+	if n := conns.Load(); n != 1 {
+		t.Fatalf("%d connections for 40 sequential journeys, want 1", n)
+	}
+	if n := tr.active.Load(); n != 1 {
+		t.Fatalf("active shards %d at concurrency 1, want 1", n)
+	}
+	tr.grow(3*shardLoad + 1)
+	if n := tr.active.Load(); n != 4 {
+		t.Fatalf("active shards %d at %d in flight, want 4", n, 3*shardLoad+1)
+	}
+	tr.grow(1)
+	if n := tr.active.Load(); n != 4 {
+		t.Fatalf("active shards shrank to %d", n)
+	}
+	tr.grow(1 << 20)
+	if n := int(tr.active.Load()); n != len(tr.shards) {
+		t.Fatalf("active shards %d, want capped at %d", n, len(tr.shards))
+	}
+}
+
 // connectionMode perUser: every connection group has connections of its
 // own, closed when its session ends.
 func TestConnectionModePerUser(t *testing.T) {
