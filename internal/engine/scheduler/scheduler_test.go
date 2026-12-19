@@ -416,18 +416,18 @@ func TestMergeOrder(t *testing.T) {
 		t.Fatalf("dispatch %d miss %d", len(ds), len(misses))
 	}
 	want := []Arrival{
-		{0, 0, 0},
-		{1, 0, 0},
-		{2, 0, 0},
-		{0, 1, 1_000_000},
-		{0, 2, 2_000_000},
-		{1, 1, 2_000_000},
-		{0, 3, 3_000_000},
-		{1, 2, 4_000_000},
-		{2, 1, 4_000_000},
-		{1, 3, 6_000_000},
-		{2, 2, 8_000_000},
-		{2, 3, 12_000_000},
+		{Scenario: 0, Index: 0, IntendedMono: 0},
+		{Scenario: 1, Index: 0, IntendedMono: 0},
+		{Scenario: 2, Index: 0, IntendedMono: 0},
+		{Scenario: 0, Index: 1, IntendedMono: 1_000_000},
+		{Scenario: 0, Index: 2, IntendedMono: 2_000_000},
+		{Scenario: 1, Index: 1, IntendedMono: 2_000_000},
+		{Scenario: 0, Index: 3, IntendedMono: 3_000_000},
+		{Scenario: 1, Index: 2, IntendedMono: 4_000_000},
+		{Scenario: 2, Index: 1, IntendedMono: 4_000_000},
+		{Scenario: 1, Index: 3, IntendedMono: 6_000_000},
+		{Scenario: 2, Index: 2, IntendedMono: 8_000_000},
+		{Scenario: 2, Index: 3, IntendedMono: 12_000_000},
 	}
 	for i, d := range ds {
 		if d.Arrival != want[i] {
