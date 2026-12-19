@@ -44,7 +44,7 @@ func TestLocalSendsWorkerSpans(t *testing.T) {
 	}
 	u, _ := url.Parse(collector.URL)
 	c := exec.Command(bin, "local", "--processes", "2", "--quiet",
-		"--gate", "missed_arrival_rate=off", "--gate", "p99_scheduler_lag=off",
+		"--gate", "missed_arrival_rate=off", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 		"--otel-endpoint", u.Host, "--otel-insecure", "--otel-metrics=false",
 		"--evidence-dir", filepath.Join(dir, "evidence"), scenario)
 	if out, err := c.CombinedOutput(); err != nil {

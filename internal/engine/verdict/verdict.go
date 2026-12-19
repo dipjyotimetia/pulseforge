@@ -54,11 +54,14 @@ type Report struct {
 // interruptions per started journey, and backpressure per worker runtime.
 //
 // p99_queue_wait bounds how long arrivals wait for a free executor after
-// the scheduler hands them over, with the same 2 ms budget as scheduler
-// lag: together they are the generator's own delay before a request can be
-// sent. An executor pool that cannot keep up queues arrivals instead of
-// dropping them, so the rate the target sees falls below the plan while no
-// arrival counts as missed; this gate makes such a run invalid (ADR-022).
+// the scheduler hands them over. An executor pool that cannot keep up
+// queues arrivals instead of dropping them, so the rate the target sees
+// falls below the plan while no arrival counts as missed; this gate makes
+// such a run invalid (ADR-022). Its budget (5 ms) is wider than the
+// scheduler lag's (2 ms): the timing thread spins to its deadline, while a
+// queued arrival needs a goroutine hand-off that the Go scheduler can
+// delay by a few milliseconds on a busy machine, and a pool that cannot
+// keep up queues for tens of milliseconds and more.
 func DefaultGates() map[string]Gate {
 	return map[string]Gate{
 		"missed_arrival_rate":                {Comparison: "lte", Limit: 0.001},
@@ -78,13 +81,13 @@ func DefaultGates() map[string]Gate {
 const GeneratorResourceFaults = "generator_resource_faults"
 
 // CIGates are DefaultGates loosened for shared CI runners and laptops,
-// where timer jitter of a few milliseconds is normal: scheduler lag and
-// queue wait p99 up to 10 ms and up to 1% missed arrivals. The other gates
-// are unchanged.
+// where timer jitter of a few milliseconds is normal: scheduler lag p99 up
+// to 10 ms, queue wait p99 up to 20 ms and up to 1% missed arrivals. The
+// other gates are unchanged.
 func CIGates() map[string]Gate {
 	g := DefaultGates()
 	g["p99_scheduler_lag"] = Gate{Comparison: "lte", Limit: 10_000_000}
-	g["p99_queue_wait"] = Gate{Comparison: "lte", Limit: 10_000_000}
+	g["p99_queue_wait"] = Gate{Comparison: "lte", Limit: CIQueueWaitLimit}
 	g["missed_arrival_rate"] = Gate{Comparison: "lte", Limit: 0.01}
 	return g
 }
@@ -408,8 +411,12 @@ var gateCounters = []string{
 
 var failureClasses = []string{"adapter_fault", "cancelled", "closed", "cut_off", "empty", "no_connection", "error", "generator_fault", "http_status", "other", "panic", "rejected", "resource_exhausted", "socket", "subscribe", "timeout", "transport", "unavailable"}
 
-// QueueWaitLimit is the default p99_queue_wait gate, in nanoseconds.
-const QueueWaitLimit = 2_000_000
+// QueueWaitLimit is the default p99_queue_wait gate, in nanoseconds, and
+// CIQueueWaitLimit the CI profile's.
+const (
+	QueueWaitLimit   = 5_000_000
+	CIQueueWaitLimit = 20_000_000
+)
 
 // QueueWaitSeries is the histogram of how long arrivals waited in the
 // executor queue before an executor picked them up.

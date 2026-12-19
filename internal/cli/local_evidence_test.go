@@ -43,7 +43,7 @@ func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("stale"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+	code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, scenario})
 	if _, err := os.Stat(stale); err == nil && code == 0 {
 		t.Fatalf("local exit 0 and --out %s still holds the earlier run's %s next to this run's evidence (run refuses a non-empty --out)", out, filepath.Base(stale))
@@ -67,7 +67,7 @@ func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
 	}
 	out = filepath.Join(dir, "fresh")
 
-	code = cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+	code = cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, "--force", scenario})
 	if code != 0 {
 		t.Fatalf("local --force exit %d, want 0", code)
@@ -79,7 +79,7 @@ func TestLocalOutMergesIntoStaleEvidence(t *testing.T) {
 
 	// --force also replaces an earlier `local --out` copy, which has
 	// fleet.json rather than manifest.json.
-	if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+	if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 		"--evidence-dir", filepath.Join(dir, "ev"), "--out", out, "--force", scenario}); code != 0 {
 		t.Fatalf("local --force over an earlier local --out: exit %d, want 0", code)
 	}
@@ -115,7 +115,7 @@ func TestLocalRerunKeepsStaleMergedEvidence(t *testing.T) {
 		if err := os.WriteFile(scenario, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+		if code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 			"--evidence-dir", ev, scenario}); code != 0 {
 			t.Fatalf("%s run exit %d", step, code)
 		}
@@ -183,7 +183,7 @@ func TestLocalRunIDEscapesEvidenceDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	ev := filepath.Join(dir, "ev")
-	code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off",
+	code := cli.Execute([]string{"local", "--processes", "1", "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 		"--evidence-dir", ev, scenario})
 	if _, err := os.Stat(filepath.Join(dir, "escaped", "merged")); err == nil {
 		t.Fatalf("local (exit %d) wrote evidence to %s, outside --evidence-dir %s", code, filepath.Join(dir, "escaped"), ev)

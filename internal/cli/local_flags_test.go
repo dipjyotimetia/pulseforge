@@ -36,7 +36,7 @@ func TestLocalRunFlagsAndViewerToken(t *testing.T) {
 	out := filepath.Join(dir, "out")
 	hist := filepath.Join(dir, "hist")
 	c := exec.Command(bin, "local", "--processes", "2", "--quiet", "--duration", "2s", "--allow", "127.0.0.1",
-		"--gate", "missed_arrival_rate=off", "--gate", "p99_scheduler_lag=off",
+		"--gate", "missed_arrival_rate=off", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 		"--html", html, "--out", out, "--history", hist, "--evidence-dir", filepath.Join(dir, "evidence"), scenario)
 	var buf bytes.Buffer
 	c.Stdout, c.Stderr = &buf, &buf

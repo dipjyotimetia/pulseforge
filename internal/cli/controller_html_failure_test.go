@@ -50,7 +50,7 @@ func TestControllerHTMLWriteFailureExitsNonZero(t *testing.T) {
 	go func() {
 		ctrl <- cli.Execute([]string{"controller", "--auto", "--listen", addr, "--workers", "1",
 			"--evidence-dir", evidence, "--register-timeout", "20s", "--finish-grace", "20s",
-			"--gate", "missed_arrival_rate=off", "--gate", "p99_scheduler_lag=off",
+			"--gate", "missed_arrival_rate=off", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off",
 			"--html", htmlPath, scenario})
 	}()
 	worker := make(chan int, 1)

@@ -60,7 +60,7 @@ func TestQueueWaitGateMakesSaturatedPoolInvalid(t *testing.T) {
 	if !KnownSignal("p99_queue_wait") {
 		t.Fatal("p99_queue_wait must be a known signal so --gate can override it")
 	}
-	if g := CIGates()["p99_queue_wait"]; g.Limit != 10_000_000 {
+	if g := CIGates()["p99_queue_wait"]; g.Limit != CIQueueWaitLimit {
 		t.Fatalf("CI gate %+v", g)
 	}
 }

@@ -318,7 +318,7 @@ warning, and the arrivals cut are counted as arrivals.beyond_end.
 Exit codes: 0 pass, 1 objective failure, 2 invalid run, 3 tool or
 configuration error. A run is invalid when the generator did not deliver
 the plan's load: missed arrivals, scheduler lag or executor queue wait
-(p99_queue_wait, 2 ms) over their gates, requests that failed because this
+(p99_queue_wait, 5 ms) over their gates, requests that failed because this
 machine ran out of open files or local ports (generator_resource_faults),
 or no load offered at all. The executor pool grows with the load unless
 --executors fixes its size; when arrivals still queue for an executor, the

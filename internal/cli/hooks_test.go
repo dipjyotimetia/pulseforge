@@ -99,7 +99,7 @@ func TestRunExitsThreeWhenTeardownHookFails(t *testing.T) {
 	dir := t.TempDir()
 	scenario := filepath.Join(dir, "s.yaml")
 	dxWrite(t, scenario, "name: s\nhardEnd: 1s\nallowHosts: [127.0.0.1]\nhooks:\n  teardown: [\"exit 4\", \"echo cleaned > cleaned\"]\nscenarios:\n  - name: a\n    workload: constant:2/s\n    steps:\n      - {name: g, op: http, kind: get, url: "+srv.URL+"/}\n      - end: true\n")
-	stdout, stderr, code := dxRun(t, nil, "run", scenario, "--out", filepath.Join(dir, "ev"), "--quiet", "--gate", "p99_scheduler_lag=off")
+	stdout, stderr, code := dxRun(t, nil, "run", scenario, "--out", filepath.Join(dir, "ev"), "--quiet", "--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off")
 	if code != 3 || !strings.Contains(stderr, "teardown hook failed") {
 		t.Fatalf("exit %d, stderr %s", code, stderr)
 	}

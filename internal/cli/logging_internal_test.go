@@ -99,7 +99,7 @@ func TestRunLogFormats(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 	scenario := pingScenario(t, "logrun", srv.URL, "2s")
-	gate := []string{"--gate", "p99_scheduler_lag=off", "--gate", "missed_arrival_rate=off"}
+	gate := []string{"--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off", "--gate", "missed_arrival_rate=off"}
 
 	var textOut, textErr bytes.Buffer
 	code := execute(t.Context(), append([]string{"run", "--out", filepath.Join(t.TempDir(), "ev"), scenario}, gate...), &textOut, &textErr)
@@ -229,7 +229,7 @@ func TestLocalJSONLogs(t *testing.T) {
 	var out, errb bytes.Buffer
 	start := time.Now()
 	code := execute(t.Context(), []string{"local", "--processes", "2", "--log-format", "json",
-		"--gate", "p99_scheduler_lag=off", "--gate", "missed_arrival_rate=off",
+		"--gate", "p99_scheduler_lag=off", "--gate", "p99_queue_wait=off", "--gate", "missed_arrival_rate=off", "--gate", "p99_queue_wait=off",
 		"--evidence-dir", filepath.Join(t.TempDir(), "evidence"), scenario}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("local exit %d after %s\n%s", code, time.Since(start), errb.String())
