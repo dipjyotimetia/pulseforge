@@ -260,7 +260,7 @@ A slot whose evidence never arrives is judged as missing as usual. Without
 				return &ExitError{Code: 3, Err: err}
 			}
 			if resume && executionID == "" {
-				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --resume needs the strict profile (--execution-id)")}
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --resume needs the strict profile (--execution-id): a legacy run keeps no journal of its roster and fencing tokens and may hand a slot to a replacement, so a restarted controller could not tell which worker owns which share of the load (see docs/adr/ADR-026.md)")}
 			}
 			runID := controller.PlanRunID(plan)
 			var dataDigest []byte
