@@ -435,7 +435,7 @@ func kpis(ev *Evidence, tl *timeline, all *hdr.Histogram, steps []stepStat, apde
 			Spark: sparkline(tl.rate("bytes.received"), "bytes received per second")})
 	}
 	if tl.hasGauge("in_flight") || tl.hasGauge("vus") {
-		inf, vus := tl.gauge("in_flight"), tl.gauge("vus")
+		inf, vus := tl.peakGauge("in_flight"), tl.peakGauge("vus")
 		k := kpi{Label: "Peak in flight", Value: fmtNum(peak(inf)), Spark: sparkline(inf, "journeys in flight")}
 		if p := peak(vus); !math.IsNaN(p) && p > 0 {
 			k.Note = "peak VUs " + fmtNum(p)

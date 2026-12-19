@@ -19,7 +19,7 @@ import (
 func (r *runner) runJourney(rec *record.Recorder, scenario uint32, index uint64, intended int64) (exhausted bool) {
 	cfg := r.cfg
 	ctx := r.ctx
-	r.live.inFlight.Add(1)
+	enter(&r.live.inFlight, &r.live.inFlightPeak)
 	defer r.live.inFlight.Add(-1)
 	if int(scenario) < len(r.active) {
 		r.active[scenario].Add(1)

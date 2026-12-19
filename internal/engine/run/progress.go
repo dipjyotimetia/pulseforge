@@ -70,6 +70,28 @@ type liveWindow struct {
 	ops  [2]uint64
 	// active journeys and active closed-loop users.
 	inFlight, vus atomic.Int64
+	// inFlightPeak and vusPeak are their high-water marks since the last
+	// interval snapshot (sampleGauges resets them).
+	inFlightPeak, vusPeak atomic.Int64
+}
+
+// enter adds one to a live gauge and raises its high-water mark.
+func enter(gauge, peak *atomic.Int64) {
+	n := gauge.Add(1)
+	for {
+		cur := peak.Load()
+		if n <= cur || peak.CompareAndSwap(cur, n) {
+			return
+		}
+	}
+}
+
+// takePeak reads a gauge's high-water mark for the interval just ended
+// and starts the next interval's at the gauge's current level.
+func takePeak(gauge, peak *atomic.Int64) uint64 {
+	cur := gauge.Load()
+	p := peak.Swap(cur)
+	return uint64(max(p, cur, 0))
 }
 
 const (

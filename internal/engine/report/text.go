@@ -182,9 +182,9 @@ func WriteText(ev *Evidence, w io.Writer, opts TextOptions) error {
 			kv = append(kv, []string{"  " + n, "received " + fmtBytes(float64(b[1])), "sent " + fmtBytes(float64(b[0]))})
 		}
 	}
-	if pk := peak(tl.gauge("in_flight")); !math.IsNaN(pk) {
+	if pk := peak(tl.peakGauge("in_flight")); !math.IsNaN(pk) {
 		line := []string{"concurrency", "peak in flight " + fmtNum(pk)}
-		if v := peak(tl.gauge("vus")); !math.IsNaN(v) && v > 0 {
+		if v := peak(tl.peakGauge("vus")); !math.IsNaN(v) && v > 0 {
 			line = append(line, "peak VUs "+fmtNum(v))
 		}
 		kv = append(kv, line)

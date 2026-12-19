@@ -114,7 +114,7 @@ func (r *runner) runVU(rec *record.Recorder, u vuUser) {
 		if on != activeVU {
 			activeVU = on
 			if on {
-				r.live.vus.Add(1)
+				enter(&r.live.vus, &r.live.vusPeak)
 				r.obs.userActive(u.scenario, 1)
 			} else {
 				r.live.vus.Add(-1)

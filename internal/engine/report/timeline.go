@@ -38,7 +38,17 @@ type timeline struct {
 // isGauge reports whether an interval key is a sampled gauge (value at the
 // end of the interval) rather than a counter.
 func isGauge(key string) bool {
-	return key == "vus" || key == "in_flight" || strings.HasPrefix(key, "active.")
+	return key == "vus" || key == "in_flight" || iev.IsPeakGauge(key) || strings.HasPrefix(key, "active.")
+}
+
+// combineGauge folds one interval's gauge value into a bucket's: a
+// high-water mark keeps the largest, a sampled gauge the latest.
+func combineGauge(m map[string]uint64, key string, v uint64) {
+	if iev.IsPeakGauge(key) {
+		m[key] = max(m[key], v)
+		return
+	}
+	m[key] = v
 }
 
 // newTimeline groups intervals into at most maxPoints buckets.
@@ -61,7 +71,7 @@ func newTimeline(ev *Evidence, maxPoints int) *timeline {
 			for _, iv := range ivs[n-2:] {
 				for k, v := range iv.Counters {
 					if isGauge(k) {
-						merged.Counters[k] = v
+						combineGauge(merged.Counters, k, v)
 					} else {
 						merged.Counters[k] += v
 					}
@@ -89,7 +99,7 @@ func newTimeline(ev *Evidence, maxPoints int) *timeline {
 		for _, iv := range grp {
 			for k, v := range iv.Counters {
 				if isGauge(k) {
-					b.gauges[k] = v
+					combineGauge(b.gauges, k, v)
 				} else {
 					b.counters[k] += v
 				}
@@ -160,6 +170,16 @@ func (tl *timeline) gauge(key string) []float64 {
 		}
 	}
 	return out
+}
+
+// peakGauge is a gauge's high-water mark per bucket (key_peak) when the
+// evidence records one, else the gauge's end-of-interval samples, which
+// can miss a burst between two readings.
+func (tl *timeline) peakGauge(key string) []float64 {
+	if pk := key + "_peak"; tl.hasGauge(pk) {
+		return tl.gauge(pk)
+	}
+	return tl.gauge(key)
 }
 
 func (tl *timeline) hasGauge(key string) bool {

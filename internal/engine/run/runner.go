@@ -28,6 +28,7 @@ import (
 	pfotel "github.com/dipjyotimetia/typhon/internal/engine/otel"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/engine/record"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // runner holds one Execute call's state. Execute builds it phase by phase:
@@ -591,8 +592,10 @@ func (r *runner) cutAt() int64 {
 // closed-loop users.
 func (r *runner) sampleGauges() map[string]uint64 {
 	g := map[string]uint64{
-		"in_flight": uint64(max(r.live.inFlight.Load(), 0)),
-		"vus":       uint64(max(r.live.vus.Load(), 0)),
+		"in_flight":      uint64(max(r.live.inFlight.Load(), 0)),
+		"vus":            uint64(max(r.live.vus.Load(), 0)),
+		iev.InFlightPeak: takePeak(&r.live.inFlight, &r.live.inFlightPeak),
+		iev.VUsPeak:      takePeak(&r.live.vus, &r.live.vusPeak),
 	}
 	for i := range r.active {
 		g["active."+r.scenNames[i]] = uint64(max(r.active[i].Load(), 0))
