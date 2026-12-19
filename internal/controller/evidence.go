@@ -571,6 +571,7 @@ var generatorHealthGates = []string{
 	"p99_queue_wait",
 	"in_flight_ceiling_hit",
 	"adapter_backpressure_time_fraction",
+	verdict.GeneratorResourceFaults,
 }
 
 // workerSignal names one worker's failed gate in the fleet's validity
