@@ -393,7 +393,7 @@ printed at the start.`,
 	cmd.Flags().StringVar(&evidenceDir, "evidence-dir", "evidence", "directory for worker uploads and the merged evidence")
 	cmd.Flags().StringVar(&outDir, "out", "", "also copy the merged evidence to this directory (must be empty or new, unless --force)")
 	cmd.Flags().BoolVar(&force, "force", false, "replace an earlier run's evidence in --out")
-	cmd.Flags().IntVar(&executors, "executors", 0, "journeys each worker may run at once (0 sizes from the scenarios' inFlight ceilings)")
+	cmd.Flags().IntVar(&executors, "executors", 0, "a fixed number of journeys each worker may run at once (0: an elastic pool up to the scenarios' inFlight ceilings or a memory-derived limit)")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals (or --max-arrivals above it)")
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")

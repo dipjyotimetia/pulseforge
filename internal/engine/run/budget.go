@@ -13,7 +13,8 @@ import (
 // --debug runs one executor whatever the pool size would be.
 func withDefaults(cfg Config) Config {
 	if cfg.Executors <= 0 {
-		cfg.Executors = DefaultExecutors(cfg.Plan, cfg.Scenarios)
+		cfg.executorMax = ExecutorCeiling(cfg.Plan, cfg.Scenarios)
+		cfg.Executors = min(cfg.executorMax, initialExecutors)
 	}
 	if cfg.RunID == "" {
 		cfg.RunID = fmt.Sprintf("run-%d", time.Now().UnixNano())
@@ -23,6 +24,7 @@ func withDefaults(cfg Config) Config {
 	}
 	if cfg.Debug {
 		cfg.Executors = 1
+		cfg.executorMax = 0
 	}
 	return cfg
 }

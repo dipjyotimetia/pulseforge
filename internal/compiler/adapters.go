@@ -15,12 +15,13 @@ import (
 // adapter's Prepare config keys, per adapter. "tls" is handled apart.
 var adapterOptionKeys = map[string]map[string]optionSpec{
 	"http": {
-		"http2":           {key: "http2", kind: optBool},
-		"proxy":           {key: "proxy", kind: optString},
-		"defaultTimeout":  {key: "default_timeout", kind: optDuration},
-		"maxBody":         {key: "max_body", kind: optInt},
-		"maxConnsPerHost": {key: "max_conns_per_host", kind: optInt},
-		"idempotencyKey":  {key: "idempotency_key", kind: optBool},
+		"http2":               {key: "http2", kind: optBool},
+		"proxy":               {key: "proxy", kind: optString},
+		"defaultTimeout":      {key: "default_timeout", kind: optDuration},
+		"maxBody":             {key: "max_body", kind: optInt},
+		"maxConnsPerHost":     {key: "max_conns_per_host", kind: optInt},
+		"maxIdleConnsPerHost": {key: "max_idle_per_host", kind: optInt},
+		"idempotencyKey":      {key: "idempotency_key", kind: optBool},
 	},
 	"grpc": {
 		"connsPerTarget": {key: "conns_per_target", kind: optInt},

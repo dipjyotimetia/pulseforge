@@ -17,6 +17,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/netguard"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 	"github.com/dipjyotimetia/typhon/internal/tlsconf"
 	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 	"google.golang.org/grpc"
@@ -468,6 +469,11 @@ func hostOf(target string) (string, error) {
 func classify(ctx context.Context, err error) (adapterv0.Status, string, string) {
 	if err == nil {
 		return adapterv0.Status_OK, "", ""
+	}
+	if sysres.IsResourceExhausted(err) {
+		// Out of file descriptors or local ports: the generator's limit,
+		// not the target's error.
+		return adapterv0.Status_GENERATOR_FAULT, "generator_fault", err.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return adapterv0.Status_TIMEOUT, "timeout", err.Error()

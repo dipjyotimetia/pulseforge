@@ -747,7 +747,7 @@ func newWorker() *cobra.Command {
 	obsFlags.register(cmd, 15*time.Second, false)
 	cmd.Flags().StringVar(&otelEP, "otel-endpoint", "", "OTLP HTTP endpoint (host:port) for this worker's spans and metrics")
 	cmd.Flags().BoolVar(&otelInsecure, "otel-insecure", false, "send OTLP without TLS")
-	cmd.Flags().IntVar(&executors, "executors", 0, "journeys that may run at once (0 sizes from the scenarios' inFlight ceilings)")
+	cmd.Flags().IntVar(&executors, "executors", 0, "a fixed number of journeys that may run at once (0: an elastic pool up to the scenarios' inFlight ceilings or a memory-derived limit)")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .typhon/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 1,000,000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")

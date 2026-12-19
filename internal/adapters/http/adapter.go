@@ -25,7 +25,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +34,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/netguard"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 	"github.com/dipjyotimetia/typhon/internal/tlsconf"
 )
 
@@ -938,15 +938,10 @@ func classify(ctx context.Context, err error) (adapterv0.Status, string, string)
 	return adapterv0.Status_ERROR, "transport", err.Error()
 }
 
+// isGeneratorFault reports an error that is the generator running out of
+// its own resources (file descriptors, local ports), not the target.
 func isGeneratorFault(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.EADDRNOTAVAIL) {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "too many open files") || strings.Contains(msg, "cannot assign requested address")
+	return sysres.IsResourceExhausted(err)
 }
 
 func firstOr(pt *httpobs.Trace, fallback int64) int64 {

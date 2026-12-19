@@ -257,6 +257,7 @@ var signalLabels = map[string]string{
 	"late_worker_start_seconds":          "Late worker start",
 	"overload_abort":                     "Overload abort",
 	"no_load_offered":                    "No load offered (nothing was sent)",
+	"generator_resource_faults":          "Requests failed for lack of generator resources (files, ports)",
 }
 
 // SignalLabel is a validity signal's readable name; unknown signals are

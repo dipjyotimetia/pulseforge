@@ -102,6 +102,8 @@ type runner struct {
 	pool     *interp.Pool
 	queueCap int
 	jobs     chan queuedArrival
+	// execs is the executor pool (startExecutors).
+	execs *executorPool
 
 	timeline
 	tally
@@ -297,7 +299,9 @@ func (r *runner) setup() error {
 	// bounds admission per lane (QueueCap) and per scenario (in-flight
 	// ceiling), so the queue never holds more than Executors*QueueCap.
 	r.jobs = make(chan queuedArrival, cfg.Executors*r.queueCap)
-	r.pool = interp.NewPool(cfg.Executors, sessionSlots(cfg.Plan), 0)
+	// Sessions are preallocated for the start-up concurrency only; the
+	// pool grows with use.
+	r.pool = interp.NewPool(min(r.concurrency(), initialExecutors), sessionSlots(cfg.Plan), 0)
 	r.live = newLiveWindow()
 	r.scenNames = scenarioNames(cfg.Plan)
 	r.opKeys = newOpKeyTable(cfg.Plan, r.scenNames)
@@ -305,6 +309,16 @@ func (r *runner) setup() error {
 	r.adapterTimeouts = adapterOpTimeouts(cfg.Plan)
 	r.active = make([]atomic.Int64, len(r.scenNames))
 	return nil
+}
+
+// maxSidecarConcurrency caps the concurrency a sidecar's credit window is
+// sized for: a sidecar is another process with its own limits.
+const maxSidecarConcurrency = 4096
+
+// concurrency is how many journeys this shard can have in flight at once:
+// the executor pool's ceiling plus its closed-loop users at their peak.
+func (r *runner) concurrency() int {
+	return max(r.cfg.Executors, r.cfg.executorMax) + plannedVUs(r.cfg)
 }
 
 // maxRecorderLanes caps the recorder lanes the executors and users share.
@@ -341,9 +355,11 @@ func (r *runner) startAdapters() error {
 	cfg := r.cfg
 	rec := r.rec
 	h := host.New(host.Options{
-		// Each executor can have an op in flight per adapter, and forks add
-		// more: the credit window must not be the run's concurrency limit.
-		CreditWindow:   max(256, 4*cfg.Executors),
+		// The credit window bounds sidecars only (built-ins run inline).
+		// Each executor or user can have an op in flight per adapter, and
+		// forks add more: the window must not be the run's concurrency
+		// limit.
+		CreditWindow:   max(256, 4*min(r.concurrency(), maxSidecarConcurrency)),
 		ChildEnv:       sidecarEnv(),
 		Clock:          r.clock,
 		OnCreditResume: func() { r.pressure.change(-1, r.clock.Mono) },
@@ -398,8 +414,11 @@ func (r *runner) startAdapters() error {
 		"allow_hosts": strings.Join(allowList(r.allow), ","),
 		"lab":         fmt.Sprintf("%t", cfg.Lab),
 		"synthetic":   "true",
-		// Keep an idle connection per executor so connections are reused.
-		"max_idle_per_host": strconv.Itoa(max(cfg.Executors, 32)),
+		// Keep an idle connection per journey that can be in flight
+		// (executors and this shard's users) so connections are reused,
+		// not closed and redialled; adapters.http.maxIdleConnsPerHost
+		// overrides it.
+		"max_idle_per_host": strconv.Itoa(max(r.concurrency(), 32)),
 	}
 	extraPrep := map[string]map[string]string{}
 	var kafkaPort port.AdapterPort

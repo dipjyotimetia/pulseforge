@@ -57,6 +57,24 @@ func (u vuUser) journeyIndex(iter uint64, id, count uint32) uint64 {
 	return (iter*u.stride+u.local)*uint64(count) + uint64(id)
 }
 
+// plannedVUs is how many closed-loop users this shard runs at its peak:
+// planVUs without building the list.
+func plannedVUs(cfg Config) int {
+	id, count := cfg.vuShard()
+	n := 0
+	for si, sc := range cfg.Plan.GetScenarios() {
+		if !scenarioActive(cfg.Scenarios, uint32(si)) {
+			continue
+		}
+		vus, ok, err := scheduler.ParseVUs(sc.GetWorkloadModel())
+		if !ok || err != nil {
+			continue
+		}
+		n += int(scheduler.ShardUsers(vus.Users, id, count))
+	}
+	return n
+}
+
 // planVUs lists every closed-loop user this run starts: each active vus
 // scenario's share for this shard.
 func planVUs(cfg Config) []vuUser {

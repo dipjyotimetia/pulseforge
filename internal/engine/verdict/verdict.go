@@ -61,8 +61,15 @@ func DefaultGates() map[string]Gate {
 		"in_flight_ceiling_hit":              {Comparison: "lte", Limit: 0},
 		"adapter_backpressure_time_fraction": {Comparison: "lte", Limit: 0.01},
 		"interrupted_journey_rate":           {Comparison: "lte", Limit: 0.05},
+		GeneratorResourceFaults:              {Comparison: "lte", Limit: 0},
 	}
 }
+
+// GeneratorResourceFaults is the validity signal for operations that failed
+// because the generator ran out of its own resources (open files, local
+// ports: error class generator_fault). Those failures are not the target's,
+// so a run with any is invalid, not failed.
+const GeneratorResourceFaults = "generator_resource_faults"
 
 // CIGates are DefaultGates loosened for shared CI runners and laptops,
 // where timer jitter of a few milliseconds is normal: scheduler lag and
@@ -524,6 +531,8 @@ func gateObserved(sig string, in Input) float64 {
 			return 0
 		}
 		return float64(interrupted) / float64(started)
+	case GeneratorResourceFaults:
+		return float64(in.Counters["ops.failed.generator_fault"])
 	case "adapter_backpressure_time_fraction":
 		if elapsed := in.Counters["credit_window_nano"]; elapsed > 0 {
 			return float64(in.Counters["credit_wait_nano"]) / float64(elapsed)

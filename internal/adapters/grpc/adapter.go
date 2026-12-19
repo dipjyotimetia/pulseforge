@@ -18,6 +18,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/netguard"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 	"github.com/dipjyotimetia/typhon/internal/tlsconf"
 	"github.com/dipjyotimetia/typhon/pkg/adaptersdk"
 	"google.golang.org/grpc"
@@ -580,6 +581,15 @@ func failOutcome(ctx context.Context, op *adapterv0.Operation, dispatched int64,
 func classify(ctx context.Context, err error) (adapterv0.Status, codes.Code, string, string) {
 	if err == nil {
 		return adapterv0.Status_OK, codes.OK, "", ""
+	}
+	if sysres.IsResourceExhausted(err) {
+		// Out of file descriptors or local ports (gRPC reports a failed
+		// dial as Unavailable): the generator's limit, not the target's.
+		code := codes.Unavailable
+		if st, ok := status.FromError(err); ok {
+			code = st.Code()
+		}
+		return adapterv0.Status_GENERATOR_FAULT, code, "generator_fault", err.Error()
 	}
 	st, ok := status.FromError(err)
 	code := codes.Unknown

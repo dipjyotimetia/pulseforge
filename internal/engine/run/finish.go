@@ -80,6 +80,12 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 		Failed:      r.failed.Load(),
 		Interrupted: r.interrupted.Load(),
 		Completed:   r.done.Load(),
+		ExecutorsPeak: func() int {
+			if r.execs == nil {
+				return 0
+			}
+			return int(r.execs.peak.Load())
+		}(),
 		Trace:       traceCopy,
 		StartedAt:   r.wallStart,
 		MetricsDone: metricsDone,

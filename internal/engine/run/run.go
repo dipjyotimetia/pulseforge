@@ -26,6 +26,7 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
+	"github.com/dipjyotimetia/typhon/internal/sysres"
 )
 
 const defaultHardEnd = 30 * time.Second
@@ -81,9 +82,14 @@ type Config struct {
 	// Interval is how often a counter and latency snapshot is cut for the
 	// bundle's time series. Zero means 10s.
 	Interval time.Duration
-	// Executors is how many journeys may run at once. Non-positive sizes the
-	// pool from the active scenarios' in-flight ceilings (see DefaultExecutors).
-	Executors   int
+	// Executors is how many journeys may run at once: a fixed pool. Non-
+	// positive makes the pool elastic: it starts at DefaultExecutors and
+	// grows while arrivals queue, up to ExecutorCeiling, and shrinks when
+	// executors sit idle.
+	Executors int
+	// executorMax is an elastic pool's ceiling (withDefaults sets it); 0
+	// is a fixed pool of Executors.
+	executorMax int
 	MaxArrivals uint64
 	HardEnd     time.Duration
 	OutDir      string
@@ -180,6 +186,8 @@ type Summary struct {
 	BundleDir  string
 	Dispatched uint64
 	Misses     int
+	// ExecutorsPeak is the most executors the pool ran at once.
+	ExecutorsPeak int
 	Failed     uint64
 	// Completed counts journeys that finished with every op OK.
 	Completed uint64
@@ -305,6 +313,7 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 	stopStatus := r.startStatus()
 	schedErr := r.schedule()
 	close(r.jobs)
+	r.execs.close()
 	executors.Wait()
 	users.Wait()
 	stopStatus()
@@ -319,24 +328,41 @@ func relativeDeadline(cfg Config) bool {
 	return cfg.HardEndUnix == 0 && cfg.StartUnixNano == 0 && !PlanHasAbsoluteHardEnd(cfg.Plan)
 }
 
-// Executor pool bounds for DefaultExecutors.
+// Executor pool bounds.
 const (
-	// unboundedScenarioExecutors sizes a scenario that sets no in-flight
-	// ceiling.
-	unboundedScenarioExecutors = 256
-	maxDefaultExecutors        = 4096
+	// initialExecutors is how many executors an elastic pool starts with
+	// (fewer when the plan's ceilings need fewer); it grows from there.
+	initialExecutors = 256
+	// defaultExecutorLimit bounds an elastic pool for a scenario with no
+	// in-flight ceiling when no memory limit is known.
+	defaultExecutorLimit = 100_000
+	// minExecutorLimit is the floor of a memory-derived limit.
+	minExecutorLimit = 1024
+	// journeyMemory is the memory one journey in flight is budgeted:
+	// its goroutine stack, session, and a connection's buffers.
+	journeyMemory = 64 << 10
 )
 
-// DefaultExecutors sizes the executor pool so every active scenario can
-// reach its in-flight ceiling: the sum of the ceilings, with 256 for a
-// scenario that sets none, capped at 4096. Only listed scenarios count when
-// only is non-empty. Closed-loop (vus) scenarios do not use the pool.
+// DefaultExecutors is how many executors a run's pool starts with when
+// --executors is not set: enough for every active scenario's in-flight
+// ceiling, 256 for a scenario without one, at most 256 in all. The pool
+// then grows on demand up to ExecutorCeiling. Only listed scenarios count
+// when only is non-empty. Closed-loop (vus) scenarios do not use the pool.
 func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
+	return min(ExecutorCeiling(plan, only), initialExecutors)
+}
+
+// ExecutorCeiling is how far an elastic executor pool may grow: the sum of
+// the active open-loop scenarios' in-flight ceilings, plus, when any sets
+// none, a limit derived from the memory the process may use (the Go
+// runtime's soft limit, 64 KiB a journey, between 1,024 and 100,000), or
+// 100,000 when none is known. At least 1.
+func ExecutorCeiling(plan *planv0.Plan, only []uint32) int {
 	want := make(map[uint32]bool, len(only))
 	for _, s := range only {
 		want[s] = true
 	}
-	n := 0
+	n, unbounded := 0, false
 	for i, sc := range plan.GetScenarios() {
 		if sc == nil || (len(want) > 0 && !want[uint32(i)]) {
 			continue
@@ -345,19 +371,26 @@ func DefaultExecutors(plan *planv0.Plan, only []uint32) int {
 		if _, vu, _ := scheduler.ParseVUs(sc.GetWorkloadModel()); vu {
 			continue
 		}
-		c := int(sc.GetInFlightCeiling())
-		if c <= 0 {
-			c = unboundedScenarioExecutors
-		}
-		n += c
-		if n >= maxDefaultExecutors {
-			return maxDefaultExecutors
+		if c := int(sc.GetInFlightCeiling()); c > 0 {
+			n += c
+		} else {
+			unbounded = true
 		}
 	}
-	if n < 1 {
-		n = 1
+	if unbounded {
+		n += memoryExecutorLimit()
 	}
-	return n
+	return max(n, 1)
+}
+
+// memoryExecutorLimit is how many journeys the process's memory limit
+// allows in flight, between minExecutorLimit and defaultExecutorLimit.
+func memoryExecutorLimit() int {
+	lim, ok := sysres.MemoryLimit()
+	if !ok {
+		return defaultExecutorLimit
+	}
+	return int(min(max(lim/journeyMemory, minExecutorLimit), defaultExecutorLimit))
 }
 
 func scenarioActive(only []uint32, index uint32) bool {
