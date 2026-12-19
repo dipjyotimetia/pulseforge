@@ -256,6 +256,7 @@ var signalLabels = map[string]string{
 	"worker_failover":                    "Worker failovers",
 	"late_worker_start_seconds":          "Late worker start",
 	"overload_abort":                     "Overload abort",
+	"no_load_offered":                    "No load offered (nothing was sent)",
 }
 
 // SignalLabel is a validity signal's readable name; unknown signals are

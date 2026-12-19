@@ -109,9 +109,10 @@ func TestProfileWarningsForFleet(t *testing.T) {
 	}
 }
 
-// Setup time comes out of a standalone run's schedule, so the cut is
-// counted over the schedule the profile really got: scheduled, past_end
-// and beyond_end account for every designed arrival.
+// A standalone run's clock starts after setup (ADR-022), so setup time no
+// longer comes out of its schedule; the cut is counted over the schedule
+// the profile really got: scheduled, past_end and beyond_end account for
+// every designed arrival.
 func TestBeyondEndCountsAfterSetupTime(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(srv.Close)
@@ -133,8 +134,8 @@ func TestBeyondEndCountsAfterSetupTime(t *testing.T) {
 		t.Fatalf("scheduled %d + past_end %d + beyond_end %d = %d, want 100 (counters %v)",
 			c["scheduled"], c["past_end"], c["arrivals.beyond_end"], got, c)
 	}
-	if c["arrivals.beyond_end"] < 85 {
-		t.Fatalf("about 1s of the 2s went to setup, so about 89 are cut; got %d", c["arrivals.beyond_end"])
+	if b := c["arrivals.beyond_end"]; b < 75 || b > 82 {
+		t.Fatalf("the 1s setup is outside the 2s schedule, so about 80 of 100 are cut; got %d", b)
 	}
 }
 

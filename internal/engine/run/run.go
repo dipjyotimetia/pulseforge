@@ -250,9 +250,25 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 		r.close()
 		sum.TeardownErr = r.teardownErr
 	}()
-	if cfg.AwaitStart == nil {
+	// A standalone run with a relative hard end starts its clock after
+	// setup, so setup hooks and data loading do not eat into the load
+	// (ADR-022). A run with an absolute deadline, or a fleet worker that
+	// was given its window, keeps the clock it was given.
+	clockAfterSetup := cfg.AwaitStart == nil && relativeDeadline(cfg)
+	setupStart := time.Now()
+	switch {
+	case clockAfterSetup:
+		// Setup gets the run's length (hard end plus graceful stop) as
+		// its own bound, as it did when it came out of the run; the
+		// resources it opens live for the run, not for that bound.
+		r.ctx = ctx
+		r.grace = graceFor(cfg)
+		setupCtx, cancel := context.WithTimeout(ctx, r.budget.hard+r.grace)
+		r.setupCtx = setupCtx
+		r.onClose(cancel)
+	case cfg.AwaitStart == nil:
 		r.startClock()
-	} else {
+	default:
 		// Resources opened during preparation use the worker lifetime;
 		// do not cancel them when the schedule clock starts.
 		r.ctx = ctx
@@ -260,6 +276,13 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 	}
 	if err := r.setup(); err != nil {
 		return Summary{ExitCode: 3}, err
+	}
+	r.setupNano = int64(time.Since(setupStart))
+	if clockAfterSetup {
+		if err := ctx.Err(); err != nil {
+			return Summary{ExitCode: 3}, fmt.Errorf("run: cancelled during setup: %w", err)
+		}
+		r.startClock()
 	}
 	if cfg.AwaitStart != nil {
 		window, err := cfg.AwaitStart(ctx)
@@ -286,6 +309,14 @@ func Execute(ctx context.Context, cfg Config) (sum Summary, err error) {
 	users.Wait()
 	stopStatus()
 	return r.finish(schedErr)
+}
+
+// relativeDeadline reports whether the run's hard end is a length from
+// its start rather than a fixed wall-clock deadline (a worker's
+// HardEndUnix, a late joiner's scheduled start, an absolute plan
+// hardEnd).
+func relativeDeadline(cfg Config) bool {
+	return cfg.HardEndUnix == 0 && cfg.StartUnixNano == 0 && !PlanHasAbsoluteHardEnd(cfg.Plan)
 }
 
 // Executor pool bounds for DefaultExecutors.

@@ -63,6 +63,10 @@ type runner struct {
 	// long journeys in flight ran on after it.
 	sendEndUnix int64
 	drainNano   int64
+	// setupCtx bounds setup hooks when the clock starts after setup;
+	// setupNano is how long setup took.
+	setupCtx  context.Context
+	setupNano int64
 
 	hooks   data.Lifecycle
 	tables  *data.Set
@@ -220,7 +224,11 @@ func (r *runner) startClock() {
 func (r *runner) setup() error {
 	cfg := r.cfg
 	r.hooks = hooksFrom(cfg.Plan, cfg.Hook)
-	if err := r.hooks.SetupAll(r.ctx); err != nil {
+	hookCtx := r.ctx
+	if r.setupCtx != nil {
+		hookCtx = r.setupCtx
+	}
+	if err := r.hooks.SetupAll(hookCtx); err != nil {
 		return err
 	}
 	r.onTeardown(func(ctx context.Context) { r.teardownErr = r.hooks.TeardownAll(ctx) })
@@ -500,8 +508,9 @@ func (r *runner) startTimeline() {
 	if d, ok := r.ctx.Deadline(); ok {
 		r.deadlineMono = now + int64(time.Until(d))
 	}
-	// The hard end was fixed before setup hooks, data loading and adapter
-	// start-up, so the time they took comes out of the schedule: planning
+	// With an absolute deadline (or a fleet worker's window) the hard end
+	// was fixed before setup hooks, data loading and adapter start-up, so
+	// the time they took comes out of the schedule: planning
 	// a full hard end from here would plan arrivals past the deadline that
 	// are then never offered or counted.
 	r.endMono = now + int64(r.hard)
@@ -515,8 +524,8 @@ func (r *runner) startTimeline() {
 
 // recordBeyondEnd counts the arrivals of a stages: profile designed after
 // the schedule's end, which are never scheduled. It uses the timeline the
-// profile really gets (setup time comes out of a standalone run's
-// schedule), so scheduled, past_end and beyond_end account for every
+// profile really gets (setup time comes out of the schedule of a run
+// with an absolute deadline), so scheduled, past_end and beyond_end account for every
 // designed arrival once. Each shard records its own share, so a fleet's
 // merged counter is the whole cut.
 func (r *runner) recordBeyondEnd() {

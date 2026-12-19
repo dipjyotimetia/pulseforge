@@ -6,8 +6,10 @@ import (
 	"time"
 
 	evidencev0 "github.com/dipjyotimetia/typhon/contracts/evidence/v0"
+	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
 	"github.com/dipjyotimetia/typhon/internal/engine/bundle"
 	"github.com/dipjyotimetia/typhon/internal/engine/interp"
+	"github.com/dipjyotimetia/typhon/internal/engine/scheduler"
 	"github.com/dipjyotimetia/typhon/internal/engine/slo"
 	"github.com/dipjyotimetia/typhon/internal/engine/verdict"
 )
@@ -49,6 +51,9 @@ func (r *runner) finish(schedErr error) (Summary, error) {
 	// budget, not counted against the run on their own.
 	failed := slo.UncoveredFailures(cfg.Plan, rec.Counters(), r.failed.Load())
 	report = judgeRun(report, r.aborted.Load(), failed, r.parent.Err() != nil)
+	if r.noLoadOffered(rec.Counters()) {
+		report = judgeNoLoad(report)
+	}
 	report = judgeAbort(report, r.abortReason())
 
 	nowUnix := time.Now().UnixNano()
@@ -101,6 +106,49 @@ func judgeRun(report verdict.Report, aborted bool, failed uint64, interrupted bo
 		report.JourneyFail = false
 		report.Validity = append(report.Validity, failedSignal("run_interrupted"))
 	}
+	return report
+}
+
+// noLoadOffered reports whether a standalone run whose plan intended load
+// offered none: no arrival was scheduled and no closed-loop iteration or
+// journey started, as when setup or the start-up took the whole run. Such
+// a run measured nothing, so it cannot pass. A fleet worker is judged by
+// its controller, which sees the whole fleet's load (a worker's share can
+// be empty); a run the caller cut short is already invalid.
+func (r *runner) noLoadOffered(c map[string]uint64) bool {
+	if r.cfg.AwaitStart != nil || r.cfg.Debug || r.aborted.Load() || r.parent.Err() != nil {
+		return false
+	}
+	if c["scheduled"]+c["vu_iterations"]+c["started"]+r.started.Load() > 0 {
+		return false
+	}
+	return intendsLoad(r.cfg.Plan, r.cfg.Scenarios, r.budget.planned)
+}
+
+// intendsLoad reports whether the plan's selected scenarios design any
+// load: arrivals over the run's window, or closed-loop users.
+func intendsLoad(plan *planv0.Plan, only []uint32, planned uint64) bool {
+	if planned > 0 {
+		return true
+	}
+	for i, sc := range plan.GetScenarios() {
+		if sc == nil || !scenarioSelected(only, uint32(i)) {
+			continue
+		}
+		if _, vu, err := scheduler.ParseVUs(sc.GetWorkloadModel()); err == nil && vu {
+			return true
+		}
+	}
+	return false
+}
+
+// judgeNoLoad makes a run that offered no load invalid.
+func judgeNoLoad(report verdict.Report) verdict.Report {
+	report.Invalid = true
+	report.ExitCode = 2
+	report.ObjectiveFail = false
+	report.JourneyFail = false
+	report.Validity = append(report.Validity, failedSignal("no_load_offered"))
 	return report
 }
 
@@ -157,6 +205,9 @@ func (r *runner) bundleFiles(report verdict.Report, endUnix int64) bundle.Files 
 			"send_end_unix_nano":   r.sendEndUnix,
 			"send_window_nano":     r.sendEndUnix - r.wallStart.UnixNano(),
 			"drain_nano":           r.drainNano,
+			// setup_nano is how long setup hooks, data, secrets and
+			// adapters took; a standalone run's clock starts after it.
+			"setup_nano":           r.setupNano,
 			"journeys_started":     r.started.Load(),
 			"journeys_completed":   r.done.Load(),
 			"journeys_failed":      r.failed.Load(),
