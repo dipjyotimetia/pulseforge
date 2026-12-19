@@ -234,6 +234,12 @@ type Options struct {
 	// Owner names the controller in the admission record. Empty uses the
 	// host name and process id.
 	Owner string
+	// RunID, when set, names a legacy (non-strict) run on the wire and in
+	// its tokens instead of the plan name. A multi-run controller (Host)
+	// sets it so that two runs of one plan can be in progress at once;
+	// workers then take the run id from their run-scoped join token.
+	// Strict executions use ExecutionID and ignore it.
+	RunID string
 	// EvidenceID names the run's evidence directory and merged run_id.
 	// Empty generates one (NewEvidenceID). Strict executions use
 	// ExecutionID and ignore it.
@@ -290,6 +296,7 @@ type Manager struct {
 	joinNonce   string
 	// Strict profile (Options.ExecutionID); execID is empty otherwise.
 	execID        string
+	runIDOpt      string
 	evidenceIDOpt string
 	image         string
 	dataDigest    []byte
@@ -521,6 +528,7 @@ func New(opts Options) *Manager {
 		maxSkew:       opts.MaxClockSkew,
 		joinNonce:     opts.JoinNonce,
 		execID:        opts.ExecutionID,
+		runIDOpt:      opts.RunID,
 		evidenceIDOpt: opts.EvidenceID,
 		image:         opts.Image,
 		dataDigest:    bytes.Clone(opts.DataDigest),
@@ -618,6 +626,9 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		}
 	}
 	runID := planRunID(plan)
+	if m.runIDOpt != "" {
+		runID = m.runIDOpt
+	}
 	var resumed *journal
 	if m.execID != "" {
 		// Strict: the execution id names the run, and the claim replaces

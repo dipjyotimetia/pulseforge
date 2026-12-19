@@ -13,6 +13,8 @@ import (
 	_ "embed"
 
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -164,6 +166,21 @@ func (m *Manager) watch(ctx context.Context, interval time.Duration, send func(*
 	}
 }
 
+// checkWatchRun refuses a Watch that names a run other than this one
+// (WatchRequest.run_id). Empty names this run, as older clients send.
+func (m *Manager) checkWatchRun(runID string) error {
+	if runID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	open := m.runID
+	m.unlock()
+	if runID != open {
+		return status.Error(codes.NotFound, "unknown run")
+	}
+	return nil
+}
+
 // watchDone reports whether the run has ended for a watcher: aborted or
 // failed (neither ever gets a verdict), or completed with its verdict ready.
 func watchDone(st *workerv0.RunStatus) bool {
@@ -179,6 +196,9 @@ func watchDone(st *workerv0.RunStatus) bool {
 // Watch is the grpc-go form of the operator status stream.
 func (m *Manager) Watch(req *workerv0.WatchRequest, stream workerv0.WorkerControl_WatchServer) error {
 	if _, err := m.authorizeCtx(stream.Context(), ActionRead); err != nil {
+		return err
+	}
+	if err := m.checkWatchRun(req.GetRunId()); err != nil {
 		return err
 	}
 	return m.watch(stream.Context(), time.Duration(req.GetIntervalNano()), stream.Send)

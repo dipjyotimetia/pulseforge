@@ -331,3 +331,263 @@ var WorkerControl_ServiceDesc = grpc.ServiceDesc{
 	},
 	Metadata: "contracts/worker/v0/worker.proto",
 }
+
+const (
+	RunAdmin_CreateRun_FullMethodName = "/typhon.worker.v0.RunAdmin/CreateRun"
+	RunAdmin_ListRuns_FullMethodName  = "/typhon.worker.v0.RunAdmin/ListRuns"
+	RunAdmin_GetRun_FullMethodName    = "/typhon.worker.v0.RunAdmin/GetRun"
+	RunAdmin_CancelRun_FullMethodName = "/typhon.worker.v0.RunAdmin/CancelRun"
+)
+
+// RunAdminClient is the client API for RunAdmin service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// RunAdmin admits, lists and cancels runs on a multi-run controller
+// (`typhon controller serve`), which hosts many runs, each with its own
+// plan, run id, credentials, evidence directory and worker fleet, behind
+// one listener. Workers and viewers of a hosted run keep using
+// WorkerControl with the tokens CreateRun returned: the controller routes
+// each call to the run its run-scoped token names, and checks the token
+// against that run's own secret. CreateRun, ListRuns and CancelRun need the
+// controller's admin token (role operator, signed with its --secret);
+// GetRun also accepts a token scoped to that run.
+type RunAdminClient interface {
+	// CreateRun compiles the submitted plan, admits the run against the
+	// controller's limits (concurrent runs, workers per run, memory and
+	// evidence budgets), opens it and returns its run id and its tokens.
+	// The run then waits for its workers, starts, and finishes unattended,
+	// as `typhon controller --auto` does. A refusal for want of capacity is
+	// ResourceExhausted; a run id already in progress is AlreadyExists.
+	CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*CreateRunResponse, error)
+	// ListRuns lists the runs in progress and the finished runs the
+	// controller still retains, newest first.
+	ListRuns(ctx context.Context, in *ListRunsRequest, opts ...grpc.CallOption) (*ListRunsResponse, error)
+	// GetRun returns one run's summary. Unknown runs are NotFound.
+	GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*RunSummary, error)
+	// CancelRun stops a run. A run that has not started is aborted; a
+	// running one stops its load, merges what its workers upload within 30
+	// seconds and is finished partially, so its verdict is invalid.
+	CancelRun(ctx context.Context, in *CancelRunRequest, opts ...grpc.CallOption) (*RunSummary, error)
+}
+
+type runAdminClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewRunAdminClient(cc grpc.ClientConnInterface) RunAdminClient {
+	return &runAdminClient{cc}
+}
+
+func (c *runAdminClient) CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*CreateRunResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreateRunResponse)
+	err := c.cc.Invoke(ctx, RunAdmin_CreateRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *runAdminClient) ListRuns(ctx context.Context, in *ListRunsRequest, opts ...grpc.CallOption) (*ListRunsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRunsResponse)
+	err := c.cc.Invoke(ctx, RunAdmin_ListRuns_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *runAdminClient) GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*RunSummary, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunSummary)
+	err := c.cc.Invoke(ctx, RunAdmin_GetRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *runAdminClient) CancelRun(ctx context.Context, in *CancelRunRequest, opts ...grpc.CallOption) (*RunSummary, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunSummary)
+	err := c.cc.Invoke(ctx, RunAdmin_CancelRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RunAdminServer is the server API for RunAdmin service.
+// All implementations must embed UnimplementedRunAdminServer
+// for forward compatibility.
+//
+// RunAdmin admits, lists and cancels runs on a multi-run controller
+// (`typhon controller serve`), which hosts many runs, each with its own
+// plan, run id, credentials, evidence directory and worker fleet, behind
+// one listener. Workers and viewers of a hosted run keep using
+// WorkerControl with the tokens CreateRun returned: the controller routes
+// each call to the run its run-scoped token names, and checks the token
+// against that run's own secret. CreateRun, ListRuns and CancelRun need the
+// controller's admin token (role operator, signed with its --secret);
+// GetRun also accepts a token scoped to that run.
+type RunAdminServer interface {
+	// CreateRun compiles the submitted plan, admits the run against the
+	// controller's limits (concurrent runs, workers per run, memory and
+	// evidence budgets), opens it and returns its run id and its tokens.
+	// The run then waits for its workers, starts, and finishes unattended,
+	// as `typhon controller --auto` does. A refusal for want of capacity is
+	// ResourceExhausted; a run id already in progress is AlreadyExists.
+	CreateRun(context.Context, *CreateRunRequest) (*CreateRunResponse, error)
+	// ListRuns lists the runs in progress and the finished runs the
+	// controller still retains, newest first.
+	ListRuns(context.Context, *ListRunsRequest) (*ListRunsResponse, error)
+	// GetRun returns one run's summary. Unknown runs are NotFound.
+	GetRun(context.Context, *GetRunRequest) (*RunSummary, error)
+	// CancelRun stops a run. A run that has not started is aborted; a
+	// running one stops its load, merges what its workers upload within 30
+	// seconds and is finished partially, so its verdict is invalid.
+	CancelRun(context.Context, *CancelRunRequest) (*RunSummary, error)
+	mustEmbedUnimplementedRunAdminServer()
+}
+
+// UnimplementedRunAdminServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedRunAdminServer struct{}
+
+func (UnimplementedRunAdminServer) CreateRun(context.Context, *CreateRunRequest) (*CreateRunResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateRun not implemented")
+}
+func (UnimplementedRunAdminServer) ListRuns(context.Context, *ListRunsRequest) (*ListRunsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListRuns not implemented")
+}
+func (UnimplementedRunAdminServer) GetRun(context.Context, *GetRunRequest) (*RunSummary, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRun not implemented")
+}
+func (UnimplementedRunAdminServer) CancelRun(context.Context, *CancelRunRequest) (*RunSummary, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelRun not implemented")
+}
+func (UnimplementedRunAdminServer) mustEmbedUnimplementedRunAdminServer() {}
+func (UnimplementedRunAdminServer) testEmbeddedByValue()                  {}
+
+// UnsafeRunAdminServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to RunAdminServer will
+// result in compilation errors.
+type UnsafeRunAdminServer interface {
+	mustEmbedUnimplementedRunAdminServer()
+}
+
+func RegisterRunAdminServer(s grpc.ServiceRegistrar, srv RunAdminServer) {
+	// If the following call panics, it indicates UnimplementedRunAdminServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&RunAdmin_ServiceDesc, srv)
+}
+
+func _RunAdmin_CreateRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunAdminServer).CreateRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunAdmin_CreateRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunAdminServer).CreateRun(ctx, req.(*CreateRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RunAdmin_ListRuns_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRunsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunAdminServer).ListRuns(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunAdmin_ListRuns_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunAdminServer).ListRuns(ctx, req.(*ListRunsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RunAdmin_GetRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunAdminServer).GetRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunAdmin_GetRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunAdminServer).GetRun(ctx, req.(*GetRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _RunAdmin_CancelRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RunAdminServer).CancelRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RunAdmin_CancelRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RunAdminServer).CancelRun(ctx, req.(*CancelRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// RunAdmin_ServiceDesc is the grpc.ServiceDesc for RunAdmin service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var RunAdmin_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "typhon.worker.v0.RunAdmin",
+	HandlerType: (*RunAdminServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "CreateRun",
+			Handler:    _RunAdmin_CreateRun_Handler,
+		},
+		{
+			MethodName: "ListRuns",
+			Handler:    _RunAdmin_ListRuns_Handler,
+		},
+		{
+			MethodName: "GetRun",
+			Handler:    _RunAdmin_GetRun_Handler,
+		},
+		{
+			MethodName: "CancelRun",
+			Handler:    _RunAdmin_CancelRun_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "contracts/worker/v0/worker.proto",
+}

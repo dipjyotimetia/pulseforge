@@ -56,6 +56,11 @@ message WatchRequest {
   // Minimum gap between updates. Zero or negative uses one second; values
   // under 50ms are raised to 50ms.
   int64 interval_nano = 1;
+  // The run to watch. Empty watches the run the controller (or, on a
+  // multi-run controller, the caller's run-scoped token) names, which is
+  // what older clients mean. A run id that differs from that run is
+  // refused (NotFound), so a token for one run never reads another.
+  string run_id = 2;
 }
 
 // RunStatus is the controller's view of the run: its phase, its slots and
@@ -584,4 +589,169 @@ message UploadEvidenceResponse {
   // token. Set when not accepted. A malformed bundle is an InvalidArgument
   // error instead.
   string rejection_reason = 3;
+}
+
+// RunAdmin admits, lists and cancels runs on a multi-run controller
+// (`typhon controller serve`), which hosts many runs, each with its own
+// plan, run id, credentials, evidence directory and worker fleet, behind
+// one listener. Workers and viewers of a hosted run keep using
+// WorkerControl with the tokens CreateRun returned: the controller routes
+// each call to the run its run-scoped token names, and checks the token
+// against that run's own secret. CreateRun, ListRuns and CancelRun need the
+// controller's admin token (role operator, signed with its --secret);
+// GetRun also accepts a token scoped to that run.
+service RunAdmin {
+  // CreateRun compiles the submitted plan, admits the run against the
+  // controller's limits (concurrent runs, workers per run, memory and
+  // evidence budgets), opens it and returns its run id and its tokens.
+  // The run then waits for its workers, starts, and finishes unattended,
+  // as `typhon controller --auto` does. A refusal for want of capacity is
+  // ResourceExhausted; a run id already in progress is AlreadyExists.
+  rpc CreateRun(CreateRunRequest) returns (CreateRunResponse);
+  // ListRuns lists the runs in progress and the finished runs the
+  // controller still retains, newest first.
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  // GetRun returns one run's summary. Unknown runs are NotFound.
+  rpc GetRun(GetRunRequest) returns (RunSummary);
+  // CancelRun stops a run. A run that has not started is aborted; a
+  // running one stops its load, merges what its workers upload within 30
+  // seconds and is finished partially, so its verdict is invalid.
+  rpc CancelRun(CancelRunRequest) returns (RunSummary);
+}
+
+// PlanFile is one file of a submitted plan: a scenario or a file it reads
+// (a data file, say), at the path the plan names it by.
+message PlanFile {
+  // Slash-separated path relative to the plan's root. Absolute paths and
+  // paths that leave the root ("..") are refused.
+  string path = 1;
+  // The file's bytes.
+  bytes content = 2;
+}
+
+// CreateRunRequest submits a run. Zero values take the controller's
+// defaults, which are those of `typhon controller`.
+message CreateRunRequest {
+  // The plan's files: scenarios and every file they read.
+  repeated PlanFile files = 1;
+  // Paths, among files, of the scenarios to compile, in order. Empty
+  // compiles every file whose name ends in .yaml or .yml, in path order.
+  repeated string scenarios = 2;
+  // Worker slots the plan is sharded over. Zero is refused.
+  uint32 workers = 3;
+  // Quorum start (ADR-025): start with at least this many workers when the
+  // register timeout passes. Zero waits for every worker.
+  uint32 min_workers = 4;
+  // Strict profile: run as this execution id (docs/strict-execution.md).
+  // Empty runs the legacy profile, whose run id is the plan name.
+  string execution_id = 5;
+  // Tolerated share of lost load (ADR-024), 0 <= share < 1. Zero tolerates
+  // none.
+  double max_lost_share = 6;
+  // Per-scenario arrival budget for the fleet. Zero schedules what the
+  // profile needs.
+  uint64 max_arrivals = 7;
+  // How long to wait for the workers to register (and, strict, prepare).
+  // Zero uses five minutes.
+  int64 register_timeout_nano = 8;
+  // How long after the hard end to wait for uploads. Zero uses two minutes
+  // plus 250ms per worker.
+  int64 finish_grace_nano = 9;
+  // Let a paused run pass (controller --allow-pause). False makes a paused
+  // run invalid.
+  bool allow_pause = 10;
+  // Validity gate overrides, as controller --gate takes them. Empty keeps
+  // the default gates.
+  repeated string gates = 11;
+  // A label for the team or caller that owns the run, shown in listings.
+  // At most 64 characters of [A-Za-z0-9._-]; empty is allowed.
+  string team = 12;
+  // How long the returned tokens stay good. Zero uses the run's hard end
+  // plus its register timeout plus a day.
+  int64 token_ttl_nano = 13;
+}
+
+// CreateRunResponse names an admitted run and carries its credentials.
+// The tokens are signed with a secret only this run has, and each is
+// scoped to this run: none of them is good on any other run of the
+// controller. They are shown once; the controller does not log them.
+message CreateRunResponse {
+  // The run id workers use: the execution id in the strict profile, the
+  // plan name otherwise.
+  string run_id = 1;
+  // The run's evidence directory name under the controller's evidence
+  // directory (run.json's run_id).
+  string evidence_id = 2;
+  // Join token for this run's workers (worker --token).
+  string join_token = 3;
+  // Read-only token for Watch, /api/status and GetRun of this run.
+  string viewer_token = 4;
+  // Operator token for this run: everything the viewer token allows, plus
+  // CancelRun of this run.
+  string operator_token = 5;
+  // When the tokens expire, Unix nanoseconds.
+  int64 tokens_expiry_unix_nano = 6;
+  // The run's state straight after admission.
+  RunSummary run = 7;
+}
+
+// ListRunsRequest lists runs.
+message ListRunsRequest {}
+
+// ListRunsResponse holds the runs a multi-run controller knows.
+message ListRunsResponse {
+  // Runs in progress, then retained finished runs, newest first.
+  repeated RunSummary runs = 1;
+}
+
+// GetRunRequest names one run.
+message GetRunRequest {
+  // The run id CreateRun returned.
+  string run_id = 1;
+}
+
+// CancelRunRequest names the run to cancel.
+message CancelRunRequest {
+  // The run id CreateRun returned.
+  string run_id = 1;
+}
+
+// RunSummary is one hosted run as a multi-run controller lists it.
+message RunSummary {
+  // The run id workers use.
+  string run_id = 1;
+  // The run's evidence directory name under the evidence directory.
+  string evidence_id = 2;
+  // The owning team's label from CreateRunRequest.team; may be empty.
+  string team = 3;
+  // created, validated, running, paused, finalizing, completed, aborted or
+  // failed, as RunStatus.phase.
+  string phase = 4;
+  // Worker slots the run was planned with.
+  uint32 workers = 5;
+  // Slots with a live holder or an upload.
+  uint32 registered = 6;
+  // Slots whose holder uploaded evidence.
+  uint32 uploaded = 7;
+  // When the run was admitted, Unix nanoseconds.
+  int64 created_unix_nano = 8;
+  // When the run reached a final phase, Unix nanoseconds; zero while it is
+  // in progress.
+  int64 finished_unix_nano = 9;
+  // Set once the fleet verdict exists.
+  bool verdict_ready = 10;
+  // The verdict's exit code (0 pass, 1 objectives failed, 2 invalid, 3
+  // tool error). Meaningful only when verdict_ready is set.
+  int32 exit_code = 11;
+  // Why the run ended without a verdict (registration timed out, it was
+  // cancelled, a tool error); empty otherwise.
+  string error = 12;
+  // The strict execution id; empty for a legacy run.
+  string execution_id = 13;
+  // Bytes of the controller's memory budget this run holds while in
+  // progress (its upload buffers and worker state); zero once finished.
+  uint64 memory_reserved_bytes = 14;
+  // Bytes of the controller's evidence budget this run holds while in
+  // progress (workers times the upload limit); zero once finished.
+  uint64 evidence_reserved_bytes = 15;
 }

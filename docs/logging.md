@@ -108,6 +108,10 @@ Used by `typhon controller` and the controller inside `typhon local`.
 | `run.interrupted` | warn | SIGINT/SIGTERM: load stopped, evidence being collected | `workers` |
 | `run.worker_lost` | error | strict execution: a worker was lost after start, so the load stopped and the verdict is invalid | `lost_slots`, `workers` |
 | `run.failed` | error | The run was marked failed | |
+| `serve.run_admitted` | info | `controller serve`: a run was admitted (its tokens are never logged) | `run_id`, `evidence_id`, `team`, `workers`, `memory_reserved_bytes`, `evidence_reserved_bytes` |
+| `serve.quorum_start` | warn | `controller serve`: a hosted run's register timeout passed with at least `min_workers` registered | `run_id`, `registered`, `slots`, `min_workers` |
+| `serve.run_cancel` | warn | `controller serve`: CancelRun was called for a run | `run_id` |
+| `serve.run_finished` | info | `controller serve`: a hosted run ended and gave back its reservations | `run_id`, `evidence_id`, `verdict`, `exit_code`, `error` |
 | `run.finalizing` | info | The hard end passed; waiting for uploads | `hard_end` |
 | `upload.received` | info | A worker's evidence was stored | `worker_id`, `bytes`, `fence`, `sha256`, `store_ms` |
 | `upload.refused` | warn | An upload was rejected (stale fencing token, expired lease, malformed bundle, ...) | `worker_id`, `bytes`, `fence`, `reason`, `code` (RPC errors) |

@@ -152,6 +152,9 @@ func (c *connectService) Watch(ctx context.Context, req *workerv0.WatchRequest, 
 	if _, err := c.m.authorizeCtx(ctx, ActionRead); err != nil {
 		return toConnect(err)
 	}
+	if err := c.m.checkWatchRun(req.GetRunId()); err != nil {
+		return toConnect(err)
+	}
 	return toConnect(c.m.watch(ctx, time.Duration(req.GetIntervalNano()), stream.Send))
 }
 

@@ -179,6 +179,13 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		subject = cfg.InstanceID
 	}
 	runID := planRunID(plan)
+	if r := TokenRun(token); r != "" && cfg.ExecutionID == "" {
+		// A run-scoped token names the run: a multi-run controller may
+		// host two runs of one plan, so the run id is not always the plan
+		// name. A single-run controller scopes its tokens to the plan
+		// name, so nothing changes there.
+		runID = r
+	}
 	if cfg.ExecutionID != "" {
 		if err := execid.Check(cfg.ExecutionID); err != nil {
 			return fmt.Errorf("controller: %w", err)
