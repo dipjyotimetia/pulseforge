@@ -104,6 +104,16 @@ func TestSLOErrorBudgetToleratesFailures(t *testing.T) {
 	}
 	if sum := run(src); sum.ExitCode != 1 || sum.Failed == 0 {
 		t.Fatalf("no SLO: exit %d failed %d, want 1 with failures", sum.ExitCode, sum.Failed)
+	} else {
+		assertExitAgrees(t, sum, 1)
+		// Only journeys failed: the verdict says so, not objective_fail.
+		rep, err := summary.LoadVerdict(sum.BundleDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.ObjectiveFail || !rep.JourneyFail || sum.Report.ObjectiveFail || !sum.Report.JourneyFail {
+			t.Fatalf("journeys only: report objective_fail %v journey_fail %v, run %v %v", rep.ObjectiveFail, rep.JourneyFail, sum.Report.ObjectiveFail, sum.Report.JourneyFail)
+		}
 	}
 	sum := run(src + "slos:\n  - {name: pay-ok, scenario: shop, step: pay, sli: availability, objective: 80%}\n")
 	if sum.Failed == 0 || sum.ExitCode != 0 {
