@@ -30,6 +30,7 @@ const adminTokenEnv = "TYPHON_ADMIN_TOKEN"
 func newControllerServe() *cobra.Command {
 	var listen, secret, evidenceDir, stateDir string
 	var tlsCert, tlsKey, tlsClientCA string
+	var liveSteps int
 	var maxRuns, maxWorkers, maxUploads, maxUploadMiB, maxBundleMiB, maxBundleSeries, retain, maxPlanMiB int
 	var memMiB, evMiB uint64
 	var retainFor, leaseTTL, maxSkew, maxDur time.Duration
@@ -129,6 +130,7 @@ load and is finished partially, invalid) and exits.`,
 				LeaseTTL:             leaseTTL,
 				MaxClockSkew:         maxSkew,
 				SharedUploadDir:      sharedUploads,
+				LiveSteps:            liveStepsOption(liveSteps),
 				Limits:               controller.Limits{MaxVirtualUsers: maxVU, MaxDuration: maxDur},
 				Compile:              compileHostedPlan,
 				ParseGates:           parseGates,
@@ -194,6 +196,7 @@ load and is finished partially, invalid) and exits.`,
 	f.DurationVar(&maxSkew, "max-clock-skew", 0, "mark a run invalid when a worker's clock offset is uncertain by more than this (0 only records it)")
 	f.Uint64Var(&maxVU, "max-vu", 0, "cap on one run's summed in-flight ceilings (0 is unset)")
 	f.DurationVar(&maxDur, "max-duration", 0, "cap on one run's hard-end duration (0 is unset)")
+	f.IntVar(&liveSteps, "live-steps", controller.DefaultLiveSteps, liveStepsHelp)
 	f.StringVar(&sharedUploads, "shared-upload-dir", "", "absolute path of a volume the workers mount at the same path (as controller --shared-upload-dir)")
 	return cmd
 }

@@ -123,6 +123,7 @@ type HostOptions struct {
 	LeaseTTL             time.Duration
 	MaxClockSkew         time.Duration
 	SharedUploadDir      string
+	LiveSteps            int
 	Limits               Limits
 	// Compile turns the plan files under dir into a plan, and for a
 	// strict run (strict set) the digest of the data files they read.
@@ -417,6 +418,7 @@ func (h *Host) CreateRun(req *workerv0.CreateRunRequest) (*workerv0.CreateRunRes
 		MaxLostShare:         req.GetMaxLostShare(),
 		MinWorkers:           int(req.GetMinWorkers()),
 		SharedUploadDir:      h.opts.SharedUploadDir,
+		LiveSteps:            h.opts.LiveSteps,
 		Logger:               h.opts.Logger,
 		MaxConcurrentUploads: h.opts.MaxConcurrentUploads,
 		MaxUploadBytes:       h.opts.MaxUploadBytes,

@@ -327,7 +327,7 @@ func (r *runner) recordOp(rec *record.Recorder, sctx context.Context, scenario u
 	timed := !(op.Intended <= 0 || op.Completed < op.Intended)
 	ms := r.keys.forOp(op.MetricID)
 	if timed {
-		r.live.observe(op.Completed-op.Intended, op.OK)
+		r.live.observe(op.Completed-op.Intended, op.OK, op.MetricID)
 	}
 	// The op's counters and its latency series go in under one lock.
 	rec.Update(func(tx record.Tx) {

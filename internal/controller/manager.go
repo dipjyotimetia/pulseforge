@@ -211,6 +211,12 @@ type Options struct {
 	// slot. Workers that cannot apply a start binding are refused at
 	// Register while a quorum start is possible. Not with ExecutionID.
 	MinWorkers int
+	// LiveSteps is how many steps the live view (Watch, /api/status,
+	// /metrics, dashboard) shows fleet percentiles for: those with the
+	// most operations since the start. Zero uses DefaultLiveSteps; a
+	// negative value shows none and asks workers for no per-step
+	// histograms. At most 100.
+	LiveSteps int
 	// EngineVersion names this build in the merged run.json
 	// (typhon_version). Empty leaves it out.
 	EngineVersion string
@@ -385,6 +391,10 @@ type Manager struct {
 
 	// liveLat is the fleet's rolling live latency from the heartbeats.
 	liveLat liveLatency
+	// liveSteps is the per-step rolling latency, and liveStepsN how many
+	// steps the live view shows (0: none).
+	liveSteps  liveSteps
+	liveStepsN int
 
 	// baseLog is Options.Logger with component=controller; log adds the
 	// run id once a plan is open.
@@ -543,7 +553,16 @@ func New(opts Options) *Manager {
 			}
 			return filepath.Clean(opts.SharedUploadDir)
 		}(),
-		planned:   opts.ExpectedWorkers,
+		planned: opts.ExpectedWorkers,
+		liveStepsN: func() int {
+			switch {
+			case opts.LiveSteps < 0:
+				return 0
+			case opts.LiveSteps == 0:
+				return DefaultLiveSteps
+			}
+			return min(opts.LiveSteps, maxLiveSteps)
+		}(),
 		gates:     opts.Gates,
 		uploads:   make(chan struct{}, upN),
 		phase:     PhaseCreated,

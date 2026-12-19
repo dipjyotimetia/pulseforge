@@ -3,6 +3,7 @@ package controller
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -418,6 +420,9 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	rc.Observe.WorkerID = reg.GetWorkerId()
 	// Live load rides on the heartbeat for the controller's dashboard.
 	rc.OnProgress = sess.noteProgress
+	// Per-step live latency only when the controller asks for it.
+	sess.stepLimit.Store(int32(min(reg.GetBinding().GetLiveStepLimit(), maxLiveStepLimit)))
+	rc.LiveStepLatency = sess.stepLimit.Load() > 0
 	if tune != nil {
 		tune(&rc)
 	}
@@ -778,6 +783,11 @@ type workerSession struct {
 	// even when two progress windows fall between heartbeats.
 	pendingMu sync.Mutex
 	pending   *hdr.Histogram
+	// pendingSteps is the per-step latency not yet sent, by metric id, in
+	// live buckets; stepLimit how many steps one heartbeat may carry
+	// (RunBinding.live_step_limit).
+	pendingSteps map[uint32]map[int]uint64
+	stepLimit    atomic.Int32
 	// autonomousUntil and persistUntil are local Unix nanoseconds, zero
 	// unless the controller granted autonomy (RegisterResponse.
 	// autonomous_until_hard_end) and the run started: until
@@ -831,6 +841,69 @@ func (s *workerSession) noteProgress(p run.Progress) {
 		}
 		s.pendingMu.Unlock()
 	}
+	if len(p.StepLatency) > 0 {
+		s.pendingMu.Lock()
+		if s.pendingSteps == nil {
+			s.pendingSteps = p.StepLatency
+		} else {
+			for id, b := range p.StepLatency {
+				dst := s.pendingSteps[id]
+				if dst == nil {
+					s.pendingSteps[id] = b
+					continue
+				}
+				for k, v := range b {
+					dst[k] += v
+				}
+			}
+		}
+		s.pendingMu.Unlock()
+	}
+}
+
+// takeStepLatency returns the per-step latency not yet sent, at most
+// stepLimit steps (those with the most ops), and how many steps were left
+// out, and clears it. A step left out is dropped, not carried over: the
+// next heartbeat says by step_latency_omitted that steps were missing.
+func (s *workerSession) takeStepLatency() ([]*workerv0.StepLatency, uint32) {
+	s.pendingMu.Lock()
+	steps := s.pendingSteps
+	s.pendingSteps = nil
+	s.pendingMu.Unlock()
+	limit := int(s.stepLimit.Load())
+	if len(steps) == 0 || limit <= 0 {
+		return nil, 0
+	}
+	type entry struct {
+		id    uint32
+		total uint64
+	}
+	all := make([]entry, 0, len(steps))
+	for id, b := range steps {
+		var n uint64
+		for _, v := range b {
+			n += v
+		}
+		if n > 0 {
+			all = append(all, entry{id, n})
+		}
+	}
+	slices.SortFunc(all, func(a, b entry) int {
+		if a.total != b.total {
+			return cmp.Compare(b.total, a.total)
+		}
+		return cmp.Compare(a.id, b.id)
+	})
+	omitted := 0
+	if len(all) > limit {
+		omitted = len(all) - limit
+		all = all[:limit]
+	}
+	out := make([]*workerv0.StepLatency, 0, len(all))
+	for _, e := range all {
+		out = append(out, &workerv0.StepLatency{MetricId: e.id, Latency: encodeBuckets(steps[e.id])})
+	}
+	return out, uint32(omitted)
 }
 
 // takeLatency returns the latency not yet sent, encoded, and clears it.
@@ -1184,11 +1257,15 @@ func (s *workerSession) heartbeat() *workerv0.SessionFrame {
 		hb.ClockMeasured = true
 	}
 	hb.Progress = s.progress.Load()
-	if lat := s.takeLatency(); lat != nil && hb.Progress != nil {
+	lat := s.takeLatency()
+	steps, omitted := s.takeStepLatency()
+	if (lat != nil || len(steps) > 0 || omitted > 0) && hb.Progress != nil {
 		// A copy: the stored progress is shared with later heartbeats,
 		// and its latency goes out once.
 		p := proto.CloneOf(hb.Progress)
 		p.WindowLatency = lat
+		p.StepLatency = steps
+		p.StepLatencyOmitted = omitted
 		hb.Progress = p
 	}
 	hb.PreparedFencingToken = s.preparedFence.Load()

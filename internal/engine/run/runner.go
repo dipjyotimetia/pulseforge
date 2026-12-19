@@ -320,6 +320,9 @@ func (r *runner) setup() error {
 	// pool grows with use.
 	r.pool = interp.NewPool(min(r.concurrency(), initialExecutors), sessionSlots(cfg.Plan), 0)
 	r.live = newLiveWindow()
+	if cfg.LiveStepLatency && cfg.OnProgress != nil {
+		r.live.steps = make(map[uint32]map[int]uint64)
+	}
 	r.gen = newGenSampler()
 	r.releaseFiles = holdFiles(fdReserve)
 	r.onClose(r.releaseFiles)

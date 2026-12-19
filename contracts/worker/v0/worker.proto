@@ -137,6 +137,40 @@ message FleetProgress {
   int64 latency_window_nano = 14;
   // How many operations the window's percentiles are over.
   uint64 latency_samples = 15;
+  // Per-step fleet percentiles over the same window, for at most the
+  // controller's --live-steps steps: those with the most operations since
+  // the start, ordered by that volume (so the set changes only when one
+  // step overtakes another over the whole run, not from second to second).
+  // Empty when the limit is zero or no worker sent per-step histograms
+  // (older workers).
+  repeated FleetStepLatency steps = 16;
+}
+
+// FleetStepLatency is one step's fleet latency over the live window,
+// merged from the workers' ProgressUpdate.step_latency histograms.
+message FleetStepLatency {
+  // The scenario's name.
+  string scenario = 1;
+  // The step's name.
+  string step = 2;
+  // The step's fleet p50 latency over the window, to within LatencyBuckets'
+  // bucket width. Zero when it had no operations in the window.
+  int64 p50_nano = 3;
+  // The step's fleet p95 latency over the window; see p50_nano.
+  int64 p95_nano = 4;
+  // The step's fleet p99 latency over the window; see p50_nano.
+  int64 p99_nano = 5;
+  // How many of the step's operations the percentiles are over.
+  uint64 samples = 6;
+  // Set when, in the window, some worker had operations of more steps
+  // than it may send (RunBinding.live_step_limit) and left some out: this
+  // step's percentiles then may miss that worker's operations of it in
+  // those heartbeats. False means every operation of the step the workers
+  // completed in the window is counted.
+  bool partial = 7;
+  // Operations of the step since the start, across the fleet, as the
+  // workers' histograms counted them: the volume the steps are ranked by.
+  uint64 total_samples = 8;
 }
 
 // LatencyBuckets is a sparse log-linear latency histogram in nanoseconds:
@@ -330,6 +364,10 @@ message RunBinding {
   // file:// URI (UploadEvidenceRequest.bundle_uri) with its SHA-256.
   // Empty: no shared directory; upload the bytes.
   string shared_upload_dir = 14;
+  // How many per-step latency histograms the worker may send with each
+  // heartbeat (ProgressUpdate.step_latency), for the controller's live
+  // per-step percentiles. Zero (older controllers): send none.
+  uint32 live_step_limit = 15;
 }
 
 // SessionFrame is one message on the Session stream, in either direction.
@@ -525,6 +563,23 @@ message ProgressUpdate {
   // controller can merge true fleet percentiles. Unset from older workers
   // and when the window had no operations.
   LatencyBuckets window_latency = 11;
+  // The last window's latency histogram per step, for at most
+  // RunBinding.live_step_limit steps: those with the most operations in
+  // the window. Empty from older workers and when the limit is zero.
+  repeated StepLatency step_latency = 12;
+  // Steps that had operations in the window but were left out of
+  // step_latency for want of room. Zero when none were.
+  uint32 step_latency_omitted = 13;
+}
+
+// StepLatency is one step's latency histogram over a window.
+message StepLatency {
+  // The step's Plan metric_id (a 1-based index into Plan.metrics), which
+  // names its scenario and step. The latencies are from when each
+  // operation was due, as in window_latency. Zero is never sent.
+  uint32 metric_id = 1;
+  // The latency histogram of the step's operations in the window.
+  LatencyBuckets latency = 2;
 }
 
 // UploadEvidenceRequest carries one worker's evidence bundle.

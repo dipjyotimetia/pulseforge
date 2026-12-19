@@ -301,6 +301,26 @@ func (m *Manager) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 		gauge("typhon_controller_fleet_latency_samples", "Operations the fleet latency quantiles are over.", float64(f.GetLatencySamples()), "")
+		if steps := f.GetSteps(); len(steps) > 0 {
+			// At most --live-steps steps, so the series stay bounded.
+			fmt.Fprintf(&b, "# HELP typhon_controller_fleet_step_latency_seconds Per-step fleet operation latency over the last %s, for the steps with the most operations (--live-steps).\n# TYPE typhon_controller_fleet_step_latency_seconds gauge\n", time.Duration(f.GetLatencyWindowNano()))
+			for _, s := range steps {
+				if s.GetSamples() == 0 {
+					continue
+				}
+				lbl := "scenario=" + quoteLabel(s.GetScenario()) + ",step=" + quoteLabel(s.GetStep())
+				for _, q := range []struct {
+					label string
+					v     int64
+				}{{"0.5", s.GetP50Nano()}, {"0.95", s.GetP95Nano()}, {"0.99", s.GetP99Nano()}} {
+					fmt.Fprintf(&b, "typhon_controller_fleet_step_latency_seconds{%s,quantile=%q} %g\n", lbl, q.label, float64(q.v)/1e9)
+				}
+			}
+			fmt.Fprintf(&b, "# HELP typhon_controller_fleet_step_latency_samples Operations each step's live quantiles are over.\n# TYPE typhon_controller_fleet_step_latency_samples gauge\n")
+			for _, s := range steps {
+				fmt.Fprintf(&b, "typhon_controller_fleet_step_latency_samples{scenario=%s,step=%s} %d\n", quoteLabel(s.GetScenario()), quoteLabel(s.GetStep()), s.GetSamples())
+			}
+		}
 		gauge("typhon_controller_worst_worker_p95_seconds", "The slowest worker's last-second p95 latency (not the fleet's p95).", float64(f.GetP95MaxNano())/1e9, "")
 	}
 	ready := 0.0

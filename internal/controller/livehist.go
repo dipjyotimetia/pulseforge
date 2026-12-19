@@ -1,11 +1,12 @@
 package controller
 
 import (
-	"math/bits"
+	"slices"
 	"time"
 
 	hdr "github.com/HdrHistogram/hdrhistogram-go"
 	workerv0 "github.com/dipjyotimetia/typhon/contracts/worker/v0"
+	iev "github.com/dipjyotimetia/typhon/internal/evidence"
 )
 
 // Live fleet latency (see LatencyBuckets in worker.proto): workers send
@@ -13,36 +14,19 @@ import (
 // controller adds them into per-second slots and reads fleet percentiles
 // over the last liveLatencyWindow.
 const (
-	// liveSubBits splits each power of two into 1<<liveSubBits buckets.
-	liveSubBits = 5
-	liveSub     = 1 << liveSubBits
-	// liveBuckets covers every int64 value.
-	liveBuckets = (64-liveSubBits-1)*liveSub + 2*liveSub
+	liveSub     = iev.LiveSub
+	liveBuckets = iev.LiveBucketCount
 	// liveLatencyWindow is how far back the fleet percentiles reach, in
 	// one-second slots.
 	liveLatencyWindow = 10 * time.Second
 	liveSlots         = int(liveLatencyWindow / time.Second)
 )
 
-// liveBucket is the bucket index of v nanoseconds.
-func liveBucket(v int64) int {
-	if v < 2*liveSub {
-		return int(max(v, 0))
-	}
-	e := bits.Len64(uint64(v)) - (liveSubBits + 1)
-	m := int(uint64(v) >> uint(e))
-	return (e+1)*liveSub + (m - liveSub)
-}
+// liveBucket is the bucket index of v nanoseconds (iev.LiveBucket).
+func liveBucket(v int64) int { return iev.LiveBucket(v) }
 
 // liveBucketBounds is bucket i's lower bound and width.
-func liveBucketBounds(i int) (lo, width int64) {
-	if i < 2*liveSub {
-		return int64(i), 1
-	}
-	e := i/liveSub - 1
-	m := int64(liveSub + i%liveSub)
-	return m << uint(e), int64(1) << uint(e)
-}
+func liveBucketBounds(i int) (lo, width int64) { return iev.LiveBucketBounds(i) }
 
 // encodeLatency turns an HDR histogram into LatencyBuckets, each HDR bar
 // going whole to the bucket of its midpoint. Nil for an empty histogram.
@@ -72,6 +56,29 @@ func encodeLatency(h *hdr.Histogram) *workerv0.LatencyBuckets {
 	return out
 }
 
+// encodeBuckets turns sparse live-bucket counts into LatencyBuckets; nil
+// when empty.
+func encodeBuckets(b map[int]uint64) *workerv0.LatencyBuckets {
+	idx := make([]int, 0, len(b))
+	for i, c := range b {
+		if c > 0 && i >= 0 && i < liveBuckets {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) == 0 {
+		return nil
+	}
+	slices.Sort(idx)
+	out := &workerv0.LatencyBuckets{IndexDeltas: make([]uint32, len(idx)), Counts: make([]uint64, len(idx))}
+	prev := 0
+	for k, i := range idx {
+		out.IndexDeltas[k] = uint32(i - prev)
+		out.Counts[k] = b[i]
+		prev = i
+	}
+	return out
+}
+
 // liveLatency is the fleet's rolling latency: one slot of bucket counts
 // per second of controller time, the last liveSlots kept.
 type liveLatency struct {
@@ -82,11 +89,12 @@ type liveLatency struct {
 	}
 }
 
-// add folds one worker's window into the slot of second now.
-func (l *liveLatency) add(b *workerv0.LatencyBuckets, now time.Time) {
+// add folds one worker's window into the slot of second now and
+// returns how many ops it added.
+func (l *liveLatency) add(b *workerv0.LatencyBuckets, now time.Time) (added uint64) {
 	deltas, counts := b.GetIndexDeltas(), b.GetCounts()
 	if len(deltas) == 0 || len(deltas) != len(counts) {
-		return
+		return 0
 	}
 	sec := now.Unix()
 	s := &l.slots[int(sec%int64(liveSlots))]
@@ -102,11 +110,13 @@ func (l *liveLatency) add(b *workerv0.LatencyBuckets, now time.Time) {
 	for i, d := range deltas {
 		idx += int(d)
 		if idx >= liveBuckets {
-			return
+			return added
 		}
 		s.counts[idx] += counts[i]
 		s.total += counts[i]
+		added += counts[i]
 	}
+	return added
 }
 
 // percentiles reads p50, p95 and p99 over the slots of the last

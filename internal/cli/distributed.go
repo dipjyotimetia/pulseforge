@@ -110,7 +110,7 @@ func newController() *cobra.Command {
 	var allowPause, force bool
 	var maxUploads, maxUploadMiB, maxBundleMiB, maxBundleSeries int
 	var maxLost float64
-	var minWorkers int
+	var minWorkers, liveSteps int
 	var resume bool
 	var sharedUploads string
 	cmd := &cobra.Command{
@@ -309,6 +309,7 @@ A slot whose evidence never arrives is judged as missing as usual. Without
 				Gates:                parsedGates,
 				MaxLostShare:         maxLost,
 				MinWorkers:           minWorkers,
+				LiveSteps:            liveStepsOption(liveSteps),
 				Resume:               resume,
 				SharedUploadDir:      sharedUploads,
 				Logger:               logging.FromContext(cmd.Context()),
@@ -431,9 +432,22 @@ A slot whose evidence never arrives is judged as missing as usual. Without
 	cmd.Flags().StringVar(&sharedUploads, "shared-upload-dir", "", "absolute path of a directory on a volume the workers mount at the same path: workers started with the same --shared-upload-dir write their bundles there and upload a file:// reference (checked for containment and SHA-256) instead of the bytes")
 	cmd.Flags().BoolVar(&resume, "resume", false, "strict profile: resume this execution after a controller restart from its journal under --evidence-dir, and let workers keep their load through a controller outage (see above)")
 	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "--auto: when --register-timeout passes with at least this many of --workers registered, start with them and re-shard the plan over them (0: wait for every worker); not with --execution-id")
+	cmd.Flags().IntVar(&liveSteps, "live-steps", controller.DefaultLiveSteps, liveStepsHelp)
 	// A multi-run controller and its client commands (ADR-030).
 	cmd.AddCommand(withLogging(newControllerServe(), "controller"), newControllerSubmit(), newControllerRuns(), newControllerCancel())
 	return cmd
+}
+
+// liveStepsHelp is the --live-steps help on controller, local and serve.
+const liveStepsHelp = "live per-step fleet p50/p95/p99 (dashboard, /api/status, /metrics) for this many steps, those with the most operations since the start (0 turns it off; at most 100)"
+
+// liveStepsOption maps the --live-steps flag (0 is off) onto
+// controller.Options.LiveSteps (0 is the default, negative is off).
+func liveStepsOption(n int) int {
+	if n <= 0 {
+		return -1
+	}
+	return n
 }
 
 // maxLostShareHelp is the --max-lost-share help on controller and local.

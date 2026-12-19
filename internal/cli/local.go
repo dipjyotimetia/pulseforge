@@ -35,7 +35,7 @@ var workerExecutable = os.Executable
 
 func newLocal() *cobra.Command {
 	var processes, remote, executors int
-	var minWorkers, spares int
+	var minWorkers, spares, liveSteps int
 	var listen, evidenceDir, advertise string
 	var maxArrivals uint64
 	var allowHigh, quiet, force, lab bool
@@ -187,6 +187,7 @@ printed at the start.`,
 				Gates:           parsedGates,
 				MaxLostShare:    maxLost,
 				MinWorkers:      minWorkers,
+				LiveSteps:       liveStepsOption(liveSteps),
 				Logger:          logging.FromContext(cmd.Context()),
 			})
 			op := controller.Identity{Role: controller.RoleOperator, Subject: "local"}
@@ -447,6 +448,7 @@ printed at the start.`,
 	cmd.Flags().IntVar(&processes, "processes", 0, "worker processes on this machine (default: one per CPU core, up to 8, when --remote is 0)")
 	cmd.Flags().IntVar(&remote, "remote", 0, "extra worker slots for other machines to join")
 	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "start with at least this many workers when --register-timeout passes, re-sharding the plan over them (0: wait for every slot)")
+	cmd.Flags().IntVar(&liveSteps, "live-steps", controller.DefaultLiveSteps, liveStepsHelp)
 	cmd.Flags().IntVar(&spares, "spare-workers", 0, "start this many standby worker processes beyond the slots; one takes over a dead worker's slot as soon as its lease lapses (still a failover in the verdict)")
 	cmd.Flags().StringVar(&listen, "listen", "", "controller address for the dashboard and remote workers (default: loopback only; 0.0.0.0:9090 with --remote)")
 	cmd.Flags().StringVar(&advertise, "advertise", "", "address remote workers dial, when it differs from --listen")

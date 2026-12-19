@@ -75,6 +75,11 @@
       <thead><tr><th>Worker</th><th>Slot</th><th>Shard</th><th class="l">Lease</th><th>Req/s</th><th>Requests</th><th>Errors</th><th>p95</th><th>In flight</th><th>Heartbeat</th><th>Clock offset</th><th>Uploaded</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
+    <h2>Steps: fleet latency (last 10s)</h2>
+    <table>
+      <thead><tr><th class="l">Step</th><th>p50</th><th>p95</th><th>p99</th><th>Ops (10s)</th><th>Ops (run)</th></tr></thead>
+      <tbody id="steps"></tbody>
+    </table>
   </div>
 </div>
 </main>
@@ -174,6 +179,20 @@
     }
     chart("c-rps", [{pts: hist.map((h) => [h.t, h.rps])}, {pts: hist.map((h) => [h.t, h.eps])}], "/s");
     chart("c-p95", [{pts: hist.map((h) => [h.t, h.fp95])}, {pts: hist.map((h) => [h.t, h.p95])}], " ms");
+    const steps = $("steps");
+    steps.replaceChildren();
+    for (const s of f.steps || []) {
+      const tr = document.createElement("tr");
+      // A step marked partial may miss some workers' ops in the window.
+      tr.append(
+        cell(s.scenario + " / " + s.step + (s.partial ? " (partial)" : ""), "l" + (s.partial ? " warn" : "")),
+        cell(num(s.samples) ? ms(s.p50Nano) : "-"),
+        cell(num(s.samples) ? ms(s.p95Nano) : "-"),
+        cell(num(s.samples) ? ms(s.p99Nano) : "-"),
+        cell(num(s.samples).toLocaleString("en-US")),
+        cell(num(s.totalSamples).toLocaleString("en-US")));
+      steps.append(tr);
+    }
     const rows = $("rows");
     rows.replaceChildren();
     for (const w of workers) {
