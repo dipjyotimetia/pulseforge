@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,7 +50,17 @@ type Adapter struct {
 	tls      bool
 	tlsSet   *tlsconf.Set
 	timeout  time.Duration
+	// connsPer is how many connections each target gets (conns_per_target);
+	// sessions are spread over them by a hash of their key.
+	connsPer int
 }
+
+// defaultConnsPerTarget is how many connections a target gets unless
+// conns_per_target says otherwise, as for unary gRPC: every stream on one
+// HTTP/2 connection shared one TCP flow, one server connection's
+// concurrent-stream limit, and one backend behind a connection-level
+// load balancer.
+const defaultConnsPerTarget = 4
 
 type requestPayload struct {
 	Target   string   `json:"target"`
@@ -118,7 +129,16 @@ func (a *Adapter) Prepare(_ context.Context, secrets, config map[string]string) 
 		}
 		timeout = d
 	}
+	connsPer := defaultConnsPerTarget
+	if raw := strings.TrimSpace(config["conns_per_target"]); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 1024 {
+			return errors.New("conns_per_target: want 1..1024")
+		}
+		connsPer = n
+	}
 	a.mu.Lock()
+	a.connsPer = connsPer
 	a.allow = allow
 	a.tls = useTLS
 	a.tlsSet = tlsSet
@@ -154,7 +174,6 @@ func (a *Adapter) CloseSession(_ context.Context, key string) error {
 
 // Execute opens one bidi stream and exchanges each message for one frame.
 func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.Operation) (*adapterv0.Outcome, error) {
-	_ = sessionKey
 	if op == nil {
 		op = &adapterv0.Operation{}
 	}
@@ -205,7 +224,7 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	conn, err := a.connFor(payload.Target, useTLS, strings.TrimSpace(payload.Authority))
+	conn, err := a.connFor(sessionKey, payload.Target, useTLS, strings.TrimSpace(payload.Authority))
 	if err != nil {
 		return failed(ctx, op, dispatched, err), nil
 	}
@@ -291,7 +310,9 @@ type streamConn struct {
 	obs *grpcobs.Handler
 }
 
-func (a *Adapter) connFor(target string, useTLS bool, authority string) (*streamConn, error) {
+// connFor is session's connection to target: one of connsPer, by a hash of
+// the session key (a session without a key uses the first).
+func (a *Adapter) connFor(session, target string, useTLS bool, authority string) (*streamConn, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.shut {
@@ -300,7 +321,16 @@ func (a *Adapter) connFor(target string, useTLS bool, authority string) (*stream
 	if a.conns == nil {
 		a.conns = map[string]*streamConn{}
 	}
-	key := fmt.Sprintf("%s|%t|%s", target, useTLS, authority)
+	var slot uint64
+	if session != "" {
+		h := uint64(14695981039346656037)
+		for i := 0; i < len(session); i++ {
+			h ^= uint64(session[i])
+			h *= 1099511628211
+		}
+		slot = h % uint64(max(a.connsPer, 1))
+	}
+	key := target + "|" + strconv.FormatBool(useTLS) + "|" + authority + "|" + strconv.FormatUint(slot, 10)
 	if c, ok := a.conns[key]; ok {
 		return c, nil
 	}

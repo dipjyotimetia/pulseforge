@@ -33,6 +33,7 @@ var adapterOptionKeys = map[string]map[string]optionSpec{
 		"reflection":     {key: "reflection", kind: optBool},
 	},
 	"grpcstream": {
+		"connsPerTarget": {key: "conns_per_target", kind: optInt},
 		"defaultTimeout": {key: "default_timeout", kind: optDuration},
 	},
 	"websocket": {
