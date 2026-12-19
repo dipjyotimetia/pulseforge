@@ -224,12 +224,20 @@ func (e *Engine) Deliver(key string, payload []byte) bool {
 	if limit <= 0 {
 		limit = DefaultMaxQueuedBytes
 	}
+	// Reserve the bytes only if they fit. Adding first and rolling back
+	// let a large payload over the cap briefly push the total past it, so
+	// a concurrent small payload that did fit was dropped too.
 	c := cost(cp)
-	if e.queued.Add(c) > limit {
-		e.queued.Add(-c)
-		sh.mu.Unlock()
-		e.dropped.Add(1)
-		return false
+	for {
+		cur := e.queued.Load()
+		if cur+c > limit {
+			sh.mu.Unlock()
+			e.dropped.Add(1)
+			return false
+		}
+		if e.queued.CompareAndSwap(cur, cur+c) {
+			break
+		}
 	}
 	e.delivered.Add(1)
 	sh.queues[key] = append(sh.queues[key], queuedPayload{p: cp, at: now})
