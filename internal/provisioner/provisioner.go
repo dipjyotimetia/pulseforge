@@ -194,6 +194,14 @@ const (
 	// arrivalKiB is one second's worth of one arrival's queued state and
 	// garbage at the worker's arrival rate.
 	arrivalKiB = 2
+	// userMilliCPU is one journey in flight or closed-loop user's own CPU
+	// apart from the requests it sends (scheduling, timers, its idle
+	// goroutine): 2,000 users measured about 1.4 cores in all, requests
+	// included, so 2m each is an upper bound on the idle part.
+	userMilliCPU = 2
+	// arrivalsPerMilliCPU is the request rate one milli-CPU sends: about
+	// 18,000 requests/s on 4 vCPUs measured, so 1m per 5 requests/s.
+	arrivalsPerMilliCPU = 5
 	// Worker clamps: overridable with --worker-resources.
 	workerMaxCPUMillis = 8000
 	workerMaxMemoryMi  = 8192
@@ -203,7 +211,10 @@ const (
 type planLoad struct {
 	// concurrency is the in-flight ceilings plus closed-loop users.
 	concurrency int64
-	// rate is the expected arrivals per second, fleet-wide.
+	// rate is the expected arrivals per second, fleet-wide, plus the
+	// most iterations per second closed-loop users with a think time can
+	// start (users / think). Users without a think time add only their
+	// own cost: their rate is the target's to set.
 	rate float64
 	// series estimates the histogram series a bundle carries, intervals
 	// the interval snapshots per worker.
@@ -220,10 +231,13 @@ func loadOf(plan *planv0.Plan) planLoad {
 		l.concurrency += int64(sc.GetInFlightCeiling())
 		if v, ok, err := scheduler.ParseVUs(sc.GetWorkloadModel()); err == nil && ok {
 			l.concurrency += int64(v.Users)
+			if v.Think > 0 {
+				l.rate += float64(v.Users) / v.Think.Seconds()
+			}
 		}
 	}
 	if total, _, err := scheduler.ExpectedArrivals(plan, hard, nil); err == nil && hard > 0 {
-		l.rate = float64(total) / hard.Seconds()
+		l.rate += float64(total) / hard.Seconds()
 	}
 	// Each step metric has an all-requests and a successful-requests
 	// series, often a phase or two; the engine adds a handful of its own
@@ -239,7 +253,8 @@ func loadOf(plan *planv0.Plan) planLoad {
 // count. Each replica carries its share of the plan's concurrency (the
 // in-flight ceilings and closed-loop users) and arrival rate:
 //
-//	CPU    = 250m + 50m per journey in flight + 1m per 5 arrivals/s
+//	CPU    = 250m + 2m per journey in flight or user + 1m per 5
+//	         arrivals/s (closed-loop users with a think time: users/think)
 //	memory = 128Mi + 32Mi per scenario + 25KiB per journey in flight or
 //	         user + 1KiB per interval histogram (series x intervals, held
 //	         until the upload) + 2KiB per arrival/s
@@ -254,7 +269,7 @@ func Calibrate(plan *planv0.Plan, workers int) (Resources, error) {
 	l := loadOf(plan)
 	perReplica := (l.concurrency + replicas - 1) / replicas
 	rate := int64(math.Ceil(l.rate / float64(replicas)))
-	cpu := int64(250) + 50*perReplica + rate/5
+	cpu := int64(250) + userMilliCPU*perReplica + rate/arrivalsPerMilliCPU
 	memKiB := int64(128+32*len(plan.GetScenarios()))*1024 +
 		userKiB*perReplica +
 		intervalHistKiB*l.series*l.intervals +
