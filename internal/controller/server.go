@@ -306,6 +306,9 @@ func (m *Manager) register(ctx context.Context, req *workerv0.RegisterRequest) (
 		FencingToken:            token,
 		LeaseExpiryUnixNano:     exp.UnixNano(),
 		PrepareBeforeStart:      m.execID != "",
+		// A resumable strict execution never hands a started slot on, so
+		// a worker may keep its load through a controller outage.
+		AutonomousUntilHardEnd: m.resume,
 		PreparationMaxArrivals:  m.budget,
 		PreparationDurationNano: int64(m.hardEnd),
 		Binding: &workerv0.RunBinding{

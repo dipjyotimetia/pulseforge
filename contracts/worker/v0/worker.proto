@@ -220,6 +220,20 @@ message RegisterResponse {
   uint64 preparation_max_arrivals = 7;
   // Controller's full scheduled window, used for pre-start budget checks.
   int64 preparation_duration_nano = 8;
+  // Once the run has started, keep generating load until the hard end
+  // even when the controller cannot be reached or the lease cannot be
+  // renewed, keep reopening the session, and keep retrying the evidence
+  // upload until the hard end plus the graceful stop plus
+  // autonomous_upload_window_nano. The controller grants it only when it
+  // can resume the run after a restart and never hands a started slot to
+  // another worker (a strict execution with resume), so a slot is never
+  // run twice. False (the default, and older controllers): a worker stops
+  // its load when its lease runs out.
+  bool autonomous_until_hard_end = 9;
+  // With autonomous_until_hard_end: how long after the hard end and the
+  // graceful stop the worker keeps trying to reach the controller to
+  // upload. Zero uses ten minutes.
+  int64 autonomous_upload_window_nano = 10;
 }
 
 // RunBinding is the worker's share of the run.

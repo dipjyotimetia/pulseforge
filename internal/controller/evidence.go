@@ -420,6 +420,10 @@ type finishInput struct {
 	loss *lossInput
 	// quorum is set when the run started with fewer workers than planned.
 	quorum *quorumRecord
+	// outages are the controller outages a resumed execution survived;
+	// outageBound is how long autonomous workers wait out one.
+	outages     []resumeRecord
+	outageBound time.Duration
 	// strict is set for a strict execution: Finish then publishes
 	// final.json after the merged files.
 	strict *strictInput
@@ -481,6 +485,10 @@ func (m *Manager) finishInputLocked(partial bool, now time.Time) (*finishInput, 
 	if m.rebound {
 		in.quorum = &quorumRecord{Planned: m.planned, Started: m.expected, Min: m.minWorkers}
 	}
+	if len(m.outages) > 0 {
+		in.outages = slices.Clone(m.outages)
+		in.outageBound = m.hardEnd + m.grace + defaultAutonomousUploadWindow
+	}
 	if m.dir != "" && m.evidenceID != "" {
 		in.dir = filepath.Join(m.dir, m.evidenceID, "merged")
 	}
@@ -541,6 +549,7 @@ func mergeFleet(in *finishInput) (*mergedRun, error) {
 	}
 	report := fleetVerdictGates(in.plan, in.gates, merged, hists, journeys, workerFailed, in.missing, in.failovers, tol)
 	loss := lossValidity(&report, in.plan, in.hardEnd, in.loss)
+	outageValidity(&report, in.outages, in.outageBound)
 	if q := in.quorum; q != nil {
 		// A quorum start re-sharded the whole plan over fewer workers:
 		// the load is the plan's, sent by fewer generators. Say so.
@@ -755,6 +764,7 @@ func writeMerged(in *finishInput, run *mergedRun) error {
 		"per_worker":           in.perWorker,
 		"lost":                 run.loss,
 		"quorum":               in.quorum,
+		"controller_outages":   in.outages,
 	}, "", "  ")
 	if err != nil {
 		return err

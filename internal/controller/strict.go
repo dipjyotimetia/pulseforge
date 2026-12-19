@@ -103,6 +103,11 @@ type startIntent struct {
 	ExecutionID     string      `json:"execution_id"`
 	WrittenUnixNano int64       `json:"written_unix_nano"`
 	PreparedRoster  []startSlot `json:"prepared_roster,omitempty"`
+	// ScheduledStartUnixNano is the shared start instant on the
+	// controller's clock, so a controller that resumes the execution
+	// (Options.Resume) knows the run's window. Absent in intents of older
+	// builds, which cannot be resumed.
+	ScheduledStartUnixNano int64 `json:"scheduled_start_unix_nano,omitempty"`
 }
 
 type startSlot struct {
@@ -225,7 +230,7 @@ func (m *Manager) admit(plan *planv0.Plan, sum [32]byte, hard time.Duration) err
 // caller holds lifeMu, so the phase cannot move meanwhile except by Tick,
 // which never leaves validated. An intent left by an earlier Start that
 // failed afterwards is kept: that run was potentially started.
-func (m *Manager) writeStartIntent(runID string) ([]startSlot, error) {
+func (m *Manager) writeStartIntent(runID string) ([]startSlot, time.Time, error) {
 	m.mu.Lock()
 	err := m.gateLocked(runID)
 	if err == nil && m.phase != PhaseValidated {
@@ -236,23 +241,26 @@ func (m *Manager) writeStartIntent(runID string) ([]startSlot, error) {
 	if err == nil {
 		roster, err = m.preparedRosterLocked(now)
 	}
+	lead := m.lead
 	m.unlock()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
+	at := now.Add(lead)
 	raw, err := json.MarshalIndent(startIntent{
 		Schema: intentSchema, ExecutionID: m.execID, WrittenUnixNano: now.UnixNano(), PreparedRoster: roster,
+		ScheduledStartUnixNano: at.UnixNano(),
 	}, "", "  ")
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if err := publishFile(m.execDir(), startIntentFile, raw); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return nil, fmt.Errorf("controller: execution %s already has a start intent; collect it instead of starting it again", m.execID)
+			return nil, time.Time{}, fmt.Errorf("controller: execution %s already has a start intent; collect it instead of starting it again", m.execID)
 		}
-		return nil, fmt.Errorf("controller: start intent for execution %s: %w", m.execID, err)
+		return nil, time.Time{}, fmt.Errorf("controller: start intent for execution %s: %w", m.execID, err)
 	}
-	return roster, nil
+	return roster, at, nil
 }
 
 // checkStrictIdentityLocked holds a strict fleet to the controller's own

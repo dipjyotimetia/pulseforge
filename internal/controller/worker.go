@@ -112,6 +112,11 @@ type workerRetries struct {
 	session retryPolicy
 }
 
+// defaultAutonomousUploadWindow is how long an autonomous worker keeps
+// trying to upload after the hard end and graceful stop when the
+// controller names no window.
+const defaultAutonomousUploadWindow = 10 * time.Minute
+
 // uploadGiveUp bounds one worker's upload, queueing included.
 const uploadGiveUp = 30 * time.Minute
 
@@ -313,7 +318,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			case <-execCtx.Done():
 				return
 			case now := <-tick.C:
-				if sess.leaseExpired(now) {
+				if sess.leaseExpired(now) && !sess.autonomous(now) {
 					execCancel(&leaseLostError{reason: errors.New("lease expired without renewal")})
 					return
 				}
@@ -335,6 +340,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 		if err != nil {
 			return err
 		}
+		sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
 	}
 	dataID, dataCount := dataShard(binding)
 	rc := run.Config{
@@ -405,6 +411,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 			if err == nil {
 				preparation.Stop()
 				activated = true
+				sess.grantAutonomy(reg, window, run.PlanGracefulStop(plan))
 			}
 			return window, err
 		}
@@ -707,6 +714,43 @@ type workerSession struct {
 	cpu  *export.CPUSampler
 	// progress is the run's latest live progress, sent with heartbeats.
 	progress atomic.Pointer[workerv0.ProgressUpdate]
+	// autonomousUntil and persistUntil are local Unix nanoseconds, zero
+	// unless the controller granted autonomy (RegisterResponse.
+	// autonomous_until_hard_end) and the run started: until
+	// autonomousUntil (the hard end) a lapsed lease or an unreachable
+	// controller does not stop the load, and until persistUntil the
+	// session keeps reconnecting and the upload keeps retrying, so a
+	// restarted controller can resume the run.
+	autonomousUntil atomic.Int64
+	persistUntil    atomic.Int64
+}
+
+// autonomous reports whether a lapsed lease may not stop the load at now.
+func (s *workerSession) autonomous(now time.Time) bool {
+	u := s.autonomousUntil.Load()
+	return u > 0 && now.UnixNano() < u
+}
+
+// persisting reports whether the session and the upload keep trying to
+// reach the controller at now, whatever their own retry budgets say.
+func (s *workerSession) persisting(now time.Time) bool {
+	u := s.persistUntil.Load()
+	return u > 0 && now.UnixNano() < u
+}
+
+// grantAutonomy arms autonomy for a run window when reg grants it.
+func (s *workerSession) grantAutonomy(reg *workerv0.RegisterResponse, window run.StartWindow, grace time.Duration) {
+	if !reg.GetAutonomousUntilHardEnd() || window.HardEndUnixNano <= 0 {
+		return
+	}
+	upload := time.Duration(reg.GetAutonomousUploadWindowNano())
+	if upload <= 0 {
+		upload = defaultAutonomousUploadWindow
+	}
+	s.persistUntil.Store(window.HardEndUnixNano + int64(grace+upload))
+	s.autonomousUntil.Store(window.HardEndUnixNano)
+	logging.Event(s.logger(), slog.LevelInfo, evWorkerAutonomous, "autonomous until the hard end: a controller outage does not stop the load",
+		slog.Time("hard_end", time.Unix(0, window.HardEndUnixNano)), logging.Millis("upload_window_ms", upload))
 }
 
 func (s *workerSession) logger() *slog.Logger { return logging.OrDiscard(s.log) }
@@ -777,9 +821,18 @@ func uploadWithRetry(ctx context.Context, client workerv0connect.WorkerControlCl
 		default:
 			return false
 		}
-		// The controller only takes an upload while the lease is live.
-		if sess != nil && sess.leaseExpired(time.Now().Add(wait)) {
-			return false
+		// The controller only takes an upload while the lease is live,
+		// unless the worker is autonomous: then a restarted controller
+		// renews it when the session reconnects.
+		if sess != nil {
+			at := time.Now().Add(wait)
+			if sess.persistUntil.Load() > 0 {
+				if !sess.persisting(at) {
+					return false
+				}
+			} else if sess.leaseExpired(at) {
+				return false
+			}
 		}
 		logging.Event(logging.FromContext(ctx), slog.LevelWarn, evUploadRetry, "evidence upload failed; retrying",
 			slog.String("code", connect.CodeOf(err).String()), slog.String("reason", err.Error()), logging.Millis("backoff_ms", wait))
@@ -867,7 +920,7 @@ func (s *workerSession) run(ctx context.Context) {
 		if downSince.IsZero() {
 			downSince = time.Now()
 		}
-		if time.Since(downSince) > s.retry.giveUpAfter {
+		if time.Since(downSince) > s.retry.giveUpAfter && !s.persisting(time.Now()) {
 			if err == nil {
 				err = io.EOF
 			}

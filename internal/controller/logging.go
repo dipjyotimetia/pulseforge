@@ -30,6 +30,8 @@ const (
 	evWorkerReconnected = "worker.reconnected"
 	evWorkerLost        = "worker.lost"
 	evRunQuorum         = "run.quorum_start"
+	evRunRehydrated     = "run.rehydrated"
+	evWorkerAutonomous  = "worker.autonomous"
 	evWorkerFenced      = "worker.fenced"
 	evLeaseExpired      = "lease.expired"
 	evSessionSuperseded = "session.superseded"

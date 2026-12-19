@@ -193,6 +193,12 @@ type Options struct {
 	// strict run keeps running when a worker is lost. Zero (the default)
 	// keeps the fail-closed behaviour: any loss is invalid.
 	MaxLostShare float64
+	// Resume makes a strict execution survive a controller restart: Open
+	// with the same ExecutionID and Dir resumes an execution admitted
+	// there before (roster, fences, start, committed uploads) instead of
+	// refusing it, workers are granted autonomy until the hard end, and
+	// the controller journals its liveness. Strict only.
+	Resume bool
 	// MinWorkers enables a quorum start: when fewer than ExpectedWorkers
 	// hold a live slot at Start but at least MinWorkers do, Start re-shards
 	// the plan over the workers that registered and sends each its new
@@ -294,6 +300,11 @@ type Manager struct {
 	minWorkers int
 	planned    int
 	rebound    bool
+	// resume is Options.Resume; outages are the controller outages this
+	// execution survived, and lastAlive when liveness was last journaled.
+	resume    bool
+	outages   []resumeRecord
+	lastAlive time.Time
 	// wasPaused records that the run was paused at least once. The
 	// verdict judges it even when no worker counted a paused arrival: a
 	// closed-loop (vus) shard skips iterations, not arrivals.
@@ -507,6 +518,7 @@ func New(opts Options) *Manager {
 		allowPause:    opts.AllowPausedLoad,
 		maxLost:       max(opts.MaxLostShare, 0),
 		minWorkers:    max(opts.MinWorkers, 0),
+		resume:        opts.Resume && opts.ExecutionID != "",
 		planned:       opts.ExpectedWorkers,
 		gates:         opts.Gates,
 		uploads:       make(chan struct{}, upN),
@@ -590,11 +602,18 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 		}
 	}
 	runID := planRunID(plan)
+	var resumed *journal
 	if m.execID != "" {
 		// Strict: the execution id names the run, and the claim replaces
 		// the legacy clearing of an earlier run's evidence.
 		runID = m.execID
-		if err := m.admit(plan, sum, hard); err != nil {
+		if m.resumable() {
+			// Resume: the execution was admitted here by a controller
+			// that is gone; pick it up from its journal.
+			if resumed, err = m.loadJournal(sum, hard); err != nil {
+				return err
+			}
+		} else if err := m.admit(plan, sum, hard); err != nil {
 			return err
 		}
 	}
@@ -643,6 +662,9 @@ func (m *Manager) Open(id Identity, plan *planv0.Plan) error {
 	m.phase = PhaseValidated
 	m.stateVersion++
 	m.log.Store(m.baseLog.With(logging.KeyRunID, m.runID))
+	if resumed != nil {
+		return m.rehydrateLocked(resumed)
+	}
 	m.eventLocked(slog.LevelInfo, evRunOpened, "run opened",
 		slog.Int("expected_workers", m.expected),
 		logging.Millis("hard_end_ms", hard),
@@ -671,11 +693,13 @@ func (m *Manager) Start(id Identity, runID string) error {
 	m.lifeMu.Lock()
 	defer m.lifeMu.Unlock()
 	var check func() error
+	var intentAt time.Time
 	if m.execID != "" {
-		roster, err := m.writeStartIntent(runID)
+		roster, at, err := m.writeStartIntent(runID)
 		if err != nil {
 			return err
 		}
+		intentAt = at
 		check = func() error {
 			current, err := m.preparedRosterLocked(m.now())
 			if err != nil {
@@ -696,6 +720,11 @@ func (m *Manager) Start(id Identity, runID string) error {
 	var workers int
 	err := m.mutateLife(runID, PhaseValidated, PhaseRunning, func() []delivery {
 		at = m.now().Add(m.lead)
+		if !intentAt.IsZero() {
+			// The journaled start instant, so a resumed controller
+			// knows it.
+			at = intentAt
+		}
 		var ds []delivery
 		if m.execID != "" {
 			// mutateLife just checked each holder under mu. Use the checked
@@ -1127,6 +1156,7 @@ func (m *Manager) Progress(now time.Time) Progress {
 // Tick expires due leases, then moves running or paused to finalizing once now
 // is past the hard end, counted from the scheduled start.
 func (m *Manager) Tick(now time.Time) error {
+	m.journalAlive(now)
 	m.mu.Lock()
 	defer m.unlock()
 	m.expireDueLocked(now)

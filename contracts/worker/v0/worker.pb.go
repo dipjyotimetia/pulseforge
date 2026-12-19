@@ -781,8 +781,22 @@ type RegisterResponse struct {
 	PreparationMaxArrivals uint64 `protobuf:"varint,7,opt,name=preparation_max_arrivals,json=preparationMaxArrivals,proto3" json:"preparation_max_arrivals,omitempty"`
 	// Controller's full scheduled window, used for pre-start budget checks.
 	PreparationDurationNano int64 `protobuf:"varint,8,opt,name=preparation_duration_nano,json=preparationDurationNano,proto3" json:"preparation_duration_nano,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Once the run has started, keep generating load until the hard end
+	// even when the controller cannot be reached or the lease cannot be
+	// renewed, keep reopening the session, and keep retrying the evidence
+	// upload until the hard end plus the graceful stop plus
+	// autonomous_upload_window_nano. The controller grants it only when it
+	// can resume the run after a restart and never hands a started slot to
+	// another worker (a strict execution with resume), so a slot is never
+	// run twice. False (the default, and older controllers): a worker stops
+	// its load when its lease runs out.
+	AutonomousUntilHardEnd bool `protobuf:"varint,9,opt,name=autonomous_until_hard_end,json=autonomousUntilHardEnd,proto3" json:"autonomous_until_hard_end,omitempty"`
+	// With autonomous_until_hard_end: how long after the hard end and the
+	// graceful stop the worker keeps trying to reach the controller to
+	// upload. Zero uses ten minutes.
+	AutonomousUploadWindowNano int64 `protobuf:"varint,10,opt,name=autonomous_upload_window_nano,json=autonomousUploadWindowNano,proto3" json:"autonomous_upload_window_nano,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *RegisterResponse) Reset() {
@@ -867,6 +881,20 @@ func (x *RegisterResponse) GetPreparationMaxArrivals() uint64 {
 func (x *RegisterResponse) GetPreparationDurationNano() int64 {
 	if x != nil {
 		return x.PreparationDurationNano
+	}
+	return 0
+}
+
+func (x *RegisterResponse) GetAutonomousUntilHardEnd() bool {
+	if x != nil {
+		return x.AutonomousUntilHardEnd
+	}
+	return false
+}
+
+func (x *RegisterResponse) GetAutonomousUploadWindowNano() int64 {
+	if x != nil {
+		return x.AutonomousUploadWindowNano
 	}
 	return 0
 }
@@ -2364,7 +2392,7 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\x0fWorkerResources\x12\x1b\n" +
 	"\tcpu_cores\x18\x01 \x01(\rR\bcpuCores\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12*\n" +
-	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\x8e\x03\n" +
+	"\x11max_virtual_users\x18\x03 \x01(\rR\x0fmaxVirtualUsers\"\x8c\x04\n" +
 	"\x10RegisterResponse\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12#\n" +
 	"\rfencing_token\x18\x02 \x01(\x04R\ffencingToken\x123\n" +
@@ -2373,7 +2401,10 @@ const file_contracts_worker_v0_worker_proto_rawDesc = "" +
 	"\rsession_token\x18\x05 \x01(\tR\fsessionToken\x120\n" +
 	"\x14prepare_before_start\x18\x06 \x01(\bR\x12prepareBeforeStart\x128\n" +
 	"\x18preparation_max_arrivals\x18\a \x01(\x04R\x16preparationMaxArrivals\x12:\n" +
-	"\x19preparation_duration_nano\x18\b \x01(\x03R\x17preparationDurationNano\"\xd7\x03\n" +
+	"\x19preparation_duration_nano\x18\b \x01(\x03R\x17preparationDurationNano\x129\n" +
+	"\x19autonomous_until_hard_end\x18\t \x01(\bR\x16autonomousUntilHardEnd\x12A\n" +
+	"\x1dautonomous_upload_window_nano\x18\n" +
+	" \x01(\x03R\x1aautonomousUploadWindowNano\"\xd7\x03\n" +
 	"\n" +
 	"RunBinding\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +

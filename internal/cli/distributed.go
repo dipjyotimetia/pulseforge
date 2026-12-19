@@ -111,6 +111,7 @@ func newController() *cobra.Command {
 	var maxUploads, maxUploadMiB, maxBundleMiB, maxBundleSeries int
 	var maxLost float64
 	var minWorkers int
+	var resume bool
 	cmd := &cobra.Command{
 		Use:   "controller <scenario...>",
 		Short: "Serve the worker control API for one run",
@@ -174,10 +175,17 @@ final.json last. ` + "`typhon collect`" + ` reads the result back from that
 directory even after this process is gone. Workers must run this build and
 the same data files. See docs/strict-execution.md.
 
-Limitation: controller state lives in memory. A controller that restarts
-loses the run (workers' leases lapse and they stop); there is no persisted
-state or controller failover. In the strict profile the evidence volume
-keeps what was committed, and the execution is never run again.`,
+Controller state lives in memory. Without --resume a controller that
+restarts loses the run (workers' leases lapse and they stop). In the strict
+profile, --resume makes the execution survive a restart: started again with
+the same --execution-id, --evidence-dir, plan and data, the controller
+rehydrates the run from the execution's journal (roster, fencing tokens,
+start, uploads already committed) and finishes it. Workers are told they
+may keep their load until the hard end through a controller outage and keep
+retrying their upload for 10 minutes after it; each outage is journaled
+(resume-NNN.json) and recorded in the verdict (controller_outage_seconds).
+A slot whose evidence never arrives is judged as missing as usual. Without
+--resume the execution is never run again: collect it.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			secret = resolveSecret(secret)
@@ -240,6 +248,9 @@ keeps what was committed, and the execution is never run again.`,
 			if err != nil {
 				return &ExitError{Code: 3, Err: fmt.Errorf("controller: %w", err)}
 			}
+			if resume && executionID == "" {
+				return &ExitError{Code: 3, Err: fmt.Errorf("controller: --resume needs the strict profile (--execution-id)")}
+			}
 			runID := controller.PlanRunID(plan)
 			var dataDigest []byte
 			if executionID != "" {
@@ -287,6 +298,7 @@ keeps what was committed, and the execution is never run again.`,
 				Gates:                parsedGates,
 				MaxLostShare:         maxLost,
 				MinWorkers:           minWorkers,
+				Resume:               resume,
 				Logger:               logging.FromContext(cmd.Context()),
 				MaxConcurrentUploads: maxUploads,
 				MaxUploadBytes:       maxUploadMiB << 20,
@@ -404,6 +416,7 @@ keeps what was committed, and the execution is never run again.`,
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "strict profile: run as this execution (or set "+executionEnv+"); see docs/strict-execution.md")
 	cmd.Flags().StringVar(&image, "image", "", "strict profile: the container image, recorded in the admission record")
 	cmd.Flags().Float64Var(&maxLost, "max-lost-share", 0, maxLostShareHelp)
+	cmd.Flags().BoolVar(&resume, "resume", false, "strict profile: resume this execution after a controller restart from its journal under --evidence-dir, and let workers keep their load through a controller outage (see above)")
 	cmd.Flags().IntVar(&minWorkers, "min-workers", 0, "--auto: when --register-timeout passes with at least this many of --workers registered, start with them and re-shard the plan over them (0: wait for every worker); not with --execution-id")
 	return cmd
 }
@@ -626,6 +639,11 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 		return &ExitError{Code: 3, Err: err}
 	}
 
+	if p := mgr.Progress(time.Now()); p.Phase == controller.PhaseRunning || p.Phase == controller.PhasePaused || p.Phase == controller.PhaseFinalizing {
+		// A resumed execution: it started under an earlier controller.
+		fmt.Fprintf(out, "resumed %d workers; hard end %s\n", p.Slots, p.Deadline.Format(time.RFC3339))
+		return awaitUploads(ctx, cmd, mgr, op, runID, p, finishGrace, lost, poll, abort)
+	}
 	p, ok, err := poll(time.Now().Add(registerTimeout), func(p controller.Progress) bool {
 		if p.RequiresPrepare {
 			return p.Prepared >= p.Slots
@@ -650,9 +668,16 @@ func runAuto(ctx, sig context.Context, cmd *cobra.Command, mgr *controller.Manag
 	}
 	p = mgr.Progress(time.Now())
 	fmt.Fprintf(out, "started %d workers; hard end %s\n", p.Slots, p.Deadline.Format(time.RFC3339))
+	return awaitUploads(ctx, cmd, mgr, op, runID, p, finishGrace, lost, poll, abort)
+}
+
+// awaitUploads waits for a started run's uploads, finishes it (partially
+// when some never came) and prints the verdict.
+func awaitUploads(_ context.Context, cmd *cobra.Command, mgr *controller.Manager, op controller.Identity, runID string, p controller.Progress, finishGrace time.Duration, lost func() int,
+	poll func(time.Time, func(controller.Progress) bool) (controller.Progress, bool, error), abort func(error) error) error {
 	// A strict run that lost a worker stops at once: the lost slots'
 	// uploads never come, so stop waiting when the rest are in.
-	p, ok, err = poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded+p.Lost+lost() >= p.Slots })
+	p, ok, err := poll(p.Deadline.Add(finishGrace), func(p controller.Progress) bool { return p.Uploaded+p.Lost+lost() >= p.Slots })
 	if err != nil {
 		return abort(err)
 	}
@@ -891,7 +916,7 @@ const joinTTLSlack = 2 * time.Hour
 func newProvision() *cobra.Command {
 	var image, namespace, out, secretName, joinSecretName, secret, evidenceClaim, tlsSecret, corrSecret string
 	var workers int
-	var correlatorOn, mintJoin, strict bool
+	var correlatorOn, mintJoin, strict, ctrlResume bool
 	var executionID string
 	var hard provisionHardening
 	cmd := &cobra.Command{
@@ -940,7 +965,12 @@ The controller claims the execution on a PersistentVolumeClaim of its own
 with ` + "`typhon collect`" + `, not from the Job's status. The image must be
 pinned by digest. Submit with ` + "`kubectl create -f`" + ` (create-only); the printed
 cleanup spares the claim, and the printed purge deletes it after export. A
-join token's subject is the execution id.`,
+join token's subject is the execution id.
+
+--resume (strict only) lets the execution survive a controller restart: the
+controller runs with --resume, its Job may start a new pod up to three times
+(the new pod resumes the execution from the journal on the claim), and the
+workers keep their load through the outage until the hard end.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var visited []string
@@ -1010,6 +1040,7 @@ join token's subject is the execution id.`,
 				Namespace:        namespace,
 				RunID:            plan.GetHeader().GetName(),
 				ExecutionID:      executionID,
+				ControllerResume: ctrlResume,
 				Workers:          workers,
 				Plan:             plan,
 				Scenarios:        files,
@@ -1058,6 +1089,7 @@ join token's subject is the execution id.`,
 	cmd.Flags().BoolVar(&correlatorOn, "correlator", false, "also render the standalone correlator Service and Deployment")
 	cmd.Flags().StringVar(&corrSecret, "correlator-secret", "typhon-correlator", "existing Secret whose key \"token\" the correlator requires as a bearer token")
 	cmd.Flags().StringVar(&tlsSecret, "tls-secret", "", "existing Secret with tls.crt, tls.key and ca.crt: the controller serves TLS and workers verify it")
+	cmd.Flags().BoolVar(&ctrlResume, "resume", false, "strict only: let a restarted controller pod resume the execution from its journal (controller --resume, Job backoff 3)")
 	cmd.Flags().BoolVar(&strict, "strict", false, "experimental: render a strict execution with a fresh execution id (see docs/strict-execution.md)")
 	cmd.Flags().StringVar(&executionID, "execution-id", "", "render a strict execution with this id instead of a fresh one")
 	hard.register(cmd)

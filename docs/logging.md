@@ -98,6 +98,7 @@ Used by `typhon controller` and the controller inside `typhon local`.
 | `clock.offset` | info (warn when the uncertainty exceeds `--max-clock-skew`) | A worker's clock offset was first measured | `worker_id`, `offset_ms` (controller minus worker), `rtt_ms`, `uncertainty_ms` (rtt/2), `skew_bound_ms` |
 | `worker.lost` | warn | A worker's lease expired before it uploaded evidence | `worker_id`, `lease_ttl_ms`, `phase`, `last_heartbeat` |
 | `run.quorum_start` | warn | `--min-workers`: fewer workers than expected registered, and Start re-sharded the plan over those that did | `planned_workers`, `started_workers`, `min_workers` |
+| `run.rehydrated` | warn | `--resume`: a restarted controller picked up a strict execution from its journal | `resume`, `scheduled_start`, `last_alive`, `outage_ms`, `committed_slots` |
 | `lease.expired` | debug | A lease expired after the worker uploaded, or after the run ended | same as `worker.lost` |
 | `worker.fenced` | warn | A lease renewal was refused (expired, or the slot moved on); the worker must stop | `worker_id`, `reason` |
 | `failover` | warn | A lost worker's slot was given to a new worker | `slot`, `worker_id` (new holder), `previous_worker_id`, `failovers`, `phase` |
@@ -132,6 +133,7 @@ Every record carries `run_id` and `worker_id`.
 | `run.shard_started` | info | The shard begins (after waiting for the common start) | `start_wait_ms`, `clock_offset_ms`, `shard`, `shard_count` |
 | `run.paused` / `run.resumed` | info | Pause state applied | |
 | `worker.stop_received` | info | Stop or abort from the controller | `reason` |
+| `worker.autonomous` | info | The controller granted autonomy (strict `--resume`): a controller outage does not stop this worker's load before the hard end | `hard_end`, `upload_window_ms` |
 | `worker.lease_lost` | error | The lease ran out during the run; load stopped, nothing uploaded | `reason` |
 | `run.shard_finished` | info | The engine finished the shard | `duration_ms`, `exit_code` |
 | `upload.retry` | warn | An upload failed in transit; retrying | `code`, `reason`, `backoff_ms` |

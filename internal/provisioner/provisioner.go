@@ -172,6 +172,11 @@ type RenderInput struct {
 	// image pinned by digest and refuses a shared EvidenceClaim and the
 	// correlator.
 	ExecutionID string
+	// ControllerResume (strict only) runs the controller with --resume and
+	// lets its Job start a new pod after a failure (backoff 3, node
+	// disruptions not counted), which resumes the execution from the
+	// journal on the evidence claim.
+	ControllerResume bool
 	// Warnings are the caller's own warnings about the run, reported
 	// first in Manifest.Warnings.
 	Warnings []string
@@ -303,6 +308,9 @@ func RenderManifest(in RenderInput) (Manifest, error) {
 		m.Warnings = append(m.Warnings, fmt.Sprintf("image %s is not pinned by digest (@sha256:...); a moved tag changes what runs", in.Image))
 	}
 	ev := r.evidenceStore()
+	if in.ControllerResume && ev.claim == "" {
+		m.Warnings = append(m.Warnings, "--resume with controller evidence in an emptyDir: a new controller pod starts with an empty journal and cannot resume; set an evidence claim")
+	}
 	if ev.claim == "" && in.Linger == 0 {
 		m.Warnings = append(m.Warnings, "controller evidence is in an emptyDir and the pod exits at the verdict, so the evidence is lost; set a linger time or an evidence claim")
 	}
@@ -363,6 +371,9 @@ func RenderManifest(in RenderInput) (Manifest, error) {
 
 // validateInput checks the fields RenderManifest cannot default.
 func validateInput(in RenderInput) error {
+	if in.ControllerResume && in.ExecutionID == "" {
+		return errors.New("provisioner: controller resume needs a strict execution (--strict or --execution-id)")
+	}
 	if strings.TrimSpace(in.Image) == "" {
 		return errors.New("provisioner: image is required")
 	}
@@ -551,6 +562,9 @@ func (r *run) controllerWiring(evidenceVol volume, tlsSecret string) wiring {
 	}
 	if r.in.ExecutionID != "" {
 		w.args = append(w.args, "--execution-id", r.in.ExecutionID, "--image", r.in.Image)
+		if r.in.ControllerResume {
+			w.args = append(w.args, "--resume")
+		}
 	}
 	w.args = append(w.args, r.logArgs()...)
 	if tlsSecret != "" {
@@ -649,11 +663,24 @@ func (r *run) controllerEnv() []envVar {
 
 func (r *run) controllerJob(w wiring) object {
 	readiness, liveness := controllerProbes()
+	backoff := 0
+	var failurePolicy *podFailurePolicy
+	if r.in.ControllerResume && r.in.ExecutionID != "" {
+		// A new controller pod resumes the execution from its journal.
+		// Exit codes 1 and 2 are verdicts, 3 a tool error: none of them
+		// is retried; only a crash or a lost node starts a new pod.
+		backoff = 3
+		failurePolicy = &podFailurePolicy{Rules: []podFailureRule{
+			{Action: "Ignore", OnPodConditions: []podConditionPattern{{Type: "DisruptionTarget"}}},
+			{Action: "FailJob", OnExitCodes: &podExitCodes{ContainerName: "controller", Operator: "In", Values: []int32{1, 2, 3}}},
+		}}
+	}
 	return object{
 		APIVersion: "batch/v1", Kind: "Job",
 		Metadata: meta(r.ctrlName, r.ns, r.id, "controller"),
 		Spec: jobSpec{
-			BackoffLimit:            new(0),
+			PodFailurePolicy:        failurePolicy,
+			BackoffLimit:            new(backoff),
 			ActiveDeadlineSeconds:   r.deadline,
 			TTLSecondsAfterFinished: new(ctrlTTL),
 			Template: podTemplate{
@@ -937,7 +964,14 @@ type podFailurePolicy struct {
 
 type podFailureRule struct {
 	Action          string                `yaml:"action"`
-	OnPodConditions []podConditionPattern `yaml:"onPodConditions"`
+	OnPodConditions []podConditionPattern `yaml:"onPodConditions,omitempty"`
+	OnExitCodes     *podExitCodes         `yaml:"onExitCodes,omitempty"`
+}
+
+type podExitCodes struct {
+	ContainerName string  `yaml:"containerName,omitempty"`
+	Operator      string  `yaml:"operator"`
+	Values        []int32 `yaml:"values"`
 }
 
 type podConditionPattern struct {
