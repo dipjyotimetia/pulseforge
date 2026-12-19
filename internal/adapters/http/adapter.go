@@ -32,6 +32,7 @@ import (
 	"github.com/dipjyotimetia/typhon/contracts"
 	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 	"github.com/dipjyotimetia/typhon/internal/adapters/httpobs"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"github.com/dipjyotimetia/typhon/internal/netguard"
 	"github.com/dipjyotimetia/typhon/internal/tlsconf"
@@ -594,6 +595,11 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	}
 	if pol.synthetic {
 		req.Header.Set(syntheticHeader, "1")
+	}
+	// The run's idempotency key for this call (the engine sets one per
+	// op), unless the step set its own.
+	if key := opmeta.IdempotencyKey(ctx); key != "" && req.Header.Get("Idempotency-Key") == "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 	if pol.idempotency && req.Header.Get("Idempotency-Key") == "" {
 		// A templated key wins; otherwise each request gets its own, as a

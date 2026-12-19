@@ -289,7 +289,12 @@ func (a *Adapter) Execute(ctx context.Context, sessionKey string, op *adapterv0.
 	var payload requestPayload
 	if len(op.GetPayload()) > 0 {
 		if err := json.Unmarshal(op.GetPayload(), &payload); err != nil {
-			return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "invalid payload"), nil
+			// A step that sets only a url compiles to the bare URL.
+			raw := strings.TrimSpace(string(op.GetPayload()))
+			if !strings.Contains(raw, "://") {
+				return finish(op, dispatched, adapterv0.Status_REJECTED, nil, "rejected", "invalid payload"), nil
+			}
+			payload.URL = raw
 		}
 	}
 	a.mu.Lock()
@@ -328,6 +333,10 @@ func (a *Adapter) open(ctx context.Context, payload requestPayload, tr *httpobs.
 	hdr := http.Header{}
 	for k, v := range payload.Headers {
 		hdr.Set(k, v)
+	}
+	// The run's idempotency key, unless the step set its own.
+	if key := opmeta.IdempotencyKey(ctx); key != "" && hdr.Get("Idempotency-Key") == "" {
+		hdr.Set("Idempotency-Key", key)
 	}
 	a.mu.Lock()
 	client := a.dial

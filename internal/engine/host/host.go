@@ -77,10 +77,29 @@ func New(opt Options) *Host {
 	}
 }
 
-// Register adds an in-process adapter under name.
+// Register adds an in-process adapter under name. Its calls are bounded
+// by the credit window and run on a watchdog goroutine, so an adapter that
+// ignores its context cannot hold the caller past its deadline.
 func (h *Host) Register(name string, b port.Builtin) {
+	h.register(name, b, false)
+}
+
+// RegisterInline adds a trusted in-process adapter under name: one that
+// honours its context's deadline (the engine's own HTTP, gRPC, WebSocket
+// and driver adapters). Its calls run on the caller's goroutine with no
+// credit window and no watchdog, because the callers (executors and users)
+// already bound how many run at once, and a per-call goroutine, channel
+// and credit cost more than the adapter itself at tens of thousands of
+// operations a second. The credit window exists for sidecars, whose
+// stream it protects.
+func (h *Host) RegisterInline(name string, b port.Builtin) {
+	h.register(name, b, true)
+}
+
+func (h *Host) register(name string, b port.Builtin, inline bool) {
 	a := newAdapter(name, h.opt)
 	a.builtin = b
+	a.inline = inline
 	a.healthy = true
 	h.mu.Lock()
 	defer h.mu.Unlock()

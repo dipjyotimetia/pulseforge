@@ -23,6 +23,12 @@ type ExecuteRequest struct {
 	Clock Clock
 	// IntendedMono is the scheduler's intended arrival, on Clock.
 	IntendedMono int64
+	// IdempotencyKey is the run's key for this call. The host hands it to
+	// a built-in through the call context (opmeta.IdempotencyKey); the
+	// HTTP and WebSocket adapters send it as an Idempotency-Key header
+	// unless the step sets one. It never reaches a sidecar: plan-declared
+	// adapters get their payload as written.
+	IdempotencyKey string
 }
 
 // AdapterPort is the only gateway from the interpreter to adapters.

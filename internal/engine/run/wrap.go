@@ -1,12 +1,9 @@
 package run
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"strings"
 	"sync/atomic"
 
 	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
@@ -15,7 +12,9 @@ import (
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 )
 
-// markingPort stamps an idempotency key on each call, injects traceparent,
+// markingPort gives each call an idempotency key (port.ExecuteRequest's
+// IdempotencyKey: the HTTP and WebSocket adapters send it as a header, with
+// no decode and re-encode of the payload), injects traceparent,
 // and routes unary calls to the gRPC adapter. Other kinds use the HTTP port.
 //
 // Each call gets its own key: run id, a per-process nonce (so workers of one
@@ -120,7 +119,7 @@ func (m *markingPort) Execute(ctx context.Context, req port.ExecuteRequest) (*ad
 	req.Trace = pfotel.Inject(req.Trace, ctx)
 	p := m.byAdapter[req.AdapterID]
 	if p == nil {
-		req.Payload = decorate(req.Payload, m.key())
+		req.IdempotencyKey = m.key()
 		p = m.pick(req.Kind)
 	}
 	out, err := p.Execute(ctx, req)
@@ -133,7 +132,7 @@ func (m *markingPort) Stream(ctx context.Context, op planv0.Opcode, req port.Exe
 	req.Trace = pfotel.Inject(req.Trace, ctx)
 	p := m.byAdapter[req.AdapterID]
 	if p == nil {
-		req.Payload = decorate(req.Payload, m.key())
+		req.IdempotencyKey = m.key()
 		p = m.pick(req.Kind)
 	}
 	out, err := p.Stream(ctx, op, req)
@@ -163,35 +162,6 @@ func (m *markingPort) Credits() int {
 		return 0
 	}
 	return n
-}
-
-func decorate(payload []byte, key string) []byte {
-	raw := strings.TrimSpace(string(payload))
-	var body map[string]any
-	if len(raw) > 0 && raw[0] == '{' {
-		dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
-		dec.UseNumber() // keep integers above 2^53 exact
-		if err := dec.Decode(&body); err != nil {
-			return payload
-		}
-	} else if strings.Contains(raw, "://") {
-		body = map[string]any{"url": raw}
-	} else {
-		return payload
-	}
-	headers, _ := body["headers"].(map[string]any)
-	if headers == nil {
-		headers = map[string]any{}
-	}
-	if _, ok := headers["Idempotency-Key"]; !ok {
-		headers["Idempotency-Key"] = key
-	}
-	body["headers"] = headers
-	out, err := json.Marshal(body)
-	if err != nil {
-		return payload
-	}
-	return out
 }
 
 func itoa(n uint64) string {

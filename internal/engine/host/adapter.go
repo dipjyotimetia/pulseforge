@@ -16,6 +16,7 @@ import (
 
 	adapterv0 "github.com/dipjyotimetia/typhon/contracts/adapter/v0"
 	planv0 "github.com/dipjyotimetia/typhon/contracts/plan/v0"
+	"github.com/dipjyotimetia/typhon/internal/engine/opmeta"
 	"github.com/dipjyotimetia/typhon/internal/engine/port"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -33,6 +34,9 @@ type adapter struct {
 	healthy      bool
 	shuttingDown bool
 	builtin      port.Builtin
+	// inline runs the built-in on the caller's goroutine with no credit
+	// (RegisterInline).
+	inline bool
 
 	managed bool
 	binary  string
@@ -261,9 +265,38 @@ func (a *adapter) Execute(ctx context.Context, req port.ExecuteRequest) (*adapte
 	ctx, cancel := applyDeadline(ctx, req.DeadlineMono, a.grace, a.clock)
 	defer cancel()
 	if a.builtin != nil {
+		if req.IdempotencyKey != "" {
+			ctx = opmeta.WithIdempotencyKey(ctx, req.IdempotencyKey)
+		}
+		if a.inline {
+			return a.executeInline(ctx, req), nil
+		}
 		return a.executeBuiltin(ctx, req)
 	}
 	return a.executeSidecar(ctx, req)
+}
+
+// executeInline runs a trusted built-in on the caller's goroutine
+// (RegisterInline): no credit, no goroutine, no channel. A panic is
+// still an error outcome, not a crash of the run.
+func (a *adapter) executeInline(ctx context.Context, req port.ExecuteRequest) (out *adapterv0.Outcome) {
+	if err := ctx.Err(); err != nil {
+		return outcomeFromCtx(ctx, req, a.clock)
+	}
+	before := monoNow(a.clock)
+	defer func() {
+		if rec := recover(); rec != nil {
+			out = stamp(&adapterv0.Outcome{
+				OpId:         req.OpID,
+				Status:       adapterv0.Status_ERROR,
+				ErrorClass:   "panic",
+				ErrorMessage: fmt.Sprint(rec),
+			}, req.OpID, a.clock)
+		}
+	}()
+	res, err := a.builtin.Execute(ctx, req.SessionKey, operationFrom(req))
+	rebase(res, before, monoNow(a.clock))
+	return normalizeBuiltin(execResult{out: res, err: err}, ctx, req, a.clock, before)
 }
 
 // Stream shares the execute path. Built-ins have no separate stream RPC.

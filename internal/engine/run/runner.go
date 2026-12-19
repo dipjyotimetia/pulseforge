@@ -352,15 +352,15 @@ func (r *runner) startAdapters() error {
 	httpAd := httpadapter.New()
 	setHTTPDebug(httpAd, cfg, r.secrets)
 	httpAd.SetClock(r.clock)
-	h.Register("http", httpAd)
-	h.Register("grpc", grpcadapter.New())
-	h.Register("grpcstream", grpcstream.New())
-	h.Register("websocket", ws.New())
+	h.RegisterInline("http", httpAd)
+	h.RegisterInline("grpc", grpcadapter.New())
+	h.RegisterInline("grpcstream", grpcstream.New())
+	h.RegisterInline("websocket", ws.New())
 	kinds := planKinds(cfg.Plan)
 	if err := refuseMovedKinds(kinds); err != nil {
 		return err
 	}
-	h.Register("driver", driver.New(func(context.Context, string, string) (string, error) {
+	h.RegisterInline("driver", driver.New(func(context.Context, string, string) (string, error) {
 		return "", errors.New("driver: no step handler configured")
 	}))
 	// Shut the host down before the in-process Kafka server stops, so the

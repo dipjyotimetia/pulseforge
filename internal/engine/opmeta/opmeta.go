@@ -22,6 +22,10 @@ type Op struct {
 
 	sent atomic.Int64
 	recv atomic.Int64
+
+	// idem is the run's idempotency key for the call (see
+	// WithIdempotencyKey). Set before the call starts and read only by it.
+	idem string
 }
 
 type ctxKey struct{}
@@ -41,6 +45,25 @@ func From(ctx context.Context) *Op {
 	}
 	op, _ := ctx.Value(ctxKey{}).(*Op)
 	return op
+}
+
+// WithIdempotencyKey returns ctx carrying key as the call's idempotency
+// key. It reuses the operation already attached to ctx, so the common path
+// adds no context.
+func WithIdempotencyKey(ctx context.Context, key string) context.Context {
+	if op := From(ctx); op != nil {
+		op.idem = key
+		return ctx
+	}
+	return With(ctx, &Op{idem: key})
+}
+
+// IdempotencyKey is the call's idempotency key from ctx, or "".
+func IdempotencyKey(ctx context.Context) string {
+	if op := From(ctx); op != nil {
+		return op.idem
+	}
+	return ""
 }
 
 // AddBytes adds request and response bytes to the operation in ctx. It is a

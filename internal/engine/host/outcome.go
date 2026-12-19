@@ -28,9 +28,11 @@ func operationFrom(req port.ExecuteRequest) *adapterv0.Operation {
 // applyDeadline cancels ctx when deadlineMono passes on clock, then adds grace.
 // A nil clock keeps the historical Unix-nano behavior for deadlines at or
 // above unixDeadlineFloor and ignores smaller monotonic offsets.
+func noCancel() {}
+
 func applyDeadline(ctx context.Context, deadlineMono int64, grace time.Duration, clock port.Clock) (context.Context, context.CancelFunc) {
 	if deadlineMono <= 0 {
-		return ctx, func() {}
+		return ctx, noCancel
 	}
 	if clock == nil {
 		if deadlineMono < unixDeadlineFloor {
@@ -39,6 +41,13 @@ func applyDeadline(ctx context.Context, deadlineMono int64, grace time.Duration,
 		return context.WithDeadline(ctx, time.Unix(0, deadlineMono).Add(grace))
 	}
 	remain := max(time.Duration(deadlineMono-clock.Mono())+grace, 0)
+	// The interpreter already bounds the call by the op's timeout. A
+	// second timer and context for the same deadline cost an allocation,
+	// a timer and a child registration on the parent per op, so keep the
+	// caller's context when it already ends no later than this.
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= remain {
+		return ctx, noCancel
+	}
 	return context.WithTimeout(ctx, remain)
 }
 
