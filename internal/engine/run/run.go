@@ -124,8 +124,13 @@ type Config struct {
 	// Tests use it to keep the admission queue full.
 	Hold          func(context.Context)
 	AllowHighLoad bool
-	Gates         map[string]verdict.Gate
-	Status        io.Writer
+	// AllowLowFDLimit runs a plan whose connections certainly do not fit
+	// under the process's open-files limit, instead of refusing it before
+	// the load. Requests that hit the limit are generator faults and make
+	// the run invalid.
+	AllowLowFDLimit bool
+	Gates           map[string]verdict.Gate
+	Status          io.Writer
 	// Prompt is asked once per statically known host that is not allowlisted.
 	// A nil Prompt fails closed. A true answer adds the host for this run.
 	Prompt func(host string) (bool, error)

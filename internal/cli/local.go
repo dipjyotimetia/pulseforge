@@ -37,7 +37,7 @@ func newLocal() *cobra.Command {
 	var processes, remote, executors int
 	var listen, evidenceDir, advertise string
 	var maxArrivals uint64
-	var allowHigh, quiet, force, lab bool
+	var allowHigh, allowLowFD, quiet, force, lab bool
 	var registerTimeout, finishGrace, apdexT time.Duration
 	var leaseTTL, joinTTL, duration time.Duration
 	var tlsCert, tlsKey, tlsClientCA string
@@ -252,7 +252,7 @@ printed at the start.`,
 				// join token holds '|'). The <...> placeholders stay bare
 				// for the user to replace.
 				var extra []string
-				for _, a := range workerPassThrough(duration, allows, allowHigh, lab, executors) {
+				for _, a := range workerPassThrough(duration, allows, allowHigh, allowLowFD, lab, executors) {
 					extra = append(extra, shellQuote(a))
 				}
 				if tlsCfg != nil {
@@ -293,7 +293,7 @@ printed at the start.`,
 			for i := 0; i < processes; i++ {
 				name := fmt.Sprintf("local-%d", i+1)
 				wargs := []string{"worker", "--controller", local}
-				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, lab, executors)...)
+				wargs = append(wargs, workerPassThrough(duration, allows, allowHigh, allowLowFD, lab, executors)...)
 				wargs = append(wargs, workerLogArgs(cmd)...)
 				wargs = append(wargs, otel.workerArgs()...)
 				if metricsBase != "" {
@@ -406,6 +406,7 @@ printed at the start.`,
 	cmd.Flags().IntVar(&executors, "executors", 0, "a fixed number of journeys each worker may run at once (0: an elastic pool up to the scenarios' inFlight ceilings or a memory-derived limit)")
 	cmd.Flags().Uint64Var(&maxArrivals, "max-arrivals", 0, "cap arrivals per scenario for the whole fleet (0 schedules what the profile needs)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals (or --max-arrivals above it)")
+	cmd.Flags().BoolVar(&allowLowFD, "allow-low-fd-limit", false, allowLowFDHelp)
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab, on every worker: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable); .typhon/allow next to the scenario is read too")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (a staged profile longer than this is cut, with a warning)")
@@ -505,7 +506,7 @@ func (o *localOTel) workerArgs() []string {
 // workerPassThrough is the worker flags that must match `local`'s own:
 // the hard end is part of the plan digest, and the allowlist and load cap
 // are checked on each worker.
-func workerPassThrough(duration time.Duration, allows []string, allowHigh, lab bool, executors int) []string {
+func workerPassThrough(duration time.Duration, allows []string, allowHigh, allowLowFD, lab bool, executors int) []string {
 	var out []string
 	if lab {
 		out = append(out, "--lab")
@@ -518,6 +519,9 @@ func workerPassThrough(duration time.Duration, allows []string, allowHigh, lab b
 	}
 	if allowHigh {
 		out = append(out, "--allow-high-load")
+	}
+	if allowLowFD {
+		out = append(out, "--allow-low-fd-limit")
 	}
 	if executors > 0 {
 		out = append(out, "--executors", strconv.Itoa(executors))

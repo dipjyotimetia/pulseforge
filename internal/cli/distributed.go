@@ -749,7 +749,7 @@ func newWorker() *cobra.Command {
 	var shard, count uint32
 	var allows []string
 	var duration time.Duration
-	var allowHigh, lab bool
+	var allowHigh, allowLowFD, lab bool
 	var executionID string
 	var sharedUploads string
 	cmd := &cobra.Command{
@@ -841,6 +841,7 @@ func newWorker() *cobra.Command {
 				if allowHigh {
 					c.AllowHighLoad = true
 				}
+				c.AllowLowFDLimit = allowLowFD
 				c.Lab = lab
 				if metricsAt != "" || executors > 0 {
 					c.Status = cmd.ErrOrStderr()
@@ -865,6 +866,7 @@ func newWorker() *cobra.Command {
 	cmd.Flags().StringSliceVar(&allows, "allow", nil, "extra allowlisted host (repeatable), on top of the plan's allowHosts and .typhon/allow")
 	cmd.Flags().DurationVar(&duration, "duration", 0, "override the plan's hardEnd (must match the controller's --duration)")
 	cmd.Flags().BoolVar(&allowHigh, "allow-high-load", false, "allow a run that schedules more than 100,000,000 arrivals in all (the fleet total; a controller --max-arrivals also lifts it)")
+	cmd.Flags().BoolVar(&allowLowFD, "allow-low-fd-limit", false, allowLowFDHelp+"; checked on this worker's share as soon as it registers, so a refusal comes before the fleet starts")
 	cmd.Flags().BoolVar(&lab, "lab", false, "as run --lab: permit lab targets that are also allowlisted, and in-memory Kafka (and Pub/Sub and Temporal sidecar) stand-ins")
 	cmd.Flags().BoolVar(&tlsOn, "tls", false, "dial the controller over TLS using the system roots")
 	cmd.Flags().StringVar(&tlsCA, "tls-ca", "", "dial over TLS and trust this PEM CA for the controller")

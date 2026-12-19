@@ -272,6 +272,15 @@ func RunWorker(ctx context.Context, cfg WorkerConfig) error {
 	if reg.GetPrepareBeforeStart() != strict {
 		return errors.New("controller: worker and controller disagree on prepared start; use the same pinned build")
 	}
+	// Refuse before the fleet starts rather than after it: a share that
+	// cannot fit under this process's open-files limit would fail at
+	// Execute after the Start and leave the share unmeasured. Workers
+	// still connected decide the start; this one leaves now. (A strict
+	// worker refuses the same way during preparation, before the barrier.)
+	if err := preflightShare(plan, reg.GetBinding(), tune); err != nil {
+		logging.Event(log, slog.LevelError, evWorkerPreflight, "refused before the start: this worker's share does not fit its resources", slog.String("error", err.Error()))
+		return fmt.Errorf("controller: %w", err)
+	}
 	maxArrivals := reg.GetPreparationMaxArrivals()
 	var start *workerv0.StartScenario
 	if !strict {
@@ -573,6 +582,25 @@ func (s *workerSession) waitWindow(ctx context.Context, start *workerv0.StartSce
 // startBinding is the binding the worker runs: the register binding, with
 // its scenario filter and shards replaced by those StartScenario carries
 // after a quorum start re-sharded the plan.
+// preflightShare runs the engine's resource preflight (run.Preflight) on
+// the share binding gives this worker, with the operator's tuning.
+func preflightShare(plan *planv0.Plan, binding *workerv0.RunBinding, tune func(*run.Config)) error {
+	rc := run.Config{
+		Plan:         plan,
+		ShardID:      binding.GetShardId(),
+		ShardCount:   max(binding.GetShardCount(), 1),
+		VUShardID:    binding.GetVuShardId(),
+		VUShardCount: binding.GetVuShardCount(),
+		Scenarios:    append([]uint32(nil), binding.GetScenarioIndices()...),
+	}
+	if tune != nil {
+		tune(&rc)
+	}
+	// Warnings are Execute's to print, once.
+	rc.Status = nil
+	return run.Preflight(rc)
+}
+
 func startBinding(reg *workerv0.RunBinding, start *workerv0.StartScenario) *workerv0.RunBinding {
 	sb := start.GetBinding()
 	if sb == nil {

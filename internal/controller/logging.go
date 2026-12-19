@@ -59,6 +59,7 @@ const (
 	evUploadRejected     = "upload.rejected"
 	evHeartbeatAck       = "worker.heartbeat_ack"
 	evWorkerSessionEnded = "session.ended"
+	evWorkerPreflight    = "worker.preflight_refused"
 )
 
 // logger is the manager's logger: Options.Logger with component=controller
