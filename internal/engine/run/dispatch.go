@@ -44,6 +44,8 @@ type executorPool struct {
 	// nil for a fixed pool.
 	retire chan struct{}
 	stop   chan struct{}
+	// run executes one arrival: the runner's execute (tests replace it).
+	run func(*record.Recorder, queuedArrival)
 }
 
 // executorIdleWindow is how long an elastic pool must have had idle
@@ -51,7 +53,7 @@ type executorPool struct {
 const executorIdleWindow = 5 * time.Second
 
 func newExecutorPool(r *runner, n, limit int) *executorPool {
-	p := &executorPool{r: r, jobs: r.jobs, min: int64(max(n, 1))}
+	p := &executorPool{r: r, jobs: r.jobs, min: int64(max(n, 1)), run: r.execute}
 	p.max = p.min
 	if int64(limit) > p.min {
 		p.max = int64(limit)
@@ -109,10 +111,19 @@ func (p *executorPool) work(rec *record.Recorder) {
 				p.live.Add(-1)
 				return
 			}
-			p.r.execute(rec, q)
+			p.run(rec, q)
 			p.idle.Add(1)
 		case <-p.retire:
-			p.idle.Add(-1)
+			// The token can race a hand-over: grow may have counted this
+			// executor as idle for an arrival queued just now, and spawned
+			// none. Leave only if the arrivals queued are fewer than the
+			// executors still idle; otherwise keep serving. Either grow
+			// reads idle after this decrement and spawns, or this reads
+			// the queued arrival and stays.
+			if n := p.idle.Add(-1); int64(len(p.jobs)) > n {
+				p.idle.Add(1)
+				continue
+			}
 			p.live.Add(-1)
 			return
 		}
