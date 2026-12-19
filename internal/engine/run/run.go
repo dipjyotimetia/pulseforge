@@ -503,19 +503,9 @@ func rowSlots(set *data.Set) ([]string, error) {
 	}
 	var out []string
 	for i := 0; i < set.Len(); i++ {
-		row, err := set.Next(i)
-		if err != nil {
+		var err error
+		if out, err = set.AppendNext(out, i); err != nil {
 			return nil, err
-		}
-		cols := set.Columns(i)
-		if len(cols) == 0 {
-			for k := range row {
-				cols = append(cols, k)
-			}
-			slices.Sort(cols)
-		}
-		for _, c := range cols {
-			out = append(out, row[c])
 		}
 	}
 	return out, nil
